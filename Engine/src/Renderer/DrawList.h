@@ -128,6 +128,17 @@ namespace Engine {
         // camera (uploaded by Upload; Scene::SetLightingUniforms binds them)
         std::vector<PointLightData> Lights;
         mutable LightClusters Clusters;   // mutable: binding it runs a pending GPU binning
+        // Reflection probes for this view (SceneRenderer fills them after BuildDrawList, the most specific first;
+        // empty = the sky only). Scene::SetLightingUniforms hands them to lit.frag (at most MaxProbes; desktop only).
+        struct Probe {
+            glm::mat4 Inv{ 1.0f };        // world -> the probe's box space (metres: its rotation and position undone, not its scale)
+            glm::vec4 Center{ 0.0f };     // xyz: where it was captured (world), w: its layer in ProbeTexture
+            glm::vec4 Half{ 0.0f };       // xyz: the box's half size (metres), w: blend distance
+            glm::vec4 Params{ 0.0f };     // x: intensity, y: box projection (0 / 1), z: diffuse (0 / 1)
+        };
+        static constexpr int MaxProbes = 8;
+        std::vector<Probe> Probes;
+        uint32_t ProbeTexture = 0;        // the probes' cubemap array (ReflectionProbes)
 
     private:
         uint32_t m_Buffers[2] = { 0, 0 };   // instances, indices

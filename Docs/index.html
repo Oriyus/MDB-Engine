@@ -538,6 +538,25 @@ scene.light_binning("cpu")   -- or "gpu" (the default): where lights are sorted 
 <p>Ambient light comes from image-based lighting: irradiance and prefiltered cube maps baked from an HDR panorama in <code>Assets/Environments</code>, or a procedural sky when none is loaded. Sky visibility, blur, rotation and ambient intensity are scene settings. Double-clicking an <code>.hdr</code> in the Assets panel makes it the sky.</p>
 </section>
 
+<section class="doc" data-group="Engine" id="engine-reflection-probes">
+<h2>Reflection probes</h2>
+<p>The sky alone lights every surface the same way, indoors or out: a chrome ball in a closed room reflects blue sky, and the room's walls get the open sky's ambient light. A <b>Reflection Probe</b> (Create &gt; Reflection Probe, or Add Component) fixes that inside its box: it captures the scene around its position into a cube map, and surfaces in the box take their reflections, and their ambient (diffuse) light, from that capture instead of from the sky.</p>
+<ul>
+  <li><b>Box size</b>: the area it lights, centred on the entity, in its local axes (rotation and scale apply). Fit it to the room: walls, floor and ceiling lying on its faces count as inside.</li>
+  <li><b>Blend distance</b>: it fades out over this many metres <i>outside</i> the box. Surfaces outside that face away from it (a wall's outer side) never get it. Where boxes overlap, the smaller one wins, and the larger one and then the sky fill in what it leaves.</li>
+  <li><b>Box projection</b> (on by default): reflections are bent as if what was captured lay on the box's walls, so in a room or corridor a reflection stays where it should as you walk. Turn it off for open spaces (the capture is treated as far away).</li>
+  <li><b>Intensity</b>, and <b>Diffuse light</b> (on by default): off, it only gives reflections and the sky keeps the ambient light.</li>
+  <li><b>Bake</b> / <b>Bake all</b>: capture again now. A probe is captured by itself when it appears, when it moves, and every probe when the sky, its rotation or the ambient intensity change. Moving other objects, opening doors or turning the sun does <i>not</i> re-capture: press Bake or call <code>scene.bake_probes()</code>.</li>
+</ul>
+<p>The capture point is the entity's position (the middle of the box): put it at about eye height, away from walls. A capture draws the opaque scene, the sky and see-through parts, lit by the sun, the lamps (with their shadows) and the sky, at 256 x 256 per face. It is drawn several times (3 for a new probe, 2 for a re-capture), each lit by the probes as the last one left them, so light bounces around a room instead of coming in from the open sky. A new probe costs about 25 ms (Release, RTX 2060), a re-capture about 15 ms. Grass, decals, particles and fog are not captured. At most 16 probes are kept and 8 are used per view (the nearest). The editor draws each probe's box and a small mirror ball at its capture point (click it to select; Viewport &gt; View &gt; Light Gizmos). Probes work only in the Rendered view, and not in the web build (WebGL2 has no cube map arrays).</p>
+<pre><code class="lua">local p = e:add_probe{ size = vec3(8, 3, 8), blend_distance = 0.5, box_projection = true, intensity = 1, diffuse = true }
+p.intensity = 0.8      -- also size, blend_distance, box_projection, diffuse
+p:bake()               -- capture again next frame
+scene.bake_probes()    -- every probe (after a time-of-day change, a door opening...)
+local s = scene.render_stats()   -- s.probes: probes the camera uses; s.probe_bakes: captured last frame</code></pre>
+<p>Example: <code>Scenes/probes.json</code> (a closed room with a doorway, a chrome and a gold ball). <code>Scripts/probe_test.lua</code> checks when probes are captured and the Lua side (16 checks: <code>MDB_SCENE=demo.json MDB_AUTOPLAY=1 MDB_TEST_SCRIPT=Scripts/probe_test.lua</code>).</p>
+</section>
+
 <section class="doc" data-group="Engine" id="engine-post">
 <h2>Post-processing</h2>
 <ul>

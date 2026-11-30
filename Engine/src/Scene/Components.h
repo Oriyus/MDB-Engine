@@ -217,6 +217,26 @@ namespace Engine {
         float Softness = 0.0f;
     };
 
+    // A reflection probe: the scene seen from the entity's position, baked into a cubemap (SceneRenderer, Renderer/
+    // ReflectionProbes) and used instead of the sky for reflections, and for the diffuse ambient light, by surfaces
+    // inside its box. The box is Size metres in the entity's local axes (rotation and scale apply), centred on it.
+    //   BlendDistance  metres outside the box over which it fades out (overlapping probes: the smaller box wins);
+    //                  surfaces outside that face away from the box (a wall's outer side) never get it
+    //   BoxProjection  reflections are bent as if the captured surroundings lay on the box's walls (rooms, corridors:
+    //                  the reflection of a wall stays put as the viewer moves); off = seen from infinitely far
+    //   Intensity      multiplies what it gives
+    //   Diffuse        it also replaces the sky's diffuse light (dark interiors stay dark); off = reflections only
+    // Baked when it first appears, when its transform or settings change, when the sky changes, and on request
+    // (Inspector > Bake, Lua scene.bake_probes / e.probe:bake()); the scene is captured as it is then.
+    struct ReflectionProbeComponent {
+        glm::vec3 Size{ 10.0f, 4.0f, 10.0f };
+        float BlendDistance = 1.0f;
+        bool  BoxProjection = true;
+        float Intensity = 1.0f;
+        bool  Diffuse = true;
+        uint32_t BakeRequest = 0;    // runtime: bumped to ask for a new bake (not saved)
+    };
+
     // An area light's shape (PointLightComponent::Shape; stored in scene files by name: "tube", "rect")
     enum class LightShape : int { Sphere = 0, Tube = 1, Rect = 2 };
     struct PointLightComponent {

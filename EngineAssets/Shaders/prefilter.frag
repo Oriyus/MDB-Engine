@@ -6,9 +6,10 @@ out vec4 FragColor;
 uniform samplerCube u_Env;
 uniform float u_Roughness;
 uniform float u_Resolution;    // face size of the environment cubemap
+uniform float u_SourceLod;     // mirror level: the source mip to copy (a capture bigger than the output: averaged, no stair steps)
 
 const float PI = 3.14159265359;
-const uint SAMPLES = 1024u;
+uniform int u_Samples;         // 0 = 1024 (the environment); reflection probes take fewer (their maps are small)
 
 vec2 Hammersley(uint i, uint n) {
     return vec2(float(i) / float(n), float(bitfieldReverse(i)) * 2.3283064365386963e-10);
@@ -34,9 +35,10 @@ float DistributionGGX(float NdotH, float rough) {
 }
 
 void main() {
+    uint SAMPLES = u_Samples > 0 ? uint(u_Samples) : 1024u;
     vec3 N = normalize(v_Dir);
     if (u_Roughness < 0.001) {                  // mirror: just copy the sky
-        FragColor = vec4(textureLod(u_Env, N, 0.0).rgb, 1.0);
+        FragColor = vec4(textureLod(u_Env, N, u_SourceLod).rgb, 1.0);
         return;
     }
 

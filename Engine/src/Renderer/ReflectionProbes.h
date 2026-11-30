@@ -1,0 +1,72 @@
+#pragma once
+#include "Renderer/Shadowmap.h"
+
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <unordered_map>
+
+namespace Engine {
+
+    class Scene;
+    class Camera;
+    class Shader;
+    class Environment;
+    class DrawList;
+
+    // Reflection probes (ReflectionProbeComponent): each probe's surroundings captured as a cubemap from its position
+    // and prefiltered into one layer of a cubemap array (mips 0..4: reflections for roughness 0..1, mip 5: diffuse
+    // irradiance), which lit.frag blends over the sky's light inside the probe's box.
+    //
+    // A capture draws the scene six times (a 90 degree camera per face, 256 x 256) through the lit shader with its own
+    // draw list and shadow context (its own small atlas and sun map, made on first bake), so the main view's shadow
+    // caches are left alone: the opaque scene, the sky and see-through parts, lit by the sun, the lamps, the sky
+    // and by the probes as they stand (several passes for a new probe, so light bounces inside a room: see Update).
+    // No grass, decals, particles, fog or post-processing.
+    //
+    // A probe is (re)baked when it first appears, when its position changes, when its BakeRequest changes, and every
+    // probe when the sky changes (RequestBakeAll). The textures are made when the first probe appears. Desktop only.
+    class ReflectionProbes {
+    public:
+        static constexpr uint32_t Size = 128;        // face size of a probe (mip 0)
+        static constexpr uint32_t CaptureSize = 256; // face size the scene is drawn at (the mirror level averages 2 x 2: no stair steps)
+        static constexpr uint32_t Levels = 6;        // 128 .. 4: five roughness levels + the irradiance
+        static constexpr uint32_t Capacity = 16;     // probes at a time (layers of the array; 1.3 MB each)
+
+        explicit ReflectionProbes(const std::string& shaderDir);   // folder with the shaders, trailing slash
+        ~ReflectionProbes();
+        ReflectionProbes(const ReflectionProbes&) = delete;
+        ReflectionProbes& operator=(const ReflectionProbes&) = delete;
+
+        struct Shaders { Shader* Lit = nullptr; Shader* LitArea = nullptr; Shader* PointDepth = nullptr; Shader* SunDepth = nullptr; };
+
+        // Bake every probe that needs it (call before the frame's own BuildDrawList: a bake uses the same shaders), then
+        // forget the ones gone. settings: the level's shadow settings (the captures use a cheaper copy).
+        void Update(Scene& scene, const Shaders& shaders, const Environment* env, const ShadowSettings& settings);
+        // The probes this camera may see (the nearest MaxProbes, smallest box first) into list.Probes / ProbeTexture
+        void Fill(Scene& scene, const Camera& camera, DrawList& list);
+        void RequestBakeAll() { m_BakeAll = true; }
+        void ReloadShaders();
+
+        uint32_t Texture() const { return m_Array; }
+        uint32_t Baked() const { return (uint32_t)m_Slots.size(); }     // probes with a layer
+        uint64_t BakeCount() const { return m_BakeCount; }             // captures done since start (tests)
+
+    private:
+        struct Slot { uint32_t Layer = 0; uint64_t Hash = 0; bool Baked = false; bool Seen = false; };
+        void Allocate();
+        void Bake(Scene& scene, const Shaders& shaders, const Environment* env, const glm::vec3& pos, uint32_t layer);
+
+        std::string m_ShaderDir;
+        std::unique_ptr<Shader> m_Prefilter, m_Irradiance;
+        std::unique_ptr<DrawList> m_Draws;
+        std::unique_ptr<ShadowAtlas> m_Atlas;
+        std::unique_ptr<DirectionalShadowMap> m_Sun;
+        ShadowContext m_Shadows;
+        std::unordered_map<uint64_t, Slot> m_Slots;   // by IDComponent (kept across Play / Stop and undo)
+        uint32_t m_Array = 0, m_Capture = 0, m_Depth = 0, m_FBO = 0, m_VAO = 0;
+        bool m_BakeAll = false, m_WarnedFull = false;
+        uint64_t m_BakeCount = 0, m_SkyHash = 0;
+    };
+
+} // namespace Engine

@@ -1801,6 +1801,15 @@ public:
                 }
                 if (d < 7.0f && d < bestDist) { bestDist = d; best = e; }
             }
+        // reflection probes: the ball at the capture point
+        if (m_ShowLightGizmos)
+            for (auto [e, p] : m_Scene.Registry().view<Engine::ReflectionProbeComponent>().each()) {
+                if (m_Scene.IsEditorHidden(e)) continue;
+                ImVec2 c;
+                if (!ProjectToViewport(glm::vec3(m_Scene.GetWorldMatrix(e)[3]), origin, size, c)) continue;
+                const float d = std::sqrt((mouse.x - c.x) * (mouse.x - c.x) + (mouse.y - c.y) * (mouse.y - c.y));
+                if (d < kProbeIconRadius + 2.0f && d < bestDist) { bestDist = d; best = e; }
+            }
         // point lights: the lightbulb icon
         if (m_ShowLightGizmos) for (auto [e, light] : m_Scene.Registry().view<Engine::PointLightComponent>().each()) {
             if (m_Scene.IsEditorHidden(e)) continue;
@@ -1880,6 +1889,44 @@ public:
             if (ProjectToViewport(glm::vec3(m_Scene.GetWorldMatrix(e)[3]), origin, size, c)) {
                 const float r = selected ? 6.0f : 5.0f;
                 dl->AddQuadFilled(ImVec2(c.x, c.y - r), ImVec2(c.x + r, c.y), ImVec2(c.x, c.y + r), ImVec2(c.x - r, c.y), col);
+            }
+        }
+    }
+
+    // Reflection probes: their box (the blend distance's outer box fainter when selected) and a small mirror ball at the
+    // capture point (clicks on it select the probe; Viewport > View > Light Gizmos)
+    static constexpr float kProbeIconRadius = 8.0f;   // pixels
+    void DrawReflectionProbes(const ImVec2& origin, const ImVec2& size) {
+        using namespace Engine;
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        for (auto [e, p] : m_Scene.Registry().view<ReflectionProbeComponent>().each()) {
+            if (m_Scene.IsEditorHidden(e)) continue;
+            const bool selected = IsSelected(e);
+            const ImU32 col = selected ? IM_COL32(140, 230, 255, 255) : IM_COL32(90, 170, 220, 150);
+            glm::vec3 t, s; glm::quat r;
+            Scene::Decompose(m_Scene.GetWorldMatrix(e), t, r, s);
+            const glm::mat4 M = glm::translate(glm::mat4(1.0f), t) * glm::mat4_cast(r);
+            auto box = [&](const glm::vec3& half, ImU32 c, float thick) {
+                glm::vec3 w[8];
+                for (int k = 0; k < 8; k++)
+                    w[k] = glm::vec3(M * glm::vec4(k & 1 ? half.x : -half.x, k & 2 ? half.y : -half.y, k & 4 ? half.z : -half.z, 1.0f));
+                static const int edges[12][2] = { {0,1},{2,3},{4,5},{6,7},{0,2},{1,3},{4,6},{5,7},{0,4},{1,5},{2,6},{3,7} };
+                for (const auto& ed : edges) {
+                    ImVec2 a, b;
+                    if (ProjectToViewport(w[ed[0]], origin, size, a) && ProjectToViewport(w[ed[1]], origin, size, b)) dl->AddLine(a, b, c, thick);
+                }
+            };
+            const glm::vec3 half = glm::abs(p.Size * s) * 0.5f;
+            box(half, col, selected ? 2.0f : 1.0f);
+            if (selected && p.BlendDistance > 0.0f) {
+                const glm::vec3 outer = half + glm::vec3(p.BlendDistance);
+                box(outer, (col & 0x00FFFFFFu) | (80u << 24), 1.0f);
+            }
+            ImVec2 c;
+            if (ProjectToViewport(t, origin, size, c)) {
+                dl->AddCircleFilled(c, kProbeIconRadius, IM_COL32(40, 60, 80, 220), 20);
+                dl->AddCircleFilled(ImVec2(c.x - 2.5f, c.y - 2.5f), kProbeIconRadius * 0.4f, IM_COL32(230, 245, 255, 230), 12);
+                dl->AddCircle(c, kProbeIconRadius, col, 20, selected ? 2.0f : 1.2f);
             }
         }
     }
@@ -2612,6 +2659,12 @@ private:
             l.Radius = 0.03f;
             l.Range = 10.0f;
             place(e);
+        }
+        if (ImGui::MenuItem("Reflection Probe")) {              // local reflections and ambient light for a room
+            Entity e = m_Scene.CreateEntity("Reflection Probe");
+            e.Add<ReflectionProbeComponent>();
+            place(e);
+            e.Get<TransformComponent>().Position.y += 1.5f;   // eye height: the capture point is the box's middle
         }
         if (ImGui::MenuItem("Rect Light")) {
             Entity e = m_Scene.CreateEntity("Rect Light");
@@ -4651,7 +4704,7 @@ private:
 
         if (m_ShowColliders && !m_ViewingGame) DrawColliders(origin, size);
         if (!m_ViewingGame && m_ShowFrustums) DrawCameraFrustums(origin, size);
-        if (!m_ViewingGame && m_ShowLightGizmos) { DrawSunGizmos(origin, size); DrawPointLightGizmos(origin, size); }
+        if (!m_ViewingGame && m_ShowLightGizmos) { DrawReflectionProbes(origin, size); DrawSunGizmos(origin, size); DrawPointLightGizmos(origin, size); }
         if (!m_ViewingGame && m_ShowGrassBlockers) DrawGrassBlockers(origin, size);
         if (!m_ViewingGame && m_ShowNavGrid && m_PlayState != PlayState::Edit) DrawNavGrid(origin, size);
         if (m_PlayState != PlayState::Edit)   // kept while paused: the scripts did not run again
@@ -4749,6 +4802,8 @@ private:
                         for (const SunGizmo& g : GatherSunGizmos()) if (inBox(g.Pos)) AddToSelection(g.E);
                         for (auto [le, light] : m_Scene.Registry().view<Engine::PointLightComponent>().each())
                             if (inBox(glm::vec3(m_Scene.GetWorldMatrix(le)[3]))) AddToSelection(le);
+                        for (auto [pe, pp] : m_Scene.Registry().view<Engine::ReflectionProbeComponent>().each())
+                            if (inBox(glm::vec3(m_Scene.GetWorldMatrix(pe)[3]))) AddToSelection(pe);
                     }
                     if (m_ShowGrassBlockers)
                         for (auto [ge, gb] : m_Scene.Registry().view<Engine::GrassBlockerComponent>().each())
@@ -5295,6 +5350,28 @@ private:
             ImGui::PopID();
         }
 
+        if (e.Has<ReflectionProbeComponent>() && ImGui::CollapsingHeader("Reflection Probe", ImGuiTreeNodeFlags_DefaultOpen)) {
+            auto& p = e.Get<ReflectionProbeComponent>();
+            ImGui::PushID("reflectionprobe");
+            if (ImGui::DragFloat3("Box size", &p.Size.x, 0.05f, 0.05f, 2000.0f, "%.2f m")) p.Size = glm::max(p.Size, glm::vec3(0.05f));
+            ImGui::SetItemTooltip("The area it lights, centred on the entity (its rotation and scale apply). Fit it to the room's walls");
+            ImGui::DragFloat("Blend distance", &p.BlendDistance, 0.01f, 0.0f, 100.0f, "%.2f m");
+            ImGui::SetItemTooltip("It fades out over this distance outside the box (not onto surfaces facing away from it).\nWhere boxes overlap, the smaller one wins");
+            ImGui::Checkbox("Box projection", &p.BoxProjection);
+            ImGui::SetItemTooltip("Reflections act as if the surroundings were on the box's walls (rooms, corridors).\nOff: as if far away (open spaces)");
+            ImGui::DragFloat("Intensity", &p.Intensity, 0.01f, 0.0f, 10.0f, "%.2f");
+            ImGui::Checkbox("Diffuse light", &p.Diffuse);
+            ImGui::SetItemTooltip("It also replaces the sky's ambient light inside the box (a closed room gets darker).\nOff: reflections only");
+            if (ImGui::Button("Bake")) p.BakeRequest++;
+            ImGui::SetItemTooltip("Capture the scene again from here (it is baked by itself when it moves or the sky changes)");
+            ImGui::SameLine();
+            if (ImGui::Button("Bake all")) for (auto [pe, pp] : m_Scene.Registry().view<ReflectionProbeComponent>().each()) pp.BakeRequest++;
+            ImGui::SameLine();
+            if (ImGui::Button("Remove##probe")) e.Remove<ReflectionProbeComponent>();
+            ImGui::TextDisabled("Captured from the entity's position (Rendered view)");
+            ImGui::PopID();
+        }
+
         if (e.Has<GrassBlockerComponent>() && ImGui::CollapsingHeader("Grass Blocker", ImGuiTreeNodeFlags_DefaultOpen)) {
             auto& b = e.Get<GrassBlockerComponent>();
             ImGui::PushID("grassblocker");
@@ -5765,6 +5842,7 @@ private:
             if (!e.Has<ParticleEmitterComponent>() && ImGui::MenuItem("Particle Emitter")) e.Add<ParticleEmitterComponent>();
             if (!e.Has<FoliageComponent>() && ImGui::MenuItem("Foliage")) e.Add<FoliageComponent>();
             if (!e.Has<GrassBlockerComponent>() && ImGui::MenuItem("Grass Blocker")) e.Add<GrassBlockerComponent>();
+            if (!e.Has<ReflectionProbeComponent>() && ImGui::MenuItem("Reflection Probe")) e.Add<ReflectionProbeComponent>();
             if (!e.Has<NpcComponent>() && ImGui::MenuItem("NPC")) {
                 auto db = m_Resources->LoadDatabase();
                 e.Add<NpcComponent>().Id = db->Npcs.empty() ? std::string() : db->Npcs.front().Id;

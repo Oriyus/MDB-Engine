@@ -692,6 +692,7 @@ namespace Engine {
         if (auto* c = m_Registry.try_get<FoliageComponent>(handle))          s.Foliage = *c;
         if (auto* c = m_Registry.try_get<TerrainComponent>(handle))          s.Terrain = *c;
         if (auto* c = m_Registry.try_get<GrassBlockerComponent>(handle))     s.GrassBlocker = *c;
+        if (auto* c = m_Registry.try_get<ReflectionProbeComponent>(handle))  s.Probe = *c;
         if (auto* c = m_Registry.try_get<NpcComponent>(handle))              s.Npc = *c;
         if (auto* c = m_Registry.try_get<PickupComponent>(handle))           s.Pickup = *c;
         if (auto* c = m_Registry.try_get<PrefabComponent>(handle))           s.Prefab = *c;
@@ -724,6 +725,7 @@ namespace Engine {
         if (s.Foliage)          m_Registry.emplace<FoliageComponent>(e, *s.Foliage);
         if (s.Terrain)          m_Registry.emplace<TerrainComponent>(e, *s.Terrain);
         if (s.GrassBlocker)     m_Registry.emplace<GrassBlockerComponent>(e, *s.GrassBlocker);
+        if (s.Probe)            m_Registry.emplace<ReflectionProbeComponent>(e, *s.Probe);
         if (s.Npc)              m_Registry.emplace<NpcComponent>(e, *s.Npc);
         if (s.Pickup)           m_Registry.emplace<PickupComponent>(e, *s.Pickup);
         if (s.Prefab)           m_Registry.emplace<PrefabComponent>(e, *s.Prefab);
@@ -2220,6 +2222,24 @@ namespace Engine {
             shader.SetFloat("u_PrefilterMaxLod", env->PrefilterMaxLod());
             shader.SetFloat("u_EnvRot", glm::radians(env->RotationDegrees));
         }
+#ifndef __EMSCRIPTEN__
+        // Reflection probes (unit 32: a cubemap array; WebGL2 has no cube arrays, so the web build has none). Only with
+        // the environment on (the editor's simple views have neither)
+        shader.SetInt("u_ProbeMaps", 32);
+        const int probes = (env && list.ProbeTexture) ? (int)std::min<size_t>(list.Probes.size(), DrawList::MaxProbes) : 0;
+        shader.SetInt("u_ProbeCount", probes);
+        if (probes > 0) {
+            glBindTextureUnit(32, list.ProbeTexture);
+            for (int i = 0; i < probes; i++) {
+                const std::string idx = "[" + std::to_string(i) + "]";
+                const DrawList::Probe& p = list.Probes[i];
+                shader.SetMat4("u_ProbeInv" + idx, p.Inv);
+                shader.SetVec4("u_ProbeCenter" + idx, p.Center);
+                shader.SetVec4("u_ProbeHalf" + idx, p.Half);
+                shader.SetVec4("u_ProbeParams" + idx, p.Params);
+            }
+        }
+#endif
 
         // Point lights, built with the draw list. The direct slots (at most MaxDirect, the first entries of the list:
         // the most useful shadowed lights) are shaded from uniforms; every other light through the clusters (lights.glsl).

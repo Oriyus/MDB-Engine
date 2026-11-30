@@ -90,6 +90,7 @@ namespace Engine {
         struct BodyRef  { ScriptEntity E; };
         struct CharRef  { ScriptEntity E; };
         struct CameraRef { ScriptEntity E; };
+        struct ProbeRef { ScriptEntity E; };
         struct AudioRef  { ScriptEntity E; };
         struct AnimatorRef { ScriptEntity E; };
         struct ParticlesRef { ScriptEntity E; };
@@ -684,6 +685,23 @@ namespace Engine {
                 if (e.Has<RigidBodyComponent>()) return BodyRef{ e };
                 return sol::nullopt;
             }),
+            "probe", sol::readonly_property([](const ScriptEntity& e) -> sol::optional<ProbeRef> {
+                if (e.Has<ReflectionProbeComponent>()) return ProbeRef{ e };
+                return sol::nullopt;
+            }),
+            "add_probe", [](const ScriptEntity& e, sol::optional<sol::table> opts) {
+                if (!e.Valid()) throw std::runtime_error("entity no longer exists");
+                ReflectionProbeComponent p;
+                if (opts) {
+                    p.Size = glm::max(opts->get<sol::optional<glm::vec3>>("size").value_or(p.Size), glm::vec3(0.01f));
+                    p.BlendDistance = std::max(opts->get_or<float>("blend_distance", p.BlendDistance), 0.0f);
+                    p.BoxProjection = opts->get_or<bool>("box_projection", p.BoxProjection);
+                    p.Intensity = std::max(opts->get_or<float>("intensity", p.Intensity), 0.0f);
+                    p.Diffuse = opts->get_or<bool>("diffuse", p.Diffuse);
+                }
+                e.Owner->Registry().emplace_or_replace<ReflectionProbeComponent>(e.Handle, p);
+                return ProbeRef{ e };
+            },
             "camera", sol::readonly_property([](const ScriptEntity& e) -> sol::optional<CameraRef> {
                 if (e.Has<CameraComponent>()) return CameraRef{ e };
                 return sol::nullopt;
@@ -831,6 +849,7 @@ namespace Engine {
                 if (kind == "collider") return e.Has<ColliderComponent>();
                 if (kind == "animator") return e.Has<AnimatorComponent>();
                 if (kind == "particles") return e.Has<ParticleEmitterComponent>();
+                if (kind == "probe") return e.Has<ReflectionProbeComponent>();
                 throw std::runtime_error("unknown component kind '" + kind + "'");
             },
             "remove", [](const ScriptEntity& e, const std::string& kind) {
@@ -849,6 +868,7 @@ namespace Engine {
                 else if (kind == "collider") reg.remove<ColliderComponent>(e.Handle);
                 else if (kind == "animator") reg.remove<AnimatorComponent>(e.Handle);
                 else if (kind == "particles") reg.remove<ParticleEmitterComponent>(e.Handle);
+                else if (kind == "probe") reg.remove<ReflectionProbeComponent>(e.Handle);
                 else throw std::runtime_error("unknown component kind '" + kind + "'");
             },
 
@@ -1073,6 +1093,11 @@ namespace Engine {
         scene.set_function("restart", [this]() { RestartRequested = true; });   // the app does Stop + Play next frame
         scene.set_function("quit", [this]() { QuitRequested = true; });         // the app closes (editor: stops Play)
         // the last finished frame: { draw_calls, triangles, instances, culled }
+        // Capture every reflection probe again next frame (after changing the time of day, opening a door...)
+        scene.set_function("bake_probes", [this]() {
+            if (!ActiveScene) return;
+            for (auto [e, p] : ActiveScene->Registry().view<ReflectionProbeComponent>().each()) p.BakeRequest++;
+        });
         scene.set_function("render_stats", [this]() {
             const auto& c = RenderStats::LastFrame;
             return Lua->create_table_with("draw_calls", c.DrawCalls, "triangles", c.Triangles,
@@ -1082,7 +1107,8 @@ namespace Engine {
                 "lights", c.Lights, "lights_visible", c.LightsVisible, "lights_per_cluster", c.LightsPerCluster,
                 "shadowed_lights", c.ShadowedLights, "atlas_lights", c.AtlasLights, "atlas_smallest", c.AtlasSmallest,
                 "atlas_largest", c.AtlasLargest, "atlas_used", c.AtlasUsed / 1000.0,
-                "sun_cascades", c.SunCascades, "sun_cascades_drawn", c.SunCascadesDrawn);
+                "sun_cascades", c.SunCascades, "sun_cascades_drawn", c.SunCascadesDrawn,
+                "probes", c.Probes, "probe_bakes", c.ProbeBakes);
         });
         // Where point lights are sorted into clusters (Scene::GpuLightBinning): "gpu" (a compute shader, the default)
         // or "cpu"; sets it first if given, returns the one in use
@@ -1912,6 +1938,25 @@ namespace Engine {
             "grass_distance", sol::property(
                 [](const CameraRef& c) { return c.E.Get<CameraComponent>().GrassDistance; },
                 [](const CameraRef& c, float v) { c.E.Get<CameraComponent>().GrassDistance = std::max(v, 0.0f); }));
+
+        // Reflection probes: the box, its blend, and bake() for a new capture (the scene as it is now; the next frame)
+        lua.new_usertype<ProbeRef>("ReflectionProbe", sol::no_constructor,
+            "size", sol::property(
+                [](const ProbeRef& p) { return p.E.Get<ReflectionProbeComponent>().Size; },
+                [](const ProbeRef& p, const glm::vec3& v) { p.E.Get<ReflectionProbeComponent>().Size = glm::max(v, glm::vec3(0.01f)); }),
+            "blend_distance", sol::property(
+                [](const ProbeRef& p) { return p.E.Get<ReflectionProbeComponent>().BlendDistance; },
+                [](const ProbeRef& p, float v) { p.E.Get<ReflectionProbeComponent>().BlendDistance = std::max(v, 0.0f); }),
+            "box_projection", sol::property(
+                [](const ProbeRef& p) { return p.E.Get<ReflectionProbeComponent>().BoxProjection; },
+                [](const ProbeRef& p, bool v) { p.E.Get<ReflectionProbeComponent>().BoxProjection = v; }),
+            "intensity", sol::property(
+                [](const ProbeRef& p) { return p.E.Get<ReflectionProbeComponent>().Intensity; },
+                [](const ProbeRef& p, float v) { p.E.Get<ReflectionProbeComponent>().Intensity = std::max(v, 0.0f); }),
+            "diffuse", sol::property(
+                [](const ProbeRef& p) { return p.E.Get<ReflectionProbeComponent>().Diffuse; },
+                [](const ProbeRef& p, bool v) { p.E.Get<ReflectionProbeComponent>().Diffuse = v; }),
+            "bake", [](const ProbeRef& p) { p.E.Get<ReflectionProbeComponent>().BakeRequest++; });
 
         // ---- input (sampled once per frame, so pressed/released are exact frame edges)
         sol::table input = lua.create_named_table("input");

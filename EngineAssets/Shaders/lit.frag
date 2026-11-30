@@ -396,6 +396,64 @@ vec3 EnvDir(vec3 d) {
     return vec3(c * d.x + s * d.z, d.y, -s * d.x + c * d.z);
 }
 
+// Reflection probes (SceneRenderer / ReflectionProbes): the scene captured from a point, in a cubemap array layer per
+// probe: mips 0..4 = reflections prefiltered for roughness 0..1 (like u_PrefilterMap), mip 5 (4 x 4) = diffuse irradiance.
+// Each probe covers a box (u_ProbeInv: world -> box space in metres, u_ProbeHalf.xyz: half size, w: blend distance);
+// they come most specific (smallest) first, each taking its share of what the ones before left, and the sky gets the
+// rest. Captures are what the scene looked like, ambient intensity included, so they are divided by u_Ambient here
+// (the caller multiplies the ambient term by it). Desktop only (WebGL2 has no cubemap arrays).
+#ifndef MDB_WEB
+uniform samplerCubeArray u_ProbeMaps;   // unit 32
+uniform int  u_ProbeCount;
+uniform mat4 u_ProbeInv[8];
+uniform vec4 u_ProbeCenter[8];          // xyz: capture point, w: layer
+uniform vec4 u_ProbeHalf[8];
+uniform vec4 u_ProbeParams[8];          // x: intensity, y: box projection, z: diffuse
+const float kProbeSpecLod = 4.0;
+const float kProbeDiffuseLod = 5.0;
+
+void ProbeLighting(vec3 P, vec3 N, vec3 R, float rough, float ambient, inout vec3 diffuseLight, inout vec3 specularLight) {
+    if (u_ProbeCount <= 0) return;
+    vec3 spec = vec3(0.0), diff = vec3(0.0);
+    float left = 1.0;
+    for (int i = 0; i < u_ProbeCount && i < 8; i++) {
+        vec3 lp = (u_ProbeInv[i] * vec4(P, 1.0)).xyz;
+        vec3 halfSize = u_ProbeHalf[i].xyz;
+        // Full weight inside the box, faces included (a room's walls, floor and ceiling usually lie on them), fading
+        // out over the blend distance outside it; outside, a surface facing away from the box gets nothing (a wall's
+        // outer side, the next room's side of a shared wall)
+        vec3 d = abs(lp) - halfSize;
+        float outside = length(max(d, vec3(0.0)));
+        float w = 1.0;
+        if (outside > 0.0) {
+            vec3 o = sign(lp) * max(d, vec3(0.0)) / outside;
+            if (outside >= u_ProbeHalf[i].w || dot(mat3(u_ProbeInv[i]) * N, o) > 0.25) continue;
+            w = 1.0 - smoothstep(0.0, u_ProbeHalf[i].w, outside);
+        }
+        w *= left;
+        vec3 dir = R;
+        if (u_ProbeParams[i].y > 0.5) {
+            // Box projection: where the reflection ray leaves the box, seen from the capture point. The local direction
+            // is the world one turned (no scale in this space), so the ray parameter t is the same in both
+            vec3 ld = mat3(u_ProbeInv[i]) * R;
+            ld = sign(ld) * max(abs(ld), vec3(1e-5)) + vec3(equal(ld, vec3(0.0))) * 1e-5;
+            vec3 tFar = max((halfSize - lp) / ld, (-halfSize - lp) / ld);
+            float t = max(min(tFar.x, min(tFar.y, tFar.z)), 0.0);   // 0 just outside the box (the blend band)
+            vec3 boxDir = normalize(P + R * t - u_ProbeCenter[i].xyz);
+            dir = normalize(mix(boxDir, R, rough * rough));   // rough lobes are wide anyway: less bending
+        }
+        float layer = u_ProbeCenter[i].w;
+        float scale = u_ProbeParams[i].x / max(ambient, 1e-3);
+        spec += w * textureLod(u_ProbeMaps, vec4(dir, layer), rough * kProbeSpecLod).rgb * scale;
+        diff += w * (u_ProbeParams[i].z > 0.5 ? textureLod(u_ProbeMaps, vec4(N, layer), kProbeDiffuseLod).rgb * scale : diffuseLight);
+        left -= w;
+        if (left < 0.005) break;
+    }
+    specularLight = spec + specularLight * left;
+    diffuseLight = diff + diffuseLight * left;
+}
+#endif
+
 #ifdef MDB_GRAPH
 uniform float u_SceneWindTime;   // the scene clock (Time node)
 #endif
@@ -703,6 +761,9 @@ void main() {
         diffuseLight  = Env(N);
         specularLight = Env(normalize(mix(R, N, roughness * roughness)));
     }
+#ifndef MDB_WEB
+    ProbeLighting(v_WorldPos, N, R, roughness, u_Ambient, diffuseLight, specularLight);
+#endif
     color += ((1.0 - metallic) * diffuse * (1.0 - specAmb) * diffuseLight + specAmb * specularLight) * u_Ambient * AmbientOcclusion() * (1.0 - 0.5 * grassShade);
 
     vec3 emissive = v_Emissive;

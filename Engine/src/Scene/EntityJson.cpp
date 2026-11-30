@@ -151,6 +151,11 @@ namespace Engine {
             static const char* kShapes[] = { "box", "circle", "capsule" };
             j["grassBlocker"] = { { "shape", kShapes[std::clamp((int)b.Shape, 0, 2)] },{ "size", b.Size },{ "softness", b.Softness } };
         }
+        if (e.Has<ReflectionProbeComponent>()) {
+            auto& p = e.Get<ReflectionProbeComponent>();
+            j["reflectionProbe"] = { { "size", p.Size },{ "blendDistance", p.BlendDistance },{ "boxProjection", p.BoxProjection },
+                                     { "intensity", p.Intensity },{ "diffuse", p.Diffuse } };
+        }
         if (e.Has<NpcComponent>()) {
             auto& n = e.Get<NpcComponent>();
             json jn = { { "id", n.Id } };
@@ -499,6 +504,16 @@ namespace Engine {
             b.Softness = jb.value("softness", 0.0f);
             e.Add<GrassBlockerComponent>(b);
         }
+        if (j.contains("reflectionProbe")) {
+            const auto& jp = j["reflectionProbe"];
+            ReflectionProbeComponent p;
+            if (jp.contains("size")) p.Size = glm::max(jp["size"].get<glm::vec3>(), glm::vec3(0.01f));
+            p.BlendDistance = std::max(jp.value("blendDistance", p.BlendDistance), 0.0f);
+            p.BoxProjection = jp.value("boxProjection", p.BoxProjection);
+            p.Intensity = std::max(jp.value("intensity", p.Intensity), 0.0f);
+            p.Diffuse = jp.value("diffuse", p.Diffuse);
+            e.Add<ReflectionProbeComponent>(p);
+        }
         if (j.contains("npc")) {
             const auto& jn = j["npc"];
             NpcComponent n;
@@ -658,6 +673,7 @@ namespace Engine {
         if (e.Has<FoliageComponent>())          e.Remove<FoliageComponent>();
         if (e.Has<TerrainComponent>())          e.Remove<TerrainComponent>();
         if (e.Has<GrassBlockerComponent>())     e.Remove<GrassBlockerComponent>();
+        if (e.Has<ReflectionProbeComponent>())  e.Remove<ReflectionProbeComponent>();
         if (e.Has<NpcComponent>())              e.Remove<NpcComponent>();
         if (e.Has<PickupComponent>())           e.Remove<PickupComponent>();
     }

@@ -14,6 +14,7 @@
 #include "Renderer/Environment.h"
 #include "Renderer/SSAO.h"
 #include "Renderer/Bloom.h"
+#include "Renderer/ReflectionProbes.h"
 #include "Scene/Scene.h"
 #include "Scene/SceneSerializer.h"
 #include "Core/Log.h"
@@ -425,6 +426,7 @@ namespace Engine {
         std::vector<ParticleDraw> ParticleDraws;           // reused each frame
         std::unique_ptr<DrawList> Draws = std::make_unique<DrawList>();   // this frame's batches and instances
         std::unique_ptr<Environment> Env;
+        std::unique_ptr<ReflectionProbes> Probes;   // reflection probes: captured scene cubemaps (ReflectionProbeComponent)
         std::unique_ptr<ShadowAtlas> Atlas;
         std::unique_ptr<DirectionalShadowMap> SunShadow;
         ShadowContext Shadows;
@@ -442,6 +444,7 @@ namespace Engine {
             if (!EnvPending) return;
             EnvPending = false;
             Splash::Status(EnvRequested.empty() ? std::string("Preparing the sky") : "Baking the sky (" + EnvRequested + ")");
+            if (Probes) Probes->RequestBakeAll();    // the captures show the sky
             if (EnvRequested.empty()) Env->UseProcedural();
             else if (!Env->LoadHDR(AssetDir + "Environments/" + EnvRequested)) {
                 ENGINE_WARN("Environment '{}' could not be loaded, using the procedural sky", EnvRequested);
@@ -509,6 +512,7 @@ namespace Engine {
         I.SelectMask->QuietMissing = true;
 
         I.Env = std::make_unique<Environment>(engineDir + "Shaders/");
+        I.Probes = std::make_unique<ReflectionProbes>(engineDir + "Shaders/");
         I.EnvPending = true;      // the procedural sky, baked by the first Render, unless a scene asks for another first
                                   // (baking it here was thrown away by every scene with a sky map: about 35 ms at start)
 
@@ -574,7 +578,11 @@ namespace Engine {
 
         // 1) Depth passes (all point lights + sun)
         I.Draws->WantBoxes = I.Oracle != nullptr;   // the boxes only the occlusion oracle reads
+        // Reflection probes first: a capture draws the scene with the same shaders and its own draw list (Rendered only)
+        if (rendered) I.Probes->Update(scene, { I.Lit.get(), I.LitArea.get(), I.PointDepth.get(), I.SunDepth.get() }, I.Env.get(), I.Shadows.Settings);
         { PROFILE_SCOPE("Build draw list"); scene.BuildDrawList(*I.Draws, view, shadows); }
+        if (rendered) I.Probes->Fill(scene, camera, *I.Draws);
+        else { I.Draws->Probes.clear(); I.Draws->ProbeTexture = 0; }
         I.Gpu.Mark("uploads");
         if (shadows) { PROFILE_SCOPE("Shadow passes"); scene.RenderShadows(I.Shadows, *I.Draws); }
         I.Gpu.Mark("shadows");
@@ -819,6 +827,7 @@ namespace Engine {
         I.Env->ReloadSkyShader();
         SGProgram::ReloadAll();                // shader graph programs are made again from the new files on first use
         LightClusters::ReloadShader();
+        I.Probes->ReloadShaders();
     }
 
     void SceneRenderer::RequestEnvironment(const std::string& hdrFile) {
