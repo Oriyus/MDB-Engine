@@ -69,4 +69,6 @@ Desktop.ini
 !/EngineAssets/**/*.obj
 # File > Build Game output
 /Examples/Build/
+# Compressed texture cache (made again when missing)
+/Examples/Library/
 *.gltf

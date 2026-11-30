@@ -44,6 +44,7 @@ namespace Engine {
         std::unique_ptr<ImGuiLayer> m_ImGui;
         std::string m_Name;
         bool m_Running = true;
+        bool m_LoggedTextures = false;   // the texture memory line, logged after the first frame
         bool m_Finished = false;
         double m_LastTime = 0.0, m_FpsTimer = 0.0;
         int m_FrameCount = 0;

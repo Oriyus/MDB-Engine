@@ -120,12 +120,23 @@ namespace Engine {
         const std::string key = path + (flipGreen ? "|flipY" : "");
         if (auto it = m_DataTextures.find(key); it != m_DataTextures.end()) return it->second;
         std::shared_ptr<Texture2D> tex;
+        if (!flipGreen) {
+            // Straight from the file: cached by its bytes (a cache hit skips decoding; Build Game ships the entry)
+            std::error_code ec;
+            if (std::filesystem::exists(std::filesystem::u8path(m_AssetDir + path), ec)) {
+                tex = std::make_shared<Texture2D>(m_AssetDir + path, false, true);
+                if (tex->GetID() == 0) tex = nullptr;
+                else tex->DropPixels();                   // data, never alpha-tested
+            }
+            if (!tex) ENGINE_WARN("Material map {}: can't read it", path);
+            return m_DataTextures[key] = tex;
+        }
         int w = 0, h = 0;
         std::vector<uint8_t> px;
         if (ReadImage(m_AssetDir + path, w, h, px)) {
             if (flipGreen)                                // DirectX style: green points down the image
                 for (size_t i = 1; i < px.size(); i += 4) px[i] = (uint8_t)(255 - px[i]);
-            tex = std::make_shared<Texture2D>((uint32_t)w, (uint32_t)h, px.data(), false);
+            tex = std::make_shared<Texture2D>((uint32_t)w, (uint32_t)h, px.data(), false, true);   // compressed (BC7)
             tex->DropPixels();                            // data, never alpha-tested
         }
         else ENGINE_WARN("Material map {}: can't read it ({})", path, stbi_failure_reason());
@@ -160,7 +171,7 @@ namespace Engine {
                         p[1 + i] = px[i][(size_t(sy) * w[i] + sx) * 4];
                     }
                 }
-            tex = std::make_shared<Texture2D>((uint32_t)W, (uint32_t)H, out.data(), false);
+            tex = std::make_shared<Texture2D>((uint32_t)W, (uint32_t)H, out.data(), false, true);   // compressed (BC7)
             tex->DropPixels();
         }
         return m_DataTextures[key] = tex;

@@ -1,4 +1,5 @@
 #include "Renderer/Texture.h"
+#include "Renderer/TextureCompress.h"
 #include "Core/Log.h"
 
 #include <glad/glad.h>
@@ -7,37 +8,133 @@
 #include <algorithm>
 #include <cmath>
 #include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 
 namespace Engine {
 
-    Texture2D::Texture2D(const std::string& path, bool srgb) {
+    namespace {
+        size_t RGBA8Bytes(uint32_t w, uint32_t h, uint32_t levels) {
+            size_t s = 0;
+            for (uint32_t i = 0; i < levels; i++) { s += size_t(w) * h * 4; w = std::max(w / 2, 1u); h = std::max(h / 2, 1u); }
+            return s;
+        }
+    }
+
+    // Adds the time of the outermost texture call it guards to s_LoadSeconds (nested calls count once)
+    struct Texture2D::LoadTimer {
+        static inline thread_local int Depth = 0;
+        std::chrono::steady_clock::time_point Start = std::chrono::steady_clock::now();
+        LoadTimer() { Depth++; }
+        ~LoadTimer() { if (--Depth == 0) s_LoadSeconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - Start).count(); }
+    };
+
+    uint64_t Texture2D::KeyFor(const void* data, size_t size, bool srgb) { return TextureCompress::ContentKey(data, size, srgb); }
+
+    Texture2D::Texture2D(const std::string& path, bool srgb, bool compress) {
+        LoadTimer timer;
+        std::ifstream f(std::filesystem::u8path(path), std::ios::binary);
+        std::vector<uint8_t> bytes;
+        if (f) bytes.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+        if (bytes.empty()) { ENGINE_ERROR("Failed to load texture: {}", path); return; }
+        m_Label = std::filesystem::u8path(path).filename().string();
+        m_SRGB = srgb;
+        if (compress && TextureCompress::Enabled()) {
+            m_Hash = KeyFor(bytes.data(), bytes.size(), srgb);
+            if (CreateFromCache(m_Hash)) return;             // no decoding at all
+        }
         stbi_set_flip_vertically_on_load(true);   // OpenGL's origin is bottom-left
         int w, h, channels;
-        uint8_t* data = stbi_load(path.c_str(), &w, &h, &channels, 4);  // force RGBA
+        uint8_t* data = stbi_load_from_memory(bytes.data(), (int)bytes.size(), &w, &h, &channels, 4);  // force RGBA
         if (!data) {
             ENGINE_ERROR("Failed to load texture: {}", path);
             return;
         }
         m_Width = (uint32_t)w;
         m_Height = (uint32_t)h;
-        Create(data, srgb);
+        Create(data, srgb, compress, m_Hash);
         stbi_image_free(data);
     }
 
-    Texture2D::Texture2D(uint32_t width, uint32_t height, const uint8_t* rgbaPixels, bool srgb)
+    Texture2D::Texture2D(uint32_t width, uint32_t height, const uint8_t* rgbaPixels, bool srgb, bool compress)
         : m_Width(width), m_Height(height) {
-        Create(rgbaPixels, srgb);
+        LoadTimer timer;
+        m_SRGB = srgb;
+        uint64_t hash = 0;
+        if (compress && TextureCompress::Enabled()) {
+            const uint32_t dims[2] = { width, height };
+            hash = TextureCompress::Hash(dims, sizeof(dims), KeyFor(rgbaPixels, size_t(width) * height * 4, srgb));
+            m_Hash = hash;
+            if (CreateFromCache(hash)) return;
+        }
+        Create(rgbaPixels, srgb, compress, hash);
     }
 
-    void Texture2D::Create(const uint8_t* pixels, bool srgb) {
+    bool Texture2D::CreateFromCache(uint64_t hash) const {
+        const std::string name = TextureCompress::HashName(hash);
+        TextureCompress::Image img;
+        bool ok = TextureCompress::Load(name, img);
+        if (!ok) { const std::string alpha = TextureCompress::FindAlphaEntry(name); ok = !alpha.empty() && TextureCompress::Load(alpha, img); }
+        if (!ok) return false;
+        auto* self = const_cast<Texture2D*>(this);
+        self->m_Width = img.Width;
+        self->m_Height = img.Height;
+        UseCompressed(img);
+        m_CoverageDone = true;                               // an alpha-tested entry already has its coverage mips
+        return m_ID != 0;
+    }
+
+    void Texture2D::SetBytes(size_t bytes, bool compressed) const {
+        s_Bytes -= m_Bytes;
+        if (m_Compressed) s_CompressedBytes -= m_Bytes;
+        m_Bytes = bytes;
+        m_Compressed = compressed;
+        s_Bytes += bytes;
+        if (compressed) s_CompressedBytes += bytes;
+    }
+
+    void Texture2D::UseCompressed(const TextureCompress::Image& img) const {
+        const uint32_t id = TextureCompress::CreateTexture(img);
+        if (!id) return;
+        if (m_ID) glDeleteTextures(1, &m_ID);
+        m_ID = id;
+        m_Levels = (uint32_t)img.Levels.size();
+        m_PendingCompress = false;
+        ApplyParams(m_ID);
+        SetBytes(TextureCompress::ByteSize(img), true);
+    }
+
+    void Texture2D::CompressAndSave(const std::vector<std::vector<uint8_t>>& levels, const std::string& name) const {
+        const auto start = std::chrono::steady_clock::now();
+        const TextureCompress::Image img = TextureCompress::Encode(levels, m_Width, m_Height, m_SRGB);
+        ENGINE_INFO("Compressed {} ({}x{}) to BC7 in {:.0f} ms{}", m_Label, m_Width, m_Height,
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count(),
+            m_Hash && !TextureCompress::CacheDir().empty() ? " (cached)" : "");
+        UseCompressed(img);
+        if (m_Hash) TextureCompress::Save(name, img);
+    }
+
+    void Texture2D::Create(const uint8_t* pixels, bool srgb, bool compress, uint64_t hash) {
+        m_SRGB = srgb;
+        m_Hash = hash;
+        const size_t count = size_t(m_Width) * m_Height;
+        bool alpha = false;
+        for (size_t i = 0; i < count && !alpha; i++) alpha = pixels[i * 4 + 3] < 255;
+
+        if (compress && TextureCompress::Enabled()) {
+            if (!alpha) {                                     // opaque: compress now, mips and all
+                CompressAndSave(TextureCompress::BuildMips(pixels, m_Width, m_Height, srgb), TextureCompress::HashName(hash));
+                if (m_ID) return;
+            }
+            else m_PendingCompress = true;                    // after PreserveAlphaCoverage / DropPixels
+        }
+
         uint32_t levels = 1 + (uint32_t)std::floor(std::log2((double)std::max(m_Width, m_Height)));
         m_Levels = levels;
-        m_SRGB = srgb;
 
         // Keep the pixels of an image with transparency: alpha-tested use rebuilds its mipmaps (PreserveAlphaCoverage)
-        const size_t count = size_t(m_Width) * m_Height;
-        for (size_t i = 0; i < count; i++)
-            if (pixels[i * 4 + 3] < 255) { m_Pixels.assign(pixels, pixels + count * 4); break; }
+        if (alpha) m_Pixels.assign(pixels, pixels + count * 4);
 
         glCreateTextures(GL_TEXTURE_2D, 1, &m_ID);
         glTextureStorage2D(m_ID, (GLsizei)levels, srgb ? GL_SRGB8_ALPHA8 : GL_RGBA8,
@@ -45,9 +142,13 @@ namespace Engine {
         glTextureSubImage2D(m_ID, 0, 0, 0, (GLsizei)m_Width, (GLsizei)m_Height,
             GL_RGBA, GL_UNSIGNED_BYTE, pixels);
         glGenerateTextureMipmap(m_ID);
+        ApplyParams(m_ID);
+        SetBytes(RGBA8Bytes(m_Width, m_Height, levels), false);
+    }
 
-        glTextureParameteri(m_ID, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
-        glTextureParameteri(m_ID, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    void Texture2D::ApplyParams(uint32_t id) {
+        glTextureParameteri(id, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+        glTextureParameteri(id, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
         // Anisotropic filtering (GL 4.6 / EXT_texture_filter_anisotropic, on every desktop GPU; our glad is 4.5, hence
         // the raw enums). Surfaces seen at a slant (ground, roofs, hanging leaf cards) otherwise take the mip level of
         // their most squashed direction: blurred, and alpha-cut leaves thin out with distance.
@@ -57,9 +158,30 @@ namespace Engine {
             while (glGetError() != GL_NO_ERROR) {}          // not supported: leave it off
             return m;
         }();
-        if (maxAniso > 1.0f) glTextureParameterf(m_ID, 0x84FE /* GL_TEXTURE_MAX_ANISOTROPY */, std::min(maxAniso, 16.0f));
-        glTextureParameteri(m_ID, GL_TEXTURE_WRAP_S, GL_REPEAT);
-        glTextureParameteri(m_ID, GL_TEXTURE_WRAP_T, GL_REPEAT);
+        if (maxAniso > 1.0f) glTextureParameterf(id, 0x84FE /* GL_TEXTURE_MAX_ANISOTROPY */, std::min(maxAniso, 16.0f));
+        glTextureParameteri(id, GL_TEXTURE_WRAP_S, GL_REPEAT);
+        glTextureParameteri(id, GL_TEXTURE_WRAP_T, GL_REPEAT);
+    }
+
+    void Texture2D::DropPixels() const {
+        LoadTimer timer;
+        if (m_PendingCompress && !m_Pixels.empty())         // alpha is data: plain mips, then compressed
+            CompressAndSave(TextureCompress::BuildMips(m_Pixels.data(), m_Width, m_Height, m_SRGB), TextureCompress::HashName(m_Hash));
+        m_PendingCompress = false;
+        m_Pixels.clear();
+        m_Pixels.shrink_to_fit();
+        m_CoverageDone = true;
+    }
+
+    std::vector<uint8_t> Texture2D::ReadPixels(uint32_t level, uint32_t& w, uint32_t& h) const {
+        w = std::max(m_Width >> level, 1u);
+        h = std::max(m_Height >> level, 1u);
+        std::vector<uint8_t> px(size_t(w) * h * 4);
+        if (!m_ID) return px;
+        glPixelStorei(GL_PACK_ALIGNMENT, 1);
+        glGetTextureImage(m_ID, (GLint)level, GL_RGBA, GL_UNSIGNED_BYTE, (GLsizei)px.size(), px.data());
+        glPixelStorei(GL_PACK_ALIGNMENT, 4);
+        return px;
     }
 
     // Coverage-preserving mipmaps (I. Castaño, "Computing Alpha Mipmaps"). Each level is a 2x2 box filter of the
@@ -68,10 +190,22 @@ namespace Engine {
     // of pixels reach becomes the cutoff (scale = cutoff / t, never below 1). Measured on the willow leaves (cutoff 0.5):
     // plain mips kept 60% of the leaf pixels at mip 4, 27% at 5 and 8% at 6; on screen the distant willows went
     // from 1,560 leaf pixels to 7,920 in the same view (9,100 with anisotropic filtering too).
+    // A texture waiting to be compressed keeps every level made here and is compressed at the end (cached with the
+    // cutoff in its name, "<hash>-a<cutoff x 1000>").
     void Texture2D::PreserveAlphaCoverage(float cutoff) const {
         if (m_CoverageDone || !m_ID) return;
         m_CoverageDone = true;
-        if (m_Pixels.empty() || m_Levels < 2 || cutoff <= 0.0f || cutoff >= 1.0f) { m_Pixels.clear(); m_Pixels.shrink_to_fit(); return; }
+        LoadTimer timer;
+        const bool compress = m_PendingCompress;
+        std::vector<uint8_t> base = std::move(m_Pixels);
+        m_Pixels.clear();
+        m_Pixels.shrink_to_fit();
+        auto plain = [&] {                                  // no coverage fix to make: compress with plain mips
+            if (compress && !base.empty())
+                CompressAndSave(TextureCompress::BuildMips(base.data(), m_Width, m_Height, m_SRGB), TextureCompress::HashName(m_Hash));
+            m_PendingCompress = false;
+        };
+        if (base.empty() || m_Levels < 2 || cutoff <= 0.0f || cutoff >= 1.0f) { plain(); return; }
 
         static float toLinear[256];
         static uint8_t toSRGB[4096];
@@ -99,7 +233,7 @@ namespace Engine {
         float* alpha = alphaBuf.data();
         size_t covered = 0;
         {
-            const uint8_t* px = m_Pixels.data();
+            const uint8_t* px = base.data();
             for (size_t i = 0; i < count; i++, px += 4) {
                 float* o = rgb + i * 3;
                 if (m_SRGB) { o[0] = toLinear[px[0]]; o[1] = toLinear[px[1]]; o[2] = toLinear[px[2]]; }
@@ -108,11 +242,11 @@ namespace Engine {
                 if (alpha[i] >= cutoff) covered++;
             }
         }
-        m_Pixels.clear();
-        m_Pixels.shrink_to_fit();
         const double target = double(covered) / double(count);
-        if (covered == 0) return;                         // nothing passes the cutoff at full size: plain mips are fine
+        if (covered == 0) { plain(); return; }              // nothing passes the cutoff at full size: plain mips are fine
 
+        std::vector<std::vector<uint8_t>> levels;          // when compressing: every level, the full size first
+        if (compress) levels.push_back(std::move(base));
         // Non-negative values only: the same as std::lround clamped to a byte
         auto toByte = [](float v) -> uint8_t { const int i = (int)(v + 0.5f); return (uint8_t)(i < 0 ? 0 : i > 255 ? 255 : i); };
         std::vector<uint8_t> outBuf(count1 * 4);
@@ -166,21 +300,37 @@ namespace Engine {
                 }
                 o[3] = toByte(alpha[i] * scale * 255.0f);
             }
+            if (compress) { levels.emplace_back(out, out + n * 4); continue; }
             glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
             glTextureSubImage2D(m_ID, (GLint)level, 0, 0, (GLsizei)w, (GLsizei)h, GL_RGBA, GL_UNSIGNED_BYTE, out);
             glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
         }
+        if (compress) {
+            const std::string name = TextureCompress::HashName(m_Hash) + "-a" + std::to_string((int)std::lround(cutoff * 1000.0f));
+            CompressAndSave(levels, name);
+        }
+        m_PendingCompress = false;
     }
 
     Texture2D::~Texture2D() {
         if (m_ID) glDeleteTextures(1, &m_ID);
+        s_Bytes -= m_Bytes;
+        if (m_Compressed) s_CompressedBytes -= m_Bytes;
     }
 
     void Texture2D::Bind(uint32_t slot) const {
         glBindTextureUnit(slot, m_ID);
     }
 
-    std::shared_ptr<Texture2D> Texture2D::FromMemory(const uint8_t* data, size_t size, bool srgb) {
+    std::shared_ptr<Texture2D> Texture2D::FromMemory(const uint8_t* data, size_t size, bool srgb, bool compress) {
+        LoadTimer timer;
+        auto tex = std::shared_ptr<Texture2D>(new Texture2D());   // private ctor, so no make_shared
+        tex->m_Label = "embedded";
+        tex->m_SRGB = srgb;
+        if (compress && TextureCompress::Enabled()) {
+            tex->m_Hash = KeyFor(data, size, srgb);
+            if (tex->CreateFromCache(tex->m_Hash)) return tex;
+        }
         stbi_set_flip_vertically_on_load(true);
         int w, h, channels;
         uint8_t* px = stbi_load_from_memory(data, (int)size, &w, &h, &channels, 4);
@@ -188,10 +338,9 @@ namespace Engine {
             ENGINE_ERROR("Failed to decode embedded texture");
             return nullptr;
         }
-        auto tex = std::shared_ptr<Texture2D>(new Texture2D());   // private ctor, so no make_shared
         tex->m_Width = (uint32_t)w;
         tex->m_Height = (uint32_t)h;
-        tex->Create(px, srgb);
+        tex->Create(px, srgb, compress, tex->m_Hash);
         stbi_image_free(px);
         return tex;
     }

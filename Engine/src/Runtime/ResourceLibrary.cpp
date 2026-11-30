@@ -4,6 +4,7 @@
 #include "Renderer/Mesh.h"
 #include "Renderer/Model.h"
 #include "Renderer/Texture.h"
+#include "Renderer/TextureCompress.h"
 #include "Renderer/IesProfile.h"
 #include "Scene/Terrain.h"
 #include "Animation/AnimGraph.h"
@@ -46,6 +47,8 @@ namespace Engine {
         m_Cube = Mesh::CreateCube();
         m_Plane = Mesh::CreatePlane(12.0f, 6.0f);
         m_Checker = MakeChecker();
+        // Compressed textures are cached next to the project's Assets (<project>/Library/TextureCache)
+        TextureCompress::SetCacheDir(m_AssetDir.empty() ? std::string() : m_AssetDir + "../Library/TextureCache/");
     }
 
     ResourceLibrary::~ResourceLibrary() = default;
@@ -166,7 +169,7 @@ namespace Engine {
                 }
             }
             out = std::make_shared<TerrainSurfaceMaps>();
-            out->Texture = std::make_shared<Texture2D>((uint32_t)W, (uint32_t)H, packed.data(), false);
+            out->Texture = std::make_shared<Texture2D>((uint32_t)W, (uint32_t)H, packed.data(), false, true);   // compressed (BC7)
             out->Texture->DropPixels();                    // alpha is a height, never alpha-tested
             out->Maps = maps;
         }

@@ -1,0 +1,62 @@
+#pragma once
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace Engine {
+
+    // BC7 texture compression and its disk cache (used by Texture2D).
+    //
+    // An image is compressed to BC7 (4:1 against RGBA8; colour, normal and packed data maps alike) the first time it
+    // loads, with its whole mip chain (box filtered, in linear light for sRGB), and the result is written to the
+    // project's cache folder (<project>/Library/TextureCache, made again when missing, git-ignored) under a hash of
+    // the image's bytes and how it is used (sRGB or not). The next load reads the blocks from there: no PNG / JPG
+    // decoding, no mip generation, a quarter of the GPU memory. Renaming or moving an image keeps its cache entry
+    // (the name is the content); a changed image gets a new one.
+    //
+    // Desktop only: the web build keeps RGBA8 (WebGL2 doesn't promise BC7). MDB_TEXTURE_COMPRESSION=0 turns it off
+    // (to compare); the cache is not read then either.
+    namespace TextureCompress {
+
+        struct Level { uint32_t Width = 0, Height = 0; std::vector<uint8_t> Data; };   // BC7 blocks, rows of 4x4 pixels
+
+        struct Image {
+            uint32_t Width = 0, Height = 0;
+            bool SRGB = true;
+            std::vector<Level> Levels;               // level 0 first, down to 1 x 1
+        };
+
+        bool Enabled();
+        void SetCacheDir(const std::string& dir);    // trailing slash; "" = no cache (compress in memory only)
+        const std::string& CacheDir();
+
+        // 64-bit FNV-1a, continuing from `seed`
+        uint64_t Hash(const void* data, size_t size, uint64_t seed = 1469598103934665603ull);
+
+        // The mip chain of an RGBA8 image (rows bottom first, as GL wants them): each level a 2 x 2 box filter of the
+        // one above, colour in linear light when sRGB, alpha as it is. Level 0 is a copy.
+        std::vector<std::vector<uint8_t>> BuildMips(const uint8_t* rgba, uint32_t width, uint32_t height, bool srgb);
+        // Encode one RGBA8 level to BC7 (several threads). perceptual: weigh errors as the eye does (colour maps);
+        // off for data (normals, roughness), where every channel counts the same.
+        std::vector<uint8_t> EncodeBC7(const uint8_t* rgba, uint32_t width, uint32_t height, bool perceptual);
+        // Every level (as BuildMips gives them, or any chain halving down to 1 x 1)
+        Image Encode(const std::vector<std::vector<uint8_t>>& levels, uint32_t width, uint32_t height, bool srgb);
+
+        // Cache entries by name ("<hash in hex>" or "<hash>-a<cutoff>"). Load is false when missing or unreadable.
+        bool Load(const std::string& name, Image& out);
+        void Save(const std::string& name, const Image& image);
+        // The name of an entry for this hash made for alpha testing ("<hash>-a..."), or "" if none
+        std::string FindAlphaEntry(const std::string& hashName);
+        std::string HashName(uint64_t hash);
+        // The cache key of an image file's (or embedded image's) bytes as Texture2D uses it (encoder version and sRGB in it)
+        uint64_t ContentKey(const void* data, size_t size, bool srgb);
+        // Every cache entry made from this key ("<hash>" and "<hash>-a..."), file names without folder or extension
+        std::vector<std::string> EntriesFor(const std::string& hashName);
+
+        // Upload: a new GL texture with every level (GL_COMPRESSED_[SRGB_ALPHA_]BPTC_UNORM); 0 on failure
+        uint32_t CreateTexture(const Image& image);
+        size_t ByteSize(const Image& image);
+    }
+
+} // namespace Engine

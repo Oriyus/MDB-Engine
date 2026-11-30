@@ -4,6 +4,7 @@
 #include "Core/Input.h"
 #include "Core/SplashScreen.h"
 #include "Renderer/RenderStats.h"
+#include "Renderer/Texture.h"
 #include <glad/glad.h>
 #include <GLFW/glfw3.h>
 #ifdef __EMSCRIPTEN__
@@ -110,6 +111,11 @@ namespace Engine {
             Splash::Report(1.0f, "Ready");
             m_Window->Show();
             Splash::Close();
+        }
+        if (!m_LoggedTextures) {        // after the first frame: what the start-up loaded
+            m_LoggedTextures = true;
+            ENGINE_INFO("Textures: {:.1f} MB on the GPU ({:.1f} MB of it compressed), {:.0f} ms making them", Texture2D::GpuBytes() / 1048576.0,
+                Texture2D::CompressedBytes() / 1048576.0, Texture2D::LoadSeconds() * 1000.0);
         }
         Profiler::EndFrame();
         return m_Running;

@@ -2,9 +2,12 @@
 #include "Platform.h"
 
 #include "Core/Log.h"
+#include "Renderer/TextureCompress.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -245,6 +248,79 @@ void GameBuilder::Run(Engine::Project project, std::string engineDir, std::strin
         if (!copyOne(fs::u8path(project.AssetDir() + rel), out / "Assets" / fs::u8path(rel), rel)) return;
     fs::copy_file(fs::u8path(project.File()), out / "project.json", ec);
     if (ec) { fail("can't copy project.json: " + ec.message()); return; }
+
+    // 3. The compressed textures of the images shipped (Library/TextureCache, Renderer/TextureCompress), so players
+    // don't wait for them to be compressed on the first start. Images inside model files (.glb) and textures made at
+    // run time (packed material / terrain maps) are not known here: the game compresses those on its first start and
+    // caches them if its folder is writable.
+    {
+        const std::string cache = Engine::TextureCompress::CacheDir();
+        size_t shipped = 0, missing = 0;
+        auto isImage = [](const std::string& rel) {
+            std::string ext = fs::u8path(rel).extension().string();
+            std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return (char)std::tolower(c); });
+            return ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".tga" || ext == ".bmp";
+        };
+        auto shipBytes = [&](const char* data, size_t size) -> bool {
+            bool any = false;
+            for (bool srgb : { true, false })
+                for (const std::string& e : Engine::TextureCompress::EntriesFor(Engine::TextureCompress::HashName(
+                         Engine::TextureCompress::ContentKey(data, size, srgb)))) {
+                    any = true;
+                    if (!copyOne(fs::u8path(cache + e + ".mdbtex"), out / "Library" / "TextureCache" / fs::u8path(e + ".mdbtex"), "Library/TextureCache/" + e)) return false;
+                    shipped++;
+                }
+            if (!any) missing++;
+            return true;
+        };
+        auto readAll = [](const fs::path& file) {
+            std::ifstream in(file, std::ios::binary);
+            return std::vector<char>((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        };
+        auto shipEntries = [&](const fs::path& file) -> bool {
+            const std::vector<char> bytes = readAll(file);
+            return bytes.empty() || shipBytes(bytes.data(), bytes.size());
+        };
+        // A .glb's embedded images: assimp hands Texture2D exactly the bytes of each image's buffer view, so their
+        // cache keys can be worked out here (header, JSON chunk, BIN chunk)
+        auto shipGlb = [&](const fs::path& file) -> bool {
+            const std::vector<char> b = readAll(file);
+            auto u32 = [&](size_t at) { uint32_t v = 0; if (at + 4 <= b.size()) std::memcpy(&v, b.data() + at, 4); return v; };
+            if (b.size() < 20 || u32(0) != 0x46546C67u) return true;                     // "glTF"
+            const uint32_t jsonLen = u32(12);
+            if (u32(16) != 0x4E4F534Au || 20 + size_t(jsonLen) > b.size()) return true;   // "JSON"
+            const size_t binAt = 20 + jsonLen;
+            if (binAt + 8 > b.size() || u32(binAt + 4) != 0x004E4942u) return true;      // "BIN\0"
+            const size_t binData = binAt + 8, binLen = u32(binAt);
+            const nlohmann::json j = nlohmann::json::parse(b.begin() + 20, b.begin() + binAt, nullptr, false);
+            if (j.is_discarded() || !j.contains("images") || !j.contains("bufferViews")) return true;
+            for (const auto& img : j["images"]) {
+                if (!img.contains("bufferView")) continue;
+                const size_t v = img["bufferView"].get<size_t>();
+                if (v >= j["bufferViews"].size()) continue;
+                const auto& view = j["bufferViews"][v];
+                const size_t off = view.value("byteOffset", size_t(0)), len = view.value("byteLength", size_t(0));
+                if (view.value("buffer", 0) != 0 || off + len > binLen || binData + off + len > b.size()) continue;
+                if (!shipBytes(b.data() + binData + off, len)) return false;
+            }
+            return true;
+        };
+        auto isGlb = [](const std::string& rel) {
+            std::string ext = fs::u8path(rel).extension().string();
+            std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return (char)std::tolower(c); });
+            return ext == ".glb";
+        };
+        if (!cache.empty() && Engine::TextureCompress::Enabled()) {
+            for (const std::string& rel : assets)
+                if (isImage(rel) && !shipEntries(fs::u8path(project.AssetDir() + rel))) return;
+                else if (isGlb(rel) && !shipGlb(fs::u8path(project.AssetDir() + rel))) return;
+            for (const std::string& rel : engineFiles)
+                if (isImage(rel) && !shipEntries(engine / fs::u8path(rel))) return;
+                else if (isGlb(rel) && !shipGlb(engine / fs::u8path(rel))) return;
+            Add("Copied " + std::to_string(shipped) + " compressed textures" + (missing ? " (" + std::to_string(missing) +
+                " images have none yet, or are only used for UI: the game compresses what it needs on its first start)" : std::string()));
+        }
+    }
 
     char size[64];
     std::snprintf(size, sizeof(size), "%.1f MB", double(bytes) / (1024.0 * 1024.0));

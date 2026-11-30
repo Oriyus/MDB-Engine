@@ -85,7 +85,7 @@ namespace Engine {
         }
         if (!p.Save(error)) return false;
         if (!fs::exists(fs::u8path(p.Root + ".gitignore"), ec))
-            std::ofstream(fs::u8path(p.Root + ".gitignore")) << "# Build Game output\nBuild/\n";
+            std::ofstream(fs::u8path(p.Root + ".gitignore")) << "# Build Game output\nBuild/\n# Compressed textures (made again when missing)\nLibrary/\n";
         if (!fs::exists(fs::u8path(p.AssetDir() + InputMap::kPath), ec))      // starter input actions
             std::ofstream(fs::u8path(p.AssetDir() + InputMap::kPath)) << InputMap::DefaultJson();
         out = std::move(p);

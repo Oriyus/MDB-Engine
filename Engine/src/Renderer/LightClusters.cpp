@@ -274,12 +274,29 @@ namespace Engine {
             if (!s.Dirty) continue;
             s.Dirty = false;
             const int layer = (int)(&s - m_Cookies);
-            glNamedFramebufferTexture(m_CookieFbo[0], GL_COLOR_ATTACHMENT0, s.Id, 0);
+            // A compressed (BC7) image can't be a framebuffer's read attachment: blit from an RGBA8 copy of it (the
+            // driver decodes it; an sRGB one returns its stored values, so the copy is sRGB too)
+            uint32_t source = s.Id, temp = 0;
+            if (s.Tex->IsCompressed()) {
+                uint32_t w = 0, h = 0;
+                const std::vector<uint8_t> px = s.Tex->ReadPixels(0, w, h);
+                glCreateTextures(GL_TEXTURE_2D, 1, &temp);
+                glTextureStorage2D(temp, 1, s.Tex->IsSRGB() ? GL_SRGB8_ALPHA8 : GL_RGBA8, (GLsizei)w, (GLsizei)h);
+                glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+                glTextureSubImage2D(temp, 0, 0, 0, (GLsizei)w, (GLsizei)h, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
+                glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+                source = temp;
+            }
+            glNamedFramebufferTexture(m_CookieFbo[0], GL_COLOR_ATTACHMENT0, source, 0);
             glNamedFramebufferReadBuffer(m_CookieFbo[0], GL_COLOR_ATTACHMENT0);
             glNamedFramebufferTextureLayer(m_CookieFbo[1], GL_COLOR_ATTACHMENT0, m_CookieTex, 0, layer);
             glNamedFramebufferDrawBuffer(m_CookieFbo[1], GL_COLOR_ATTACHMENT0);
             glBlitNamedFramebuffer(m_CookieFbo[0], m_CookieFbo[1], 0, 0, (GLint)s.Tex->GetWidth(), (GLint)s.Tex->GetHeight(),
                                    0, 0, CookieSize, CookieSize, GL_COLOR_BUFFER_BIT, GL_LINEAR);
+            if (temp) {
+                glNamedFramebufferTexture(m_CookieFbo[0], GL_COLOR_ATTACHMENT0, 0, 0);
+                glDeleteTextures(1, &temp);
+            }
         }
         if (srgb) glEnable(GL_FRAMEBUFFER_SRGB);
         glNamedFramebufferTexture(m_CookieFbo[0], GL_COLOR_ATTACHMENT0, 0, 0);   // don't keep the image attached

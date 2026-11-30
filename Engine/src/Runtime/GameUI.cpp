@@ -48,7 +48,7 @@ namespace Engine {
     const Texture2D* UITextureCache::Get(const std::string& path) {
         if (auto it = m_Textures.find(path); it != m_Textures.end()) return it->second.get();
         if (m_Failed.count(path)) return nullptr;
-        auto tex = std::make_shared<Texture2D>(m_AssetDir + path, false);
+        auto tex = std::make_shared<Texture2D>(m_AssetDir + path, false, false);   // UI: crisp, never compressed
         if (tex->GetID() == 0 || tex->GetWidth() == 0) {
             m_Failed.insert(path);
             ENGINE_WARN("ui.image: can't load {}", path);
