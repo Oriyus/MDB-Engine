@@ -1129,8 +1129,8 @@ namespace Engine {
             return true;
         }
 
-        // One fixed step of one character
-        void StepCharacter(entt::entity e, CharBinding& cb, const CharacterControllerComponent& c, float dt) {
+        // One fixed step of one character, part 1: the velocity it wants to move with this step
+        void PrepareCharacter(CharBinding& cb, const CharacterControllerComponent& c, float dt) {
             JPH::CharacterVirtual& ch = *cb.Ch;
             ch.SetMaxSlopeAngle(glm::radians(glm::clamp(c.MaxSlope, 0.0f, 89.0f)));
             ch.SetMass(std::max(c.Mass, 0.1f));
@@ -1158,7 +1158,89 @@ namespace Engine {
             v += ToGlm(gravity) * dt;
             v += glm::vec3(cb.Move.x, 0.0f, cb.Move.z);
             ch.SetLinearVelocity(ToJolt(v));
+        }
 
+        // Characters push each other. Each one is a solid capsule to the others (their sweeps hit its inner body), so
+        // on its own a character walking into another stops. Before they move, every touching pair closing in along the
+        // line between them is given one shared speed along it, momentum kept (an inelastic collision: (m1 v1 + m2 v2) /
+        // (m1 + m2); not Pushable = infinite mass), a few rounds so chains settle; sideways speeds stay, so one walking
+        // past at an angle slides round the other. Then the ones being pushed move first, so the pusher's sweep meets
+        // them where they ended: one pinned against a wall doesn't move, and its pusher stops against it.
+        // `order` comes back in the order to move them.
+        void PushCharacters(entt::registry& reg, std::vector<std::pair<entt::entity, CharBinding*>>& order) {
+            if (order.size() < 2) return;
+            struct C { glm::vec3 Mid; float R, Half, W; glm::vec3 V; int Depth = 0; bool Changed = false; };
+            std::vector<C> cs(order.size());
+            for (size_t i = 0; i < order.size(); i++) {
+                const CharBinding& cb = *order[i].second;
+                const auto& cc = reg.get<CharacterControllerComponent>(order[i].first);
+                const glm::vec3 s = glm::abs(cb.BuiltScale);
+                C& x = cs[i];
+                x.R = std::max(0.02f, cb.Built.Radius * std::max(s.x, s.z));
+                x.Half = std::max(0.0f, 0.5f * cb.Built.Height * s.y - x.R);
+                const JPH::RVec3 p = cb.Ch->GetPosition();
+                x.Mid = glm::vec3((float)p.GetX(), (float)p.GetY(), (float)p.GetZ()) + ToGlm(cb.Ch->GetShapeOffset());
+                x.W = cc.Pushable ? 1.0f / std::max(cc.Mass, 0.1f) : 0.0f;
+                x.V = ToGlm(cb.Ch->GetLinearVelocity());
+            }
+            // Touching pairs: closer than the radii (plus the characters' padding and a little), and side by side (their
+            // heights overlap by a good part of the shorter one, so standing on someone's head isn't pushing them)
+            constexpr float kReach = 0.08f;
+            struct Pair { int A, B; glm::vec3 N; };
+            std::vector<Pair> pairs;
+            for (int a = 0; a < (int)cs.size(); a++)
+                for (int b = a + 1; b < (int)cs.size(); b++) {
+                    const glm::vec3 d(cs[b].Mid.x - cs[a].Mid.x, 0.0f, cs[b].Mid.z - cs[a].Mid.z);
+                    const float dist = glm::length(d);
+                    if (dist >= cs[a].R + cs[b].R + kReach) continue;
+                    const float lo = std::max(cs[a].Mid.y - cs[a].Half - cs[a].R, cs[b].Mid.y - cs[b].Half - cs[b].R);
+                    const float hi = std::min(cs[a].Mid.y + cs[a].Half + cs[a].R, cs[b].Mid.y + cs[b].Half + cs[b].R);
+                    const float shorter = 2.0f * std::min(cs[a].Half + cs[a].R, cs[b].Half + cs[b].R);
+                    if (hi - lo < 0.3f * shorter) continue;
+                    // Right on top of each other (spawned there): push apart along X, the earlier one towards -X
+                    pairs.push_back({ a, b, dist > 1e-4f ? d / dist : glm::vec3(1.0f, 0.0f, 0.0f) });
+                }
+            if (pairs.empty()) return;
+            std::vector<std::pair<int, int>> pushes;           // (pusher, pushed)
+            for (int round = 0; round < 4; round++) {
+                bool any = false;
+                for (const Pair& p : pairs) {
+                    C& a = cs[p.A];
+                    C& b = cs[p.B];
+                    const float va = glm::dot(a.V, p.N), vb = glm::dot(b.V, p.N);
+                    if (va - vb <= 1e-4f || a.W + b.W <= 0.0f) continue;     // not closing in, or neither gives way
+                    const float shared = (va * b.W + vb * a.W) / (a.W + b.W);
+                    a.V += (shared - va) * p.N;
+                    b.V += (shared - vb) * p.N;
+                    a.Changed = b.Changed = any = true;
+                    if (shared - vb > 1e-3f) pushes.push_back({ p.A, p.B });
+                    if (va - shared > 1e-3f) pushes.push_back({ p.B, p.A });
+                }
+                if (!any) break;
+            }
+            // How far down a chain of pushes each one is (pusher 0, what it pushes 1, ...); the deepest move first
+            for (size_t k = 0; k < cs.size(); k++) {
+                bool grew = false;
+                for (const auto& [from, to] : pushes)
+                    if (cs[to].Depth < cs[from].Depth + 1 && cs[from].Depth + 1 <= (int)cs.size()) { cs[to].Depth = cs[from].Depth + 1; grew = true; }
+                if (!grew) break;
+            }
+            std::vector<size_t> idx(cs.size());
+            for (size_t i = 0; i < idx.size(); i++) {
+                idx[i] = i;
+                if (cs[i].Changed) order[i].second->Ch->SetLinearVelocity(ToJolt(cs[i].V));
+            }
+            std::stable_sort(idx.begin(), idx.end(), [&](size_t x, size_t y) { return cs[x].Depth > cs[y].Depth; });
+            std::vector<std::pair<entt::entity, CharBinding*>> sorted;
+            sorted.reserve(order.size());
+            for (size_t i : idx) sorted.push_back(order[i]);
+            order = std::move(sorted);
+        }
+
+        // Part 2: move it (sweeps against the world, stairs, sticking to the floor)
+        void MoveCharacter(entt::entity e, CharBinding& cb, const CharacterControllerComponent& c, float dt) {
+            JPH::CharacterVirtual& ch = *cb.Ch;
+            const JPH::Vec3 gravity = System.GetGravity() * c.GravityScale;
             JPH::CharacterVirtual::ExtendedUpdateSettings us;
             us.mStickToFloorStepDown = JPH::Vec3(0.0f, -std::max(c.StickDown, 0.0f), 0.0f);
             us.mWalkStairsStepUp = JPH::Vec3(0.0f, std::max(c.StepHeight, 0.0f), 0.0f);
@@ -1713,9 +1795,17 @@ namespace Engine {
                     // its time is simulated next frame, under next frame's force.
                     if (glm::dot(b.Force, b.Force) > 0.0f) bi.AddForce(b.Id, ToJolt(b.Force));
                 }
-                // Characters move first (their sweeps see the bodies where they are now), then the bodies
-                for (auto& [e, cb] : I.Characters)
-                    I.StepCharacter(e, cb, reg.get<CharacterControllerComponent>(e), kFixedStep);
+                // Characters move first (their sweeps see the bodies where they are now), then the bodies; between
+                // wanting a velocity and moving, they push each other (which also decides who moves first)
+                std::vector<std::pair<entt::entity, CharBinding*>> chars;
+                chars.reserve(I.Characters.size());
+                for (auto& [e, cb] : I.Characters) {
+                    I.PrepareCharacter(cb, reg.get<CharacterControllerComponent>(e), kFixedStep);
+                    chars.push_back({ e, &cb });
+                }
+                I.PushCharacters(reg, chars);
+                for (auto& [e, cb] : chars)
+                    I.MoveCharacter(e, *cb, reg.get<CharacterControllerComponent>(e), kFixedStep);
                 for (auto& [e, rb] : I.Ragdolls) {
                     if (!rb.Dynamic || !reg.valid(e)) continue;
                     if (const auto* rc = reg.try_get<RagdollComponent>(e)) I.DriveRagdoll(rb, *rc, kFixedStep);

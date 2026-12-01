@@ -154,7 +154,7 @@ namespace Engine {
     //                 ground_velocity (a moving platform's), ground_point, ground_entity (nil in the air)
     //                 set_size(height [, radius]) -> bool   crouch / stand: the feet stay; false if there is no room
     //                 radius, height, center (read); max_slope (degrees), step_height, stick_down, mass, push_strength
-    //                 (newtons), gravity_scale (read / write) }
+    //                 (newtons), gravity_scale, pushable (other characters push it, by mass; read / write) }
     //                 Teleport by setting e.position. Gravity is applied for you; physics never turns it.
     //   e.joint  -> nil or a joint to another body or the world (JointComponent) { type ("fixed", "point", "hinge", "slider",
     //               "distance"), connected (entity or nil = the world), anchor, connected_anchor, axis, limits ({ min, max } or
@@ -193,7 +193,7 @@ namespace Engine {
     //                fitted to the skeleton; needs a skinned model, adds an Animator if there is none. An NPC with a ragdoll
     //                goes limp when it dies (and stays: RemoveOnDeath is not applied)
     //   e:add_character{ radius=0.4, height=1.8, center=vec3 (the capsule's centre from the origin; 0 = origin in the middle),
-    //                    max_slope=50, step_height=0.35, stick_down=0.5, mass=70, push_strength=300, gravity_scale=1 }
+    //                    max_slope=50, step_height=0.35, stick_down=0.5, mass=70, push_strength=300, gravity_scale=1, pushable=true }
     //                    a rigid body on the same entity is ignored (the character is its body)
     //   e:add_mesh{ geometry="cube"|"sphere"|"plane"|"grid"|"capsule"|"cylinder"|"cone"|"model:Models/x.glb", color=vec3 (and
     //               metallic, roughness, emissive: overrides), fit=metres (models: scaled to that size, standing on the origin),

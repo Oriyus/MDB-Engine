@@ -588,7 +588,9 @@ namespace Engine {
             "push_strength", sol::property([charComp](const CharRef& c) { return charComp(c).PushStrength; },
                 [charComp](const CharRef& c, float v) { charComp(c).PushStrength = v; }),
             "gravity_scale", sol::property([charComp](const CharRef& c) { return charComp(c).GravityScale; },
-                [charComp](const CharRef& c, float v) { charComp(c).GravityScale = v; }));
+                [charComp](const CharRef& c, float v) { charComp(c).GravityScale = v; }),
+            "pushable", sol::property([charComp](const CharRef& c) { return charComp(c).Pushable; },
+                [charComp](const CharRef& c, bool v) { charComp(c).Pushable = v; }));
 
         lua.new_usertype<BodyRef>("Body", sol::no_constructor,
             "velocity", sol::property(
@@ -718,6 +720,7 @@ namespace Engine {
                     c.Mass = opts->get<sol::optional<float>>("mass").value_or(c.Mass);
                     c.PushStrength = opts->get<sol::optional<float>>("push_strength").value_or(c.PushStrength);
                     c.GravityScale = opts->get<sol::optional<float>>("gravity_scale").value_or(c.GravityScale);
+                    c.Pushable = opts->get<sol::optional<bool>>("pushable").value_or(c.Pushable);
                 }
                 e.Owner->Registry().emplace_or_replace<CharacterControllerComponent>(e.Handle, c);
                 if (Physics) Physics->Invalidate(e.Handle);    // a rigid body of its own is dropped (the character is its body)

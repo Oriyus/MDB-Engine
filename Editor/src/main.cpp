@@ -5309,9 +5309,12 @@ private:
             ImGui::DragFloat("Stick down", &c.StickDown, 0.01f, 0.0f, 2.0f, "%.2f m");
             ImGui::SetItemTooltip("Stays on the ground walking down slopes and steps up to this deep (0 = never)");
             ImGui::DragFloat("Mass", &c.Mass, 0.5f, 0.1f, 1000.0f, "%.1f kg");
-            ImGui::SetItemTooltip("How hard it presses on what it stands on");
+            ImGui::SetItemTooltip("How hard it presses on what it stands on. When characters push each other they share the speed by mass:\n"
+                "70 kg walking into 70 kg moves both at half its speed; 700 kg into 70 kg barely slows down.");
             ImGui::DragFloat("Push strength", &c.PushStrength, 5.0f, 0.0f, 100000.0f, "%.0f N");
             ImGui::SetItemTooltip("The most force it pushes dynamic bodies with (0 = it can't push)");
+            ImGui::Checkbox("Pushable", &c.Pushable);
+            ImGui::SetItemTooltip("Other characters walking into it push it out of the way.\nOff: it never gives way (a guard, a statue that walks), like a wall to them.");
             ImGui::DragFloat("Gravity scale", &c.GravityScale, 0.01f, -10.0f, 10.0f);
             if (m_PlayState != PlayState::Edit && m_Session) {
                 const CharacterState s = m_Session->Physics().GetCharacterState(e.GetHandle());

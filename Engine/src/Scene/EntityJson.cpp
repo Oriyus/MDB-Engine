@@ -110,6 +110,7 @@ namespace Engine {
             j["character"] = { { "radius", c.Radius },{ "height", c.Height },{ "center", c.Center },
                                { "maxSlope", c.MaxSlope },{ "stepHeight", c.StepHeight },{ "stickDown", c.StickDown },
                                { "mass", c.Mass },{ "pushStrength", c.PushStrength },{ "gravityScale", c.GravityScale } };
+            if (!c.Pushable) j["character"]["pushable"] = false;           // only when off (no new prefab overrides)
         }
         if (e.Has<ColliderComponent>()) {
             auto& c = e.Get<ColliderComponent>();
@@ -465,6 +466,7 @@ namespace Engine {
             c.Mass = jc.value("mass", c.Mass);
             c.PushStrength = jc.value("pushStrength", c.PushStrength);
             c.GravityScale = jc.value("gravityScale", c.GravityScale);
+            c.Pushable = jc.value("pushable", c.Pushable);
             e.Add<CharacterControllerComponent>(c);
         }
         if (j.contains("collider")) {
