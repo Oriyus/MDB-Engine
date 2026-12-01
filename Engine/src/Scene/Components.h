@@ -98,7 +98,8 @@ namespace Engine {
     // A walking character (Jolt CharacterVirtual): an upright capsule moved by collision sweeps, not by the solver.
     // It walks up steps and slopes up to MaxSlope, stays on the ground walking down them, rides moving platforms,
     // pushes dynamic bodies (PushStrength newtons) and stands on them (Mass), and characters push each other (shared
-    // speed by Mass, as in an inelastic collision; one pinned against a wall stops its pusher). Scripts give it the wanted sideways
+    // speed by Mass, as in an inelastic collision; one pinned against a wall stops its pusher); with Avoid it steers round
+    // them instead of walking into them. Scripts give it the wanted sideways
     // velocity every frame (e.character:move) and jumps; gravity and the ground do the rest (PhysicsWorld). Its
     // position is the entity's (world space; physics never turns it). An entity with one has no rigid body of its
     // own (a RigidBody there is ignored); it has an inner kinematic capsule, so raycasts hit it, triggers see it and
@@ -114,6 +115,9 @@ namespace Engine {
         float PushStrength = 300.0f;     // N: the most it pushes dynamic bodies with
         float GravityScale = 1.0f;       // x the scene's gravity
         bool Pushable = true;            // other characters walking into it push it (by Mass); false = it never gives way
+        bool Avoid = false;              // steers its wanted move round other characters (reciprocal velocity obstacles)
+        float AvoidPriority = 0.5f;      // 0..1: two avoiding characters share the steering by it (1 = the others make way)
+        float AvoidHorizon = 1.5f;       // s: how far ahead it looks for characters it would walk into
     };
 
     // An extra shape for the rigid body of the nearest ancestor that has one (a compound collider):

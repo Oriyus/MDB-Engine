@@ -37,6 +37,7 @@ namespace Engine {
         glm::vec3 Velocity{ 0.0f };       // m/s, world: what it moved with in the last step
         glm::vec3 GroundNormal{ 0.0f, 1.0f, 0.0f };
         glm::vec3 GroundVelocity{ 0.0f }; // the ground's own velocity there (a moving platform)
+        glm::vec3 Steer{ 0.0f };          // the sideways velocity it was given last step: the wanted move, steered round others (Avoid)
         glm::vec3 GroundPoint{ 0.0f };
         entt::entity GroundEntity = entt::null;
     };

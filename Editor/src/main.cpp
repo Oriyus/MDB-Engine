@@ -5315,6 +5315,15 @@ private:
             ImGui::SetItemTooltip("The most force it pushes dynamic bodies with (0 = it can't push)");
             ImGui::Checkbox("Pushable", &c.Pushable);
             ImGui::SetItemTooltip("Other characters walking into it push it out of the way.\nOff: it never gives way (a guard, a statue that walks), like a wall to them.");
+            ImGui::Checkbox("Avoid others", &c.Avoid);
+            ImGui::SetItemTooltip("Steers its move round other characters instead of walking into them (for NPCs).\n"
+                "Characters that don't avoid (the player) and ones standing still are left to it to go round.");
+            if (c.Avoid) {
+                ImGui::SliderFloat("Avoid priority", &c.AvoidPriority, 0.0f, 1.0f, "%.2f");
+                ImGui::SetItemTooltip("Two avoiding characters share the steering by this: 1 = the others make way for it, 0 = it makes way");
+                ImGui::DragFloat("Look ahead", &c.AvoidHorizon, 0.05f, 0.1f, 10.0f, "%.2f s");
+                ImGui::SetItemTooltip("How many seconds ahead it looks for characters it would walk into.\nLonger turns away earlier and wider; shorter only at the last moment.");
+            }
             ImGui::DragFloat("Gravity scale", &c.GravityScale, 0.01f, -10.0f, 10.0f);
             if (m_PlayState != PlayState::Edit && m_Session) {
                 const CharacterState s = m_Session->Physics().GetCharacterState(e.GetHandle());
