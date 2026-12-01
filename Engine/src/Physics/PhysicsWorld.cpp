@@ -246,6 +246,7 @@ namespace Engine {
         struct OrcaLine { glm::vec2 Point, Dir; };
         inline float Det2(const glm::vec2& a, const glm::vec2& b) { return a.x * b.y - a.y * b.x; }
         constexpr float kOrcaEps = 1e-5f;
+        constexpr float kWallGap = 0.02f;                       // m an avoider keeps from walls (on top of its radius)
 
         bool OrcaLP1(const std::vector<OrcaLine>& lines, size_t no, float radius, const glm::vec2& opt, bool dirOpt, glm::vec2& result) {
             const OrcaLine& L = lines[no];
@@ -282,14 +283,15 @@ namespace Engine {
             return lines.size();
         }
 
-        // No velocity satisfies every line (crowded): the one that breaks the worst of them least
-        void OrcaLP3(const std::vector<OrcaLine>& lines, size_t begin, float radius, glm::vec2& result) {
+        // No velocity satisfies every line (crowded): the one that breaks the worst of them least. The first `hard`
+        // lines (walls) are never broken.
+        void OrcaLP3(const std::vector<OrcaLine>& lines, size_t hard, size_t begin, float radius, glm::vec2& result) {
             float distance = 0.0f;
             std::vector<OrcaLine> proj;
-            for (size_t i = begin; i < lines.size(); i++) {
+            for (size_t i = std::max(begin, hard); i < lines.size(); i++) {
                 if (Det2(lines[i].Dir, lines[i].Point - result) <= distance) continue;
-                proj.clear();
-                for (size_t j = 0; j < i; j++) {
+                proj.assign(lines.begin(), lines.begin() + hard);
+                for (size_t j = hard; j < i; j++) {
                     OrcaLine l;
                     const float det = Det2(lines[i].Dir, lines[j].Dir);
                     if (std::fabs(det) <= kOrcaEps) {
@@ -307,6 +309,14 @@ namespace Engine {
                 if (OrcaLP2(proj, radius, glm::vec2(-lines[i].Dir.y, lines[i].Dir.x), true, result) < proj.size()) result = keep;
                 distance = Det2(lines[i].Dir, lines[i].Point - result);
             }
+        }
+
+        // The velocity nearest `opt` (within `radius`) allowed by every line; the first `hard` ones are never broken
+        glm::vec2 OrcaSolve(const std::vector<OrcaLine>& lines, size_t hard, float radius, const glm::vec2& opt) {
+            glm::vec2 v;
+            const size_t fail = OrcaLP2(lines, radius, opt, false, v);
+            if (fail < lines.size() && fail >= hard) OrcaLP3(lines, hard, fail, radius, v);
+            return v;
         }
 
         // The half-plane for one neighbour. relPos = other - me, relVel = my velocity - its velocity, r = both radii
@@ -380,6 +390,7 @@ namespace Engine {
         glm::vec3 Move{ 0.0f };                      // wanted sideways velocity
         glm::vec3 Steer{ 0.0f };                     // the sideways velocity it moves with: Move, steered round others (Avoid)
         glm::vec2 Moved{ 0.0f };                     // X / Z velocity it actually moved with in the last step
+        float Lean = 1.0f;                           // avoiding: the side it leans to when blocked (1 = right, -1 = left)
         float Jump = 0.0f;                           // a jump to start in the next step
         bool Launched = false;                       // the velocity was set: don't snap it to the ground next step
         CharacterControllerComponent Built;          // the settings the capsule was made with
@@ -1273,13 +1284,15 @@ namespace Engine {
 
         // Characters with Avoid steer their wanted move round the others before anything moves (ORCA, above). Each sees
         // its neighbours' last real velocities; two avoiding each other share the steering by AvoidPriority, and one
-        // that doesn't avoid (the player, Avoid off) or stands still (no move) is left to the other entirely. A standing
-        // avoider doesn't step aside: it is an obstacle to the others. Sets every character's Steer (= Move otherwise).
+        // that doesn't avoid (the player, Avoid off) is left to the other entirely. A standing avoider makes way (up to
+        // AvoidYield m/s) only for a walker that would still run into it soon; otherwise it is an obstacle to the
+        // others. Static geometry near a steering character is kept out of its way too (WallLines), so it doesn't
+        // dodge into a wall. Sets every character's Steer (= Move otherwise).
         void AvoidCharacters(entt::registry& reg, const std::vector<std::pair<entt::entity, CharBinding*>>& chars) {
             constexpr float kGap = 0.1f;              // m kept between capsules (on top of both radii)
             constexpr float kStill = 0.05f;           // m/s: a wanted move below this is standing
             constexpr size_t kMaxNeighbours = 10;
-            struct A { glm::vec2 P, V, Want; float R, Lo, Hi, W; bool Avoids, Active; const CharacterControllerComponent* C; };
+            struct A { glm::vec2 P, V, Want; float R, Lo, Hi, W, Step; bool Avoids, Yields, Active; const CharacterControllerComponent* C; };
             std::vector<A> as(chars.size());
             bool any = false;
             for (size_t i = 0; i < chars.size(); i++) {
@@ -1295,58 +1308,117 @@ namespace Engine {
                 a.P = glm::vec2((float)p.GetX(), (float)p.GetZ()) + glm::vec2(cb.Ch->GetShapeOffset().GetX(), cb.Ch->GetShapeOffset().GetZ());
                 a.Lo = midY - half;
                 a.Hi = midY + half;
+                a.Step = std::max(cb.Built.StepHeight * s.y, 0.0f);
                 a.V = cb.Moved;
                 a.Want = glm::vec2(cb.Move.x, cb.Move.z);
                 a.Active = glm::length(a.Want) > kStill;
                 a.Avoids = cc.Avoid && a.Active;
+                a.Yields = cc.Avoid && !a.Active && cc.AvoidYield > 0.0f;
                 a.W = std::max(1.0f - glm::clamp(cc.AvoidPriority, 0.0f, 1.0f), 0.02f);
                 chars[i].second->Steer = cb.Move;
-                any |= a.Avoids;
+                any |= a.Avoids || a.Yields;
             }
             if (!any || chars.size() < 2) return;
-            std::vector<OrcaLine> lines;
+            std::vector<OrcaLine> lines, charLines;
+            std::vector<glm::vec2> walls;
             std::vector<std::pair<float, size_t>> near;
             for (size_t i = 0; i < as.size(); i++) {
                 const A& a = as[i];
-                if (!a.Avoids) continue;
+                if (!a.Avoids && !a.Yields) continue;
                 const float horizon = std::max(a.C->AvoidHorizon, 0.1f);
-                const float maxSpeed = glm::length(a.Want);
+                // A standing one looks half as far ahead: a walker that is going to steer round it has usually turned
+                // by then, so it moves only for one that can't (a narrow way) or doesn't (Avoid off)
+                const float look = a.Avoids ? horizon : 0.5f * horizon;
+                const float maxSpeed = a.Avoids ? glm::length(a.Want) : a.C->AvoidYield;
                 near.clear();
                 for (size_t j = 0; j < as.size(); j++) {
                     if (j == i) continue;
                     const A& b = as[j];
+                    if (a.Yields && !b.Active) continue;                                   // makes way only for walkers
                     const float overlap = std::min(a.Hi, b.Hi) - std::max(a.Lo, b.Lo);
                     if (overlap < 0.3f * std::min(a.Hi - a.Lo, b.Hi - b.Lo)) continue;   // another floor, or on its head
-                    const float reach = a.R + b.R + kGap + horizon * (maxSpeed + glm::length(b.V));
+                    const float reach = a.R + b.R + kGap + look * (maxSpeed + glm::length(b.V));
                     const float d = glm::length(b.P - a.P);
                     if (d < reach) near.push_back({ d, j });
                 }
                 if (near.empty()) continue;
                 std::sort(near.begin(), near.end());
                 if (near.size() > kMaxNeighbours) near.resize(kMaxNeighbours);
-                lines.clear();
+                charLines.clear();
                 for (const auto& [d, j] : near) {
                     const A& b = as[j];
                     const float share = b.Avoids ? a.W / (a.W + b.W) : 1.0f;
-                    lines.push_back(OrcaFor(a.V, b.P - a.P, a.V - b.V, a.R + b.R + kGap, horizon, 0.25f, share));
+                    charLines.push_back(OrcaFor(a.V, b.P - a.P, a.V - b.V, a.R + b.R + kGap, look, 0.25f, share));
                 }
+                // Nobody in the way: the wanted move as it is (walls don't bend a move the script chose). Standing and
+                // nobody heading into it: stay.
+                if (a.Avoids) {
+                    const glm::vec2 free = OrcaSolve(charLines, 0, maxSpeed, a.Want);
+                    if (glm::length(free - a.Want) <= 0.01f * maxSpeed) { chars[i].second->Lean = 1.0f; continue; }
+                }
+                else if (OrcaSolve(charLines, 0, maxSpeed, glm::vec2(0.0f)) == glm::vec2(0.0f)) continue;
+                // Walls first: they are never given up for a character
+                WallPoints(a.P, a.Lo + a.Step + 0.1f, a.R, std::min(look, 1.0f) * maxSpeed, walls);
+                const size_t hard = walls.size();
+                auto build = [&](const glm::vec2& ref, bool fromRef) {
+                    lines.clear();
+                    for (const glm::vec2& w : walls) lines.push_back(OrcaFor(ref, w, ref, a.R + kWallGap, std::min(look, 1.0f), 0.25f, 1.0f));
+                    if (!fromRef) { lines.insert(lines.end(), charLines.begin(), charLines.end()); return; }
+                    for (const auto& [d, j] : near) {
+                        const A& b = as[j];
+                        const float share = b.Avoids ? a.W / (a.W + b.W) : 1.0f;
+                        lines.push_back(OrcaFor(ref, b.P - a.P, ref - b.V, a.R + b.R + kGap, look, 0.25f, share));
+                    }
+                };
                 glm::vec2 v;
-                size_t fail = OrcaLP2(lines, maxSpeed, a.Want, false, v);
-                if (fail < lines.size()) OrcaLP3(lines, fail, maxSpeed, v);
-                // Blocked: try again with the wanted move turned a little to its right. Straight at each other (or at
-                // one standing in the way) the nearest allowed velocity is just slowing down, and two would stop nose to
-                // nose; leaning right breaks the tie the same way for everyone, so they pass on opposite sides.
-                if (glm::length(v - a.Want) > 0.01f * maxSpeed) {
-                    const glm::vec2 right(-a.Want.y, a.Want.x);
-                    const glm::vec2 lean = glm::normalize(a.Want + 0.25f * right) * maxSpeed;
-                    fail = OrcaLP2(lines, maxSpeed, lean, false, v);
-                    if (fail < lines.size()) OrcaLP3(lines, fail, maxSpeed, v);
+                if (a.Avoids) {
+                    // Blocked: aim for the wanted move turned a little to one side. Straight at each other (or at one
+                    // standing in the way) the nearest allowed velocity is just slowing down, and two would stop nose
+                    // to nose; leaning right breaks the tie the same way for everyone, so they pass on opposite sides.
+                    // A wall on that side would hold it back (it would hug the wall or back away), so the other side is
+                    // tried too, with the half-planes taken about leaning that way (about the velocity it has, each
+                    // neighbour's half-plane says which side to pass on): it switches when that gets clearly further.
+                    CharBinding& cb = *chars[i].second;
+                    const glm::vec2 dir = a.Want / maxSpeed, right(-dir.y, dir.x);
+                    build(a.V, false);
+                    const glm::vec2 vKeep = OrcaSolve(lines, hard, maxSpeed, glm::normalize(dir + 0.25f * cb.Lean * right) * maxSpeed);
+                    v = vKeep;
+                    if (hard > 0) {
+                        const glm::vec2 other = glm::normalize(dir - 0.25f * cb.Lean * right) * maxSpeed;
+                        build(other, true);
+                        const glm::vec2 vOther = OrcaSolve(lines, hard, maxSpeed, other);
+                        if (glm::dot(vOther, dir) > glm::dot(vKeep, dir) + 0.1f * maxSpeed) { v = vOther; cb.Lean = -cb.Lean; }
+                    }
+                }
+                else {
+                    build(a.V, false);
+                    v = OrcaSolve(lines, hard, maxSpeed, glm::vec2(0.0f));
                 }
                 if (!std::isfinite(v.x) || !std::isfinite(v.y)) continue;
+                if (a.Yields && glm::length(v) < kStill) v = glm::vec2(0.0f);
                 chars[i].second->Steer = glm::vec3(v.x, 0.0f, v.y);
             }
         }
 
+        // Static geometry round a steering character: rays out in kWallRays directions at `y` (just above the steps it
+        // would walk up), static bodies only, out to its radius + `reach`; each hit point (relative to p) becomes a
+        // still obstacle of no size that the character avoids entirely (the half-plane a character gets, share 1).
+        // Points rather than planes, so a wall's end doesn't block the way round it.
+        void WallPoints(const glm::vec2& p, float y, float r, float reach, std::vector<glm::vec2>& out) const {
+            constexpr int kWallRays = 12;
+            out.clear();
+            const float len = r + kWallGap + reach;
+            RayFilter filter(IgnoreList{}, true);
+            for (int k = 0; k < kWallRays; k++) {
+                const float ang = 6.2831853f * k / kWallRays;
+                const glm::vec2 dir(std::cos(ang), std::sin(ang));
+                JPH::RRayCast ray{ JPH::RVec3(p.x, y, p.y), JPH::Vec3(dir.x * len, 0.0f, dir.y * len) };
+                JPH::RayCastResult hit;
+                if (!System.GetNarrowPhaseQuery().CastRay(ray, hit, {}, {}, filter)) continue;
+                const float d = hit.mFraction * len;
+                if (d > 1e-3f) out.push_back(dir * d);   // (one starting inside something has nothing to steer by)
+            }
+        }
         // Characters push each other. Each one is a solid capsule to the others (their sweeps hit its inner body), so
         // on its own a character walking into another stops. Before they move, every touching pair closing in along the
         // line between them is given one shared speed along it, momentum kept (an inelastic collision: (m1 v1 + m2 v2) /

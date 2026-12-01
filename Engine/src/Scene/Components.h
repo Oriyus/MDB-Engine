@@ -118,6 +118,7 @@ namespace Engine {
         bool Avoid = false;              // steers its wanted move round other characters (reciprocal velocity obstacles)
         float AvoidPriority = 0.5f;      // 0..1: two avoiding characters share the steering by it (1 = the others make way)
         float AvoidHorizon = 1.5f;       // s: how far ahead it looks for characters it would walk into
+        float AvoidYield = 1.0f;         // m/s: standing still (no move), it steps aside this fast for one about to walk into it (0 = never)
     };
 
     // An extra shape for the rigid body of the nearest ancestor that has one (a compound collider):

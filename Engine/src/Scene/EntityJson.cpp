@@ -114,6 +114,7 @@ namespace Engine {
             if (c.Avoid) j["character"]["avoid"] = true;
             if (c.AvoidPriority != 0.5f) j["character"]["avoidPriority"] = c.AvoidPriority;
             if (c.AvoidHorizon != 1.5f) j["character"]["avoidHorizon"] = c.AvoidHorizon;
+            if (c.AvoidYield != 1.0f) j["character"]["avoidYield"] = c.AvoidYield;
         }
         if (e.Has<ColliderComponent>()) {
             auto& c = e.Get<ColliderComponent>();
@@ -473,6 +474,7 @@ namespace Engine {
             c.Avoid = jc.value("avoid", c.Avoid);
             c.AvoidPriority = jc.value("avoidPriority", c.AvoidPriority);
             c.AvoidHorizon = jc.value("avoidHorizon", c.AvoidHorizon);
+            c.AvoidYield = jc.value("avoidYield", c.AvoidYield);
             e.Add<CharacterControllerComponent>(c);
         }
         if (j.contains("collider")) {

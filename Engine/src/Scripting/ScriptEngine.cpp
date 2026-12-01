@@ -597,6 +597,8 @@ namespace Engine {
                 [charComp](const CharRef& c, float v) { charComp(c).AvoidPriority = v; }),
             "avoid_horizon", sol::property([charComp](const CharRef& c) { return charComp(c).AvoidHorizon; },
                 [charComp](const CharRef& c, float v) { charComp(c).AvoidHorizon = v; }),
+            "avoid_yield", sol::property([charComp](const CharRef& c) { return charComp(c).AvoidYield; },
+                [charComp](const CharRef& c, float v) { charComp(c).AvoidYield = v; }),
             "steer", sol::readonly_property([charPhys](const CharRef& c) { return charPhys(c).GetCharacterState(c.E.Handle).Steer; }));
 
         lua.new_usertype<BodyRef>("Body", sol::no_constructor,
@@ -731,6 +733,7 @@ namespace Engine {
                     c.Avoid = opts->get<sol::optional<bool>>("avoid").value_or(c.Avoid);
                     c.AvoidPriority = opts->get<sol::optional<float>>("avoid_priority").value_or(c.AvoidPriority);
                     c.AvoidHorizon = opts->get<sol::optional<float>>("avoid_horizon").value_or(c.AvoidHorizon);
+                    c.AvoidYield = opts->get<sol::optional<float>>("avoid_yield").value_or(c.AvoidYield);
                 }
                 e.Owner->Registry().emplace_or_replace<CharacterControllerComponent>(e.Handle, c);
                 if (Physics) Physics->Invalidate(e.Handle);    // a rigid body of its own is dropped (the character is its body)
