@@ -20,7 +20,10 @@ namespace Engine {
     //   States      play a clip, or a 1D blend space: clips placed along a parameter (walk at 1, run at 4), the two
     //               around its value blended and kept in step (one shared phase, so feet stay matched), or a 2D
     //               blend space: clips placed on a plane of two parameters (strafe x, forward y), weighted by
-    //               gradient band interpolation (AnimBlend2DWeights) and kept in step the same way.
+    //               gradient band interpolation (AnimBlend2DWeights) and kept in step the same way. A blend point
+    //               can hold another blend space instead of a clip (a blend tree: walk / run by speed, each of them
+    //               a lean left / straight / right by turn); it all flattens into one weighted list of clips that
+    //               share the state's phase (AnimStateClipWeights).
     //   Transitions from a state (or from Any State) to another when all conditions hold and, with an exit time,
     //               once the state's phase has passed it; the two states cross-fade over Duration seconds.
     //               Triggers in the conditions are reset when it is taken. Entering a state sends scripts
@@ -40,16 +43,6 @@ namespace Engine {
         float Value = 0.0f;
     };
 
-    struct AnimBlendPoint {
-        std::string Clip;
-        float Threshold = 0.0f;          // where along the blend parameter this clip plays alone
-        float Speed = 1.0f;              // playback speed of this clip at that point
-        glm::vec2 Position{ 0.0f };      // Blend2D: where on the (BlendParam, BlendParamY) plane this clip plays alone
-        // Cycle offset, 0..1 of the clip, added to the state's shared phase (looping states): lines up clips that
-        // start on different feet, so the blend steps with one foot instead of averaging two into a shuffle
-        float Offset = 0.0f;
-    };
-
     enum class AnimStateKind : int { Clip = 0, Blend1D = 1, Blend2D = 2 };
     // How a 2D blend weighs its clips (gradient bands, Johansen 2009):
     //   Directional  in polar terms about the origin (speed and heading): for locomotion, where the points are
@@ -57,6 +50,30 @@ namespace Engine {
     //                directions the speed is kept, where averaging the vectors would shorten it.
     //   Cartesian    plain X / Y distances: for parameters that aren't a direction (lean x aim, mood x energy)
     enum class AnimBlend2DMode : int { Directional = 0, Cartesian = 1 };
+
+    struct AnimBlendSpace;
+    struct AnimBlendPoint {
+        std::string Clip;
+        float Threshold = 0.0f;          // where along the blend parameter this clip plays alone
+        float Speed = 1.0f;              // playback speed of this clip at that point (a nested blend: x its own speeds)
+        glm::vec2 Position{ 0.0f };      // Blend2D: where on the (BlendParam, BlendParamY) plane this clip plays alone
+        // Cycle offset, 0..1 of the clip, added to the state's shared phase (looping states): lines up clips that
+        // start on different feet, so the blend steps with one foot instead of averaging two into a shuffle.
+        // (A nested blend: added to its own points' offsets.)
+        float Offset = 0.0f;
+        // A blend tree: one entry = a blend space plays at this point instead of Clip (its weights times this point's,
+        // its clips in step with the rest of the state). Empty = the clip.
+        std::vector<AnimBlendSpace> Nested;
+        bool IsNested() const { return !Nested.empty(); }
+    };
+    // A blend space nested at a blend point (Blend1D or Blend2D, with the same meaning as on a state)
+    struct AnimBlendSpace {
+        AnimStateKind Kind = AnimStateKind::Blend1D;
+        std::string BlendParam, BlendParamY;
+        AnimBlend2DMode Mode = AnimBlend2DMode::Directional;
+        std::vector<AnimBlendPoint> Points;
+    };
+    constexpr int kMaxBlendDepth = 4;    // nesting levels below a state (deeper ones play nothing; Issues says so)
     struct AnimState {
         int Id = 0;                      // unique in its layer; transitions refer to it
         std::string Name = "State";
@@ -122,8 +139,15 @@ namespace Engine {
     // against every other one (its weight falls to 0 at the other point) and keeps the smallest; beyond the
     // outermost points the nearest keep the weight. Points on the same spot share it.
     void AnimBlend2DWeights(const std::vector<glm::vec2>& points, glm::vec2 at, AnimBlend2DMode mode, std::vector<float>& out);
-    // The weight of each of a state's Points with the animator's parameter values now (empty for a clip state)
+    // The weight of each of a state's Points with the animator's parameter values now (empty for a clip state); a
+    // nested point's weight is its whole blend space's
     void AnimStateWeights(const AnimState& s, const AnimGraph& g, const AnimatorComponent& an, std::vector<float>& out);
+    // The same for a nested blend space's points
+    void AnimBlendSpaceWeights(const AnimBlendSpace& b, const AnimGraph& g, const AnimatorComponent& an, std::vector<float>& out);
+    // Every clip the state plays now with its share (nested blends multiplied out; one clip may come more than once
+    // from different branches, summed here). Weights under 0.001 at any level are left out, the rest renormalised.
+    void AnimStateClipWeights(const AnimState& s, const AnimGraph& g, const AnimatorComponent& an,
+                              std::vector<std::pair<std::string, float>>& out);
 
     // What the base layer's leading clip did this frame (root motion follows it)
     struct AnimGraphBase {

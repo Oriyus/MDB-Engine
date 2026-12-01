@@ -7,6 +7,7 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <set>
 
 using json = nlohmann::json;
@@ -54,6 +55,56 @@ namespace Engine {
             return s == "<" ? AnimCondOp::Less : s == "==" ? AnimCondOp::Equal : s == "!=" ? AnimCondOp::NotEqual
                  : s == "true" ? AnimCondOp::IsTrue : s == "false" ? AnimCondOp::IsFalse : AnimCondOp::Greater;
         }
+
+        // A blend's parameters and points, on a state or a nested blend space: { kind, param, paramY, mode, points }.
+        // A nested point is { "blend": { ...the same... }, threshold / at, speed, offset } instead of { "clip" }.
+        void BlendToJson(AnimStateKind kind, const std::string& px, const std::string& py, AnimBlend2DMode mode,
+                         const std::vector<AnimBlendPoint>& points, json& js) {
+            const bool twoD = kind == AnimStateKind::Blend2D;
+            js["param"] = px;
+            if (twoD) {
+                js["paramY"] = py;
+                js["mode"] = mode == AnimBlend2DMode::Cartesian ? "cartesian" : "directional";
+            }
+            json pts = json::array();
+            for (const AnimBlendPoint& p : points) {
+                json jp;
+                if (p.IsNested()) {
+                    const AnimBlendSpace& b = p.Nested.front();
+                    json jb = { { "kind", b.Kind == AnimStateKind::Blend2D ? "blend2d" : "blend1d" } };
+                    BlendToJson(b.Kind, b.BlendParam, b.BlendParamY, b.Mode, b.Points, jb);
+                    jp["blend"] = jb;
+                }
+                else jp["clip"] = p.Clip;
+                if (twoD) jp["at"] = p.Position; else jp["threshold"] = p.Threshold;
+                jp["speed"] = p.Speed;
+                if (p.Offset != 0.0f) jp["offset"] = p.Offset;
+                pts.push_back(jp);
+            }
+            js["points"] = pts;
+        }
+        std::vector<AnimBlendPoint> PointsFromJson(const json& js, int depth) {
+            std::vector<AnimBlendPoint> out;
+            for (const json& jp : js.value("points", json::array())) {
+                AnimBlendPoint p;
+                p.Clip = jp.value("clip", std::string());
+                p.Threshold = jp.value("threshold", 0.0f);
+                p.Speed = jp.value("speed", 1.0f);
+                if (jp.contains("at")) p.Position = jp["at"].get<glm::vec2>();
+                p.Offset = jp.value("offset", 0.0f);
+                if (auto jb = jp.find("blend"); jb != jp.end() && jb->is_object() && depth < 32) {
+                    AnimBlendSpace b;
+                    b.Kind = jb->value("kind", std::string("blend1d")) == "blend2d" ? AnimStateKind::Blend2D : AnimStateKind::Blend1D;
+                    b.BlendParam = jb->value("param", std::string());
+                    b.BlendParamY = jb->value("paramY", std::string());
+                    b.Mode = jb->value("mode", std::string("directional")) == "cartesian" ? AnimBlend2DMode::Cartesian : AnimBlend2DMode::Directional;
+                    b.Points = PointsFromJson(*jb, depth + 1);
+                    p.Nested.push_back(std::move(b));
+                }
+                out.push_back(std::move(p));
+            }
+            return out;
+        }
     }
 
     json AnimGraph::ToJson() const {
@@ -71,22 +122,7 @@ namespace Engine {
                 json js = { { "id", s.Id },{ "name", s.Name },{ "kind", kind },
                             { "speed", s.Speed },{ "speedParam", s.SpeedParam },{ "loop", s.Loop },{ "pos", s.Pos } };
                 if (s.Kind == AnimStateKind::Clip) js["clip"] = s.Clip;
-                else {
-                    const bool twoD = s.Kind == AnimStateKind::Blend2D;
-                    js["param"] = s.BlendParam;
-                    if (twoD) {
-                        js["paramY"] = s.BlendParamY;
-                        js["mode"] = s.Mode == AnimBlend2DMode::Cartesian ? "cartesian" : "directional";
-                    }
-                    json pts = json::array();
-                    for (const AnimBlendPoint& p : s.Points) {
-                        json jp = twoD ? json{ { "clip", p.Clip },{ "at", p.Position },{ "speed", p.Speed } }
-                                       : json{ { "clip", p.Clip },{ "threshold", p.Threshold },{ "speed", p.Speed } };
-                        if (p.Offset != 0.0f) jp["offset"] = p.Offset;
-                        pts.push_back(jp);
-                    }
-                    js["points"] = pts;
-                }
+                else BlendToJson(s.Kind, s.BlendParam, s.BlendParamY, s.Mode, s.Points, js);
                 states.push_back(js);
             }
             jl["states"] = states;
@@ -136,12 +172,7 @@ namespace Engine {
                 s.BlendParam = js.value("param", std::string());
                 s.BlendParamY = js.value("paramY", std::string());
                 s.Mode = js.value("mode", std::string("directional")) == "cartesian" ? AnimBlend2DMode::Cartesian : AnimBlend2DMode::Directional;
-                for (const json& jp : js.value("points", json::array())) {
-                    AnimBlendPoint p{ jp.value("clip", std::string()), jp.value("threshold", 0.0f), jp.value("speed", 1.0f) };
-                    if (jp.contains("at")) p.Position = jp["at"].get<glm::vec2>();
-                    p.Offset = jp.value("offset", 0.0f);
-                    s.Points.push_back(p);
-                }
+                s.Points = PointsFromJson(js, 0);
                 s.Speed = js.value("speed", 1.0f);
                 s.SpeedParam = js.value("speedParam", std::string());
                 s.Loop = js.value("loop", true);
@@ -196,6 +227,47 @@ namespace Engine {
             if (p.Name.empty()) out.push_back("A parameter has no name");
             else if (!names.insert(p.Name).second) out.push_back("Two parameters are called \"" + p.Name + "\"");
         }
+        // A blend space on a state or nested at a point (`where` names it: "Layer: State: " plus "point 2: " per level)
+        std::function<void(AnimStateKind, const std::string&, const std::string&, AnimBlend2DMode,
+                           const std::vector<AnimBlendPoint>&, const std::string&, int)> checkBlend;
+        checkBlend = [&](AnimStateKind kind, const std::string& px, const std::string& py, AnimBlend2DMode mode,
+                         const std::vector<AnimBlendPoint>& points, const std::string& where, int depth) {
+            if (px.empty()) out.push_back(where + "no blend parameter");
+            else if (!paramOk(px)) out.push_back(where + "no parameter \"" + px + "\"");
+            if (kind == AnimStateKind::Blend2D) {
+                if (py.empty()) out.push_back(where + "no Y parameter");
+                else if (!paramOk(py)) out.push_back(where + "no parameter \"" + py + "\"");
+                else if (py == px) out.push_back(where + "X and Y are the same parameter");
+                for (size_t a = 0; a < points.size(); a++)
+                    for (size_t b = a + 1; b < points.size(); b++)
+                        if (glm::length(points[a].Position - points[b].Position) < 1e-4f)
+                            out.push_back(where + "two clips at the same point (they share its weight)");
+                // Directional measures headings, which wrap half a turn away from each point: with no point
+                // within half a turn either way, the weights jump across that line
+                if (mode == AnimBlend2DMode::Directional) {
+                    std::vector<float> headings;
+                    for (const AnimBlendPoint& p : points)
+                        if (glm::length(p.Position) > 1e-4f) headings.push_back(std::atan2(p.Position.y, p.Position.x));
+                    std::sort(headings.begin(), headings.end());
+                    float gap = headings.empty() ? 0.0f : headings.front() + 6.2831853f - headings.back();
+                    for (size_t k = 1; k < headings.size(); k++) gap = std::max(gap, headings[k] - headings[k - 1]);
+                    if (headings.size() >= 1 && gap > 3.1416f + 0.01f)
+                        out.push_back(where + "the directions leave a gap over half a turn: the blend jumps across it "
+                                              "(add clips that way, or use Cartesian)");
+                }
+            }
+            if (points.size() < 2) out.push_back(where + "a blend needs two clips or more");
+            for (size_t i = 0; i < points.size(); i++) {
+                const AnimBlendPoint& p = points[i];
+                if (p.IsNested()) {
+                    const std::string sub = where + "point " + std::to_string(i + 1) + ": ";
+                    if (depth + 1 > kMaxBlendDepth) { out.push_back(sub + "blends nested deeper than " + std::to_string(kMaxBlendDepth) + " play nothing"); continue; }
+                    const AnimBlendSpace& b = p.Nested.front();
+                    checkBlend(b.Kind, b.BlendParam, b.BlendParamY, b.Mode, b.Points, sub, depth + 1);
+                }
+                else if (!p.Clip.empty() && !clipOk(p.Clip)) out.push_back(where + "the model has no clip \"" + p.Clip + "\"");
+            }
+        };
         if (Layers.empty()) out.push_back("The graph has no layers");
         for (const AnimGraphLayer& L : Layers) {
             const std::string at = L.Name + ": ";
@@ -208,35 +280,7 @@ namespace Engine {
                     if (s.Clip.empty()) out.push_back(where + "no clip");
                     else if (!clipOk(s.Clip)) out.push_back(where + "the model has no clip \"" + s.Clip + "\"");
                 }
-                else {
-                    if (s.BlendParam.empty()) out.push_back(where + "no blend parameter");
-                    else if (!paramOk(s.BlendParam)) out.push_back(where + "no parameter \"" + s.BlendParam + "\"");
-                    if (s.Kind == AnimStateKind::Blend2D) {
-                        if (s.BlendParamY.empty()) out.push_back(where + "no Y parameter");
-                        else if (!paramOk(s.BlendParamY)) out.push_back(where + "no parameter \"" + s.BlendParamY + "\"");
-                        else if (s.BlendParamY == s.BlendParam) out.push_back(where + "X and Y are the same parameter");
-                        for (size_t a = 0; a < s.Points.size(); a++)
-                            for (size_t b = a + 1; b < s.Points.size(); b++)
-                                if (glm::length(s.Points[a].Position - s.Points[b].Position) < 1e-4f)
-                                    out.push_back(where + "two clips at the same point (they share its weight)");
-                        // Directional measures headings, which wrap half a turn away from each point: with no point
-                        // within half a turn either way, the weights jump across that line
-                        if (s.Mode == AnimBlend2DMode::Directional) {
-                            std::vector<float> headings;
-                            for (const AnimBlendPoint& p : s.Points)
-                                if (glm::length(p.Position) > 1e-4f) headings.push_back(std::atan2(p.Position.y, p.Position.x));
-                            std::sort(headings.begin(), headings.end());
-                            float gap = headings.empty() ? 0.0f : headings.front() + 6.2831853f - headings.back();
-                            for (size_t k = 1; k < headings.size(); k++) gap = std::max(gap, headings[k] - headings[k - 1]);
-                            if (headings.size() >= 1 && gap > 3.1416f + 0.01f)
-                                out.push_back(where + "the directions leave a gap over half a turn: the blend jumps across it "
-                                                      "(add clips that way, or use Cartesian)");
-                        }
-                    }
-                    if (s.Points.size() < 2) out.push_back(where + "a blend needs two clips or more");
-                    for (const AnimBlendPoint& p : s.Points)
-                        if (!p.Clip.empty() && !clipOk(p.Clip)) out.push_back(where + "the model has no clip \"" + p.Clip + "\"");
-                }
+                else checkBlend(s.Kind, s.BlendParam, s.BlendParamY, s.Mode, s.Points, where, 0);
                 if (!paramOk(s.SpeedParam)) out.push_back(where + "no parameter \"" + s.SpeedParam + "\" (speed)");
             }
             // Reachable from the entry, or from Any State
@@ -384,8 +428,67 @@ namespace Engine {
             return p ? p->Default : fallback;
         }
 
+        // The weight of each point of a blend space (a state's or a nested one) with the parameters now
+        void PointWeights(AnimStateKind kind, const std::string& px, const std::string& py, AnimBlend2DMode mode,
+                          const std::vector<AnimBlendPoint>& points, const AnimGraph& g, const AnimatorComponent& an,
+                          std::vector<float>& out) {
+            out.assign(kind == AnimStateKind::Clip ? 0 : points.size(), 0.0f);
+            if (out.empty()) return;
+            if (kind == AnimStateKind::Blend2D) {
+                static thread_local std::vector<glm::vec2> at;
+                at.clear();
+                for (const AnimBlendPoint& p : points) at.push_back(p.Position);
+                const glm::vec2 v(ParamValue(an, g, px, 0.0f), ParamValue(an, g, py, 0.0f));
+                AnimBlend2DWeights(at, v, mode, out);
+                return;
+            }
+            // 1D: the two points around the value (one past either end)
+            static thread_local std::vector<size_t> order;
+            order.resize(points.size());
+            for (size_t i = 0; i < order.size(); i++) order[i] = i;
+            std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return points[a].Threshold < points[b].Threshold; });
+            const float v = ParamValue(an, g, px, 0.0f);
+            if (v <= points[order.front()].Threshold) { out[order.front()] = 1.0f; return; }
+            if (v >= points[order.back()].Threshold) { out[order.back()] = 1.0f; return; }
+            for (size_t k = 0; k + 1 < order.size(); k++) {
+                const float a = points[order[k]].Threshold, b = points[order[k + 1]].Threshold;
+                if (v < a || v > b) continue;
+                const float t = b - a > 1e-6f ? (v - a) / (b - a) : 0.0f;
+                out[order[k]] = 1.0f - t;
+                out[order[k + 1]] = t;
+                return;
+            }
+        }
+
+        // Adds the clips of a blend space at `weight` of the state (nested ones multiplied out): each point's weight
+        // x `weight`, its speed x `speed`, its offset + `offset`. Points with next to no weight aren't sampled (a 2D
+        // blend touches most of its points a little); the rest are renormalised. In point order, so the leading
+        // clip is stable when two weigh the same.
+        void AddBlendClips(AnimStateKind kind, const std::string& px, const std::string& py, AnimBlend2DMode mode,
+                           const std::vector<AnimBlendPoint>& points, const AnimGraph& g, const AnimatorComponent& an,
+                           float weight, float speed, float offset, int depth,
+                           const std::function<void(const std::string&, float, float, float)>& add) {
+            static thread_local std::vector<float> levels[kMaxBlendDepth + 1];   // one per level: recursion below
+            std::vector<float>& w = levels[depth];
+            PointWeights(kind, px, py, mode, points, g, an, w);
+            float sum = 0.0f;
+            for (float x : w) if (x >= 1e-3f) sum += x;
+            if (sum <= 0.0f) return;
+            for (size_t i = 0; i < points.size() && i < w.size(); i++) {
+                if (w[i] < 1e-3f) continue;
+                const AnimBlendPoint& p = points[i];
+                const float pw = weight * w[i] / sum;
+                if (!p.IsNested()) { add(p.Clip, pw, speed * p.Speed, offset + p.Offset); continue; }
+                if (depth + 1 > kMaxBlendDepth) continue;                           // too deep (Issues): nothing
+                const AnimBlendSpace& b = p.Nested.front();
+                AddBlendClips(b.Kind, b.BlendParam, b.BlendParamY, b.Mode, b.Points, g, an, pw, speed * p.Speed,
+                              offset + p.Offset, depth + 1, add);
+            }
+        }
+
         // The clips a state plays now and their weights: one for a clip state, the two around the parameter's value
-        // for a 1D blend (one past either end)
+        // for a 1D blend (one past either end), and so on down a blend tree. Copies of one clip at the same speed and
+        // offset (from different branches) are merged, so it is sampled once and its events fire once.
         void StateClips(const AnimState& s, const AnimGraph& g, const AnimatorComponent& an, const Model& m,
                         std::vector<ClipSample>& out) {
             out.clear();
@@ -397,17 +500,12 @@ namespace Engine {
                 c.Duration = m.AnimationDuration(c.Clip);
                 c.Speed = speed;
                 c.Offset = s.Loop ? offset - std::floor(offset) : 0.0f;
+                for (ClipSample& o : out)
+                    if (o.Clip == c.Clip && o.Speed == c.Speed && o.Offset == c.Offset) { o.Weight += w; return; }
                 out.push_back(c);
             };
             if (s.Kind == AnimStateKind::Clip) { add(s.Clip, 1.0f, 1.0f, 0.0f); return; }
-            static thread_local std::vector<float> w;
-            AnimStateWeights(s, g, an, w);
-            // Clips with next to no weight aren't sampled (a 2D blend touches most of its points a little); the
-            // rest are renormalised. In point order, so the leading clip is stable when two weigh the same.
-            float sum = 0.0f;
-            for (float x : w) if (x >= 1e-3f) sum += x;
-            for (size_t i = 0; i < s.Points.size() && i < w.size(); i++)
-                if (w[i] >= 1e-3f) add(s.Points[i].Clip, w[i] / sum, s.Points[i].Speed, s.Points[i].Offset);
+            AddBlendClips(s.Kind, s.BlendParam, s.BlendParamY, s.Mode, s.Points, g, an, 1.0f, 1.0f, 0.0f, 0, add);
         }
 
         // Seconds for one pass through the state at speed 1: the clips' lengths (at their own speeds) by weight
@@ -488,32 +586,20 @@ namespace Engine {
     }
 
     void AnimStateWeights(const AnimState& s, const AnimGraph& g, const AnimatorComponent& an, std::vector<float>& out) {
-        out.assign(s.Kind == AnimStateKind::Clip ? 0 : s.Points.size(), 0.0f);
-        if (out.empty()) return;
-        if (s.Kind == AnimStateKind::Blend2D) {
-            static thread_local std::vector<glm::vec2> at;
-            at.clear();
-            for (const AnimBlendPoint& p : s.Points) at.push_back(p.Position);
-            const glm::vec2 v(ParamValue(an, g, s.BlendParam, 0.0f), ParamValue(an, g, s.BlendParamY, 0.0f));
-            AnimBlend2DWeights(at, v, s.Mode, out);
-            return;
-        }
-        // 1D: the two points around the value (one past either end)
-        static thread_local std::vector<size_t> order;
-        order.resize(s.Points.size());
-        for (size_t i = 0; i < order.size(); i++) order[i] = i;
-        std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return s.Points[a].Threshold < s.Points[b].Threshold; });
-        const float v = ParamValue(an, g, s.BlendParam, 0.0f);
-        if (v <= s.Points[order.front()].Threshold) { out[order.front()] = 1.0f; return; }
-        if (v >= s.Points[order.back()].Threshold) { out[order.back()] = 1.0f; return; }
-        for (size_t k = 0; k + 1 < order.size(); k++) {
-            const float a = s.Points[order[k]].Threshold, b = s.Points[order[k + 1]].Threshold;
-            if (v < a || v > b) continue;
-            const float t = b - a > 1e-6f ? (v - a) / (b - a) : 0.0f;
-            out[order[k]] = 1.0f - t;
-            out[order[k + 1]] = t;
-            return;
-        }
+        PointWeights(s.Kind, s.BlendParam, s.BlendParamY, s.Mode, s.Points, g, an, out);
+    }
+    void AnimBlendSpaceWeights(const AnimBlendSpace& b, const AnimGraph& g, const AnimatorComponent& an, std::vector<float>& out) {
+        PointWeights(b.Kind, b.BlendParam, b.BlendParamY, b.Mode, b.Points, g, an, out);
+    }
+    void AnimStateClipWeights(const AnimState& s, const AnimGraph& g, const AnimatorComponent& an,
+                              std::vector<std::pair<std::string, float>>& out) {
+        out.clear();
+        auto add = [&](const std::string& clip, float w, float, float) {
+            for (auto& [name, x] : out) if (name == clip) { x += w; return; }
+            out.emplace_back(clip, w);
+        };
+        if (s.Kind == AnimStateKind::Clip) { out.emplace_back(s.Clip, 1.0f); return; }
+        AddBlendClips(s.Kind, s.BlendParam, s.BlendParamY, s.Mode, s.Points, g, an, 1.0f, 1.0f, 0.0f, 0, add);
     }
 
     void EvaluateAnimGraph(AnimatorComponent& an, const Model& model, float dt, std::vector<Model::NodePose>& pose,

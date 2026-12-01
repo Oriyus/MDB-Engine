@@ -1837,11 +1837,9 @@ namespace Engine {
                 if (!an.GraphData || l >= an.GraphData->Layers.size() || l >= an.GraphLayers.size()) return out;
                 const AnimState* s = an.GraphData->Layers[l].Find(an.GraphLayers[l].State);
                 if (!s) return out;
-                if (s->Kind == AnimStateKind::Clip) { out[s->Clip] = 1.0f; return out; }
-                std::vector<float> w;
-                AnimStateWeights(*s, *an.GraphData, an, w);
-                for (size_t i = 0; i < w.size(); i++)
-                    if (w[i] > 0.0f) out[s->Points[i].Clip] = out.get<sol::optional<float>>(s->Points[i].Clip).value_or(0.0f) + w[i];
+                std::vector<std::pair<std::string, float>> w;          // nested blends multiplied out
+                AnimStateClipWeights(*s, *an.GraphData, an, w);
+                for (const auto& [clip, x] : w) if (x > 0.0f) out[clip] = x;
                 return out;
             },
             // play_state(name [, layer = 1, blend = 0.2]): go to a state now, whatever the transitions say

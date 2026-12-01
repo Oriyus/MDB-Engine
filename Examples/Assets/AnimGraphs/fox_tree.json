@@ -1,0 +1,238 @@
+{
+  "layers": [
+    {
+      "additive": false,
+      "anyPos": [
+        20.0,
+        260.0
+      ],
+      "entry": 1,
+      "entryPos": [
+        20.0,
+        40.0
+      ],
+      "mask": "",
+      "name": "Base",
+      "states": [
+        {
+          "id": 1,
+          "kind": "blend1d",
+          "loop": true,
+          "name": "Tree",
+          "param": "speed",
+          "points": [
+            {
+              "clip": "Survey",
+              "speed": 1.0,
+              "threshold": 0.0
+            },
+            {
+              "blend": {
+                "kind": "blend1d",
+                "param": "pace",
+                "points": [
+                  {
+                    "clip": "Walk",
+                    "speed": 1.0,
+                    "threshold": 0.0
+                  },
+                  {
+                    "clip": "Run",
+                    "speed": 1.0,
+                    "threshold": 1.0
+                  }
+                ]
+              },
+              "speed": 1.0,
+              "threshold": 2.0
+            }
+          ],
+          "pos": [
+            220.0,
+            30.0
+          ],
+          "speed": 1.0,
+          "speedParam": ""
+        },
+        {
+          "id": 2,
+          "kind": "blend1d",
+          "loop": true,
+          "name": "Merge",
+          "param": "speed",
+          "points": [
+            {
+              "clip": "Survey",
+              "speed": 1.0,
+              "threshold": 0.0
+            },
+            {
+              "blend": {
+                "kind": "blend1d",
+                "param": "pace",
+                "points": [
+                  {
+                    "clip": "Survey",
+                    "speed": 1.0,
+                    "threshold": 0.0
+                  },
+                  {
+                    "clip": "Walk",
+                    "speed": 1.0,
+                    "threshold": 1.0
+                  }
+                ]
+              },
+              "speed": 1.0,
+              "threshold": 1.0
+            }
+          ],
+          "pos": [
+            220.0,
+            170.0
+          ],
+          "speed": 1.0,
+          "speedParam": ""
+        },
+        {
+          "id": 3,
+          "kind": "blend1d",
+          "loop": true,
+          "name": "Tree 2D",
+          "param": "speed",
+          "points": [
+            {
+              "clip": "Survey",
+              "speed": 1.0,
+              "threshold": 0.0
+            },
+            {
+              "blend": {
+                "kind": "blend2d",
+                "mode": "cartesian",
+                "param": "x",
+                "paramY": "y",
+                "points": [
+                  {
+                    "at": [
+                      0.0,
+                      0.0
+                    ],
+                    "clip": "Walk",
+                    "speed": 1.0
+                  },
+                  {
+                    "at": [
+                      1.0,
+                      0.0
+                    ],
+                    "clip": "Run",
+                    "speed": 1.5
+                  },
+                  {
+                    "at": [
+                      0.0,
+                      1.0
+                    ],
+                    "clip": "Survey",
+                    "speed": 1.0
+                  }
+                ]
+              },
+              "offset": 0.25,
+              "speed": 2.0,
+              "threshold": 1.0
+            }
+          ],
+          "pos": [
+            220.0,
+            310.0
+          ],
+          "speed": 1.0,
+          "speedParam": ""
+        }
+      ],
+      "transitions": [
+        {
+          "conditions": [
+            {
+              "op": "true",
+              "param": "to_tree",
+              "value": 0.0
+            }
+          ],
+          "duration": 0.0,
+          "exitTime": null,
+          "from": "any",
+          "to": 1
+        },
+        {
+          "conditions": [
+            {
+              "op": "true",
+              "param": "to_merge",
+              "value": 0.0
+            }
+          ],
+          "duration": 0.0,
+          "exitTime": null,
+          "from": "any",
+          "to": 2
+        },
+        {
+          "conditions": [
+            {
+              "op": "true",
+              "param": "to_2d",
+              "value": 0.0
+            }
+          ],
+          "duration": 0.0,
+          "exitTime": null,
+          "from": "any",
+          "to": 3
+        }
+      ],
+      "weight": 1.0,
+      "weightParam": ""
+    }
+  ],
+  "params": [
+    {
+      "default": 0.0,
+      "name": "speed",
+      "type": "float"
+    },
+    {
+      "default": 0.0,
+      "name": "pace",
+      "type": "float"
+    },
+    {
+      "default": 0.0,
+      "name": "x",
+      "type": "float"
+    },
+    {
+      "default": 0.0,
+      "name": "y",
+      "type": "float"
+    },
+    {
+      "default": 0.0,
+      "name": "to_tree",
+      "type": "trigger"
+    },
+    {
+      "default": 0.0,
+      "name": "to_merge",
+      "type": "trigger"
+    },
+    {
+      "default": 0.0,
+      "name": "to_2d",
+      "type": "trigger"
+    }
+  ],
+  "version": 1
+}

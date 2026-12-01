@@ -77,6 +77,9 @@ private:
     void DrawProperties();
     void DrawStateProperties(Engine::AnimState& s);
     void DrawBlend2DPlot(Engine::AnimState& s);
+    bool DrawBlendPoints(std::vector<Engine::AnimBlendPoint>& points, bool twoD, int depth);
+    void DrawBlendSpace(Engine::AnimBlendSpace& b, int depth);
+    static std::string PointLabel(const Engine::AnimBlendPoint& p);
     void Default2DPoints(Engine::AnimState& s) const;
     void DrawTransitionProperties(int index);
     void DrawPopups();

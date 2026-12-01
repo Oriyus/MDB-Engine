@@ -372,6 +372,7 @@ public:
             const size_t hash = ag.find('#');
             m_AnimGraph.Open(ag.substr(0, hash));
             if (hash != std::string::npos) m_AnimGraph.SelectState(ag.substr(hash + 1));
+            if (EnvVar("MDB_SAVE_ANIMGRAPH") == "1") m_AnimGraph.SaveIfNamed();   // re-save it through the editor
             m_ShowAnimGraph = true;
         }
         if (EnvVar("MDB_TEST_PICK_FOLDER") == "1")                // test hook: the folder picker must show (it once hung)

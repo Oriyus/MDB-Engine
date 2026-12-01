@@ -5,6 +5,7 @@
 #include <cfloat>
 #include <cmath>
 #include <filesystem>
+#include <functional>
 #include <set>
 
 namespace fs = std::filesystem;
@@ -242,13 +243,25 @@ void AnimGraphEditor::RemoveTransition(int index) {
     m_SelTransition = -1;
 }
 
+// How a blend point reads in lists: its clip, or "blend by x[, y]" for a nested blend space
+std::string AnimGraphEditor::PointLabel(const AnimBlendPoint& p) {
+    if (!p.IsNested()) return p.Clip.empty() ? std::string("?") : p.Clip;
+    const AnimBlendSpace& b = p.Nested.front();
+    auto name = [](const std::string& n) { return n.empty() ? std::string("?") : n; };
+    return "[blend by " + name(b.BlendParam) + (b.Kind == AnimStateKind::Blend2D ? ", " + name(b.BlendParamY) : std::string()) + "]";
+}
+
 // Rename a parameter everywhere it is used (and in the live animator's values)
 void AnimGraphEditor::RenameParam(const std::string& from, const std::string& to) {
     if (from == to || from.empty()) return;
     auto fix = [&](std::string& s) { if (s == from) s = to; };
+    std::function<void(std::vector<AnimBlendPoint>&)> fixPoints = [&](std::vector<AnimBlendPoint>& pts) {
+        for (AnimBlendPoint& p : pts)
+            for (AnimBlendSpace& b : p.Nested) { fix(b.BlendParam); fix(b.BlendParamY); fixPoints(b.Points); }
+    };
     for (AnimGraphLayer& L : m_Graph.Layers) {
         fix(L.WeightParam);
-        for (AnimState& s : L.States) { fix(s.BlendParam); fix(s.BlendParamY); fix(s.SpeedParam); }
+        for (AnimState& s : L.States) { fix(s.BlendParam); fix(s.BlendParamY); fix(s.SpeedParam); fixPoints(s.Points); }
         for (AnimTransition& t : L.Transitions) for (AnimCondition& c : t.Conditions) fix(c.Param);
     }
     if (m_Live) {
@@ -836,10 +849,10 @@ void AnimGraphEditor::DrawCanvas() {
             for (size_t i = 0; i < shown; i++) {
                 char buf[112];
                 const AnimBlendPoint& p = s.Points[i];
-                const char* clip = p.Clip.empty() ? "?" : p.Clip.c_str();
-                if (blend2) std::snprintf(buf, sizeof(buf), "  %s @ %g, %g", clip, p.Position.x, p.Position.y);
-                else std::snprintf(buf, sizeof(buf), "  %s @ %g", clip, p.Threshold);
-                text(buf, clipCol(p.Clip));
+                const std::string name = PointLabel(p);
+                if (blend2) std::snprintf(buf, sizeof(buf), "  %s @ %g, %g", name.c_str(), p.Position.x, p.Position.y);
+                else std::snprintf(buf, sizeof(buf), "  %s @ %g", name.c_str(), p.Threshold);
+                text(buf, p.IsNested() ? IM_COL32(210, 190, 240, 230) : clipCol(p.Clip));
             }
             if (shown < s.Points.size()) text("  + " + std::to_string(s.Points.size() - shown) + " more", IM_COL32(200, 200, 210, 160));
         }
@@ -971,6 +984,159 @@ void AnimGraphEditor::DrawProperties() {
     if (m_Clips.empty()) ImGui::TextDisabled("Select an entity with an animated model to check clip names.");
 }
 
+// A new nested blend space: a 1D blend by the first number parameter over the first two clips (or a 2D one's default)
+static AnimBlendSpace NewBlendSpace(const AnimGraph& g, const std::vector<std::string>& clips, AnimStateKind kind) {
+    AnimBlendSpace b;
+    b.Kind = kind;
+    for (const AnimParam& p : g.Params) {
+        if (p.Type != AnimParamType::Float) continue;
+        if (b.BlendParam.empty()) b.BlendParam = p.Name;
+        else if (b.BlendParamY.empty()) { b.BlendParamY = p.Name; break; }
+    }
+    auto clip = [&](size_t i) { return clips.empty() ? std::string() : clips[i % clips.size()]; };
+    if (kind == AnimStateKind::Blend2D) {
+        const glm::vec2 at[] = { { 0, 0 }, { 0, 1 }, { 1, 0 }, { 0, -1 }, { -1, 0 } };
+        for (size_t i = 0; i < 5; i++) { AnimBlendPoint p{ clip(i), 0.0f, 1.0f }; p.Position = at[i]; b.Points.push_back(p); }
+    }
+    else for (size_t i = 0; i < 2; i++) b.Points.push_back({ clip(i), (float)i, 1.0f });
+    return b;
+}
+
+// The points of a blend space (a state's, depth 0, or a nested one): a table of clip / place / speed / offset, then a
+// section per nested blend. A point's clip cell is right-clickable to nest a blend there or go back to a clip.
+// Returns true when a point was removed (so the 2D plot drops its selection).
+bool AnimGraphEditor::DrawBlendPoints(std::vector<AnimBlendPoint>& points, bool twoD, int depth) {
+    int remove = -1;
+    if (ImGui::BeginTable("##points", twoD ? 6 : 5, ImGuiTableFlags_SizingStretchProp)) {
+        ImGui::TableSetupColumn("Clip", ImGuiTableColumnFlags_WidthStretch, 2.0f);
+        if (twoD) {
+            ImGui::TableSetupColumn("X", ImGuiTableColumnFlags_WidthStretch, 0.8f);
+            ImGui::TableSetupColumn("Y", ImGuiTableColumnFlags_WidthStretch, 0.8f);
+        }
+        else ImGui::TableSetupColumn("At", ImGuiTableColumnFlags_WidthStretch, 1.0f);
+        ImGui::TableSetupColumn("Speed", ImGuiTableColumnFlags_WidthStretch, twoD ? 0.8f : 1.0f);
+        ImGui::TableSetupColumn("Offset", ImGuiTableColumnFlags_WidthStretch, 0.8f);
+        ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed, 18.0f);
+        ImGui::TableHeadersRow();
+        for (size_t i = 0; i < points.size(); i++) {
+            AnimBlendPoint& p = points[i];
+            ImGui::PushID((int)i);
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            if (p.IsNested()) {
+                ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.82f, 0.75f, 0.95f, 1.0f));
+                ImGui::Selectable(PointLabel(p).c_str(), false);
+                ImGui::PopStyleColor();
+                ImGui::SetItemTooltip("A nested blend (edited below). Right-click to make it a clip again.");
+            }
+            else { ImGui::SetNextItemWidth(-FLT_MIN); ClipCombo("##clip", p.Clip); }
+            if (ImGui::BeginPopupContextItem("##point")) {
+                if (!p.IsNested()) {
+                    const bool deep = depth + 1 > kMaxBlendDepth;
+                    if (ImGui::MenuItem("Nest a 1D blend here", nullptr, false, !deep))
+                        p.Nested = { NewBlendSpace(m_Graph, m_Clips, AnimStateKind::Blend1D) };
+                    if (ImGui::MenuItem("Nest a 2D blend here", nullptr, false, !deep))
+                        p.Nested = { NewBlendSpace(m_Graph, m_Clips, AnimStateKind::Blend2D) };
+                }
+                else if (ImGui::MenuItem("Make it a clip")) {
+                    p.Nested.clear();
+                    if (p.Clip.empty() && !m_Clips.empty()) p.Clip = m_Clips.front();
+                }
+                ImGui::EndPopup();
+            }
+            if (twoD) {
+                ImGui::TableNextColumn(); ImGui::SetNextItemWidth(-FLT_MIN); ImGui::DragFloat("##x", &p.Position.x, 0.01f);
+                ImGui::TableNextColumn(); ImGui::SetNextItemWidth(-FLT_MIN); ImGui::DragFloat("##y", &p.Position.y, 0.01f);
+            }
+            else { ImGui::TableNextColumn(); ImGui::SetNextItemWidth(-FLT_MIN); ImGui::DragFloat("##at", &p.Threshold, 0.01f); }
+            ImGui::TableNextColumn(); ImGui::SetNextItemWidth(-FLT_MIN); ImGui::DragFloat("##speed", &p.Speed, 0.01f, 0.01f, 10.0f);
+            if (p.IsNested()) ImGui::SetItemTooltip("Multiplies the speeds inside the nested blend");
+            ImGui::TableNextColumn(); ImGui::SetNextItemWidth(-FLT_MIN); ImGui::SliderFloat("##offset", &p.Offset, 0.0f, 1.0f, "%.2f");
+            ImGui::SetItemTooltip("Cycle offset (0..1 of the clip, looping states): line up clips that start on\nthe other foot, so blending them doesn't shuffle. Match when each clip's same foot lifts.%s",
+                                  p.IsNested() ? "\nOn a nested blend: added to its points' offsets." : "");
+            ImGui::TableNextColumn(); if (ImGui::SmallButton("x")) remove = (int)i;
+            ImGui::PopID();
+        }
+        ImGui::EndTable();
+    }
+    if (remove >= 0) points.erase(points.begin() + remove);
+    auto place = [&](AnimBlendPoint& p) {
+        p.Threshold = points.empty() ? 0.0f : points.back().Threshold + 1.0f;
+        if (twoD) {
+            // somewhere free: beyond the farthest point, straight ahead
+            float far = 0.0f;
+            for (const AnimBlendPoint& q : points) far = std::max(far, glm::length(q.Position));
+            p.Position = { 0.0f, far + 1.0f };
+        }
+    };
+    if (ImGui::SmallButton("+ Clip")) {
+        AnimBlendPoint p{ m_Clips.empty() ? std::string() : m_Clips.front(), 0.0f, 1.0f };
+        place(p);
+        points.push_back(p);
+    }
+    if (depth + 1 <= kMaxBlendDepth) {
+        ImGui::SameLine();
+        if (ImGui::SmallButton("+ Blend")) {
+            AnimBlendPoint p;
+            place(p);
+            p.Nested = { NewBlendSpace(m_Graph, m_Clips, AnimStateKind::Blend1D) };
+            points.push_back(p);
+        }
+        ImGui::SetItemTooltip("A point that plays a blend of its own (a blend tree): e.g. walk and run by speed,\n"
+                              "each of them a blend of leaning left / straight / right by turn.");
+    }
+    // The nested blends, one section each
+    for (size_t i = 0; i < points.size(); i++) {
+        if (!points[i].IsNested()) continue;
+        ImGui::PushID((int)i + 1000);
+        const std::string title = "Point " + std::to_string(i + 1) + ": " + PointLabel(points[i]) + "###nested";
+        if (ImGui::TreeNodeEx(title.c_str(), ImGuiTreeNodeFlags_DefaultOpen)) {
+            DrawBlendSpace(points[i].Nested.front(), depth + 1);
+            ImGui::TreePop();
+        }
+        ImGui::PopID();
+    }
+    return remove >= 0;
+}
+
+// A nested blend space's own settings (kind, parameters, weights) and its points
+void AnimGraphEditor::DrawBlendSpace(AnimBlendSpace& b, int depth) {
+    int kind = b.Kind == AnimStateKind::Blend2D ? 1 : 0;
+    ImGui::RadioButton("1D", &kind, 0);
+    ImGui::SameLine();
+    ImGui::RadioButton("2D", &kind, 1);
+    const AnimStateKind want = kind == 1 ? AnimStateKind::Blend2D : AnimStateKind::Blend1D;
+    if (want != b.Kind) {
+        b.Kind = want;
+        if (want == AnimStateKind::Blend2D) {
+            bool placed = false;
+            for (const AnimBlendPoint& p : b.Points) placed |= p.Position != glm::vec2(0.0f);
+            if (!placed) for (AnimBlendPoint& p : b.Points) p.Position = { 0.0f, p.Threshold };
+        }
+        else {
+            bool placed = false;
+            for (const AnimBlendPoint& p : b.Points) placed |= p.Threshold != b.Points.front().Threshold;
+            if (!placed) for (AnimBlendPoint& p : b.Points) p.Threshold = glm::length(p.Position);
+        }
+    }
+    if (b.Kind == AnimStateKind::Blend2D) {
+        ParamCombo("X", b.BlendParam, true);
+        ParamCombo("Y", b.BlendParamY, true);
+        int mode = (int)b.Mode;
+        if (ImGui::Combo("Weights", &mode, "Directional\0Cartesian\0")) b.Mode = (AnimBlend2DMode)mode;
+    }
+    else ParamCombo("Blend by", b.BlendParam, true);
+    if (m_Live) {
+        std::vector<float> w;
+        AnimBlendSpaceWeights(b, m_Graph, *m_Live, w);
+        std::string line = "Live:";
+        for (size_t i = 0; i < w.size() && i < b.Points.size(); i++)
+            if (w[i] > 0.001f) line += " " + PointLabel(b.Points[i]) + " " + std::to_string((int)std::lround(w[i] * 100.0f)) + "%";
+        ImGui::TextDisabled("%s", line.c_str());
+    }
+    DrawBlendPoints(b.Points, b.Kind == AnimStateKind::Blend2D, depth);
+}
+
 void AnimGraphEditor::DrawStateProperties(AnimState& s) {
     AnimGraphLayer& L = Layer();
     const bool twoD = s.Kind == AnimStateKind::Blend2D;
@@ -1028,46 +1194,7 @@ void AnimGraphEditor::DrawStateProperties(AnimState& s) {
                                   "two directions the speed is kept. Cartesian: plain distances, for anything else.");
             DrawBlend2DPlot(s);
         }
-        int remove = -1;
-        if (ImGui::BeginTable("##points", twoD ? 6 : 5, ImGuiTableFlags_SizingStretchProp)) {
-            ImGui::TableSetupColumn("Clip", ImGuiTableColumnFlags_WidthStretch, 2.0f);
-            if (twoD) {
-                ImGui::TableSetupColumn("X", ImGuiTableColumnFlags_WidthStretch, 0.8f);
-                ImGui::TableSetupColumn("Y", ImGuiTableColumnFlags_WidthStretch, 0.8f);
-            }
-            else ImGui::TableSetupColumn("At", ImGuiTableColumnFlags_WidthStretch, 1.0f);
-            ImGui::TableSetupColumn("Speed", ImGuiTableColumnFlags_WidthStretch, twoD ? 0.8f : 1.0f);
-            ImGui::TableSetupColumn("Offset", ImGuiTableColumnFlags_WidthStretch, 0.8f);
-            ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed, 18.0f);
-            ImGui::TableHeadersRow();
-            for (size_t i = 0; i < s.Points.size(); i++) {
-                ImGui::PushID((int)i);
-                ImGui::TableNextRow();
-                ImGui::TableNextColumn(); ImGui::SetNextItemWidth(-FLT_MIN); ClipCombo("##clip", s.Points[i].Clip);
-                if (twoD) {
-                    ImGui::TableNextColumn(); ImGui::SetNextItemWidth(-FLT_MIN); ImGui::DragFloat("##x", &s.Points[i].Position.x, 0.01f);
-                    ImGui::TableNextColumn(); ImGui::SetNextItemWidth(-FLT_MIN); ImGui::DragFloat("##y", &s.Points[i].Position.y, 0.01f);
-                }
-                else { ImGui::TableNextColumn(); ImGui::SetNextItemWidth(-FLT_MIN); ImGui::DragFloat("##at", &s.Points[i].Threshold, 0.01f); }
-                ImGui::TableNextColumn(); ImGui::SetNextItemWidth(-FLT_MIN); ImGui::DragFloat("##speed", &s.Points[i].Speed, 0.01f, 0.01f, 10.0f);
-                ImGui::TableNextColumn(); ImGui::SetNextItemWidth(-FLT_MIN); ImGui::SliderFloat("##offset", &s.Points[i].Offset, 0.0f, 1.0f, "%.2f");
-                ImGui::SetItemTooltip("Cycle offset (0..1 of the clip, looping states): line up clips that start on\nthe other foot, so blending them doesn't shuffle. Match when each clip's same foot lifts.");
-                ImGui::TableNextColumn(); if (ImGui::SmallButton("x")) remove = (int)i;
-                ImGui::PopID();
-            }
-            ImGui::EndTable();
-        }
-        if (remove >= 0) { s.Points.erase(s.Points.begin() + remove); m_PlotPoint = -1; }
-        if (ImGui::SmallButton("+ Clip")) {
-            AnimBlendPoint p{ m_Clips.empty() ? std::string() : m_Clips.front(), s.Points.empty() ? 0.0f : s.Points.back().Threshold + 1.0f, 1.0f };
-            if (twoD) {
-                // somewhere free: beyond the farthest point, straight ahead
-                float far = 0.0f;
-                for (const AnimBlendPoint& q : s.Points) far = std::max(far, glm::length(q.Position));
-                p.Position = { 0.0f, far + 1.0f };
-            }
-            s.Points.push_back(p);
-        }
+        if (DrawBlendPoints(s.Points, twoD, 0)) m_PlotPoint = -1;
     }
     ImGui::DragFloat("Speed", &s.Speed, 0.01f, -5.0f, 10.0f);
     ParamCombo("Speed x", s.SpeedParam, true, "(nothing)");
@@ -1212,8 +1339,9 @@ void AnimGraphEditor::DrawBlend2DPlot(AnimState& s) {
         dl->AddCircleFilled(c, 4.0f + 7.0f * std::sqrt(wt), wt > 0.001f ? IM_COL32(110, 220, 130, 255) : IM_COL32(150, 155, 170, 255));
         dl->AddCircle(c, 4.0f + 7.0f * std::sqrt(wt) + 1.5f, hot ? IM_COL32(255, 200, 80, 255) : IM_COL32(0, 0, 0, 160), 0, hot ? 2.0f : 1.0f);
         char label[96];
-        if (wt > 0.001f) std::snprintf(label, sizeof(label), "%s %.0f%%", s.Points[i].Clip.empty() ? "?" : s.Points[i].Clip.c_str(), wt * 100.0f);
-        else std::snprintf(label, sizeof(label), "%s", s.Points[i].Clip.empty() ? "?" : s.Points[i].Clip.c_str());
+        const std::string name = PointLabel(s.Points[i]);
+        if (wt > 0.001f) std::snprintf(label, sizeof(label), "%s %.0f%%", name.c_str(), wt * 100.0f);
+        else std::snprintf(label, sizeof(label), "%s", name.c_str());
         const float lw = ImGui::CalcTextSize(label).x, rad = 9.0f + 7.0f * std::sqrt(wt);
         const float lx = c.x + rad + lw > p1.x - 4.0f ? c.x - rad - lw : c.x + rad;    // flip left at the right edge
         dl->AddText(ImVec2(lx, c.y - ImGui::GetFontSize() * 0.5f), wt > 0.001f ? IM_COL32(230, 240, 230, 240) : IM_COL32(170, 175, 185, 200), label);
