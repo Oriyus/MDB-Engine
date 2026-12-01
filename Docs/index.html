@@ -645,7 +645,7 @@ self.animator:set_ik(1, { type = "look", bone = "b_Head_05", target = player, ma
 <tr><td>Events</td><td>Entering a state calls <code>on_anim_event(self, "enter", stateName)</code>. Clip events fire from the clip that leads a blend.</td></tr>
 </table>
 <p>The example <code>AnimGraphs/fox.json</code>: Idle (Survey), Locomotion (Walk ↔ Run on <code>speed</code>), a one-shot Look reached from Any State by the <code>look_around</code> trigger and left by exit time, and an additive Head layer on <code>b_Neck_04</code> weighted by <code>head</code>. <code>Scripts/wander_graph.lua</code> drives it.</p>
-<div class="note">Graphs are read once and shared; the editor makes every edit live at once for the animators using that file (their states are kept by id). Not saved in scene files or save games: the parameters' values and the current states (a loaded game starts each layer in its entry state; scripts can restore what matters with <code>play_state</code> in <code>on_load</code>).</div>
+<div class="note">Graphs are read once and shared; the editor makes every edit live at once for the animators using that file (their states are kept by id). Save games and level changes keep each animator's parameter values and every layer's current state, its place in it and a cross-fade in progress (a state the graph has since lost starts over in the entry state); scene files don't (a level always starts in the entry states).</div>
 </section>
 
 <section class="doc" data-group="Engine" id="engine-particles">
@@ -828,7 +828,7 @@ audio.set_volume("music", 0.6)                    -- or "master"; audio.volume(b
   <li>A <b>save slot</b> holds the current level, every visited level, <code>game</code> and play time; written safely (temp file, then rename).</li>
   <li>Save folders: the game uses <code>%APPDATA%\&lt;title&gt;\Saves</code> (or <code>--save-dir</code>); the editor uses <code>%APPDATA%\MDB Engine\Editor Saves</code> (or <code>MDB_SAVE_DIR</code>).</li>
 </ul>
-<p>Not saved: physics velocities, live particles, the nav grid, Lua locals without <code>on_save</code>. See <a href="#script-saves">Scripting › Save games</a>.</p>
+<p>Animators are saved where they are: an animation graph's states and parameters, or a clip and its time. Not saved: physics velocities, live particles, the nav grid, Lua locals without <code>on_save</code>. See <a href="#script-saves">Scripting › Save games</a>.</p>
 </section>
 
 <section class="doc" data-group="Engine" id="engine-events">
@@ -967,6 +967,7 @@ audio.set_volume("music", 0.6)                    -- or "master"; audio.volume(b
 <tr><th>Script</th><th>Checks</th></tr>
 <tr><td><code>nav_test.lua</code></td><td>Navigation grid (22 checks)</td></tr>
 <tr><td><code>save_test.lua</code></td><td>Saves, loads, level changes, restart (46)</td></tr>
+<tr><td><code>anim_save_test.lua</code></td><td>Animators in save games: graph state, phase and parameters, a cross-fade in progress, a clip's time (12; <code>MDB_SCENE=demo.json</code>)</td></tr>
 <tr><td><code>ui_test.lua</code></td><td>Laid-out UI with a simulated pointer (21)</td></tr>
 <tr><td><code>dialogue_test.lua</code></td><td>Dialogue runner on the Sage's dialogue (31)</td></tr>
 <tr><td><code>anim_graph_test.lua</code></td><td>Animation graphs on a spawned fox: states, blend, conditions, triggers, Any State, exit time, play_state, an additive layer weight (17)</td></tr>
@@ -1019,7 +1020,7 @@ MDBEditor.exe &gt; log.txt</code></pre>
   <li>Only the first sun is used. Point and spot lights are unlimited (up to 4096), but at most 4 + 64 lights cast shadows at a time (all from the shadow atlas; 4 + 24 by default). Contact shadows fill in small gaps for 2 lights a pixel. Lights can be spheres, tubes or rectangles; area lights shadow from their centre (softened by their size), and shader-graph materials light them as points. Cookies (images, flipbooks) and IES profiles work on any light; a profile shapes the light but does not set its brightness, and a cookie image edited while in use keeps its old copy.</li>
   <li>Transparency is sorted per entity, not per triangle; glass boxes show front faces only.</li>
   <li>SSAO darkens direct light too when the depth pre-pass is off (then it is multiplied in afterwards).</li>
-  <li>Animation: no nested graphs (blend trees) or Delaunay-style 2D blending, no full-body IK; graph states are not kept in save games.</li>
+  <li>Animation: no nested graphs (blend trees) or Delaunay-style 2D blending, no full-body IK.</li>
   <li>Compound bodies don't rebuild when parts move during Play; Inspector body changes apply on the next Play.</li>
   <li>Navigation bakes once, single-threaded, from static bodies only.</li>
   <li>Terrain: level of detail without blending between levels (a chunk changes level in one step, within the error), one material blend of 4 layers (no per-layer normal maps), no holes; scripts can read it but not sculpt it.</li>

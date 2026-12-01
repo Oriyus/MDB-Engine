@@ -10,6 +10,74 @@ namespace Engine {
 
     using json = nlohmann::json;
 
+    namespace {
+        // Where an Animator is in its playback (runtime state the scene file never has): the graph's parameters and
+        // each layer's state, phase and fade, or the clip and its time. Only save games and level changes keep it
+        // (EntityState below), so scene files, prefab overrides and the undo history don't see it.
+        json AnimStateToJson(const AnimatorComponent& a) {
+            json j;
+            if (a.GraphData && !a.GraphLayers.empty()) {
+                json params = json::object();
+                for (const auto& [name, v] : a.Params) params[name] = v;
+                json layers = json::array();
+                for (const AnimGraphLayerState& l : a.GraphLayers) {
+                    json jl = { { "state", l.State },{ "phase", l.Phase },{ "time", l.StateTime } };
+                    // A fade from a held pose (kept only in memory) ends at once when loaded
+                    if (l.Fade < 1.0f && l.From >= 0 && !l.FromHeld) {
+                        jl["from"] = l.From;
+                        jl["fromPhase"] = l.FromPhase;
+                        jl["fade"] = l.Fade;
+                        jl["fadeDuration"] = l.FadeDuration;
+                        jl["transition"] = l.Transition;
+                    }
+                    layers.push_back(jl);
+                }
+                j["params"] = params;
+                j["layers"] = layers;
+            }
+            if (!a.ActiveClip.empty()) {
+                j["clip"] = a.ActiveClip;
+                j["time"] = a.Time;
+                if (a.Fade < 1.0f && !a.FadeFrom.empty())
+                    j["fadeFrom"] = { { "clip", a.FadeFrom },{ "time", a.FadeFromTime },{ "fade", a.Fade } };
+            }
+            return j;
+        }
+
+        // After ComponentsFromJson made the Animator afresh. A state the graph no longer has is replaced by its entry
+        // state on the next update (EvaluateAnimGraph), parameters it gained get their defaults, lost ones are unused.
+        void AnimStateFromJson(const json& j, AnimatorComponent& a) {
+            if (auto p = j.find("params"); p != j.end() && p->is_object())
+                for (const auto& [name, v] : p->items()) if (v.is_number()) a.Params[name] = v.get<float>();
+            if (auto ls = j.find("layers"); ls != j.end() && ls->is_array()) {
+                a.GraphLayers.assign(ls->size(), AnimGraphLayerState{});
+                for (size_t i = 0; i < ls->size(); i++) {
+                    const json& jl = (*ls)[i];
+                    AnimGraphLayerState& l = a.GraphLayers[i];
+                    l.State = jl.value("state", -1);
+                    l.Phase = jl.value("phase", 0.0f);
+                    l.StateTime = jl.value("time", 0.0f);
+                    l.From = jl.value("from", -1);
+                    l.FromPhase = jl.value("fromPhase", 0.0f);
+                    l.Fade = l.From >= 0 ? jl.value("fade", 1.0f) : 1.0f;
+                    l.FadeDuration = jl.value("fadeDuration", 0.0f);
+                    l.Transition = l.From >= 0 ? jl.value("transition", -1) : -1;
+                }
+            }
+            if (auto c = j.find("clip"); c != j.end() && c->is_string()) {
+                a.ActiveClip = c->get<std::string>();
+                a.Time = j.value("time", 0.0f);
+                a.Fade = 1.0f;
+                a.FadeFrom.clear();
+                if (auto f = j.find("fadeFrom"); f != j.end() && f->is_object()) {
+                    a.FadeFrom = f->value("clip", std::string());
+                    a.FadeFromTime = f->value("time", 0.0f);
+                    a.Fade = a.FadeFrom.empty() ? 1.0f : f->value("fade", 1.0f);
+                }
+            }
+        }
+    }
+
     json EntityState(Scene& scene, entt::entity handle, const ResourceRegistry& resources) {
         Entity e(handle, &scene);
         json j;
@@ -23,6 +91,10 @@ namespace Engine {
             if (pc.Node != 0) j["node"] = pc.Node;
         }
         j.update(ComponentsToJson(e, resources));
+        if (const auto* an = scene.Registry().try_get<AnimatorComponent>(handle)) {
+            json as = AnimStateToJson(*an);
+            if (!as.empty()) j["animState"] = std::move(as);
+        }
         return j;
     }
 
@@ -46,6 +118,8 @@ namespace Engine {
         if (j.contains("prefab")) e.Add<PrefabComponent>(PrefabComponent{ j["prefab"].get<std::string>(), j.value("node", uint64_t(0)) });
         else if (e.Has<PrefabComponent>()) e.Remove<PrefabComponent>();
         ComponentsFromJson(j, e, resources);
+        if (auto as = j.find("animState"); as != j.end() && as->is_object())
+            if (auto* an = scene.Registry().try_get<AnimatorComponent>(e.GetHandle())) AnimStateFromJson(*as, *an);
         return e.GetHandle();
     }
 
