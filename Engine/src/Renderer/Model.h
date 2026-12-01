@@ -100,6 +100,12 @@ namespace Engine {
         int RootMotionNode(int clip) const;
         glm::vec3 SampleNodeTranslation(int clip, int node, float time) const;
         glm::mat4 ParentRestGlobal(int node) const;
+        // For fitting ragdolls: the number of skeleton nodes, whether a node is a bone (moves vertices), and a sample of the
+        // skinned vertices (at most about 16k, evenly spread) at rest in model space with the node that moves each most
+        struct SkinSample { glm::vec3 Position{ 0.0f }; int Node = 0; };
+        int NodeCount() const { return (int)m_Nodes.size(); }
+        bool IsBoneNode(int node) const;
+        const std::vector<SkinSample>& SkinSamples() const { return m_SkinSamples; }
         // Add the clips of another file made for the same skeleton (an animation-only .glb / .fbx): channels are
         // matched to this model's nodes by name (others are left out, with a warning); a clip named like one
         // already here is skipped. Returns how many were added (0 and *error on failure). ResourceLibrary does
@@ -140,6 +146,7 @@ namespace Engine {
         std::vector<Clip> m_Clips;
         std::vector<std::string> m_ClipNames;
         std::vector<glm::mat4> m_RestPalette;
+        std::vector<SkinSample> m_SkinSamples;
     };
 
 } // namespace Engine

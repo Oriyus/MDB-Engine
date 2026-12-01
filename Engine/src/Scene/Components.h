@@ -249,6 +249,47 @@ namespace Engine {
         bool  Broken = false;             // broke during play (saved, so a save game keeps the door off its hinges)
     };
 
+    // A ragdoll: physics bodies on the bones of the entity's skinned model (it needs an Animator), joined by swing-twist
+    // joints. Off, the animation poses the model as usual; Active, the bodies are created where the bones are (moving as
+    // the animation moved them) and the physics poses those bones instead, while the bones between keep their animation
+    // (fingers, a tail's tip). The entity's own rigid body or character controller is left out while active, and the
+    // entity follows the root part (its origin on the ground under it). Turning it off fades back to the animation over
+    // BlendOut seconds from where the bodies lay.
+    //   Parts       bones with a body, parents first; the first is the root (the pelvis). A part's body runs from its bone
+    //               to its first child part's bone (or the end of its bones); Length 0 = that, else that many metres.
+    //               Radius in metres (entity space: the entity's scale applies). Mass is a share of the ragdoll's Mass.
+    //               SwingLimit: degrees it may lean from its parent part; TwistMin / TwistMax: degrees it may turn
+    //               about its own length
+    //   Friction    the bodies' surface friction; JointFriction (N*m) stiffens the joints (0 = limp)
+    //   Hitboxes    while off, the parts follow the animation as bodies that collide with nothing but are hit by raycasts
+    //               and overlap queries (hit.bone tells which): for aiming at limbs
+    enum class RagdollShape : int { Capsule = 0, Box = 1, Sphere = 2 };   // saved by name
+    struct RagdollPart {
+        std::string Bone;
+        RagdollShape Shape = RagdollShape::Capsule;
+        float Radius = 0.1f;
+        float Length = 0.0f;
+        float Mass = 1.0f;
+        float SwingLimit = 40.0f;
+        float TwistMin = -25.0f, TwistMax = 25.0f;
+        bool operator==(const RagdollPart&) const = default;
+    };
+    struct RagdollComponent {
+        std::vector<RagdollPart> Parts;
+        float Mass = 30.0f;               // kg, all parts together
+        float Friction = 0.6f;
+        float JointFriction = 2.0f;
+        float BlendOut = 0.4f;
+        bool  Hitboxes = false;
+        bool  Active = false;             // saved: a save game restarts the fall from the animated pose
+
+        // Runtime (not saved): written by PhysicsWorld, read by Scene::UpdateAnimations / ApplyRagdolls
+        float Weight = 0.0f;              // 1 = the bodies pose the bones, fading to 0 after Active goes off
+        std::vector<glm::mat4> PartWorld; // each built part's bone in world space (as the bodies left it)
+        std::vector<int> PartNodes;       // the skeleton node of each PartWorld entry
+        std::vector<glm::mat4> AnimGlobals;   // the animated pose (model space) before the bodies override it
+    };
+
     // A reflection probe: the scene seen from the entity's position, baked into a cubemap (SceneRenderer, Renderer/
     // ReflectionProbes) and used instead of the sky for reflections, and for the diffuse ambient light, by surfaces
     // inside its box. The box is Size metres in the entity's local axes (rotation and scale apply), centred on it.

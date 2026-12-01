@@ -14,6 +14,7 @@
 #include "Renderer/DrawList.h"
 #include "Renderer/RenderStats.h"
 #include "Scene/Terrain.h"
+#include "Scene/Ragdoll.h"
 #include "Animation/AnimGraph.h"
 #include "Core/Log.h"
 #include <glad/glad.h>
@@ -639,7 +640,23 @@ namespace Engine {
                 const glm::vec3 modelForward = glm::normalize(entityToModel * glm::vec3(0.0f, 0.0f, 1.0f));
                 SolveIK(*model, an, pose, targets, modelForward, entityToModel, restGlobals);
             }
+            // A ragdoll: keep the animated pose, then let its bodies pose their bones on top
+            if (auto* rc = m_Registry.try_get<RagdollComponent>(e)) {
+                rc->AnimGlobals = an.Globals;
+                if (rc->Weight > 0.0f)
+                    ApplyRagdollPose(*model, glm::inverse(GetWorldMatrix(e) * mr.LocalOffset), *rc, an.Globals);
+            }
             model->GlobalsToPalette(an.Globals, an.Palette);
+        }
+    }
+
+    void Scene::ApplyRagdolls() {
+        for (auto [e, rc, an, mr] : m_Registry.view<RagdollComponent, AnimatorComponent, MeshRendererComponent>().each()) {
+            if (rc.Weight <= 0.0f) continue;
+            const Model* model = dynamic_cast<const Model*>(mr.Geometry.get());
+            if (!model || !model->IsSkinned()) continue;
+            if (ApplyRagdollPose(*model, glm::inverse(GetWorldMatrix(e) * mr.LocalOffset), rc, an.Globals))
+                model->GlobalsToPalette(an.Globals, an.Palette);
         }
     }
 
@@ -694,6 +711,7 @@ namespace Engine {
         if (auto* c = m_Registry.try_get<GrassBlockerComponent>(handle))     s.GrassBlocker = *c;
         if (auto* c = m_Registry.try_get<ReflectionProbeComponent>(handle))  s.Probe = *c;
         if (auto* c = m_Registry.try_get<JointComponent>(handle))            s.Joint = *c;
+        if (auto* c = m_Registry.try_get<RagdollComponent>(handle))          s.Ragdoll = *c;
         if (auto* c = m_Registry.try_get<NpcComponent>(handle))              s.Npc = *c;
         if (auto* c = m_Registry.try_get<PickupComponent>(handle))           s.Pickup = *c;
         if (auto* c = m_Registry.try_get<PrefabComponent>(handle))           s.Prefab = *c;
@@ -728,6 +746,7 @@ namespace Engine {
         if (s.GrassBlocker)     m_Registry.emplace<GrassBlockerComponent>(e, *s.GrassBlocker);
         if (s.Probe)            m_Registry.emplace<ReflectionProbeComponent>(e, *s.Probe);
         if (s.Joint)            m_Registry.emplace<JointComponent>(e, *s.Joint);
+        if (s.Ragdoll)          m_Registry.emplace<RagdollComponent>(e, *s.Ragdoll);
         if (s.Npc)              m_Registry.emplace<NpcComponent>(e, *s.Npc);
         if (s.Pickup)           m_Registry.emplace<PickupComponent>(e, *s.Pickup);
         if (s.Prefab)           m_Registry.emplace<PrefabComponent>(e, *s.Prefab);

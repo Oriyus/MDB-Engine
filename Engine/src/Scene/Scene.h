@@ -48,6 +48,7 @@ namespace Engine {
         std::optional<GrassBlockerComponent>        GrassBlocker;
         std::optional<ReflectionProbeComponent>     Probe;
         std::optional<JointComponent>               Joint;
+        std::optional<RagdollComponent>             Ragdoll;
         std::optional<NpcComponent>                 Npc;
         std::optional<PickupComponent>              Pickup;
         std::optional<PrefabComponent>              Prefab;
@@ -169,6 +170,9 @@ namespace Engine {
         void UpdateOrbitPositions();   // place orbiting entities from their current angle, without advancing it
         // Advance every Animator by dt and compute its bone matrices (dt 0: just pose it, e.g. in the editor)
         void UpdateAnimations(float dt);
+        // Pose ragdolled bones from their bodies (RagdollComponent::PartWorld, blended by Weight) on top of the animated
+        // pose UpdateAnimations kept; PhysicsWorld::Step calls it after moving the bodies, so the frame shows the newest
+        void ApplyRagdolls();
         // Foot placement (AnimatorComponent::Feet) asks these. GroundRay: the first hit of a ray from origin along dir
         // within maxDistance, ignoring entity `ignore` (point and normal out); GameSession sets it to a physics raycast
         // during Play, and without it the feet are left as animated. Grounded: 1 / 0 when the entity is a character

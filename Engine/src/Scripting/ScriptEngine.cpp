@@ -9,6 +9,7 @@
 #include "Audio/AudioEngine.h"
 #include "Scene/Prefab.h"
 #include "Renderer/Model.h"
+#include "Scene/Ragdoll.h"
 #include "Renderer/RenderStats.h"
 #include "Renderer/LightClusters.h"
 #include "Scene/Particles.h"
@@ -92,6 +93,7 @@ namespace Engine {
         struct CameraRef { ScriptEntity E; };
         struct ProbeRef { ScriptEntity E; };
         struct JointRef { ScriptEntity E; };
+        struct RagdollRef { ScriptEntity E; };
         struct AudioRef  { ScriptEntity E; };
         struct AnimatorRef { ScriptEntity E; };
         struct ParticlesRef { ScriptEntity E; };
@@ -245,6 +247,44 @@ namespace Engine {
         void ReportError(const std::string& msg);
 
         ScriptEntity Wrap(entt::entity h) const { return ScriptEntity{ h, ActiveScene }; }
+        // A physics query hit as a Lua table: entity, point, normal, distance, and bone (a ragdoll part's, else nil)
+        sol::table HitTable(const RayHit& h) const {
+            sol::table t = Lua->create_table_with("entity", Wrap(h.Entity), "point", h.Point, "normal", h.Normal, "distance", h.Distance);
+            if (!h.Bone.empty()) t["bone"] = h.Bone;
+            return t;
+        }
+        // Ragdoll parts <-> Lua: { { bone, shape, radius, length, mass, swing, twist = { min, max } }, ... }
+        sol::table RagdollPartsTable(const RagdollComponent& rc) const {
+            sol::table out = Lua->create_table((int)rc.Parts.size(), 0);
+            int i = 1;
+            for (const auto& p : rc.Parts)
+                out[i++] = Lua->create_table_with("bone", p.Bone, "shape", std::string(RagdollShapeName(p.Shape)),
+                    "radius", p.Radius, "length", p.Length, "mass", p.Mass, "swing", p.SwingLimit,
+                    "twist", Lua->create_table_with(1, p.TwistMin, 2, p.TwistMax));
+            return out;
+        }
+        static std::vector<RagdollPart> RagdollPartsFrom(const sol::table& t) {
+            std::vector<RagdollPart> parts;
+            for (size_t i = 1; i <= t.size(); i++) {
+                const sol::optional<sol::table> e = t.get<sol::optional<sol::table>>(i);
+                if (!e) throw std::runtime_error("ragdoll parts: each part is a table { bone = ..., ... }");
+                RagdollPart p;
+                p.Bone = e->get<sol::optional<std::string>>("bone").value_or("");
+                if (p.Bone.empty()) throw std::runtime_error("ragdoll parts: a part without a bone");
+                if (auto s = e->get<sol::optional<std::string>>("shape"))
+                    if (!RagdollShapeFromName(*s, p.Shape)) throw std::runtime_error("ragdoll parts: unknown shape '" + *s + "' (capsule, box, sphere)");
+                p.Radius = std::max(e->get<sol::optional<float>>("radius").value_or(p.Radius), 0.005f);
+                p.Length = std::max(e->get<sol::optional<float>>("length").value_or(p.Length), 0.0f);
+                p.Mass = std::max(e->get<sol::optional<float>>("mass").value_or(p.Mass), 0.0f);
+                p.SwingLimit = std::clamp(e->get<sol::optional<float>>("swing").value_or(p.SwingLimit), 0.0f, 175.0f);
+                if (auto tw = e->get<sol::optional<sol::table>>("twist")) {
+                    p.TwistMin = std::clamp(tw->get<sol::optional<float>>(1).value_or(p.TwistMin), -175.0f, 0.0f);
+                    p.TwistMax = std::clamp(tw->get<sol::optional<float>>(2).value_or(p.TwistMax), 0.0f, 175.0f);
+                }
+                parts.push_back(p);
+            }
+            return parts;
+        }
         sol::object MakeEntity(entt::entity h) const { return sol::make_object(*Lua, Wrap(h)); }
 
         // e.mesh.lods / add_mesh{ lods }: { { geometry = name, distance = metres }, ... }, sorted nearest first
@@ -751,6 +791,33 @@ namespace Engine {
                 e.Owner->Registry().emplace_or_replace<ReflectionProbeComponent>(e.Handle, p);
                 return ProbeRef{ e };
             },
+            "ragdoll", sol::readonly_property([](const ScriptEntity& e) -> sol::optional<RagdollRef> {
+                if (e.Has<RagdollComponent>()) return RagdollRef{ e };
+                return sol::nullopt;
+            }),
+            // add_ragdoll{ mass, friction, joint_friction, blend_out, hitboxes, active, parts = { { bone, ... }, ... } }:
+            // without parts they are fitted to the skeleton. Needs a skinned model; adds an Animator if there is none.
+            "add_ragdoll", [](const ScriptEntity& e, sol::optional<sol::table> opts) {
+                if (!e.Valid()) throw std::runtime_error("entity no longer exists");
+                auto& reg = e.Owner->Registry();
+                const auto* mr = reg.try_get<MeshRendererComponent>(e.Handle);
+                const Model* model = mr ? dynamic_cast<const Model*>(mr->Geometry.get()) : nullptr;
+                if (!model || !model->IsSkinned()) throw std::runtime_error("add_ragdoll: the entity needs a skinned model (a mesh with bones)");
+                RagdollComponent rc;
+                if (opts && opts->get<sol::optional<sol::table>>("parts")) rc.Parts = RagdollPartsFrom(opts->get<sol::table>("parts"));
+                else if (FitRagdoll(*model, mr->LocalOffset, rc) == 0) throw std::runtime_error("add_ragdoll: no bones to fit parts to");
+                if (opts) {
+                    rc.Mass = std::max(opts->get<sol::optional<float>>("mass").value_or(rc.Mass), 0.1f);
+                    rc.Friction = std::max(opts->get<sol::optional<float>>("friction").value_or(rc.Friction), 0.0f);
+                    rc.JointFriction = std::max(opts->get<sol::optional<float>>("joint_friction").value_or(rc.JointFriction), 0.0f);
+                    rc.BlendOut = std::max(opts->get<sol::optional<float>>("blend_out").value_or(rc.BlendOut), 0.0f);
+                    rc.Hitboxes = opts->get<sol::optional<bool>>("hitboxes").value_or(false);
+                    rc.Active = opts->get<sol::optional<bool>>("active").value_or(false);
+                }
+                if (!reg.all_of<AnimatorComponent>(e.Handle)) reg.emplace<AnimatorComponent>(e.Handle);
+                reg.emplace_or_replace<RagdollComponent>(e.Handle, rc);
+                return RagdollRef{ e };
+            },
             "camera", sol::readonly_property([](const ScriptEntity& e) -> sol::optional<CameraRef> {
                 if (e.Has<CameraComponent>()) return CameraRef{ e };
                 return sol::nullopt;
@@ -900,6 +967,7 @@ namespace Engine {
                 if (kind == "particles") return e.Has<ParticleEmitterComponent>();
                 if (kind == "probe") return e.Has<ReflectionProbeComponent>();
                 if (kind == "joint") return e.Has<JointComponent>();
+                if (kind == "ragdoll") return e.Has<RagdollComponent>();
                 throw std::runtime_error("unknown component kind '" + kind + "'");
             },
             "remove", [](const ScriptEntity& e, const std::string& kind) {
@@ -920,6 +988,7 @@ namespace Engine {
                 else if (kind == "particles") reg.remove<ParticleEmitterComponent>(e.Handle);
                 else if (kind == "probe") reg.remove<ReflectionProbeComponent>(e.Handle);
                 else if (kind == "joint") reg.remove<JointComponent>(e.Handle);
+                else if (kind == "ragdoll") reg.remove<RagdollComponent>(e.Handle);
                 else throw std::runtime_error("unknown component kind '" + kind + "'");
             },
 
@@ -1187,8 +1256,7 @@ namespace Engine {
             RayHit hit;
             if (!Physics || !Physics->Raycast(origin, dir, maxDist, hit, ignore ? ignore->Handle : entt::null))
                 return sol::make_object(*Lua, sol::lua_nil);
-            return Lua->create_table_with("entity", Wrap(hit.Entity), "point", hit.Point,
-                "normal", hit.Normal, "distance", hit.Distance);
+            return HitTable(hit);
         });
 
         // A sphere swept along a ray (cameras, wide probes): the same result as raycast. static_only: only the level
@@ -1198,8 +1266,7 @@ namespace Engine {
             if (!Physics || !Physics->SphereCast(origin, dir, maxDist, radius, hit, ignore ? ignore->Handle : entt::null,
                 staticOnly.value_or(false)))
                 return sol::make_object(*Lua, sol::lua_nil);
-            return Lua->create_table_with("entity", Wrap(hit.Entity), "point", hit.Point,
-                "normal", hit.Normal, "distance", hit.Distance);
+            return HitTable(hit);
         });
         // Every body touching a sphere / capsule now: one hit per entity, nearest first
         auto overlapOpts = [](const sol::optional<sol::table>& opts, entt::entity& ignore, bool& statics, bool& triggers) {
@@ -1213,8 +1280,7 @@ namespace Engine {
             sol::table out = Lua->create_table(static_cast<int>(hits.size()), 0);
             int i = 1;
             for (const RayHit& h : hits)
-                out[i++] = Lua->create_table_with("entity", Wrap(h.Entity), "point", h.Point,
-                    "normal", h.Normal, "distance", h.Distance);
+                out[i++] = HitTable(h);
             return out;
         };
         scene.set_function("overlap_sphere", [this, overlapOpts, overlapResult](const glm::vec3& center, float radius,
@@ -2091,6 +2157,58 @@ namespace Engine {
             "force", sol::readonly_property([state](const JointRef& j) { return state(j).Force; }));
 
         // Reflection probes: the box, its blend, and bake() for a new capture (the scene as it is now; the next frame)
+        // e.ragdoll: settings (changes rebuild hitboxes at once; a simulated ragdoll takes them the next time it starts),
+        // active (true starts it from the animated pose; false fades back to the animation over blend_out seconds),
+        // stop([seconds]), add_impulse(impulse [, bone [, point]]), fit() (parts from the skeleton again), and the
+        // read-only weight (1 simulated .. 0 animated), simulated, velocity (m/s, the mean of its parts)
+        lua.new_usertype<RagdollRef>("Ragdoll", sol::no_constructor,
+            "active", sol::property(
+                [](const RagdollRef& r) { return r.E.Get<RagdollComponent>().Active; },
+                [](const RagdollRef& r, bool v) { r.E.Get<RagdollComponent>().Active = v; }),
+            "hitboxes", sol::property(
+                [](const RagdollRef& r) { return r.E.Get<RagdollComponent>().Hitboxes; },
+                [](const RagdollRef& r, bool v) { r.E.Get<RagdollComponent>().Hitboxes = v; }),
+            "mass", sol::property(
+                [](const RagdollRef& r) { return r.E.Get<RagdollComponent>().Mass; },
+                [](const RagdollRef& r, float v) { r.E.Get<RagdollComponent>().Mass = std::max(v, 0.1f); }),
+            "friction", sol::property(
+                [](const RagdollRef& r) { return r.E.Get<RagdollComponent>().Friction; },
+                [](const RagdollRef& r, float v) { r.E.Get<RagdollComponent>().Friction = std::max(v, 0.0f); }),
+            "joint_friction", sol::property(
+                [](const RagdollRef& r) { return r.E.Get<RagdollComponent>().JointFriction; },
+                [](const RagdollRef& r, float v) { r.E.Get<RagdollComponent>().JointFriction = std::max(v, 0.0f); }),
+            "blend_out", sol::property(
+                [](const RagdollRef& r) { return r.E.Get<RagdollComponent>().BlendOut; },
+                [](const RagdollRef& r, float v) { r.E.Get<RagdollComponent>().BlendOut = std::max(v, 0.0f); }),
+            "parts", sol::property(
+                [this](const RagdollRef& r) { return RagdollPartsTable(r.E.Get<RagdollComponent>()); },
+                [](const RagdollRef& r, const sol::table& t) { r.E.Get<RagdollComponent>().Parts = RagdollPartsFrom(t); }),
+            "weight", sol::readonly_property([](const RagdollRef& r) { return r.E.Get<RagdollComponent>().Weight; }),
+            "simulated", sol::readonly_property([this](const RagdollRef& r) {
+                r.E.Get<RagdollComponent>();
+                return Physics && Physics->RagdollSimulated(r.E.Handle);
+            }),
+            "velocity", sol::readonly_property([this](const RagdollRef& r) {
+                r.E.Get<RagdollComponent>();
+                return Physics ? Physics->GetRagdollVelocity(r.E.Handle) : glm::vec3(0.0f);
+            }),
+            "stop", [](const RagdollRef& r, sol::optional<float> seconds) {
+                auto& rc = r.E.Get<RagdollComponent>();
+                if (seconds) rc.BlendOut = std::max(*seconds, 0.0f);
+                rc.Active = false;
+            },
+            "add_impulse", [this](const RagdollRef& r, const glm::vec3& impulse, sol::optional<std::string> bone, sol::optional<glm::vec3> point) {
+                r.E.Get<RagdollComponent>();
+                if (Physics) Physics->AddRagdollImpulse(r.E.Handle, impulse, bone.value_or(""), point ? &*point : nullptr);
+            },
+            "fit", [](const RagdollRef& r) {
+                auto& rc = r.E.Get<RagdollComponent>();
+                const auto* mr = r.E.Owner->Registry().try_get<MeshRendererComponent>(r.E.Handle);
+                const Model* model = mr ? dynamic_cast<const Model*>(mr->Geometry.get()) : nullptr;
+                if (!model || !model->IsSkinned()) throw std::runtime_error("ragdoll:fit(): the entity needs a skinned model");
+                return FitRagdoll(*model, mr->LocalOffset, rc);
+            });
+
         lua.new_usertype<ProbeRef>("ReflectionProbe", sol::no_constructor,
             "size", sol::property(
                 [](const ProbeRef& p) { return p.E.Get<ReflectionProbeComponent>().Size; },
@@ -2419,8 +2537,7 @@ namespace Engine {
             RayHit hit;
             if (!Physics || !ScreenRay(x, y, o, d) || !Physics->Raycast(o, d, maxDist.value_or(500.0f), hit))
                 return sol::make_object(*Lua, sol::lua_nil);
-            return Lua->create_table_with("entity", Wrap(hit.Entity), "point", hit.Point,
-                "normal", hit.Normal, "distance", hit.Distance);
+            return HitTable(hit);
         });
 
         sol::table nav = lua.create_named_table("nav");
@@ -3056,6 +3173,10 @@ namespace Engine {
         };
         Events.push_back({ "npc_died", data() });
         if (def && !def->DeathEvent.empty()) Events.push_back({ def->DeathEvent, data() });
+        if (auto* rc = reg.try_get<RagdollComponent>(h)) {   // it goes limp and stays (scripts can remove it later)
+            rc->Active = true;
+            return;
+        }
         if (!def || def->RemoveOnDeath) PendingDestroy.push_back(h);
     }
 

@@ -25,6 +25,7 @@
 #include "Scripting/ScriptEngine.h"
 #include "Audio/AudioEngine.h"
 #include "Scene/Prefab.h"
+#include "Scene/Ragdoll.h"
 #include "Scene/Particles.h"
 #include "Core/Profiler.h"
 #include "Renderer/SceneRenderer.h"
@@ -2255,6 +2256,84 @@ public:
             if (ProjectToViewport(anchor, origin, size, pa)) {
                 dl->AddCircleFilled(pa, selected ? 5.0f : 3.5f, col, 12);
                 if (jc.Type == JointType::Fixed) dl->AddRect(ImVec2(pa.x - 6, pa.y - 6), ImVec2(pa.x + 6, pa.y + 6), col);
+            }
+        }
+    }
+
+    // Ragdolls: each part's body (capsule, box or sphere) where the current pose puts it, and a dot at each joint. Selected
+    // ragdolls always, all with View > Colliders. While simulated the bones follow the bodies, so this shows the bodies.
+    void DrawRagdolls(const ImVec2& origin, const ImVec2& size) {
+        using namespace Engine;
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        static std::vector<RagdollBodyDesc> bodies;
+        static std::vector<Model::NodePose> pose;
+        static std::vector<glm::mat4> rest;
+        for (auto [e, rc, mr] : m_Scene.Registry().view<RagdollComponent, MeshRendererComponent>().each()) {
+            const bool selected = IsSelected(e);
+            if ((!selected && !m_ShowColliders) || m_Scene.IsEditorHidden(e)) continue;
+            const Model* model = dynamic_cast<const Model*>(mr.Geometry.get());
+            if (!model || !model->IsSkinned()) continue;
+            const auto* an = m_Scene.Registry().try_get<AnimatorComponent>(e);
+            const std::vector<glm::mat4>* globals = an && (int)an->Globals.size() >= model->NodeCount() ? &an->Globals : nullptr;
+            if (!globals) {
+                model->SamplePose(-1, 0.0f, pose);
+                model->PoseToGlobals(pose, rest);
+                globals = &rest;
+            }
+            const glm::mat4 world = m_Scene.GetWorldMatrix(e);
+            glm::vec3 t, s; glm::quat r;
+            Scene::Decompose(world, t, r, s);
+            RagdollBodies(*model, *globals, world * mr.LocalOffset, std::max({ std::abs(s.x), std::abs(s.y), std::abs(s.z) }), rc, bodies);
+
+            const bool live = m_PlayState != PlayState::Edit && m_Session->Physics().RagdollSimulated(e);
+            const ImU32 col = live ? IM_COL32(255, 120, 60, selected ? 255 : 170) : selected ? IM_COL32(255, 170, 70, 255) : IM_COL32(230, 150, 70, 140);
+            const float w = selected ? 1.5f : 1.0f;
+            auto line = [&](const glm::vec3& a, const glm::vec3& b) {
+                ImVec2 pa, pb;
+                if (ProjectToViewport(a, origin, size, pa) && ProjectToViewport(b, origin, size, pb)) dl->AddLine(pa, pb, col, w);
+            };
+            auto arc = [&](const glm::vec3& c, const glm::vec3& u, const glm::vec3& v, float rad, float a0, float a1) {
+                const int n = 12;
+                glm::vec3 prev = c + (u * std::cos(a0) + v * std::sin(a0)) * rad;
+                for (int k = 1; k <= n; k++) {
+                    const float a = a0 + (a1 - a0) * k / n;
+                    const glm::vec3 p = c + (u * std::cos(a) + v * std::sin(a)) * rad;
+                    line(prev, p);
+                    prev = p;
+                }
+            };
+            for (const auto& b : bodies) {
+                const glm::vec3 x = b.Rotation * glm::vec3(1, 0, 0), y = b.Rotation * glm::vec3(0, 1, 0), z = b.Rotation * glm::vec3(0, 0, 1);
+                const float rad = b.Radius;
+                if (b.Shape == RagdollShape::Box) {
+                    const float h = std::max(b.HalfLength, 0.01f);
+                    for (int i = 0; i < 4; i++) {
+                        const float sx = (i & 1) ? rad : -rad, sz = (i & 2) ? rad : -rad;
+                        line(b.Center + x * sx - y * h + z * sz, b.Center + x * sx + y * h + z * sz);
+                    }
+                    for (float sy : { -h, h }) {
+                        const glm::vec3 c = b.Center + y * sy;
+                        line(c + (x + z) * rad, c + (x - z) * rad); line(c + (x - z) * rad, c - (x + z) * rad);
+                        line(c - (x + z) * rad, c + (z - x) * rad); line(c + (z - x) * rad, c + (x + z) * rad);
+                    }
+                }
+                else if (b.Shape == RagdollShape::Capsule && b.HalfLength - rad > 1e-3f) {
+                    const float h = b.HalfLength - rad;
+                    const glm::vec3 lo = b.Center - y * h, hi = b.Center + y * h;
+                    arc(lo, x, z, rad, 0.0f, 6.2831853f);
+                    arc(hi, x, z, rad, 0.0f, 6.2831853f);
+                    line(lo + x * rad, hi + x * rad); line(lo - x * rad, hi - x * rad);
+                    line(lo + z * rad, hi + z * rad); line(lo - z * rad, hi - z * rad);
+                    arc(hi, x, y, rad, 0.0f, 3.14159265f); arc(hi, z, y, rad, 0.0f, 3.14159265f);
+                    arc(lo, x, -y, rad, 0.0f, 3.14159265f); arc(lo, z, -y, rad, 0.0f, 3.14159265f);
+                }
+                else {
+                    arc(b.Center, x, z, rad, 0.0f, 6.2831853f);
+                    arc(b.Center, x, y, rad, 0.0f, 6.2831853f);
+                    arc(b.Center, y, z, rad, 0.0f, 6.2831853f);
+                }
+                ImVec2 pj;
+                if (ProjectToViewport(b.Joint, origin, size, pj)) dl->AddCircleFilled(pj, selected ? 3.0f : 2.0f, col, 8);
             }
         }
     }
@@ -4749,6 +4828,7 @@ private:
 
         if (m_ShowColliders && !m_ViewingGame) DrawColliders(origin, size);
         if (!m_ViewingGame) DrawJoints(origin, size);
+        if (!m_ViewingGame) DrawRagdolls(origin, size);
         if (!m_ViewingGame && m_ShowFrustums) DrawCameraFrustums(origin, size);
         if (!m_ViewingGame && m_ShowLightGizmos) { DrawReflectionProbes(origin, size); DrawSunGizmos(origin, size); DrawPointLightGizmos(origin, size); }
         if (!m_ViewingGame && m_ShowGrassBlockers) DrawGrassBlockers(origin, size);
@@ -5479,6 +5559,95 @@ private:
             ImGui::PopID();
         }
 
+        if (e.Has<RagdollComponent>() && ImGui::CollapsingHeader("Ragdoll", ImGuiTreeNodeFlags_DefaultOpen)) {
+            auto& rc = e.Get<RagdollComponent>();
+            ImGui::PushID("ragdoll");
+            const auto* mr = e.Has<MeshRendererComponent>() ? &e.Get<MeshRendererComponent>() : nullptr;
+            const Model* model = mr ? dynamic_cast<const Model*>(mr->Geometry.get()) : nullptr;
+            if (!model || !model->IsSkinned())
+                ImGui::TextColored(ImVec4(1.0f, 0.6f, 0.3f, 1.0f), "Needs a skinned model (a mesh with bones)");
+            else if (!e.Has<AnimatorComponent>()) {
+                ImGui::TextColored(ImVec4(1.0f, 0.6f, 0.3f, 1.0f), "Needs an Animator");
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Add")) e.Add<AnimatorComponent>();
+            }
+            ImGui::Checkbox("Active", &rc.Active);
+            ImGui::SetItemTooltip(m_PlayState == PlayState::Edit ? "Limp from the start of Play"
+                                                                 : "On: the bodies take over from the animation; off: fades back to it");
+            ImGui::SameLine();
+            ImGui::Checkbox("Hitboxes", &rc.Hitboxes);
+            ImGui::SetItemTooltip("While not active, the parts follow the animation as bodies that raycasts and overlaps hit (hit.bone), touching nothing");
+            ImGui::DragFloat("Mass", &rc.Mass, 0.5f, 0.1f, 1e5f, "%.1f kg");
+            ImGui::DragFloat("Friction", &rc.Friction, 0.01f, 0.0f, 2.0f, "%.2f");
+            ImGui::DragFloat("Joint friction", &rc.JointFriction, 0.1f, 0.0f, 1e4f, "%.1f N*m");
+            ImGui::SetItemTooltip("Resists the joints turning: 0 is limp, more is stiffer");
+            ImGui::DragFloat("Blend out", &rc.BlendOut, 0.01f, 0.0f, 5.0f, "%.2f s");
+            ImGui::SetItemTooltip("When it stops: seconds to fade from where the bodies lay back to the animation");
+            if (model && model->IsSkinned()) {
+                if (ImGui::Button("Fit to skeleton")) FitRagdoll(*model, mr->LocalOffset, rc);
+                ImGui::SetItemTooltip("Replace the parts by ones fitted to the bones and the mesh around them (and set the mass)");
+            }
+            if (ImGui::TreeNode("parts", "Parts (%d)", (int)rc.Parts.size())) {
+                const std::vector<std::string> bones = model ? model->NodeNames() : std::vector<std::string>{};
+                int removeAt = -1;
+                for (int i = 0; i < (int)rc.Parts.size(); i++) {
+                    auto& p = rc.Parts[i];
+                    ImGui::PushID(i);
+                    const bool known = !model || model->FindNode(p.Bone) >= 0;
+                    const bool open = ImGui::TreeNodeEx("part", ImGuiTreeNodeFlags_SpanAvailWidth, "%s%s%s", p.Bone.c_str(),
+                        i == 0 ? "  (root)" : "", known ? "" : "  (missing bone)");
+                    ImGui::SameLine(ImGui::GetContentRegionMax().x - 20.0f);
+                    if (ImGui::SmallButton("x")) removeAt = i;
+                    if (open) {
+                        if (ImGui::BeginCombo("Bone", p.Bone.c_str())) {
+                            for (const auto& b : bones) if (ImGui::Selectable(b.c_str(), b == p.Bone)) p.Bone = b;
+                            ImGui::EndCombo();
+                        }
+                        int shape = (int)p.Shape;
+                        if (ImGui::Combo("Shape", &shape, "Capsule\0Box\0Sphere\0")) p.Shape = (RagdollShape)shape;
+                        ImGui::DragFloat("Radius", &p.Radius, 0.002f, 0.005f, 10.0f, "%.3f m");
+                        ImGui::DragFloat("Length", &p.Length, 0.005f, 0.0f, 10.0f, p.Length > 0.0f ? "%.3f m" : "to the next part");
+                        ImGui::DragFloat("Mass share", &p.Mass, 0.005f, 0.0f, 100.0f, "%.3f");
+                        if (i > 0) {
+                            ImGui::DragFloat("Swing", &p.SwingLimit, 0.5f, 0.0f, 175.0f, "%.0f deg");
+                            ImGui::SetItemTooltip("How far it may lean from its parent part (from how they sit at rest)");
+                            float tw[2] = { p.TwistMin, p.TwistMax };
+                            if (ImGui::DragFloat2("Twist", tw, 0.5f, -175.0f, 175.0f, "%.0f deg")) {
+                                p.TwistMin = std::min(tw[0], 0.0f);
+                                p.TwistMax = std::max(tw[1], 0.0f);
+                            }
+                        }
+                        ImGui::TreePop();
+                    }
+                    ImGui::PopID();
+                }
+                if (removeAt >= 0) rc.Parts.erase(rc.Parts.begin() + removeAt);
+                if (!bones.empty() && ImGui::BeginCombo("##addpart", "Add a part...")) {
+                    for (const auto& b : bones) {
+                        bool used = false;
+                        for (const auto& p : rc.Parts) used = used || p.Bone == b;
+                        if (!used && ImGui::Selectable(b.c_str())) {
+                            RagdollPart p;
+                            p.Bone = b;
+                            rc.Parts.push_back(p);
+                        }
+                    }
+                    ImGui::EndCombo();
+                }
+                ImGui::TreePop();
+            }
+            if (m_PlayState != PlayState::Edit) {
+                auto& physics = m_Session->Physics();
+                if (physics.RagdollSimulated(e.GetHandle()))
+                    ImGui::TextDisabled("Simulated, moving %.2f m/s", glm::length(physics.GetRagdollVelocity(e.GetHandle())));
+                else if (rc.Weight > 0.0f) ImGui::TextDisabled("Fading back to the animation (%.0f%%)", rc.Weight * 100.0f);
+                else if (rc.Active) ImGui::TextDisabled("Not simulated (see the Console)");
+                else ImGui::TextDisabled(rc.Hitboxes ? "Animated, with hitboxes" : "Animated");
+            }
+            if (ImGui::Button("Remove##ragdoll")) e.Remove<RagdollComponent>();
+            ImGui::PopID();
+        }
+
         if (e.Has<ReflectionProbeComponent>() && ImGui::CollapsingHeader("Reflection Probe", ImGuiTreeNodeFlags_DefaultOpen)) {
             auto& p = e.Get<ReflectionProbeComponent>();
             ImGui::PushID("reflectionprobe");
@@ -5973,6 +6142,16 @@ private:
             if (!e.Has<GrassBlockerComponent>() && ImGui::MenuItem("Grass Blocker")) e.Add<GrassBlockerComponent>();
             if (!e.Has<ReflectionProbeComponent>() && ImGui::MenuItem("Reflection Probe")) e.Add<ReflectionProbeComponent>();
             if (!e.Has<JointComponent>() && ImGui::MenuItem("Joint")) e.Add<JointComponent>();
+            {
+                const auto* mr = e.Has<MeshRendererComponent>() ? &e.Get<MeshRendererComponent>() : nullptr;
+                const Model* model = mr ? dynamic_cast<const Model*>(mr->Geometry.get()) : nullptr;
+                if (!e.Has<RagdollComponent>() && model && model->IsSkinned() && ImGui::MenuItem("Ragdoll")) {
+                    RagdollComponent rc;
+                    FitRagdoll(*model, mr->LocalOffset, rc);
+                    if (!e.Has<AnimatorComponent>()) e.Add<AnimatorComponent>();
+                    e.Add<RagdollComponent>(rc);
+                }
+            }
             if (!e.Has<NpcComponent>() && ImGui::MenuItem("NPC")) {
                 auto db = m_Resources->LoadDatabase();
                 e.Add<NpcComponent>().Id = db->Npcs.empty() ? std::string() : db->Npcs.front().Id;

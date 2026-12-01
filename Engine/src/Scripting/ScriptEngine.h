@@ -84,6 +84,7 @@ namespace Engine {
     //   on_trigger_enter(self, other)           one of the two is a trigger (sensor) body
     //   on_trigger_exit(self, other)
     //   on_anim_event(self, name, clip)         an Animator event fired (see e.animator), or "end" of a non-looping clip
+    //   on_joint_break(self, other, force)      a joint between self and other (nil = the world) broke over its break force
     //   on_save(self) -> table                  a save game (or leaving the level) stores what it returns
     //   on_load(self, data)                     right after on_create, when the level is restored: data = that table
     //   on_event(self, name, data)              someone called events.emit(name, data) (delivered after the frame's on_update)
@@ -155,6 +156,29 @@ namespace Engine {
     //                 radius, height, center (read); max_slope (degrees), step_height, stick_down, mass, push_strength
     //                 (newtons), gravity_scale (read / write) }
     //                 Teleport by setting e.position. Gravity is applied for you; physics never turns it.
+    //   e.joint  -> nil or a joint to another body or the world (JointComponent) { type ("fixed", "point", "hinge", "slider",
+    //               "distance"), connected (entity or nil = the world), anchor, connected_anchor, axis, limits ({ min, max } or
+    //               nil), motor ("off", "velocity", "position"), motor_target, motor_force, friction, spring, damping,
+    //               break_force (0 = never), collide_connected, broken (false mends it); read only: active, angle (hinge,
+    //               degrees), position (slider, metres), length, force (newtons, last step) }
+    //   e:add_joint{ type = "hinge", connected = entity, anchor, axis, connected_anchor, limits = { min, max },
+    //                motor = "velocity", target, force, friction, spring, damping, break_force, collide_connected }
+    //   e.ragdoll -> nil or a ragdoll on the bones of its skinned model (RagdollComponent) {
+    //                active      true: the bodies take over from the animated pose (moving on as the bones moved); false:
+    //                            fades back to the animation over blend_out seconds, from where it lies (the entity's origin
+    //                            follows the root part onto the ground while active; its own body or character is left out)
+    //                stop([seconds])                    active = false (fading over seconds if given)
+    //                add_impulse(impulse [, bone [, point]])   N*s on the part holding bone (at a world point), on the part
+    //                            nearest point when bone is nil, or spread over every part; applied in the next fixed step
+    //                hitboxes    while not active, parts follow the animation for raycasts / overlaps (hit.bone)
+    //                mass (kg, all parts), friction, joint_friction (N*m: 0 limp), blend_out (seconds),
+    //                parts       a copy: { { bone, shape ("capsule", "box", "sphere"), radius, length (0 = to the next part),
+    //                            mass (a share), swing (degrees), twist = { min, max } }, ... }; assign a list to replace them
+    //                fit() -> n  parts fitted to the skeleton again
+    //                read only: weight (1 simulated .. 0 animated), simulated, velocity (m/s, the mean of its parts) }
+    //   e:add_ragdoll{ mass, friction, joint_friction, blend_out, hitboxes, active, parts = { ... } }   without parts they are
+    //                fitted to the skeleton; needs a skinned model, adds an Animator if there is none. An NPC with a ragdoll
+    //                goes limp when it dies (and stays: RemoveOnDeath is not applied)
     //   e:add_character{ radius=0.4, height=1.8, center=vec3 (the capsule's centre from the origin; 0 = origin in the middle),
     //                    max_slope=50, step_height=0.35, stick_down=0.5, mass=70, push_strength=300, gravity_scale=1 }
     //                    a rigid body on the same entity is ignored (the character is its body)
@@ -324,7 +348,9 @@ namespace Engine {
     //       Edits in the editor show at once while playing. A widget's event = "name" sends events.emit(name,
     //       { ui = path, widget, index }).
     //   ui.simulate_pointer(x, y, down [, wheel [, right]]) / ui.simulate_pointer()   test hook: overrides the pointer
-    //   scene.raycast(origin, dir, max_dist [, ignore_entity]) -> nil or { entity, point, normal, distance }
+    //   scene.raycast(origin, dir, max_dist [, ignore_entity]) -> nil or { entity, point, normal, distance, bone }
+    //                    (bone: the ragdoll part hit, else nil; the same in every query result below; ignore_entity skips its
+    //                    body, character and ragdoll parts)
     //   scene.spherecast(origin, dir, max_dist, radius [, ignore_entity [, static_only]]) -> nil or { entity, point, normal,
     //                    distance }   a sphere swept along the ray (distance = how far its centre got; 0 = touching at the start)
     //   scene.overlap_sphere(center, radius [, { ignore = entity, static = true, triggers = false }]) -> { { entity, point,

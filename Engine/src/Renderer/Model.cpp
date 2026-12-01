@@ -709,6 +709,12 @@ namespace Engine {
         std::vector<glm::mat4> palette;
         PoseToPalette(rest, palette);
         m_RestPalette = palette;
+        size_t total = 0;
+        for (const auto& p : pending) total += p.Vertices.size();
+        const size_t every = std::max<size_t>(1, total / 16000);
+        size_t counter = 0;
+        m_SkinSamples.clear();
+        m_SkinSamples.reserve(total / every + 1);
         glm::vec3 mn(FLT_MAX), mx(-FLT_MAX);
         for (auto& p : pending) {
             std::vector<glm::vec3> restPositions;
@@ -720,6 +726,12 @@ namespace Engine {
                 restPositions.push_back(rp);
                 mn = glm::min(mn, rp);
                 mx = glm::max(mx, rp);
+                if (counter++ % every == 0) {                  // a sample for fitting ragdolls: the bone moving it most
+                    int k = 0;
+                    for (int j = 1; j < 4; j++) if (sv.Weights[j] > sv.Weights[k]) k = j;
+                    const int b = sv.Bones[k];
+                    if (b >= 0 && b < (int)m_Bones.size()) m_SkinSamples.push_back({ rp, m_Bones[b].Node });
+                }
             }
             Submesh sub;
             sub.Geometry = std::make_unique<Mesh>(p.Vertices, p.Indices, restPositions);
@@ -735,6 +747,11 @@ namespace Engine {
         out.reserve(m_Nodes.size());
         for (const auto& n : m_Nodes) out.push_back(n.Name);
         return out;
+    }
+
+    bool Model::IsBoneNode(int node) const {
+        for (const auto& b : m_Bones) if (b.Node == node) return true;
+        return false;
     }
 
     int Model::FindNode(const std::string& name) const {

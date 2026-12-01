@@ -699,7 +699,30 @@ j.motor = "position"; j.motor_target = 90; j.motor_force = 500     -- swing it o
 lantern:add_joint{ type = "distance", connected = hook, limits = { 0, 2 }, spring = 2 }   -- a springy 2 m rope
 log(j.angle, j.force, j.active)        -- also position, length, broken; connected, anchor, axis, friction, break_force...
 function on_joint_break(self, other, force) log("snapped at " .. force .. " N") end</code></pre>
-<p>Example: <code>Scenes/joints.json</code> (a door, a breaking shelf, a lantern on a rope, a falling chain, a motor-driven turnstile, a lift). <code>Scripts/joint_test.lua</code> (18 checks). Joints between parts of one prefab are not remapped when the prefab is placed (duplicating keeps them). Not yet: ragdolls, cone / swing-twist limits, joints on character controllers.</p>
+<p>Example: <code>Scenes/joints.json</code> (a door, a breaking shelf, a lantern on a rope, a falling chain, a motor-driven turnstile, a lift). <code>Scripts/joint_test.lua</code> (18 checks). Joints between parts of one prefab are not remapped when the prefab is placed (duplicating keeps them). Ragdolls use swing-twist joints of their own (see Ragdolls). Not yet: six-degrees-of-freedom joints, joints on character controllers.</p>
+<h3>Ragdolls</h3>
+<p>A <b>Ragdoll</b> (Add Component &gt; Ragdoll, on an entity with a skinned model such as the Fox) puts physics bodies on the bones, joined by swing-twist joints. While it is off, the Animator poses the model as usual. Turned on, the bodies are made where the bones are, moving on as the animation was moving them, and physics poses those bones from then on; bones between them (paws, a tail's tip) keep their animation. Turned off, it fades from where the body lies back to the animation over <b>Blend out</b> seconds.</p>
+<ul>
+  <li><b>Fit to skeleton</b> (done when you add the component, or <code>e.ragdoll:fit()</code>) picks the parts. The pelvis is the first bone where the skeleton branches, and every other branching bone (a chest) is a part too, as is every bone long enough to be a limb segment. Each part's radius comes from the skinned vertices around it, and the mass from their volumes. The Fox gets 16 parts: hip, spine, neck and head, legs and tail.</li>
+  <li><b>Parts</b> are listed under the component, the first being the root. Each has a <b>bone</b>, a <b>shape</b> (capsule, box or sphere), a <b>radius</b> and a <b>length</b> (0 = from its bone to the next part's bone, or to the end of its bones). <b>Mass share</b> is its part of the ragdoll's <b>Mass</b>. <b>Swing</b> is how far it may lean from its parent part, and <b>Twist</b> how far it may turn about its own length. The limits are measured from how the bones sit at rest, not from the pose at the moment it falls.</li>
+  <li><b>Friction</b> is the bodies' surface friction. <b>Joint friction</b> (N·m) stiffens the joints: 0 is completely limp.</li>
+  <li>While active, the entity's own Rigid Body or Character Controller is left out (put back when it stops), and the entity follows the root part, with its origin on the ground below it. So its position, its bounds and where it gets up all go with the body.</li>
+  <li><b>Hitboxes</b>: while not active, the parts follow the animation as bodies that touch nothing but are hit by raycasts and overlap queries. A hit's <code>bone</code> names the part, for aiming at a head or a leg. Query results always have <code>bone</code> for ragdoll parts, and a query's <i>ignore</i> entity skips all of its parts.</li>
+  <li>An <b>NPC</b> from the database that has a ragdoll goes limp when it dies, and stays (scripts can remove it later).</li>
+  <li>The Viewport draws each part's shape for selected ragdolls, and for all of them with View &gt; Colliders (brighter while simulated).</li>
+</ul>
+<pre><code class="lua">local r = fox:add_ragdoll{}              -- parts fitted to the skeleton (or parts = { { bone = "b_Hip_01", radius = 0.15 }, ... })
+function on_collision_begin(self, other, hit)
+    if other.body and other.body.velocity:length() &gt; 4 then
+        self.ragdoll.active = true                                              -- limp, moving on as it was moving
+        self.ragdoll:add_impulse(other.body.velocity * other.body.mass, nil, hit.point)   -- on the part nearest the hit
+    end
+end
+-- later, once self.ragdoll.velocity:length() is small:
+self.ragdoll:stop(0.8); self.animator:play("Walk", 0.3)                       -- fade back over 0.8 s
+local h = scene.raycast(eye, dir, 50)
+if h and h.bone == "b_Head_05" then log("headshot") end                     -- with hitboxes = true</code></pre>
+<p>Example: <code>Scenes/ragdolls.json</code> (foxes walking in circles that a thrower pelts with balls; each falls where it is hit and gets back up after lying still). <code>Scripts/ragdoll_test.lua</code> (22 checks). Not yet: powered ragdolls (motors that hold the animated pose while being knocked about), animated get-up clips chosen by which way it lies, saving the fallen pose (a save game restarts the fall from the animated pose).</p>
 <h3>Character controller</h3>
 <p>A <b>Character Controller</b> (Inspector &gt; Add Component, or <b>Create &gt; Character</b> for one with a capsule to look at and its origin at the feet) is for anything that walks: players, NPCs that need real collision. It is an upright capsule moved by Jolt's <code>CharacterVirtual</code>, by sweeps rather than by the solver, so it never tips, bounces or catches on seams. Each fixed step:</p>
 <ul>

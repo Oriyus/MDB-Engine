@@ -3,6 +3,7 @@
 #include "Scene/Components.h"
 #include "Scene/SceneSerializer.h"
 #include "Scene/Terrain.h"
+#include "Scene/Ragdoll.h"
 #include "Renderer/MaterialAsset.h"
 #include "Core/Log.h"
 
@@ -167,6 +168,27 @@ namespace Engine {
             if (jc.CollideConnected) jj["collideConnected"] = true;
             if (jc.Broken) jj["broken"] = true;
             j["joint"] = jj;
+        }
+        if (e.Has<RagdollComponent>()) {
+            const auto& rc = e.Get<RagdollComponent>();
+            const RagdollComponent def;
+            const RagdollPart defPart;
+            json parts = json::array();
+            for (const auto& p : rc.Parts) {
+                json jp = { { "bone", p.Bone },{ "radius", p.Radius },{ "mass", p.Mass } };
+                if (p.Shape != RagdollShape::Capsule) jp["shape"] = RagdollShapeName(p.Shape);
+                if (p.Length > 0.0f) jp["length"] = p.Length;
+                if (p.SwingLimit != defPart.SwingLimit) jp["swing"] = p.SwingLimit;
+                if (p.TwistMin != defPart.TwistMin || p.TwistMax != defPart.TwistMax) jp["twist"] = { p.TwistMin, p.TwistMax };
+                parts.push_back(jp);
+            }
+            json jr = { { "mass", rc.Mass },{ "parts", parts } };
+            if (rc.Friction != def.Friction) jr["friction"] = rc.Friction;
+            if (rc.JointFriction != def.JointFriction) jr["jointFriction"] = rc.JointFriction;
+            if (rc.BlendOut != def.BlendOut) jr["blendOut"] = rc.BlendOut;
+            if (rc.Hitboxes) jr["hitboxes"] = true;
+            if (rc.Active) jr["active"] = true;
+            j["ragdoll"] = jr;
         }
         if (e.Has<ReflectionProbeComponent>()) {
             auto& p = e.Get<ReflectionProbeComponent>();
@@ -551,6 +573,33 @@ namespace Engine {
             jc.Broken = jj.value("broken", false);
             e.Add<JointComponent>(jc);
         }
+        if (j.contains("ragdoll")) {
+            const auto& jr = j["ragdoll"];
+            RagdollComponent rc;
+            rc.Mass = jr.value("mass", rc.Mass);
+            rc.Friction = jr.value("friction", rc.Friction);
+            rc.JointFriction = jr.value("jointFriction", rc.JointFriction);
+            rc.BlendOut = jr.value("blendOut", rc.BlendOut);
+            rc.Hitboxes = jr.value("hitboxes", false);
+            rc.Active = jr.value("active", false);
+            if (jr.contains("parts") && jr["parts"].is_array()) {
+                for (const auto& jp : jr["parts"]) {
+                    RagdollPart p;
+                    p.Bone = jp.value("bone", std::string());
+                    RagdollShapeFromName(jp.value("shape", std::string("capsule")), p.Shape);
+                    p.Radius = jp.value("radius", p.Radius);
+                    p.Length = jp.value("length", 0.0f);
+                    p.Mass = jp.value("mass", p.Mass);
+                    p.SwingLimit = jp.value("swing", p.SwingLimit);
+                    if (jp.contains("twist") && jp["twist"].is_array() && jp["twist"].size() == 2) {
+                        p.TwistMin = jp["twist"][0].get<float>();
+                        p.TwistMax = jp["twist"][1].get<float>();
+                    }
+                    rc.Parts.push_back(p);
+                }
+            }
+            e.Add<RagdollComponent>(rc);
+        }
         if (j.contains("reflectionProbe")) {
             const auto& jp = j["reflectionProbe"];
             ReflectionProbeComponent p;
@@ -722,6 +771,7 @@ namespace Engine {
         if (e.Has<GrassBlockerComponent>())     e.Remove<GrassBlockerComponent>();
         if (e.Has<ReflectionProbeComponent>())  e.Remove<ReflectionProbeComponent>();
         if (e.Has<JointComponent>())            e.Remove<JointComponent>();
+        if (e.Has<RagdollComponent>())          e.Remove<RagdollComponent>();
         if (e.Has<NpcComponent>())              e.Remove<NpcComponent>();
         if (e.Has<PickupComponent>())           e.Remove<PickupComponent>();
     }

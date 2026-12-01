@@ -32,14 +32,20 @@
 #include <Jolt/Physics/Constraints/SliderConstraint.h>
 #include <Jolt/Physics/Constraints/DistanceConstraint.h>
 #include <Jolt/Physics/Collision/GroupFilter.h>
+#include <Jolt/Physics/Constraints/SwingTwistConstraint.h>
+#include <Jolt/Physics/Ragdoll/Ragdoll.h>
+#include <Jolt/Skeleton/Skeleton.h>
 
 #include "Physics/PhysicsWorld.h"
 #include "Scene/Scene.h"
 #include "Scene/Components.h"
 #include "Scene/Terrain.h"
+#include "Scene/Ragdoll.h"
+#include "Renderer/Model.h"
 #include "Core/Log.h"
 
 #include <glm/gtc/quaternion.hpp>
+#include <glm/gtc/matrix_transform.hpp>
 #include <algorithm>
 #include <mutex>
 #include <thread>
@@ -66,7 +72,8 @@ namespace Engine {
             constexpr JPH::ObjectLayer Static = 0;
             constexpr JPH::ObjectLayer Moving = 1;
             constexpr JPH::ObjectLayer Character = 2;   // the inner bodies of character controllers: not against static ones
-            constexpr JPH::uint Count = 3;
+            constexpr JPH::ObjectLayer Hitbox = 3;      // ragdoll parts following the animation: queries only, no contacts
+            constexpr JPH::uint Count = 4;
         }
         namespace BPLayers {
             constexpr JPH::BroadPhaseLayer Static(0);
@@ -77,6 +84,7 @@ namespace Engine {
         class ObjectLayerPairFilterImpl final : public JPH::ObjectLayerPairFilter {
         public:
             bool ShouldCollide(JPH::ObjectLayer a, JPH::ObjectLayer b) const override {
+                if (a == Layers::Hitbox || b == Layers::Hitbox) return false;
                 if (a == Layers::Static) return b == Layers::Moving;   // static things never collide with each other
                 // A character's inner body moves with its controller, which does its own sweeps against the level:
                 // it only needs contacts with moving things (triggers, platforms, dynamic bodies, other characters)
@@ -91,6 +99,7 @@ namespace Engine {
                 m_Map[Layers::Static] = BPLayers::Static;
                 m_Map[Layers::Moving] = BPLayers::Moving;
                 m_Map[Layers::Character] = BPLayers::Moving;
+                m_Map[Layers::Hitbox] = BPLayers::Moving;
             }
             JPH::uint GetNumBroadPhaseLayers() const override { return BPLayers::Count; }
             JPH::BroadPhaseLayer GetBroadPhaseLayer(JPH::ObjectLayer l) const override { return m_Map[l]; }
@@ -106,6 +115,7 @@ namespace Engine {
         class ObjectVsBroadPhaseLayerFilterImpl final : public JPH::ObjectVsBroadPhaseLayerFilter {
         public:
             bool ShouldCollide(JPH::ObjectLayer l1, JPH::BroadPhaseLayer l2) const override {
+                if (l1 == Layers::Hitbox) return false;
                 if (l1 == Layers::Static || l1 == Layers::Character) return l2 == BPLayers::Moving;
                 return true;
             }
@@ -159,29 +169,35 @@ namespace Engine {
             std::vector<Record> m_Records;
         };
 
+        // The bodies of one entity a query skips (its body, a character's inner body, its ragdoll parts)
+        using IgnoreList = std::vector<JPH::BodyID>;
+        inline bool Ignored(const IgnoreList& list, const JPH::BodyID& id) {
+            return std::find(list.begin(), list.end(), id) != list.end();
+        }
+
         class RayFilter final : public JPH::BodyFilter {
         public:
-            explicit RayFilter(JPH::BodyID ignore, bool staticOnly = false) : m_Ignore(ignore), m_StaticOnly(staticOnly) {}
-            bool ShouldCollide(const JPH::BodyID& id) const override { return id != m_Ignore; }
+            explicit RayFilter(IgnoreList ignore, bool staticOnly = false) : m_Ignore(std::move(ignore)), m_StaticOnly(staticOnly) {}
+            bool ShouldCollide(const JPH::BodyID& id) const override { return !Ignored(m_Ignore, id); }
             bool ShouldCollideLocked(const JPH::Body& body) const override {
                 return !body.IsSensor() && (!m_StaticOnly || body.IsStatic());
             }
         private:
-            JPH::BodyID m_Ignore;
+            IgnoreList m_Ignore;
             bool m_StaticOnly = false;
         };
 
         // Overlap queries: everything but `ignore`, statics and sensors only when asked for
         class OverlapFilter final : public JPH::BodyFilter {
         public:
-            OverlapFilter(JPH::BodyID ignore, bool statics, bool triggers) : m_Ignore(ignore), m_Statics(statics), m_Triggers(triggers) {}
-            bool ShouldCollide(const JPH::BodyID& id) const override { return id != m_Ignore; }
+            OverlapFilter(IgnoreList ignore, bool statics, bool triggers) : m_Ignore(std::move(ignore)), m_Statics(statics), m_Triggers(triggers) {}
+            bool ShouldCollide(const JPH::BodyID& id) const override { return !Ignored(m_Ignore, id); }
             bool ShouldCollideLocked(const JPH::Body& body) const override {
                 if (body.IsSensor() && !m_Triggers) return false;
                 return m_Statics || !body.IsStatic();
             }
         private:
-            JPH::BodyID m_Ignore;
+            IgnoreList m_Ignore;
             bool m_Statics = true, m_Triggers = false;
         };
 
@@ -258,6 +274,23 @@ namespace Engine {
         JointState State;
     };
 
+    // A ragdoll (RagdollComponent) as built: Jolt's ragdoll and, per part (Jolt's order, parents first), its bone
+    struct RagdollBinding {
+        JPH::Ref<JPH::Ragdoll> R;
+        bool Dynamic = false;                     // simulated; else hitboxes following the animation
+        std::vector<int> Nodes;                   // skeleton node of each part
+        std::vector<std::string> Bones;
+        std::vector<float> Mass;
+        std::vector<glm::mat4> BodyToBone;        // body (rigid, world) -> bone (world, scaled like the model)
+        std::vector<glm::vec3> PrevPos, CurPos;   // the last two physics states, for interpolation
+        std::vector<glm::quat> PrevRot, CurRot;
+        glm::vec3 OriginOffset{ 0.0f };           // entity origin - root bone, when built (if no ground is found under it)
+        RagdollComponent Built;                   // the settings it was made from
+        const void* ModelPtr = nullptr;
+        glm::vec3 Scale{ 1.0f };
+    };
+    struct RagdollImpulse { entt::entity E = entt::null; std::string Bone; glm::vec3 Impulse{ 0.0f }, Point{ 0.0f }; bool HasPoint = false; };
+
     // A pair of bodies that touch, with how many sub-shape contacts they currently share
     struct Touch {
         entt::entity A = entt::null, B = entt::null;
@@ -300,6 +333,205 @@ namespace Engine {
         std::unordered_map<entt::entity, JointBinding> Joints;
         JPH::Ref<JointPairFilter> JointFilter = new JointPairFilter();
         std::vector<JointBreak> QueuedBreaks, Breaks;
+        std::unordered_map<entt::entity, RagdollBinding> Ragdolls;
+        std::unordered_map<uint32_t, std::string> BodyBone;        // ragdoll part body -> its bone
+        std::unordered_map<entt::entity, std::vector<std::pair<int, glm::vec3>>> RagdollTrack;   // last frame's bone positions
+        std::vector<RagdollImpulse> RagdollImpulses;
+        JPH::CollisionGroup::GroupID RagdollGroups = 0;
+        float FrameDt = 0.0f;
+
+        // The bodies a query from `e` skips: its own, a character's inner body, its ragdoll parts
+        IgnoreList IgnoreIds(entt::entity e) const {
+            IgnoreList out;
+            if (e == entt::null) return out;
+            if (auto it = Bindings.find(e); it != Bindings.end()) out.push_back(it->second.Id);
+            if (auto c = Characters.find(e); c != Characters.end()) out.push_back(c->second.Ch->GetInnerBodyID());
+            if (auto r = Ragdolls.find(e); r != Ragdolls.end()) for (const JPH::BodyID& id : r->second.R->GetBodyIDs()) out.push_back(id);
+            return out;
+        }
+        std::string BoneOf(JPH::BodyID id) const {
+            auto it = BodyBone.find(id.GetIndexAndSequenceNumber());
+            return it != BodyBone.end() ? it->second : std::string();
+        }
+        bool RagdollOwns(entt::entity e) const {
+            auto it = Ragdolls.find(e);
+            return it != Ragdolls.end() && it->second.Dynamic;
+        }
+
+        void RemoveRagdoll(std::unordered_map<entt::entity, RagdollBinding>::iterator it) {
+            for (const JPH::BodyID& id : it->second.R->GetBodyIDs()) {
+                const uint32_t key = id.GetIndexAndSequenceNumber();
+                CloseTouches(key);
+                BodyToEntity.erase(key);
+                BodyBone.erase(key);
+            }
+            it->second.R->RemoveFromPhysicsSystem();
+            Ragdolls.erase(it);                    // the Ragdoll destroys its bodies
+        }
+
+        static bool SameRagdoll(const RagdollComponent& a, const RagdollComponent& b) {
+            return a.Parts == b.Parts && a.Mass == b.Mass && a.Friction == b.Friction && a.JointFriction == b.JointFriction;
+        }
+
+        // The ragdoll's shapes, bodies and joints where the bones are now; joint limits centred on the rest pose
+        bool BuildRagdoll(entt::entity e, RagdollComponent& rc, bool dynamic) {
+            const auto* an = Reg->try_get<AnimatorComponent>(e);
+            const auto* mr = Reg->try_get<MeshRendererComponent>(e);
+            const Model* model = mr ? dynamic_cast<const Model*>(mr->Geometry.get()) : nullptr;
+            if (!an || !model || !model->IsSkinned()) { WarnOnce(e, "a ragdoll needs an Animator on a skinned model"); return false; }
+            const int N = model->NodeCount();
+            const std::vector<glm::mat4>& globals = (int)rc.AnimGlobals.size() >= N ? rc.AnimGlobals : an->Globals;
+            if ((int)globals.size() < N) return false;           // not posed yet: next frame
+
+            glm::vec3 wp, ws;
+            glm::quat wq;
+            WorldPose(e, wp, wq, ws);
+            const float scale = std::max({ std::abs(ws.x), std::abs(ws.y), std::abs(ws.z) });
+            const glm::mat4 modelToWorld = Sc->GetWorldMatrix(e) * mr->LocalOffset;
+            std::vector<RagdollBodyDesc> cur, rest;
+            RagdollBodies(*model, globals, modelToWorld, scale, rc, cur);
+            if (cur.empty()) { WarnOnce(e, "its ragdoll has no parts on bones of its model"); return false; }
+            std::vector<Model::NodePose> restPose;
+            std::vector<glm::mat4> restGlobals;
+            model->SamplePose(-1, 0.0f, restPose);
+            model->PoseToGlobals(restPose, restGlobals);
+            RagdollBodies(*model, restGlobals, modelToWorld, scale, rc, rest);   // same parts, same order
+
+            JPH::Ref<JPH::RagdollSettings> settings = new JPH::RagdollSettings();
+            settings->mSkeleton = new JPH::Skeleton();
+            settings->mParts.resize(cur.size());
+            std::vector<JPH::Mat44> restMats(cur.size());
+            for (size_t i = 0; i < cur.size(); i++) {
+                const RagdollBodyDesc& d = cur[i];
+                const RagdollPart& p = rc.Parts[d.Part];
+                settings->mSkeleton->AddJoint(p.Bone, d.Parent);
+                const float r = d.Radius;
+                JPH::ShapeRefC shape;
+                if (d.Shape == RagdollShape::Box) {
+                    const JPH::Vec3 half(r, std::max(d.HalfLength, 0.01f), r);
+                    shape = new JPH::BoxShape(half, std::min(JPH::cDefaultConvexRadius, 0.5f * half.ReduceMin()));
+                }
+                else if (d.Shape == RagdollShape::Capsule && d.HalfLength - r > 1e-3f) {
+                    shape = new JPH::CapsuleShape(d.HalfLength - r, r);
+                }
+                else {
+                    shape = new JPH::SphereShape(r);
+                }
+                JPH::RagdollSettings::Part& part = settings->mParts[i];
+                part.SetShape(shape);
+                part.mPosition = JPH::RVec3(d.Center.x, d.Center.y, d.Center.z);
+                part.mRotation = ToJolt(d.Rotation);
+                part.mMotionType = dynamic ? JPH::EMotionType::Dynamic : JPH::EMotionType::Kinematic;
+                part.mObjectLayer = dynamic ? Layers::Moving : Layers::Hitbox;
+                part.mFriction = rc.Friction;
+                part.mRestitution = 0.0f;
+                part.mLinearDamping = 0.05f;
+                part.mAngularDamping = 0.3f;              // settles instead of twitching
+                part.mOverrideMassProperties = JPH::EOverrideMassProperties::CalculateInertia;
+                part.mMassPropertiesOverride.mMass = d.Mass;
+                restMats[i] = JPH::Mat44::sRotationTranslation(ToJolt(rest[i].Rotation), ToJolt(rest[i].Center));
+                if (d.Parent >= 0) {
+                    // Body-local frames: positions from the pose now (the joint is where both bodies meet), the axes the
+                    // child's frame had in its parent's at rest, so the swing and twist limits are about the rest pose
+                    const RagdollBodyDesc& pc = cur[d.Parent];
+                    const glm::quat rel = glm::inverse(rest[d.Parent].Rotation) * rest[i].Rotation;
+                    JPH::Ref<JPH::SwingTwistConstraintSettings> s = new JPH::SwingTwistConstraintSettings();
+                    s->mSpace = JPH::EConstraintSpace::LocalToBodyCOM;
+                    const glm::vec3 p1 = glm::inverse(pc.Rotation) * (d.Joint - pc.Center);
+                    const glm::vec3 p2 = glm::inverse(d.Rotation) * (d.Joint - d.Center);
+                    s->mPosition1 = JPH::RVec3(p1.x, p1.y, p1.z);
+                    s->mPosition2 = JPH::RVec3(p2.x, p2.y, p2.z);
+                    s->mTwistAxis1 = ToJolt(glm::normalize(rel * glm::vec3(0, 1, 0)));
+                    s->mPlaneAxis1 = ToJolt(glm::normalize(rel * glm::vec3(1, 0, 0)));
+                    s->mTwistAxis2 = JPH::Vec3::sAxisY();
+                    s->mPlaneAxis2 = JPH::Vec3::sAxisX();
+                    const float swing = glm::radians(std::clamp(p.SwingLimit, 0.0f, 175.0f));
+                    s->mNormalHalfConeAngle = swing;
+                    s->mPlaneHalfConeAngle = swing;
+                    s->mTwistMinAngle = glm::radians(std::clamp(p.TwistMin, -175.0f, 0.0f));
+                    s->mTwistMaxAngle = glm::radians(std::clamp(p.TwistMax, 0.0f, 175.0f));
+                    s->mMaxFrictionTorque = std::max(rc.JointFriction, 0.0f);
+                    part.mToParent = s;
+                }
+            }
+            settings->Stabilize();
+            settings->DisableParentChildCollisions(restMats.data(), 0.0f);   // nor parts that overlap at rest
+            settings->CalculateBodyIndexToConstraintIndex();
+            settings->CalculateConstraintIndexToBodyIdxPair();
+            JPH::Ref<JPH::Ragdoll> ragdoll = settings->CreateRagdoll(++RagdollGroups, (JPH::uint64)entt::to_integral(e), &System);
+            if (!ragdoll) { ENGINE_ERROR("Physics: out of bodies (ragdoll)"); return false; }
+            ragdoll->AddToPhysicsSystem(dynamic ? JPH::EActivation::Activate : JPH::EActivation::DontActivate);
+
+            RagdollBinding rb;
+            rb.R = ragdoll;
+            rb.Dynamic = dynamic;
+            rb.Built = rc;
+            rb.Built.PartWorld.clear();
+            rb.Built.AnimGlobals.clear();
+            rb.ModelPtr = model;
+            rb.Scale = ws;
+            rb.OriginOffset = wp - cur[0].Joint;
+            auto& bi = System.GetBodyInterface();
+            const auto track = RagdollTrack.find(e);
+            rc.PartNodes.clear();
+            rc.PartWorld.clear();
+            for (size_t i = 0; i < cur.size(); i++) {
+                const RagdollBodyDesc& d = cur[i];
+                const JPH::BodyID id = ragdoll->GetBodyID((int)i);
+                const uint32_t key = id.GetIndexAndSequenceNumber();
+                BodyToEntity[key] = e;
+                BodyBone[key] = rc.Parts[d.Part].Bone;
+                rb.Nodes.push_back(d.Node);
+                rb.Bones.push_back(rc.Parts[d.Part].Bone);
+                rb.Mass.push_back(d.Mass);
+                const glm::mat4 body = glm::translate(glm::mat4(1.0f), d.Center) * glm::mat4_cast(d.Rotation);
+                rb.BodyToBone.push_back(glm::inverse(body) * d.BoneWorld);
+                rb.PrevPos.push_back(d.Center); rb.CurPos.push_back(d.Center);
+                rb.PrevRot.push_back(d.Rotation); rb.CurRot.push_back(d.Rotation);
+                rc.PartNodes.push_back(d.Node);
+                rc.PartWorld.push_back(d.BoneWorld);
+                // Carry on moving as the animation moved it (a running fall tumbles forwards)
+                if (dynamic && track != RagdollTrack.end() && FrameDt > 1e-4f) {
+                    for (const auto& [node, pos] : track->second) {
+                        if (node != d.Node) continue;
+                        glm::vec3 v = (d.Joint - pos) / FrameDt;
+                        const float speed = glm::length(v);
+                        if (speed > 30.0f) v *= 30.0f / speed;      // a teleport, not a motion
+                        bi.SetLinearVelocity(id, ToJolt(v));
+                    }
+                }
+            }
+            if (dynamic) rc.Weight = 1.0f;
+            Ragdolls[e] = std::move(rb);
+            return true;
+        }
+
+        // Build, rebuild or drop ragdolls to match their components (before the bodies: an active ragdoll replaces its
+        // entity's own body). Settings changed while simulated apply from the next time it starts.
+        void SyncRagdolls(entt::registry& reg) {
+            for (auto it = Ragdolls.begin(); it != Ragdolls.end();) {
+                auto next = std::next(it);
+                if (!reg.valid(it->first) || !reg.all_of<RagdollComponent>(it->first)) RemoveRagdoll(it);
+                it = next;
+            }
+            reg.view<RagdollComponent>().each([&](entt::entity e, RagdollComponent& rc) {
+                const int want = rc.Active ? 2 : rc.Hitboxes ? 1 : 0;
+                if (auto it = Ragdolls.find(e); it != Ragdolls.end()) {
+                    const int have = it->second.Dynamic ? 2 : 1;
+                    if (have == want) {
+                        if (have == 2) return;
+                        const auto* mr = reg.try_get<MeshRendererComponent>(e);
+                        glm::vec3 wp, ws;
+                        glm::quat wq;
+                        WorldPose(e, wp, wq, ws);
+                        if (SameRagdoll(rc, it->second.Built) && mr && mr->Geometry.get() == it->second.ModelPtr && ws == it->second.Scale)
+                            return;
+                    }
+                    RemoveRagdoll(it);
+                }
+                if (want != 0) BuildRagdoll(e, rc, want == 2);
+            });
+        }
 
         void RemoveJoint(std::unordered_map<entt::entity, JointBinding>::iterator it) {
             System.RemoveConstraint(it->second.C);
@@ -319,6 +551,10 @@ namespace Engine {
         }
 
         void RemoveAll() {
+            while (!Ragdolls.empty()) RemoveRagdoll(Ragdolls.begin());
+            RagdollTrack.clear();
+            RagdollImpulses.clear();
+            BodyBone.clear();
             while (!Joints.empty()) RemoveJoint(Joints.begin());
             JointFilter->Pairs.clear();
             QueuedBreaks.clear();
@@ -616,6 +852,7 @@ namespace Engine {
             auto* rb = Reg->try_get<RigidBodyComponent>(e);
             auto* t = Reg->try_get<TransformComponent>(e);
             if (!rb || !t || Reg->all_of<CharacterControllerComponent>(e)) return nullptr;   // a character is its own body
+            if (RagdollOwns(e)) return nullptr;            // its ragdoll stands in for it
             return CreateBody(e, *t, *rb, FollowsTransform(e));
         }
 
@@ -681,6 +918,7 @@ namespace Engine {
             auto* c = Reg->try_get<CharacterControllerComponent>(e);
             auto* t = Reg->try_get<TransformComponent>(e);
             if (!c || !t) return nullptr;
+            if (RagdollOwns(e)) return nullptr;
             if (auto b = Bindings.find(e); b != Bindings.end()) RemoveBinding(b);
             return CreateCharacter(e, *t, *c);
         }
@@ -759,24 +997,26 @@ namespace Engine {
             Sc = &scene;
             entt::registry& reg = scene.Registry();
             Reg = &reg;
+            SyncRagdolls(reg);                    // first: a simulated ragdoll replaces its entity's body
             for (auto it = Bindings.begin(); it != Bindings.end();) {
                 auto next = std::next(it);
                 if (!reg.valid(it->first) || !reg.all_of<RigidBodyComponent>(it->first)
-                    || reg.all_of<CharacterControllerComponent>(it->first)) RemoveBinding(it);
+                    || reg.all_of<CharacterControllerComponent>(it->first) || RagdollOwns(it->first)) RemoveBinding(it);
                 it = next;
             }
             for (auto it = Characters.begin(); it != Characters.end();) {
                 auto next = std::next(it);
-                if (!reg.valid(it->first) || !reg.all_of<CharacterControllerComponent>(it->first)) RemoveCharacter(it);
+                if (!reg.valid(it->first) || !reg.all_of<CharacterControllerComponent>(it->first) || RagdollOwns(it->first))
+                    RemoveCharacter(it);
                 it = next;
             }
             reg.view<TransformComponent, RigidBodyComponent>(entt::exclude<CharacterControllerComponent>).each(
                 [&](entt::entity e, TransformComponent& t, RigidBodyComponent& rb) {
-                    if (!Bindings.count(e)) CreateBody(e, t, rb, FollowsTransform(e));
+                    if (!Bindings.count(e) && !RagdollOwns(e)) CreateBody(e, t, rb, FollowsTransform(e));
                 });
             reg.view<TransformComponent, CharacterControllerComponent>().each(
                 [&](entt::entity e, TransformComponent& t, CharacterControllerComponent& c) {
-                    if (!Characters.count(e)) CreateCharacter(e, t, c);
+                    if (!Characters.count(e) && !RagdollOwns(e)) CreateCharacter(e, t, c);
                 });
             SyncJoints(reg);                      // after the bodies: a joint needs both of its bodies
         }
@@ -1009,6 +1249,7 @@ namespace Engine {
                     auto ea = BodyToEntity.find(r.A.GetIndexAndSequenceNumber());
                     auto eb = BodyToEntity.find(r.B.GetIndexAndSequenceNumber());
                     if (ea == BodyToEntity.end() || eb == BodyToEntity.end()) continue;
+                    if (ea->second == eb->second) continue;   // a ragdoll's parts touching each other
                     Touch& t = Touching[key];
                     if (t.Count++ == 0) {
                         t.A = ea->second;
@@ -1064,6 +1305,29 @@ namespace Engine {
     const std::vector<JointBreak>& PhysicsWorld::JointBreaks() const { return m_Impl->Breaks; }
     uint32_t PhysicsWorld::JointCount() const { return (uint32_t)m_Impl->Joints.size(); }
 
+    void PhysicsWorld::AddRagdollImpulse(entt::entity e, const glm::vec3& impulse, const std::string& bone, const glm::vec3* point) {
+        RagdollImpulse ri;
+        ri.E = e;
+        ri.Bone = bone;
+        ri.Impulse = impulse;
+        if (point) { ri.Point = *point; ri.HasPoint = true; }
+        m_Impl->RagdollImpulses.push_back(std::move(ri));
+    }
+    bool PhysicsWorld::RagdollSimulated(entt::entity e) const { return m_Impl->RagdollOwns(e); }
+    glm::vec3 PhysicsWorld::GetRagdollVelocity(entt::entity e) const {
+        auto it = m_Impl->Ragdolls.find(e);
+        if (it == m_Impl->Ragdolls.end() || !it->second.Dynamic) return glm::vec3(0.0f);
+        auto& bi = m_Impl->System.GetBodyInterface();
+        glm::vec3 sum(0.0f);
+        float total = 0.0f;
+        for (size_t i = 0; i < it->second.Mass.size(); i++) {
+            sum += ToGlm(bi.GetLinearVelocity(it->second.R->GetBodyID((int)i))) * it->second.Mass[i];
+            total += it->second.Mass[i];
+        }
+        return total > 0.0f ? sum / total : glm::vec3(0.0f);
+    }
+    uint32_t PhysicsWorld::RagdollCount() const { return (uint32_t)m_Impl->Ragdolls.size(); }
+
     const std::vector<CollisionEvent>& PhysicsWorld::Events() const { return m_Impl->Events; }
 
     void PhysicsWorld::Sync(Scene& scene) { m_Impl->Sync(scene); }
@@ -1073,6 +1337,7 @@ namespace Engine {
         auto& reg = scene.Registry();
         auto& bi = I.System.GetBodyInterface();
 
+        I.FrameDt = std::min(dt, 0.25f);          // since the last Step: a new ragdoll's speed from the bones' move
         I.Sync(scene);
 
         I.Accumulator += std::min(dt, 0.25f);
@@ -1138,6 +1403,33 @@ namespace Engine {
             b.HasFramePos = true;
         }
 
+        // Ragdolls not simulated: hitboxes go where the animation put the bones, and the bones' positions are kept so a
+        // ragdoll that starts next frame moves on with their speed
+        for (auto [e, rc] : reg.view<RagdollComponent>().each()) {
+            auto rit = I.Ragdolls.find(e);
+            if (rit != I.Ragdolls.end() && rit->second.Dynamic) { I.RagdollTrack.erase(e); continue; }
+            const auto* an = reg.try_get<AnimatorComponent>(e);
+            const auto* mr = reg.try_get<MeshRendererComponent>(e);
+            const Model* model = mr ? dynamic_cast<const Model*>(mr->Geometry.get()) : nullptr;
+            if (!an || !model || (int)an->Globals.size() < model->NodeCount()) continue;
+            const glm::mat4 modelToWorld = scene.GetWorldMatrix(e) * mr->LocalOffset;
+            auto& track = I.RagdollTrack[e];
+            track.clear();
+            for (const auto& p : rc.Parts) {
+                const int n = model->FindNode(p.Bone);
+                if (n >= 0) track.emplace_back(n, glm::vec3(modelToWorld * an->Globals[n][3]));
+            }
+            if (rit == I.Ragdolls.end()) continue;
+            const RagdollBinding& rb = rit->second;
+            for (size_t i = 0; i < rb.Nodes.size(); i++) {
+                glm::vec3 pos, s;
+                glm::quat q;
+                Scene::Decompose(modelToWorld * an->Globals[rb.Nodes[i]] * glm::inverse(rb.BodyToBone[i]), pos, q, s);
+                bi.SetPositionAndRotation(rb.R->GetBodyID((int)i), JPH::RVec3(pos.x, pos.y, pos.z), ToJolt(glm::normalize(q)),
+                    JPH::EActivation::DontActivate);
+            }
+        }
+
         if (steps > 0) {
             // Kinematic bodies follow their transform: give them the velocity that reaches it exactly when this batch
             // of steps ends, so they push dynamic bodies properly. The batch ends Accumulator seconds before now (the
@@ -1157,6 +1449,40 @@ namespace Engine {
                 }
                 b.Impulse = glm::vec3(0.0f);
             }
+
+            // Ragdoll impulses: on the part holding the bone (the nearest part above it), or spread by mass
+            for (const RagdollImpulse& ri : I.RagdollImpulses) {
+                auto rit = I.Ragdolls.find(ri.E);
+                if (rit == I.Ragdolls.end() || !rit->second.Dynamic) continue;
+                const RagdollBinding& rb = rit->second;
+                int part = -1;
+                if (!ri.Bone.empty()) {
+                    const auto* mr = reg.valid(ri.E) ? reg.try_get<MeshRendererComponent>(ri.E) : nullptr;
+                    const Model* model = mr ? dynamic_cast<const Model*>(mr->Geometry.get()) : nullptr;
+                    for (int n = model ? model->FindNode(ri.Bone) : -1; n >= 0 && part < 0; n = model->NodeParent(n))
+                        for (size_t i = 0; i < rb.Nodes.size(); i++) if (rb.Nodes[i] == n) part = (int)i;
+                    if (part < 0) part = 0;                    // a bone above every part: the root
+                }
+                else if (ri.HasPoint) {                        // no bone but a point: the part nearest to it
+                    float best = FLT_MAX;
+                    for (size_t i = 0; i < rb.CurPos.size(); i++) {
+                        const float d = glm::length(rb.CurPos[i] - ri.Point);
+                        if (d < best) { best = d; part = (int)i; }
+                    }
+                }
+                if (part >= 0) {
+                    const JPH::BodyID id = rb.R->GetBodyID(part);
+                    if (ri.HasPoint) bi.AddImpulse(id, ToJolt(ri.Impulse), JPH::RVec3(ri.Point.x, ri.Point.y, ri.Point.z));
+                    else             bi.AddImpulse(id, ToJolt(ri.Impulse));
+                }
+                else {
+                    float total = 0.0f;
+                    for (float m : rb.Mass) total += m;
+                    for (size_t i = 0; i < rb.Mass.size(); i++)
+                        bi.AddImpulse(rb.R->GetBodyID((int)i), ToJolt(ri.Impulse * (rb.Mass[i] / std::max(total, 1e-6f))));
+                }
+            }
+            I.RagdollImpulses.clear();
 
             for (int i = 0; i < steps; i++) {
                 for (auto& [e, b] : I.Bindings) {
@@ -1180,6 +1506,16 @@ namespace Engine {
                     if (b.Type != BodyType::Dynamic) continue;
                     b.CurPos = ToGlm(JPH::Vec3(bi.GetPosition(b.Id)));
                     b.CurRot = ToGlm(bi.GetRotation(b.Id));
+                }
+                for (auto& [e, rb] : I.Ragdolls) {
+                    if (!rb.Dynamic) continue;
+                    for (size_t k = 0; k < rb.Nodes.size(); k++) {
+                        const JPH::BodyID id = rb.R->GetBodyID((int)k);
+                        rb.PrevPos[k] = rb.CurPos[k];
+                        rb.PrevRot[k] = rb.CurRot[k];
+                        rb.CurPos[k] = ToGlm(JPH::Vec3(bi.GetPosition(id)));
+                        rb.CurRot[k] = ToGlm(bi.GetRotation(id));
+                    }
                 }
             }
         }
@@ -1209,6 +1545,32 @@ namespace Engine {
             else t.Position = pos;
             cb.WrittenPos = t.Position;
         }
+
+        // Simulated ragdolls: the bones where the bodies are (between the last two states), and the entity under the
+        // root part (its origin on the ground below it), so its bounds, position and later recovery follow the body
+        for (auto& [e, rb] : I.Ragdolls) {
+            if (!rb.Dynamic || !reg.valid(e)) continue;
+            auto* rc = reg.try_get<RagdollComponent>(e);
+            if (!rc) continue;
+            rc->PartWorld.resize(rb.Nodes.size());
+            rc->PartNodes = rb.Nodes;
+            for (size_t k = 0; k < rb.Nodes.size(); k++) {
+                const glm::vec3 pos = Between(rb.PrevPos[k], rb.CurPos[k], alpha);
+                const glm::quat rot = Between(rb.PrevRot[k], rb.CurRot[k], alpha);
+                rc->PartWorld[k] = glm::translate(glm::mat4(1.0f), pos) * glm::mat4_cast(rot) * rb.BodyToBone[k];
+            }
+            const glm::vec3 root = glm::vec3(rc->PartWorld[0][3]);
+            RayHit ground;
+            glm::vec3 origin = root + rb.OriginOffset;
+            if (Raycast(root, glm::vec3(0.0f, -1.0f, 0.0f), 3.0f, ground, e)) origin = glm::vec3(root.x, ground.Point.y, root.z);
+            scene.SetWorldPosition(e, origin);
+        }
+        // Fading back to the animation after a ragdoll stopped
+        for (auto [e, rc] : reg.view<RagdollComponent>().each()) {
+            if (rc.Active || rc.Weight <= 0.0f || I.RagdollOwns(e)) continue;
+            rc.Weight = rc.BlendOut > 0.0f ? std::max(0.0f, rc.Weight - I.FrameDt / rc.BlendOut) : 0.0f;
+        }
+        scene.ApplyRagdolls();
         for (auto& [e, b] : I.Bindings) b.Force = glm::vec3(0.0f);   // add_force lasts one frame
 
         // Publish everything since the last Step (including bodies removed between steps)
@@ -1334,13 +1696,11 @@ namespace Engine {
         if (len < 1e-6f || maxDistance <= 0.0f) return false;
         const glm::vec3 dir = direction / len * maxDistance;
 
-        JPH::BodyID ignoreId;
-        if (auto it = m_Impl->Bindings.find(ignore); it != m_Impl->Bindings.end()) ignoreId = it->second.Id;
-        else if (auto c = m_Impl->Characters.find(ignore); c != m_Impl->Characters.end()) ignoreId = c->second.Ch->GetInnerBodyID();
+        IgnoreList ignoreIds = m_Impl->IgnoreIds(ignore);
 
         JPH::RRayCast ray{ JPH::RVec3(origin.x, origin.y, origin.z), ToJolt(dir) };
         JPH::RayCastResult result;
-        RayFilter filter(ignoreId, staticOnly);
+        RayFilter filter(std::move(ignoreIds), staticOnly);
         if (!m_Impl->System.GetNarrowPhaseQuery().CastRay(ray, result, {}, {}, filter)) return false;
 
         auto ent = m_Impl->BodyToEntity.find(result.mBodyID.GetIndexAndSequenceNumber());
@@ -1349,6 +1709,7 @@ namespace Engine {
         const JPH::RVec3 p = ray.GetPointOnRay(result.mFraction);
         hit.Entity = ent->second;
         hit.Point = ToGlm(JPH::Vec3(p));
+        hit.Bone = m_Impl->BoneOf(result.mBodyID);
         hit.Distance = result.mFraction * maxDistance;
         hit.Normal = -dir / maxDistance;
         JPH::BodyLockRead lock(m_Impl->System.GetBodyLockInterface(), result.mBodyID);
@@ -1367,7 +1728,7 @@ namespace Engine {
         JPH::RRayCast ray{ JPH::RVec3(origin.x, origin.y, origin.z), ToJolt(dir) };
         JPH::RayCastSettings settings;                 // back faces ignored, convex shapes solid
         JPH::AllHitCollisionCollector<JPH::CastRayCollector> collector;
-        RayFilter filter(JPH::BodyID(), staticOnly);
+        RayFilter filter(IgnoreList{}, staticOnly);
         m_Impl->System.GetNarrowPhaseQuery().CastRay(ray, settings, collector, {}, {}, filter);
         collector.Sort();
 
@@ -1378,6 +1739,7 @@ namespace Engine {
             RayHit h;
             h.Entity = ent->second;
             h.Point = ToGlm(JPH::Vec3(p));
+            h.Bone = m_Impl->BoneOf(r.mBodyID);
             h.Distance = r.mFraction * maxDistance;
             h.Normal = -dir / maxDistance;
             JPH::BodyLockRead lock(m_Impl->System.GetBodyLockInterface(), r.mBodyID);
@@ -1393,9 +1755,7 @@ namespace Engine {
         if (len < 1e-6f || maxDistance <= 0.0f || radius <= 0.0f) return false;
         const glm::vec3 dir = direction / len;
 
-        JPH::BodyID ignoreId;
-        if (auto it = m_Impl->Bindings.find(ignore); it != m_Impl->Bindings.end()) ignoreId = it->second.Id;
-        else if (auto c = m_Impl->Characters.find(ignore); c != m_Impl->Characters.end()) ignoreId = c->second.Ch->GetInnerBodyID();
+        IgnoreList ignoreIds = m_Impl->IgnoreIds(ignore);
 
         JPH::SphereShape sphere(radius);
         sphere.SetEmbedded();                          // on the stack: no reference counting
@@ -1406,7 +1766,7 @@ namespace Engine {
         settings.mBackFaceModeConvex = JPH::EBackFaceMode::CollideWithBackFaces;
         settings.mReturnDeepestPoint = true;
         JPH::ClosestHitCollisionCollector<JPH::CastShapeCollector> collector;
-        RayFilter filter(ignoreId, staticOnly);
+        RayFilter filter(std::move(ignoreIds), staticOnly);
         m_Impl->System.GetNarrowPhaseQuery().CastShape(cast, settings, JPH::RVec3::sZero(), collector, {}, {}, filter);
         if (!collector.HadHit()) return false;
 
@@ -1415,6 +1775,7 @@ namespace Engine {
         if (ent == m_Impl->BodyToEntity.end()) return false;
         hit.Entity = ent->second;
         hit.Distance = std::max(0.0f, r.mFraction * maxDistance);
+        hit.Bone = m_Impl->BoneOf(r.mBodyID2);
         hit.Point = ToGlm(JPH::Vec3(r.mContactPointOn2));
         const JPH::Vec3 axis = r.mPenetrationAxis;
         hit.Normal = axis.LengthSq() > 1e-12f ? ToGlm(-axis.Normalized()) : -dir;
@@ -1431,9 +1792,7 @@ namespace Engine {
         hits.clear();
         if (radius <= 0.0f) return;
 
-        JPH::BodyID ignoreId;
-        if (auto it = m_Impl->Bindings.find(ignore); it != m_Impl->Bindings.end()) ignoreId = it->second.Id;
-        else if (auto c = m_Impl->Characters.find(ignore); c != m_Impl->Characters.end()) ignoreId = c->second.Ch->GetInnerBodyID();
+        IgnoreList ignoreIds = m_Impl->IgnoreIds(ignore);
 
         // Jolt's capsule stands along local Y, centred: turn Y onto a..b and put it in the middle
         const glm::vec3 ab = b - a;
@@ -1452,26 +1811,28 @@ namespace Engine {
         JPH::CollideShapeSettings settings;
         settings.mBackFaceMode = JPH::EBackFaceMode::CollideWithBackFaces;
         JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> collector;
-        OverlapFilter filter(ignoreId, includeStatic, includeTriggers);
+        OverlapFilter filter(std::move(ignoreIds), includeStatic, includeTriggers);
         m_Impl->System.GetNarrowPhaseQuery().CollideShape(shape, JPH::Vec3::sReplicate(1.0f), xform, settings,
             JPH::RVec3::sZero(), collector, {}, {}, filter);
 
         // One hit per entity: its deepest contact
-        std::unordered_map<entt::entity, std::pair<float, glm::vec3>> best;
+        struct Deepest { float Depth; glm::vec3 Point; JPH::BodyID Body; };
+        std::unordered_map<entt::entity, Deepest> best;
         for (const JPH::CollideShapeResult& r : collector.mHits) {
             auto ent = m_Impl->BodyToEntity.find(r.mBodyID2.GetIndexAndSequenceNumber());
             if (ent == m_Impl->BodyToEntity.end()) continue;
-            auto [it, added] = best.try_emplace(ent->second, r.mPenetrationDepth, ToGlm(JPH::Vec3(r.mContactPointOn2)));
-            if (!added && r.mPenetrationDepth > it->second.first)
-                it->second = { r.mPenetrationDepth, ToGlm(JPH::Vec3(r.mContactPointOn2)) };
+            auto [it, added] = best.try_emplace(ent->second, Deepest{ r.mPenetrationDepth, ToGlm(JPH::Vec3(r.mContactPointOn2)), r.mBodyID2 });
+            if (!added && r.mPenetrationDepth > it->second.Depth)
+                it->second = { r.mPenetrationDepth, ToGlm(JPH::Vec3(r.mContactPointOn2)), r.mBodyID2 };
         }
         hits.reserve(best.size());
         for (const auto& [e, d] : best) {
             RayHit h;
             h.Entity = e;
-            h.Point = d.second;
-            h.Distance = std::max(0.0f, SegmentDistance(d.second, a, b));
-            const glm::vec3 away = d.second - (len > 1e-4f ? a + ab * glm::clamp(glm::dot(d.second - a, ab) / (len * len), 0.0f, 1.0f) : a);
+            h.Point = d.Point;
+            h.Bone = m_Impl->BoneOf(d.Body);
+            h.Distance = std::max(0.0f, SegmentDistance(d.Point, a, b));
+            const glm::vec3 away = d.Point - (len > 1e-4f ? a + ab * glm::clamp(glm::dot(d.Point - a, ab) / (len * len), 0.0f, 1.0f) : a);
             h.Normal = glm::length(away) > 1e-6f ? glm::normalize(away) : glm::vec3(0, 1, 0);   // from the query out to the contact
             hits.push_back(h);
         }
