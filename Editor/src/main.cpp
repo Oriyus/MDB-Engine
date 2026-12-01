@@ -5583,6 +5583,18 @@ private:
             ImGui::SetItemTooltip("Resists the joints turning: 0 is limp, more is stiffer");
             ImGui::DragFloat("Blend out", &rc.BlendOut, 0.01f, 0.0f, 5.0f, "%.2f s");
             ImGui::SetItemTooltip("When it stops: seconds to fade from where the bodies lay back to the animation");
+            ImGui::SeparatorText("Powered");
+            ImGui::SliderFloat("Motor", &rc.Motor, 0.0f, 1.0f, rc.Motor > 0.0f ? "%.2f" : "off (limp)");
+            ImGui::SetItemTooltip("Joint motors turn each part towards the animated pose relative to its parent (muscle tone).\n"
+                                  "1 holds a limb out against gravity with room to spare; less sags");
+            if (rc.Motor > 0.0f) {
+                ImGui::DragFloat("Motor speed", &rc.MotorFrequency, 0.1f, 0.5f, 30.0f, "%.1f Hz");
+                ImGui::SetItemTooltip("How fast the motors reach the pose");
+            }
+            ImGui::SliderFloat("Hold", &rc.Hold, 0.0f, 1.0f, rc.Hold > 0.0f ? "%.2f" : "off (falls)");
+            ImGui::SetItemTooltip("Springs pull every part towards where the animation has it in the world: blows knock it\n"
+                                  "about and it recovers. While above 0 the entity keeps its own body or character and its\n"
+                                  "place, and the parts never touch them. 0: it falls, and the entity follows its hip");
             if (model && model->IsSkinned()) {
                 if (ImGui::Button("Fit to skeleton")) FitRagdoll(*model, mr->LocalOffset, rc);
                 ImGui::SetItemTooltip("Replace the parts by ones fitted to the bones and the mesh around them (and set the mass)");
@@ -5617,6 +5629,8 @@ private:
                                 p.TwistMax = std::max(tw[1], 0.0f);
                             }
                         }
+                        ImGui::DragFloat("Strength", &p.Strength, 0.01f, 0.0f, 4.0f, "x %.2f");
+                        ImGui::SetItemTooltip("Multiplies Motor and Hold for this part (0: this limb goes limp)");
                         ImGui::TreePop();
                     }
                     ImGui::PopID();
@@ -5639,7 +5653,8 @@ private:
             if (m_PlayState != PlayState::Edit) {
                 auto& physics = m_Session->Physics();
                 if (physics.RagdollSimulated(e.GetHandle()))
-                    ImGui::TextDisabled("Simulated, moving %.2f m/s", glm::length(physics.GetRagdollVelocity(e.GetHandle())));
+                    ImGui::TextDisabled("%s, moving %.2f m/s, %.2f m off the pose", physics.RagdollHeld(e.GetHandle()) ? "Held" : "Simulated",
+                        glm::length(physics.GetRagdollVelocity(e.GetHandle())), physics.GetRagdollPoseError(e.GetHandle(), true));
                 else if (rc.Weight > 0.0f) ImGui::TextDisabled("Fading back to the animation (%.0f%%)", rc.Weight * 100.0f);
                 else if (rc.Active) ImGui::TextDisabled("Not simulated (see the Console)");
                 else ImGui::TextDisabled(rc.Hitboxes ? "Animated, with hitboxes" : "Animated");

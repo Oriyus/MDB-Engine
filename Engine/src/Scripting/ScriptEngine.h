@@ -173,10 +173,23 @@ namespace Engine {
     //                hitboxes    while not active, parts follow the animation for raycasts / overlaps (hit.bone)
     //                mass (kg, all parts), friction, joint_friction (N*m: 0 limp), blend_out (seconds),
     //                parts       a copy: { { bone, shape ("capsule", "box", "sphere"), radius, length (0 = to the next part),
-    //                            mass (a share), swing (degrees), twist = { min, max } }, ... }; assign a list to replace them
+    //                            mass (a share), swing (degrees), twist = { min, max }, strength }, ... }; assign a list to replace them
     //                fit() -> n  parts fitted to the skeleton again
-    //                read only: weight (1 simulated .. 0 animated), simulated, velocity (m/s, the mean of its parts) }
-    //   e:add_ragdoll{ mass, friction, joint_friction, blend_out, hitboxes, active, parts = { ... } }   without parts they are
+    //                read only: weight (1 simulated .. 0 animated), simulated, velocity (m/s, the mean of its parts)
+    //                powered (read every fixed step while active):
+    //                motor       0..1: joint motors turn each part towards the animated pose relative to its parent (0 = limp)
+    //                motor_frequency  Hz (default 10)
+    //                hold        0..1: springs pull every part towards where the animation has it in the world (hit
+    //                            reactions: knocked about, then back). While hold > 0 the entity keeps its own body /
+    //                            character and its place, and the parts never touch them; hold 0 falls as before
+    //                set_strength(bone, s) / strength(bone)   x motor and hold for one part (0 = that limb goes limp)
+    //                read only: held, pose_error (m: mean distance of the parts from the animated posture, relative to the
+    //                            root part, wherever it lies), place_error (m: from where the animation has them in the world),
+    //                            body_forward / body_up (the entity's +Z / +Y as the root part carries them; nil unless
+    //                            simulated), heading (yaw in radians facing body_forward on the ground, or body_up when
+    //                            forward points up / down: turn the entity to it before a get-up clip) }
+    //   e:add_ragdoll{ mass, friction, joint_friction, blend_out, hitboxes, active, motor, motor_frequency, hold,
+    //                parts = { ... } }   without parts they are
     //                fitted to the skeleton; needs a skinned model, adds an Animator if there is none. An NPC with a ragdoll
     //                goes limp when it dies (and stays: RemoveOnDeath is not applied)
     //   e:add_character{ radius=0.4, height=1.8, center=vec3 (the capsule's centre from the origin; 0 = origin in the middle),

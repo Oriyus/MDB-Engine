@@ -118,11 +118,19 @@ namespace Engine {
 
         // ---- Ragdolls (RagdollComponent): built in Sync where the bones are. Active: simulated, and the entity's own body
         // or character controller is left out until it turns off; Hitboxes: bodies following the animation, for queries
-        // only. Step moves the entity after the root part and writes the bones' world placements into the component.
+        // only. Step moves the entity after the root part (unless held) and writes the bones' world placements into the component.
         // An impulse (N*s) on one part (named by its bone or a bone inside it; at a world point if given), or (no bone)
         // on the part nearest the point, or (neither) spread over every part by mass; applied in the next fixed step if the ragdoll is simulated by then.
         void AddRagdollImpulse(entt::entity e, const glm::vec3& impulse, const std::string& bone = {}, const glm::vec3* point = nullptr);
-        bool RagdollSimulated(entt::entity e) const;
+        // Powered (Motor / Hold, read every fixed step): joint motors and a hold towards the animated pose; while held
+        // (Active with Hold > 0) the entity keeps its own body / character and place, and the parts don't touch them.
+        bool RagdollSimulated(entt::entity e) const;           // Active and built (held or not)
+        bool RagdollHeld(entt::entity e) const;                // simulated with Hold > 0
+        // m, the mean over its parts (0: not simulated): world = how far each is from where the animation has it; else the
+        // posture alone (each part's place relative to the root part against the same in the animation), wherever it lies
+        float GetRagdollPoseError(entt::entity e, bool world = false) const;
+        // The entity's +Z and +Y as the root part carries them now (which way a fallen body faces); false: not simulated
+        bool GetRagdollFacing(entt::entity e, glm::vec3& forward, glm::vec3& up) const;
         glm::vec3 GetRagdollVelocity(entt::entity e) const;   // m/s, the mass-weighted mean of its parts (0: not simulated)
         uint32_t RagdollCount() const;                         // ragdolls with bodies (simulated or hitboxes)
 

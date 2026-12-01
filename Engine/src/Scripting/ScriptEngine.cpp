@@ -253,14 +253,14 @@ namespace Engine {
             if (!h.Bone.empty()) t["bone"] = h.Bone;
             return t;
         }
-        // Ragdoll parts <-> Lua: { { bone, shape, radius, length, mass, swing, twist = { min, max } }, ... }
+        // Ragdoll parts <-> Lua: { { bone, shape, radius, length, mass, swing, twist = { min, max }, strength }, ... }
         sol::table RagdollPartsTable(const RagdollComponent& rc) const {
             sol::table out = Lua->create_table((int)rc.Parts.size(), 0);
             int i = 1;
             for (const auto& p : rc.Parts)
                 out[i++] = Lua->create_table_with("bone", p.Bone, "shape", std::string(RagdollShapeName(p.Shape)),
                     "radius", p.Radius, "length", p.Length, "mass", p.Mass, "swing", p.SwingLimit,
-                    "twist", Lua->create_table_with(1, p.TwistMin, 2, p.TwistMax));
+                    "twist", Lua->create_table_with(1, p.TwistMin, 2, p.TwistMax), "strength", p.Strength);
             return out;
         }
         static std::vector<RagdollPart> RagdollPartsFrom(const sol::table& t) {
@@ -281,6 +281,7 @@ namespace Engine {
                     p.TwistMin = std::clamp(tw->get<sol::optional<float>>(1).value_or(p.TwistMin), -175.0f, 0.0f);
                     p.TwistMax = std::clamp(tw->get<sol::optional<float>>(2).value_or(p.TwistMax), 0.0f, 175.0f);
                 }
+                p.Strength = std::max(e->get<sol::optional<float>>("strength").value_or(p.Strength), 0.0f);
                 parts.push_back(p);
             }
             return parts;
@@ -795,7 +796,8 @@ namespace Engine {
                 if (e.Has<RagdollComponent>()) return RagdollRef{ e };
                 return sol::nullopt;
             }),
-            // add_ragdoll{ mass, friction, joint_friction, blend_out, hitboxes, active, parts = { { bone, ... }, ... } }:
+            // add_ragdoll{ mass, friction, joint_friction, blend_out, hitboxes, active, motor, motor_frequency, hold,
+            //   parts = { { bone, ... }, ... } }:
             // without parts they are fitted to the skeleton. Needs a skinned model; adds an Animator if there is none.
             "add_ragdoll", [](const ScriptEntity& e, sol::optional<sol::table> opts) {
                 if (!e.Valid()) throw std::runtime_error("entity no longer exists");
@@ -813,6 +815,9 @@ namespace Engine {
                     rc.BlendOut = std::max(opts->get<sol::optional<float>>("blend_out").value_or(rc.BlendOut), 0.0f);
                     rc.Hitboxes = opts->get<sol::optional<bool>>("hitboxes").value_or(false);
                     rc.Active = opts->get<sol::optional<bool>>("active").value_or(false);
+                    rc.Motor = std::clamp(opts->get<sol::optional<float>>("motor").value_or(rc.Motor), 0.0f, 1.0f);
+                    rc.MotorFrequency = std::clamp(opts->get<sol::optional<float>>("motor_frequency").value_or(rc.MotorFrequency), 0.5f, 30.0f);
+                    rc.Hold = std::clamp(opts->get<sol::optional<float>>("hold").value_or(rc.Hold), 0.0f, 1.0f);
                 }
                 if (!reg.all_of<AnimatorComponent>(e.Handle)) reg.emplace<AnimatorComponent>(e.Handle);
                 reg.emplace_or_replace<RagdollComponent>(e.Handle, rc);
@@ -2160,11 +2165,64 @@ namespace Engine {
         // e.ragdoll: settings (changes rebuild hitboxes at once; a simulated ragdoll takes them the next time it starts),
         // active (true starts it from the animated pose; false fades back to the animation over blend_out seconds),
         // stop([seconds]), add_impulse(impulse [, bone [, point]]), fit() (parts from the skeleton again), and the
-        // read-only weight (1 simulated .. 0 animated), simulated, velocity (m/s, the mean of its parts)
+        // read-only weight (1 simulated .. 0 animated), simulated, velocity (m/s, the mean of its parts).
+        // Powered (live): motor, motor_frequency, hold, set_strength(bone, s) / strength(bone); read-only held (simulated
+        // with hold > 0), pose_error (m: the posture, relative to the root part) / place_error (m: in the world), body_forward / body_up (the
+        // entity's +Z / +Y as the root part carries them; nil unless simulated) and heading (the yaw, radians like
+        // e.rotation.y, that faces body_forward along the ground, or body_up when forward points up or down)
         lua.new_usertype<RagdollRef>("Ragdoll", sol::no_constructor,
             "active", sol::property(
                 [](const RagdollRef& r) { return r.E.Get<RagdollComponent>().Active; },
                 [](const RagdollRef& r, bool v) { r.E.Get<RagdollComponent>().Active = v; }),
+            "motor", sol::property(
+                [](const RagdollRef& r) { return r.E.Get<RagdollComponent>().Motor; },
+                [](const RagdollRef& r, float v) { r.E.Get<RagdollComponent>().Motor = std::clamp(v, 0.0f, 1.0f); }),
+            "motor_frequency", sol::property(
+                [](const RagdollRef& r) { return r.E.Get<RagdollComponent>().MotorFrequency; },
+                [](const RagdollRef& r, float v) { r.E.Get<RagdollComponent>().MotorFrequency = std::clamp(v, 0.5f, 30.0f); }),
+            "hold", sol::property(
+                [](const RagdollRef& r) { return r.E.Get<RagdollComponent>().Hold; },
+                [](const RagdollRef& r, float v) { r.E.Get<RagdollComponent>().Hold = std::clamp(v, 0.0f, 1.0f); }),
+            "set_strength", [](const RagdollRef& r, const std::string& bone, float s) {
+                for (auto& p : r.E.Get<RagdollComponent>().Parts)
+                    if (p.Bone == bone) { p.Strength = std::max(s, 0.0f); return; }
+                throw std::runtime_error("ragdoll:set_strength: no part on bone '" + bone + "'");
+            },
+            "strength", [](const RagdollRef& r, const std::string& bone) {
+                for (const auto& p : r.E.Get<RagdollComponent>().Parts) if (p.Bone == bone) return p.Strength;
+                throw std::runtime_error("ragdoll:strength: no part on bone '" + bone + "'");
+            },
+            "held", sol::readonly_property([this](const RagdollRef& r) {
+                r.E.Get<RagdollComponent>();
+                return Physics && Physics->RagdollHeld(r.E.Handle);
+            }),
+            "pose_error", sol::readonly_property([this](const RagdollRef& r) {
+                r.E.Get<RagdollComponent>();
+                return Physics ? Physics->GetRagdollPoseError(r.E.Handle, false) : 0.0f;
+            }),
+            "place_error", sol::readonly_property([this](const RagdollRef& r) {
+                r.E.Get<RagdollComponent>();
+                return Physics ? Physics->GetRagdollPoseError(r.E.Handle, true) : 0.0f;
+            }),
+            "body_forward", sol::readonly_property([this](const RagdollRef& r) -> sol::optional<glm::vec3> {
+                r.E.Get<RagdollComponent>();
+                glm::vec3 f, u;
+                if (Physics && Physics->GetRagdollFacing(r.E.Handle, f, u)) return f;
+                return sol::nullopt;
+            }),
+            "body_up", sol::readonly_property([this](const RagdollRef& r) -> sol::optional<glm::vec3> {
+                r.E.Get<RagdollComponent>();
+                glm::vec3 f, u;
+                if (Physics && Physics->GetRagdollFacing(r.E.Handle, f, u)) return u;
+                return sol::nullopt;
+            }),
+            "heading", sol::readonly_property([this](const RagdollRef& r) -> sol::optional<float> {
+                r.E.Get<RagdollComponent>();
+                glm::vec3 f, u;
+                if (!Physics || !Physics->GetRagdollFacing(r.E.Handle, f, u)) return sol::nullopt;
+                const glm::vec3 d = std::abs(f.y) < 0.7f ? f : u;
+                return std::atan2(d.x, d.z);
+            }),
             "hitboxes", sol::property(
                 [](const RagdollRef& r) { return r.E.Get<RagdollComponent>().Hitboxes; },
                 [](const RagdollRef& r, bool v) { r.E.Get<RagdollComponent>().Hitboxes = v; }),

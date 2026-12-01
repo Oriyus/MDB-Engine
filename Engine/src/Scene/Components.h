@@ -263,6 +263,16 @@ namespace Engine {
     //   Friction    the bodies' surface friction; JointFriction (N*m) stiffens the joints (0 = limp)
     //   Hitboxes    while off, the parts follow the animation as bodies that collide with nothing but are hit by raycasts
     //               and overlap queries (hit.bone tells which): for aiming at limbs
+    // Powered (while Active; read live, every fixed step):
+    //   Motor       0..1: joint motors turn each part towards its place in the animated pose relative to its parent (muscle
+    //               tone: 1 holds a limb out against gravity with room to spare, less sags; 0 = limp, JointFriction only).
+    //               MotorFrequency (Hz): how fast they get there. The root part has no joint: Motor alone never stands it up
+    //   Hold        0..1: every part is pulled by a spring towards where the animation has it in the world (8 Hz x Hold,
+    //               critically damped), so blows knock it about and it recovers (hit reactions; raising it from 0 over a
+    //               second stands a fallen body back up). While Hold > 0 the entity keeps its own body or character
+    //               controller and its place (the bodies follow the entity, not the other way round), and the parts never
+    //               collide with those
+    //   Part Strength scales both for that part (a limp arm: 0)
     enum class RagdollShape : int { Capsule = 0, Box = 1, Sphere = 2 };   // saved by name
     struct RagdollPart {
         std::string Bone;
@@ -272,6 +282,7 @@ namespace Engine {
         float Mass = 1.0f;
         float SwingLimit = 40.0f;
         float TwistMin = -25.0f, TwistMax = 25.0f;
+        float Strength = 1.0f;            // x Motor and Hold for this part
         bool operator==(const RagdollPart&) const = default;
     };
     struct RagdollComponent {
@@ -282,6 +293,9 @@ namespace Engine {
         float BlendOut = 0.4f;
         bool  Hitboxes = false;
         bool  Active = false;             // saved: a save game restarts the fall from the animated pose
+        float Motor = 0.0f;               // powered: see above
+        float MotorFrequency = 10.0f;
+        float Hold = 0.0f;
 
         // Runtime (not saved): written by PhysicsWorld, read by Scene::UpdateAnimations / ApplyRagdolls
         float Weight = 0.0f;              // 1 = the bodies pose the bones, fading to 0 after Active goes off

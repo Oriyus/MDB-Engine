@@ -156,6 +156,21 @@ namespace Engine {
                 m_Records.push_back(r);
             }
 
+            // Pairs of bodies (BodyID indices, PairOf) that never touch: a held ragdoll's parts and its entity's own body /
+            // character. Written on the main thread between PhysicsSystem::Update calls, only read during them.
+            std::unordered_set<uint64_t> Excluded;
+            static uint64_t PairOf(JPH::BodyID a, JPH::BodyID b) {
+                uint32_t x = a.GetIndex(), y = b.GetIndex();
+                if (x > y) std::swap(x, y);
+                return ((uint64_t)x << 32) | y;
+            }
+            JPH::ValidateResult OnContactValidate(const JPH::Body& b1, const JPH::Body& b2, JPH::RVec3Arg,
+                const JPH::CollideShapeResult&) override {
+                if (!Excluded.empty() && Excluded.count(PairOf(b1.GetID(), b2.GetID())))
+                    return JPH::ValidateResult::RejectAllContactsForThisBodyPair;
+                return JPH::ValidateResult::AcceptAllContactsForThisBodyPair;
+            }
+
             // Main thread, between PhysicsSystem::Update calls
             std::vector<Record> Take() {
                 std::lock_guard lock(m_Mutex);
@@ -199,6 +214,15 @@ namespace Engine {
         private:
             IgnoreList m_Ignore;
             bool m_Statics = true, m_Triggers = false;
+        };
+
+        // Everything but `ignore` (a character's sweeps skip its own held ragdoll)
+        class IdFilter final : public JPH::BodyFilter {
+        public:
+            explicit IdFilter(IgnoreList ignore) : m_Ignore(std::move(ignore)) {}
+            bool ShouldCollide(const JPH::BodyID& id) const override { return m_Ignore.empty() || !Ignored(m_Ignore, id); }
+        private:
+            IgnoreList m_Ignore;
         };
 
         // Distance from p to the segment a..b
@@ -288,6 +312,16 @@ namespace Engine {
         RagdollComponent Built;                   // the settings it was made from
         const void* ModelPtr = nullptr;
         glm::vec3 Scale{ 1.0f };
+        // Powered
+        bool Keeps = false;                       // Hold > 0: the entity keeps its own body / character and its place
+        std::vector<int> PartIndex;               // each body's index in RagdollComponent::Parts
+        std::vector<int> Constraint;              // each body's joint to its parent (index in the Ragdoll; -1: the root)
+        std::vector<int> Parent;                  // each body's parent body (-1: the root)
+        std::vector<float> MotorTorque;           // N*m at Motor 1: twice what holds out everything below the joint
+        std::vector<glm::vec3> TargetPos, TargetVel, TargetAngVel;   // where the animation has each body (world), how fast
+        std::vector<glm::quat> TargetRot;
+        bool HasTarget = false;
+        glm::vec3 RootForward{ 0, 0, 1 }, RootUp{ 0, 1, 0 };          // the entity's +Z and +Y in the root body's frame
     };
     struct RagdollImpulse { entt::entity E = entt::null; std::string Bone; glm::vec3 Impulse{ 0.0f }, Point{ 0.0f }; bool HasPoint = false; };
 
@@ -349,13 +383,144 @@ namespace Engine {
             if (auto r = Ragdolls.find(e); r != Ragdolls.end()) for (const JPH::BodyID& id : r->second.R->GetBodyIDs()) out.push_back(id);
             return out;
         }
+        // A held ragdoll's parts (the entity's character sweeps skip them); empty otherwise
+        IgnoreList OwnRagdollParts(entt::entity e) const {
+            IgnoreList out;
+            if (auto r = Ragdolls.find(e); r != Ragdolls.end() && r->second.Dynamic && r->second.Keeps)
+                for (const JPH::BodyID& id : r->second.R->GetBodyIDs()) out.push_back(id);
+            return out;
+        }
+
+        // The body pairs that never touch: each held ragdoll's parts against its entity's own body and character, and against
+        // each other (the animation poses parts into one another, a fox's legs into its chest: a limb pushed through to the wrong
+        // side of another part could stay stuck there with the hold pulling it back; a falling body keeps its self-collision)
+        void UpdateExcludedPairs() {
+            Contacts.Excluded.clear();
+            for (const auto& [e, rb] : Ragdolls) {
+                if (!rb.Dynamic || !rb.Keeps) continue;
+                IgnoreList own;
+                if (auto it = Bindings.find(e); it != Bindings.end()) own.push_back(it->second.Id);
+                if (auto c = Characters.find(e); c != Characters.end()) own.push_back(c->second.Ch->GetInnerBodyID());
+                for (const JPH::BodyID& part : rb.R->GetBodyIDs())
+                    for (const JPH::BodyID& o : own) Contacts.Excluded.insert(ContactRecorder::PairOf(part, o));
+                const JPH::Array<JPH::BodyID>& ids = rb.R->GetBodyIDs();
+                for (size_t a = 0; a < ids.size(); a++)
+                    for (size_t b = a + 1; b < ids.size(); b++) Contacts.Excluded.insert(ContactRecorder::PairOf(ids[a], ids[b]));
+            }
+        }
+
+        // Where the animation has each body of a simulated ragdoll this frame (world), and how fast that moved since the
+        // last frame: the targets of the motors and the hold
+        void UpdateRagdollTargets(entt::entity e, RagdollBinding& rb, const RagdollComponent& rc) {
+            const auto* mr = Reg->try_get<MeshRendererComponent>(e);
+            const Model* model = mr ? dynamic_cast<const Model*>(mr->Geometry.get()) : nullptr;
+            if (!model || (int)rc.AnimGlobals.size() < model->NodeCount()) { rb.HasTarget = false; return; }
+            const glm::mat4 modelToWorld = Sc->GetWorldMatrix(e) * mr->LocalOffset;
+            const size_t n = rb.Nodes.size();
+            const bool had = rb.HasTarget && rb.TargetPos.size() == n && FrameDt > 1e-4f;
+            rb.TargetPos.resize(n); rb.TargetRot.resize(n);
+            rb.TargetVel.resize(n); rb.TargetAngVel.resize(n);
+            for (size_t k = 0; k < n; k++) {
+                glm::vec3 pos, s;
+                glm::quat q;
+                Scene::Decompose(modelToWorld * rc.AnimGlobals[rb.Nodes[k]] * glm::inverse(rb.BodyToBone[k]), pos, q, s);
+                q = glm::normalize(q);
+                if (had) {
+                    rb.TargetVel[k] = (pos - rb.TargetPos[k]) / FrameDt;
+                    glm::quat d = q * glm::inverse(rb.TargetRot[k]);
+                    if (d.w < 0.0f) d = -d;
+                    const float angle = 2.0f * std::acos(std::min(d.w, 1.0f));
+                    const glm::vec3 axis(d.x, d.y, d.z);
+                    const float len = glm::length(axis);
+                    rb.TargetAngVel[k] = len > 1e-6f ? axis / len * (angle / FrameDt) : glm::vec3(0.0f);
+                    // A jump (a teleport, a new clip without blending) is no speed to match
+                    if (glm::length(rb.TargetVel[k]) > 30.0f) rb.TargetVel[k] = glm::vec3(0.0f);
+                    if (glm::length(rb.TargetAngVel[k]) > 60.0f) rb.TargetAngVel[k] = glm::vec3(0.0f);
+                }
+                else {
+                    rb.TargetVel[k] = rb.TargetAngVel[k] = glm::vec3(0.0f);
+                }
+                rb.TargetPos[k] = pos;
+                rb.TargetRot[k] = q;
+            }
+            rb.HasTarget = true;
+        }
+
+        // One fixed step of a simulated ragdoll's power: joint motors towards the animated pose relative to each parent,
+        // and the hold, a critically damped spring on each body's velocity towards its animated place (implicit, so
+        // stable at any strength: v' = (v + dt k (x* - x) + (dt c + dt^2 k) v*) / (1 + dt c + dt^2 k))
+        void DriveRagdoll(RagdollBinding& rb, const RagdollComponent& rc, float dt) {
+            const size_t n = rb.Nodes.size();
+            const bool targets = rb.HasTarget && rb.TargetPos.size() == n;
+            auto strength = [&](size_t k) {
+                const int p = rb.PartIndex[k];
+                return p >= 0 && p < (int)rc.Parts.size() ? std::max(rc.Parts[p].Strength, 0.0f) : 1.0f;
+            };
+            auto& bi = System.GetBodyInterface();
+            bool powered = false;
+            for (size_t k = 0; k < n; k++) {
+                const int ci = rb.Constraint[k];
+                if (ci < 0 || rb.Parent[k] < 0) continue;
+                auto* st = static_cast<JPH::SwingTwistConstraint*>(rb.R->GetConstraint(ci));
+                const float m = std::max(rc.Motor, 0.0f) * strength(k);
+                if (!targets || m <= 0.0f) {
+                    st->SetSwingMotorState(JPH::EMotorState::Off);
+                    st->SetTwistMotorState(JPH::EMotorState::Off);
+                    continue;
+                }
+                powered = true;
+                for (JPH::MotorSettings* ms : { &st->GetSwingMotorSettings(), &st->GetTwistMotorSettings() }) {
+                    ms->mSpringSettings.mMode = JPH::ESpringMode::FrequencyAndDamping;
+                    ms->mSpringSettings.mFrequency = std::clamp(rc.MotorFrequency, 0.5f, 30.0f);
+                    ms->mSpringSettings.mDamping = 1.0f;
+                    ms->SetTorqueLimit(m * rb.MotorTorque[k]);
+                }
+                st->SetSwingMotorState(JPH::EMotorState::Position);
+                st->SetTwistMotorState(JPH::EMotorState::Position);
+                st->SetTargetOrientationBS(ToJolt(glm::normalize(glm::inverse(rb.TargetRot[rb.Parent[k]]) * rb.TargetRot[k])));
+            }
+            if (targets && rc.Hold > 0.0f) {
+                for (size_t k = 0; k < n; k++) {
+                    const float h = std::clamp(rc.Hold * strength(k), 0.0f, 1.0f);
+                    if (h <= 0.0f) continue;
+                    powered = true;
+                    const float w = 2.0f * 3.14159265f * 8.0f * h;
+                    const float K = w * w, C = 2.0f * w;
+                    const float denom = 1.0f + dt * C + dt * dt * K;
+                    const JPH::BodyID id = rb.R->GetBodyID((int)k);
+                    const glm::vec3 x = ToGlm(JPH::Vec3(bi.GetPosition(id)));
+                    const glm::quat q = ToGlm(bi.GetRotation(id));
+                    glm::vec3 v, av;
+                    {
+                        JPH::Vec3 lv, ang;
+                        bi.GetLinearAndAngularVelocity(id, lv, ang);
+                        v = ToGlm(lv);
+                        av = ToGlm(ang);
+                    }
+                    const glm::vec3 nv = (v + dt * K * (rb.TargetPos[k] - x) + (dt * C + dt * dt * K) * rb.TargetVel[k]) / denom;
+                    glm::quat d = rb.TargetRot[k] * glm::inverse(q);
+                    if (d.w < 0.0f) d = -d;
+                    const float angle = 2.0f * std::acos(std::min(d.w, 1.0f));
+                    const glm::vec3 axis(d.x, d.y, d.z);
+                    const float len = glm::length(axis);
+                    const glm::vec3 err = len > 1e-6f ? axis / len * angle : glm::vec3(0.0f);
+                    const glm::vec3 nav = (av + dt * K * err + (dt * C + dt * dt * K) * rb.TargetAngVel[k]) / denom;
+                    bi.SetLinearAndAngularVelocity(id, ToJolt(nv), ToJolt(nav));
+                }
+            }
+            if (powered) {                                  // a powered ragdoll follows a moving animation: never asleep
+                const JPH::Array<JPH::BodyID>& ids = rb.R->GetBodyIDs();
+                bi.ActivateBodies(ids.data(), (int)ids.size());
+            }
+        }
+
         std::string BoneOf(JPH::BodyID id) const {
             auto it = BodyBone.find(id.GetIndexAndSequenceNumber());
             return it != BodyBone.end() ? it->second : std::string();
         }
         bool RagdollOwns(entt::entity e) const {
             auto it = Ragdolls.find(e);
-            return it != Ragdolls.end() && it->second.Dynamic;
+            return it != Ragdolls.end() && it->second.Dynamic && !it->second.Keeps;
         }
 
         void RemoveRagdoll(std::unordered_map<entt::entity, RagdollBinding>::iterator it) {
@@ -501,6 +666,23 @@ namespace Engine {
                     }
                 }
             }
+            // Powered: each body's joint, and the motor torque that holds out everything hanging from it, twice over
+            // (gravity x the mass of each part below x its distance from the joint)
+            std::vector<float> subtree(cur.size(), 0.0f);
+            for (size_t i = 0; i < cur.size(); i++) {
+                rb.PartIndex.push_back(cur[i].Part);
+                rb.Constraint.push_back(settings->GetConstraintIndexForBodyIndex((int)i));
+                rb.Parent.push_back(cur[i].Parent);
+                for (int a = (int)i; a >= 0; a = cur[a].Parent)
+                    subtree[a] += cur[i].Mass * glm::length(cur[i].Center - cur[a].Joint);
+            }
+            const float g = std::abs(System.GetGravity().GetY());
+            for (size_t i = 0; i < cur.size(); i++) rb.MotorTorque.push_back(std::max(2.0f * g * subtree[i], 0.5f));
+            const glm::quat rootInv = glm::inverse(cur[0].Rotation);
+            rb.RootForward = glm::normalize(rootInv * (wq * glm::vec3(0, 0, 1)));
+            rb.RootUp = glm::normalize(rootInv * (wq * glm::vec3(0, 1, 0)));
+            rb.Keeps = dynamic && rc.Hold > 0.0f;
+
             if (dynamic) rc.Weight = 1.0f;
             Ragdolls[e] = std::move(rb);
             return true;
@@ -519,7 +701,10 @@ namespace Engine {
                 if (auto it = Ragdolls.find(e); it != Ragdolls.end()) {
                     const int have = it->second.Dynamic ? 2 : 1;
                     if (have == want) {
-                        if (have == 2) return;
+                        if (have == 2) {                    // held or not: who follows whom (bodies are swapped in Sync)
+                            it->second.Keeps = rc.Hold > 0.0f;
+                            return;
+                        }
                         const auto* mr = reg.try_get<MeshRendererComponent>(e);
                         glm::vec3 wp, ws;
                         glm::quat wq;
@@ -945,7 +1130,7 @@ namespace Engine {
         }
 
         // One fixed step of one character
-        void StepCharacter(CharBinding& cb, const CharacterControllerComponent& c, float dt) {
+        void StepCharacter(entt::entity e, CharBinding& cb, const CharacterControllerComponent& c, float dt) {
             JPH::CharacterVirtual& ch = *cb.Ch;
             ch.SetMaxSlopeAngle(glm::radians(glm::clamp(c.MaxSlope, 0.0f, 89.0f)));
             ch.SetMass(std::max(c.Mass, 0.1f));
@@ -978,7 +1163,7 @@ namespace Engine {
             us.mStickToFloorStepDown = JPH::Vec3(0.0f, -std::max(c.StickDown, 0.0f), 0.0f);
             us.mWalkStairsStepUp = JPH::Vec3(0.0f, std::max(c.StepHeight, 0.0f), 0.0f);
             ch.ExtendedUpdate(dt, gravity, us, System.GetDefaultBroadPhaseLayerFilter(Layers::Moving),
-                System.GetDefaultLayerFilter(Layers::Moving), {}, {}, Temp);
+                System.GetDefaultLayerFilter(Layers::Moving), IdFilter(OwnRagdollParts(e)), {}, Temp);
             cb.PrevPos = cb.CurPos;
             const JPH::RVec3 p = ch.GetPosition();
             cb.CurPos = glm::vec3((float)p.GetX(), (float)p.GetY(), (float)p.GetZ());
@@ -1313,7 +1498,35 @@ namespace Engine {
         if (point) { ri.Point = *point; ri.HasPoint = true; }
         m_Impl->RagdollImpulses.push_back(std::move(ri));
     }
-    bool PhysicsWorld::RagdollSimulated(entt::entity e) const { return m_Impl->RagdollOwns(e); }
+    bool PhysicsWorld::RagdollSimulated(entt::entity e) const {
+        auto it = m_Impl->Ragdolls.find(e);
+        return it != m_Impl->Ragdolls.end() && it->second.Dynamic;
+    }
+    bool PhysicsWorld::RagdollHeld(entt::entity e) const {
+        auto it = m_Impl->Ragdolls.find(e);
+        return it != m_Impl->Ragdolls.end() && it->second.Dynamic && it->second.Keeps;
+    }
+    float PhysicsWorld::GetRagdollPoseError(entt::entity e, bool world) const {
+        auto it = m_Impl->Ragdolls.find(e);
+        if (it == m_Impl->Ragdolls.end() || !it->second.Dynamic) return 0.0f;
+        const RagdollBinding& rb = it->second;
+        if (!rb.HasTarget || rb.TargetPos.size() != rb.CurPos.size() || rb.CurPos.empty()) return 0.0f;
+        const glm::quat bodyInv = glm::inverse(rb.CurRot[0]), animInv = glm::inverse(rb.TargetRot[0]);
+        float sum = 0.0f;
+        for (size_t k = 0; k < rb.CurPos.size(); k++) {
+            if (world) sum += glm::length(rb.CurPos[k] - rb.TargetPos[k]);
+            else       sum += glm::length(bodyInv * (rb.CurPos[k] - rb.CurPos[0]) - animInv * (rb.TargetPos[k] - rb.TargetPos[0]));
+        }
+        return sum / (float)rb.CurPos.size();
+    }
+    bool PhysicsWorld::GetRagdollFacing(entt::entity e, glm::vec3& forward, glm::vec3& up) const {
+        auto it = m_Impl->Ragdolls.find(e);
+        if (it == m_Impl->Ragdolls.end() || !it->second.Dynamic || it->second.CurRot.empty()) return false;
+        const RagdollBinding& rb = it->second;
+        forward = glm::normalize(rb.CurRot[0] * rb.RootForward);
+        up = glm::normalize(rb.CurRot[0] * rb.RootUp);
+        return true;
+    }
     glm::vec3 PhysicsWorld::GetRagdollVelocity(entt::entity e) const {
         auto it = m_Impl->Ragdolls.find(e);
         if (it == m_Impl->Ragdolls.end() || !it->second.Dynamic) return glm::vec3(0.0f);
@@ -1429,6 +1642,12 @@ namespace Engine {
                     JPH::EActivation::DontActivate);
             }
         }
+        // Simulated ragdolls: this frame's animated pose for their motors and hold
+        for (auto& [e, rb] : I.Ragdolls) {
+            if (!rb.Dynamic || !reg.valid(e)) continue;
+            if (const auto* rc = reg.try_get<RagdollComponent>(e)) I.UpdateRagdollTargets(e, rb, *rc);
+        }
+        I.UpdateExcludedPairs();
 
         if (steps > 0) {
             // Kinematic bodies follow their transform: give them the velocity that reaches it exactly when this batch
@@ -1496,7 +1715,11 @@ namespace Engine {
                 }
                 // Characters move first (their sweeps see the bodies where they are now), then the bodies
                 for (auto& [e, cb] : I.Characters)
-                    I.StepCharacter(cb, reg.get<CharacterControllerComponent>(e), kFixedStep);
+                    I.StepCharacter(e, cb, reg.get<CharacterControllerComponent>(e), kFixedStep);
+                for (auto& [e, rb] : I.Ragdolls) {
+                    if (!rb.Dynamic || !reg.valid(e)) continue;
+                    if (const auto* rc = reg.try_get<RagdollComponent>(e)) I.DriveRagdoll(rb, *rc, kFixedStep);
+                }
 
                 I.System.Update(kFixedStep, 1, &I.Temp, &I.Jobs);
                 I.GatherContacts();
@@ -1559,6 +1782,7 @@ namespace Engine {
                 const glm::quat rot = Between(rb.PrevRot[k], rb.CurRot[k], alpha);
                 rc->PartWorld[k] = glm::translate(glm::mat4(1.0f), pos) * glm::mat4_cast(rot) * rb.BodyToBone[k];
             }
+            if (rb.Keeps) continue;                        // held: the entity stays where it is; the bodies follow it
             const glm::vec3 root = glm::vec3(rc->PartWorld[0][3]);
             RayHit ground;
             glm::vec3 origin = root + rb.OriginOffset;

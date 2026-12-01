@@ -180,6 +180,7 @@ namespace Engine {
                 if (p.Length > 0.0f) jp["length"] = p.Length;
                 if (p.SwingLimit != defPart.SwingLimit) jp["swing"] = p.SwingLimit;
                 if (p.TwistMin != defPart.TwistMin || p.TwistMax != defPart.TwistMax) jp["twist"] = { p.TwistMin, p.TwistMax };
+                if (p.Strength != defPart.Strength) jp["strength"] = p.Strength;
                 parts.push_back(jp);
             }
             json jr = { { "mass", rc.Mass },{ "parts", parts } };
@@ -188,6 +189,9 @@ namespace Engine {
             if (rc.BlendOut != def.BlendOut) jr["blendOut"] = rc.BlendOut;
             if (rc.Hitboxes) jr["hitboxes"] = true;
             if (rc.Active) jr["active"] = true;
+            if (rc.Motor != def.Motor) jr["motor"] = rc.Motor;
+            if (rc.MotorFrequency != def.MotorFrequency) jr["motorFrequency"] = rc.MotorFrequency;
+            if (rc.Hold != def.Hold) jr["hold"] = rc.Hold;
             j["ragdoll"] = jr;
         }
         if (e.Has<ReflectionProbeComponent>()) {
@@ -582,6 +586,9 @@ namespace Engine {
             rc.BlendOut = jr.value("blendOut", rc.BlendOut);
             rc.Hitboxes = jr.value("hitboxes", false);
             rc.Active = jr.value("active", false);
+            rc.Motor = jr.value("motor", rc.Motor);
+            rc.MotorFrequency = jr.value("motorFrequency", rc.MotorFrequency);
+            rc.Hold = jr.value("hold", rc.Hold);
             if (jr.contains("parts") && jr["parts"].is_array()) {
                 for (const auto& jp : jr["parts"]) {
                     RagdollPart p;
@@ -591,6 +598,7 @@ namespace Engine {
                     p.Length = jp.value("length", 0.0f);
                     p.Mass = jp.value("mass", p.Mass);
                     p.SwingLimit = jp.value("swing", p.SwingLimit);
+                    p.Strength = jp.value("strength", p.Strength);
                     if (jp.contains("twist") && jp["twist"].is_array() && jp["twist"].size() == 2) {
                         p.TwistMin = jp["twist"][0].get<float>();
                         p.TwistMax = jp["twist"][1].get<float>();

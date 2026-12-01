@@ -722,7 +722,26 @@ end
 self.ragdoll:stop(0.8); self.animator:play("Walk", 0.3)                       -- fade back over 0.8 s
 local h = scene.raycast(eye, dir, 50)
 if h and h.bone == "b_Head_05" then log("headshot") end                     -- with hitboxes = true</code></pre>
-<p>Example: <code>Scenes/ragdolls.json</code> (foxes walking in circles that a thrower pelts with balls; each falls where it is hit and gets back up after lying still). <code>Scripts/ragdoll_test.lua</code> (22 checks). Not yet: powered ragdolls (motors that hold the animated pose while being knocked about), animated get-up clips chosen by which way it lies, saving the fallen pose (a save game restarts the fall from the animated pose).</p>
+<h4>Powered ragdolls</h4>
+<p>Two settings under <b>Powered</b> make a ragdoll work towards the animation instead of hanging limp. Both are read every physics step while it is active, so scripts can change them at any time.</p>
+<ul>
+  <li><b>Motor</b> (0..1) turns on a motor in every joint, which turns each part towards where the animated pose has it <i>relative to its parent</i>: muscle tone. At 1 a joint can hold everything below it out against gravity twice over, so lower values sag. <b>Motor speed</b> (Hz, default 10) is how quickly the motors get there. The root part has no joint, so Motor alone never stands a body up: a falling body keeps its posture and lands as a stiff fox rather than a heap. At 0 only Joint friction is left.</li>
+  <li><b>Hold</b> (0..1) pulls every part, with a critically damped spring (8 Hz at 1), towards where the animation has it <i>in the world</i>. Blows knock the body about and it comes back. Hold 1 follows the animation closely: a 2.5 m/s shove moves it about 2 cm. For a visible hit reaction, drop Hold for the blow (0.1 to 0.2) and raise it back over half a second to a second.</li>
+  <li>While Hold is above 0 the ragdoll is <b>held</b>. The entity keeps its own Rigid Body or Character Controller and its place, so the bodies follow the entity (and a script or controller can keep walking it), not the other way round. The parts never collide with that body or controller, nor with each other (the animation poses parts into one another, so a limb could get stuck on the wrong side of another part). Set Hold back to 0 and it falls as an ordinary ragdoll, with its body or controller left out and the entity following its hip.</li>
+  <li>Each part's <b>Strength</b> multiplies Motor and Hold for that part. 0 makes that limb go limp; strength 0 everywhere is limp even while held.</li>
+  <li><b>Getting up</b>: from a fallen ragdoll, turn the entity to <code>e.ragdoll.heading</code> (the way the body lies), turn the motors on, and raise Hold from 0 to 1 over a second or so. The springs then pull it up into the animation where it lies, and <code>stop()</code> hands it back once <code>place_error</code> is small.</li>
+  <li>How far it is from the animation: <code>pose_error</code> is the posture (each part's place relative to the root part, wherever the body lies), <code>place_error</code> the distance in the world. Both are mean metres over the parts. <code>body_forward</code> / <code>body_up</code> are the entity's +Z and +Y as the root part now carries them (on its back, on its side), and <code>heading</code> is the yaw (radians, like <code>e.rotation.y</code>) facing <code>body_forward</code> along the ground, or <code>body_up</code> when forward points up or down. The Inspector shows "Held" / "Simulated" and how far off the pose it is.</li>
+</ul>
+<pre><code class="lua">-- a hit reaction: stagger and recover while still walking
+r.active = true; r.motor = 1; r.hold = 0.1
+r:add_impulse(other.body.velocity * other.body.mass * 0.5, nil, hit.point)
+-- each frame after: r.hold = math.min(1, r.hold + dt * 1.2); once r.hold == 1 and r.place_error &lt; 0.03: r:stop(0.2)
+
+-- knocked down: limp with a little tone; later, get up where it lies
+r.active = true; r.hold = 0; r.motor = 0.15
+self.rotation = vec3(0, r.heading, 0); r.motor = 1      -- then raise r.hold from 0 to 1 over 1.2 s
+r:set_strength("b_LeftUpperArm_09", 0)                   -- a limp front leg</code></pre>
+<p>Example: <code>Scenes/ragdolls.json</code> (foxes walking in circles that a thrower pelts with balls: gentle lobs make a fox stagger and catch itself while walking on, every third ball is fast and knocks it down, and it gets up where it lies once still; <code>ragdoll_fox.lua</code>). <code>Scripts/ragdoll_test.lua</code> (22 checks), <code>Scripts/ragdoll_power_test.lua</code> (22 checks). Not yet: animated get-up clips (the Fox has none: getting up is the hold pulling it into the walk), balance (a held body is kept up by its springs, not by its feet), saving the fallen pose (a save game restarts the fall from the animated pose).</p>
 <h3>Character controller</h3>
 <p>A <b>Character Controller</b> (Inspector &gt; Add Component, or <b>Create &gt; Character</b> for one with a capsule to look at and its origin at the feet) is for anything that walks: players, NPCs that need real collision. It is an upright capsule moved by Jolt's <code>CharacterVirtual</code>, by sweeps rather than by the solver, so it never tips, bounces or catches on seams. Each fixed step:</p>
 <ul>
