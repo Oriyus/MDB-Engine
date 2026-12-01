@@ -91,6 +91,7 @@ namespace Engine {
         struct CharRef  { ScriptEntity E; };
         struct CameraRef { ScriptEntity E; };
         struct ProbeRef { ScriptEntity E; };
+        struct JointRef { ScriptEntity E; };
         struct AudioRef  { ScriptEntity E; };
         struct AnimatorRef { ScriptEntity E; };
         struct ParticlesRef { ScriptEntity E; };
@@ -685,6 +686,54 @@ namespace Engine {
                 if (e.Has<RigidBodyComponent>()) return BodyRef{ e };
                 return sol::nullopt;
             }),
+            "joint", sol::readonly_property([](const ScriptEntity& e) -> sol::optional<JointRef> {
+                if (e.Has<JointComponent>()) return JointRef{ e };
+                return sol::nullopt;
+            }),
+            // add_joint{ type = "hinge", connected = other (nil: the world), anchor, axis, connected_anchor,
+            //            limits = { min, max }, motor = "velocity", target, force, friction, spring, damping,
+            //            break_force, collide_connected }
+            "add_joint", [](const ScriptEntity& e, sol::optional<sol::table> opts) {
+                if (!e.Valid()) throw std::runtime_error("entity no longer exists");
+                JointComponent jc;
+                if (opts) {
+                    const sol::table& o = *opts;
+                    const std::string type = o.get<sol::optional<std::string>>("type").value_or("hinge");
+                    if (type == "fixed") jc.Type = JointType::Fixed;
+                    else if (type == "point") jc.Type = JointType::Point;
+                    else if (type == "hinge") jc.Type = JointType::Hinge;
+                    else if (type == "slider") jc.Type = JointType::Slider;
+                    else if (type == "distance") jc.Type = JointType::Distance;
+                    else throw std::runtime_error("add_joint: unknown type '" + type + "' (fixed, point, hinge, slider, distance)");
+                    if (auto other = o.get<sol::optional<ScriptEntity>>("connected")) {
+                        if (!other->Valid()) throw std::runtime_error("add_joint: the connected entity no longer exists");
+                        if (const auto* id = other->Owner->Registry().try_get<IDComponent>(other->Handle)) jc.ConnectedID = id->ID;
+                    }
+                    jc.Anchor = o.get<sol::optional<glm::vec3>>("anchor").value_or(jc.Anchor);
+                    jc.ConnectedAnchor = o.get<sol::optional<glm::vec3>>("connected_anchor").value_or(jc.ConnectedAnchor);
+                    jc.Axis = o.get<sol::optional<glm::vec3>>("axis").value_or(jc.Axis);
+                    if (auto lim = o.get<sol::optional<sol::table>>("limits")) {
+                        jc.Limits = true;
+                        jc.LimitMin = lim->get<sol::optional<float>>(1).value_or(jc.LimitMin);
+                        jc.LimitMax = lim->get<sol::optional<float>>(2).value_or(jc.LimitMax);
+                    }
+                    if (auto m = o.get<sol::optional<std::string>>("motor")) {
+                        if (*m == "velocity") jc.Motor = JointMotor::Velocity;
+                        else if (*m == "position") jc.Motor = JointMotor::Position;
+                        else if (*m == "off") jc.Motor = JointMotor::Off;
+                        else throw std::runtime_error("add_joint: unknown motor '" + *m + "' (off, velocity, position)");
+                    }
+                    jc.MotorTarget = o.get<sol::optional<float>>("target").value_or(jc.MotorTarget);
+                    jc.MotorForce = std::max(o.get<sol::optional<float>>("force").value_or(jc.MotorForce), 0.0f);
+                    jc.Friction = std::max(o.get<sol::optional<float>>("friction").value_or(jc.Friction), 0.0f);
+                    jc.Spring = std::max(o.get<sol::optional<float>>("spring").value_or(jc.Spring), 0.0f);
+                    jc.Damping = std::max(o.get<sol::optional<float>>("damping").value_or(jc.Damping), 0.0f);
+                    jc.BreakForce = std::max(o.get<sol::optional<float>>("break_force").value_or(jc.BreakForce), 0.0f);
+                    jc.CollideConnected = o.get<sol::optional<bool>>("collide_connected").value_or(false);
+                }
+                e.Owner->Registry().emplace_or_replace<JointComponent>(e.Handle, jc);
+                return JointRef{ e };
+            },
             "probe", sol::readonly_property([](const ScriptEntity& e) -> sol::optional<ProbeRef> {
                 if (e.Has<ReflectionProbeComponent>()) return ProbeRef{ e };
                 return sol::nullopt;
@@ -850,6 +899,7 @@ namespace Engine {
                 if (kind == "animator") return e.Has<AnimatorComponent>();
                 if (kind == "particles") return e.Has<ParticleEmitterComponent>();
                 if (kind == "probe") return e.Has<ReflectionProbeComponent>();
+                if (kind == "joint") return e.Has<JointComponent>();
                 throw std::runtime_error("unknown component kind '" + kind + "'");
             },
             "remove", [](const ScriptEntity& e, const std::string& kind) {
@@ -869,6 +919,7 @@ namespace Engine {
                 else if (kind == "animator") reg.remove<AnimatorComponent>(e.Handle);
                 else if (kind == "particles") reg.remove<ParticleEmitterComponent>(e.Handle);
                 else if (kind == "probe") reg.remove<ReflectionProbeComponent>(e.Handle);
+                else if (kind == "joint") reg.remove<JointComponent>(e.Handle);
                 else throw std::runtime_error("unknown component kind '" + kind + "'");
             },
 
@@ -1938,6 +1989,106 @@ namespace Engine {
             "grass_distance", sol::property(
                 [](const CameraRef& c) { return c.E.Get<CameraComponent>().GrassDistance; },
                 [](const CameraRef& c, float v) { c.E.Get<CameraComponent>().GrassDistance = std::max(v, 0.0f); }));
+
+        // Joints (JointComponent): settings, and what the physics world says about it now. Changing type, connected,
+        // anchor, axis, limits, spring or collide_connected rebuilds it next step (at the poses then); motor, friction
+        // and break force apply at once. broken = false mends a broken joint (rebuilt where the bodies are).
+        auto jointTypeName = [](JointType t) {
+            static const char* k[] = { "fixed", "point", "hinge", "slider", "distance" };
+            return std::string(k[std::clamp((int)t, 0, 4)]);
+        };
+        auto parseJointType = [](const std::string& s) {
+            if (s == "fixed") return JointType::Fixed;
+            if (s == "point") return JointType::Point;
+            if (s == "hinge") return JointType::Hinge;
+            if (s == "slider") return JointType::Slider;
+            if (s == "distance") return JointType::Distance;
+            throw std::runtime_error("unknown joint type '" + s + "' (fixed, point, hinge, slider, distance)");
+        };
+        auto parseMotor = [](const std::string& s) {
+            if (s == "off") return JointMotor::Off;
+            if (s == "velocity") return JointMotor::Velocity;
+            if (s == "position") return JointMotor::Position;
+            throw std::runtime_error("unknown joint motor '" + s + "' (off, velocity, position)");
+        };
+        auto entityID = [](const ScriptEntity& e) -> uint64_t {
+            if (!e.Valid()) throw std::runtime_error("entity no longer exists");
+            const auto* id = e.Owner->Registry().try_get<IDComponent>(e.Handle);
+            return id ? id->ID : 0;
+        };
+        auto state = [this](const JointRef& j) { return Physics ? Physics->GetJointState(j.E.Handle) : JointState{}; };
+        lua.new_usertype<JointRef>("Joint", sol::no_constructor,
+            "type", sol::property(
+                [jointTypeName](const JointRef& j) { return jointTypeName(j.E.Get<JointComponent>().Type); },
+                [parseJointType](const JointRef& j, const std::string& v) { j.E.Get<JointComponent>().Type = parseJointType(v); }),
+            "connected", sol::property(
+                [this](const JointRef& j) -> sol::object {
+                    const uint64_t id = j.E.Get<JointComponent>().ConnectedID;
+                    const entt::entity o = id ? j.E.Owner->FindByID(id) : entt::null;
+                    return o != entt::null ? MakeEntity(o) : sol::make_object(*Lua, sol::lua_nil);
+                },
+                [entityID](const JointRef& j, sol::object v) {
+                    j.E.Get<JointComponent>().ConnectedID = v.is<ScriptEntity>() ? entityID(v.as<ScriptEntity>()) : 0;
+                }),
+            "anchor", sol::property(
+                [](const JointRef& j) { return j.E.Get<JointComponent>().Anchor; },
+                [](const JointRef& j, const glm::vec3& v) { j.E.Get<JointComponent>().Anchor = v; }),
+            "connected_anchor", sol::property(
+                [](const JointRef& j) { return j.E.Get<JointComponent>().ConnectedAnchor; },
+                [](const JointRef& j, const glm::vec3& v) { j.E.Get<JointComponent>().ConnectedAnchor = v; }),
+            "axis", sol::property(
+                [](const JointRef& j) { return j.E.Get<JointComponent>().Axis; },
+                [](const JointRef& j, const glm::vec3& v) { j.E.Get<JointComponent>().Axis = v; }),
+            // { min, max } (degrees for a hinge, metres otherwise), or nil for none
+            "limits", sol::property(
+                [this](const JointRef& j) -> sol::object {
+                    const auto& c = j.E.Get<JointComponent>();
+                    if (!c.Limits) return sol::make_object(*Lua, sol::lua_nil);
+                    return sol::make_object(*Lua, Lua->create_table_with(1, c.LimitMin, 2, c.LimitMax));
+                },
+                [](const JointRef& j, sol::object v) {
+                    auto& c = j.E.Get<JointComponent>();
+                    if (v.is<sol::table>()) {
+                        sol::table t = v.as<sol::table>();
+                        c.Limits = true;
+                        c.LimitMin = t.get<sol::optional<float>>(1).value_or(c.LimitMin);
+                        c.LimitMax = t.get<sol::optional<float>>(2).value_or(c.LimitMax);
+                    }
+                    else c.Limits = false;
+                }),
+            "motor", sol::property(
+                [](const JointRef& j) { static const char* k[] = { "off", "velocity", "position" }; return std::string(k[(int)j.E.Get<JointComponent>().Motor]); },
+                [parseMotor](const JointRef& j, const std::string& v) { j.E.Get<JointComponent>().Motor = parseMotor(v); }),
+            "motor_target", sol::property(
+                [](const JointRef& j) { return j.E.Get<JointComponent>().MotorTarget; },
+                [](const JointRef& j, float v) { j.E.Get<JointComponent>().MotorTarget = v; }),
+            "motor_force", sol::property(
+                [](const JointRef& j) { return j.E.Get<JointComponent>().MotorForce; },
+                [](const JointRef& j, float v) { j.E.Get<JointComponent>().MotorForce = std::max(v, 0.0f); }),
+            "friction", sol::property(
+                [](const JointRef& j) { return j.E.Get<JointComponent>().Friction; },
+                [](const JointRef& j, float v) { j.E.Get<JointComponent>().Friction = std::max(v, 0.0f); }),
+            "spring", sol::property(
+                [](const JointRef& j) { return j.E.Get<JointComponent>().Spring; },
+                [](const JointRef& j, float v) { j.E.Get<JointComponent>().Spring = std::max(v, 0.0f); }),
+            "damping", sol::property(
+                [](const JointRef& j) { return j.E.Get<JointComponent>().Damping; },
+                [](const JointRef& j, float v) { j.E.Get<JointComponent>().Damping = std::max(v, 0.0f); }),
+            "break_force", sol::property(
+                [](const JointRef& j) { return j.E.Get<JointComponent>().BreakForce; },
+                [](const JointRef& j, float v) { j.E.Get<JointComponent>().BreakForce = std::max(v, 0.0f); }),
+            "collide_connected", sol::property(
+                [](const JointRef& j) { return j.E.Get<JointComponent>().CollideConnected; },
+                [](const JointRef& j, bool v) { j.E.Get<JointComponent>().CollideConnected = v; }),
+            "broken", sol::property(
+                [](const JointRef& j) { return j.E.Get<JointComponent>().Broken; },
+                [](const JointRef& j, bool v) { j.E.Get<JointComponent>().Broken = v; }),
+            // What the physics world says (last fixed step); 0 / false until Play builds it
+            "active", sol::readonly_property([state](const JointRef& j) { return state(j).Active; }),
+            "angle", sol::readonly_property([state](const JointRef& j) { return state(j).Angle; }),
+            "position", sol::readonly_property([state](const JointRef& j) { return state(j).Position; }),
+            "length", sol::readonly_property([state](const JointRef& j) { return state(j).Length; }),
+            "force", sol::readonly_property([state](const JointRef& j) { return state(j).Force; }));
 
         // Reflection probes: the box, its blend, and bake() for a new capture (the scene as it is now; the next frame)
         lua.new_usertype<ProbeRef>("ReflectionProbe", sol::no_constructor,
@@ -3645,6 +3796,21 @@ namespace Engine {
         for (const auto& ev : events) {
             deliver(ev.A, ev.B, ev, true);
             deliver(ev.B, ev.A, ev, false);
+        }
+        // Joints that broke: on_joint_break(self, other, force) to both ends (other is nil for the world)
+        const std::vector<JointBreak> breaks = m.Physics->JointBreaks();
+        for (const JointBreak& b : breaks) {
+            auto call = [&](entt::entity self, entt::entity other) {
+                auto it = m.Instances.find(self);
+                if (it == m.Instances.end() || !it->second.Enabled || !scene.Registry().valid(self)) return;
+                ScriptInstance& inst = it->second;
+                sol::protected_function fn = inst.Env["on_joint_break"];
+                if (!fn.valid()) return;
+                sol::object o = other != entt::null ? m.MakeEntity(other) : sol::make_object(*m.Lua, sol::lua_nil);
+                m.Check(fn(inst.Self, o, b.Force), inst, "on_joint_break");
+            };
+            call(b.Entity, b.Other);
+            if (b.Other != entt::null) call(b.Other, b.Entity);
         }
         m.FlushDestroys(scene);
     }

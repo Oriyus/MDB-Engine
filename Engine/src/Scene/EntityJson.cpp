@@ -151,6 +151,23 @@ namespace Engine {
             static const char* kShapes[] = { "box", "circle", "capsule" };
             j["grassBlocker"] = { { "shape", kShapes[std::clamp((int)b.Shape, 0, 2)] },{ "size", b.Size },{ "softness", b.Softness } };
         }
+        if (e.Has<JointComponent>()) {
+            auto& jc = e.Get<JointComponent>();
+            static const char* kTypes[] = { "fixed", "point", "hinge", "slider", "distance" };
+            static const char* kMotors[] = { "off", "velocity", "position" };
+            json jj = { { "type", kTypes[std::clamp((int)jc.Type, 0, 4)] },{ "anchor", jc.Anchor },{ "axis", jc.Axis } };
+            if (jc.ConnectedID) jj["connected"] = jc.ConnectedID;
+            if (jc.ConnectedAnchor != glm::vec3(0.0f)) jj["connectedAnchor"] = jc.ConnectedAnchor;
+            if (jc.Limits) jj["limits"] = { jc.LimitMin, jc.LimitMax };
+            if (jc.Motor != JointMotor::Off)
+                jj["motor"] = { { "mode", kMotors[std::clamp((int)jc.Motor, 0, 2)] },{ "target", jc.MotorTarget },{ "force", jc.MotorForce } };
+            if (jc.Friction > 0.0f) jj["friction"] = jc.Friction;
+            if (jc.Spring > 0.0f) { jj["spring"] = jc.Spring; jj["damping"] = jc.Damping; }
+            if (jc.BreakForce > 0.0f) jj["breakForce"] = jc.BreakForce;
+            if (jc.CollideConnected) jj["collideConnected"] = true;
+            if (jc.Broken) jj["broken"] = true;
+            j["joint"] = jj;
+        }
         if (e.Has<ReflectionProbeComponent>()) {
             auto& p = e.Get<ReflectionProbeComponent>();
             j["reflectionProbe"] = { { "size", p.Size },{ "blendDistance", p.BlendDistance },{ "boxProjection", p.BoxProjection },
@@ -504,6 +521,36 @@ namespace Engine {
             b.Softness = jb.value("softness", 0.0f);
             e.Add<GrassBlockerComponent>(b);
         }
+        if (j.contains("joint")) {
+            const auto& jj = j["joint"];
+            JointComponent jc;
+            const std::string type = jj.value("type", std::string("hinge"));
+            jc.Type = type == "fixed" ? JointType::Fixed : type == "point" ? JointType::Point : type == "slider" ? JointType::Slider
+                    : type == "distance" ? JointType::Distance : JointType::Hinge;
+            jc.ConnectedID = jj.value("connected", (uint64_t)0);
+            if (jj.contains("anchor")) jc.Anchor = jj["anchor"].get<glm::vec3>();
+            if (jj.contains("axis")) jc.Axis = jj["axis"].get<glm::vec3>();
+            if (jj.contains("connectedAnchor")) jc.ConnectedAnchor = jj["connectedAnchor"].get<glm::vec3>();
+            if (jj.contains("limits") && jj["limits"].is_array() && jj["limits"].size() == 2) {
+                jc.Limits = true;
+                jc.LimitMin = jj["limits"][0].get<float>();
+                jc.LimitMax = jj["limits"][1].get<float>();
+            }
+            if (jj.contains("motor")) {
+                const auto& jm = jj["motor"];
+                const std::string mode = jm.value("mode", std::string("off"));
+                jc.Motor = mode == "velocity" ? JointMotor::Velocity : mode == "position" ? JointMotor::Position : JointMotor::Off;
+                jc.MotorTarget = jm.value("target", 0.0f);
+                jc.MotorForce = jm.value("force", jc.MotorForce);
+            }
+            jc.Friction = jj.value("friction", 0.0f);
+            jc.Spring = jj.value("spring", 0.0f);
+            jc.Damping = jj.value("damping", jc.Damping);
+            jc.BreakForce = jj.value("breakForce", 0.0f);
+            jc.CollideConnected = jj.value("collideConnected", false);
+            jc.Broken = jj.value("broken", false);
+            e.Add<JointComponent>(jc);
+        }
         if (j.contains("reflectionProbe")) {
             const auto& jp = j["reflectionProbe"];
             ReflectionProbeComponent p;
@@ -674,6 +721,7 @@ namespace Engine {
         if (e.Has<TerrainComponent>())          e.Remove<TerrainComponent>();
         if (e.Has<GrassBlockerComponent>())     e.Remove<GrassBlockerComponent>();
         if (e.Has<ReflectionProbeComponent>())  e.Remove<ReflectionProbeComponent>();
+        if (e.Has<JointComponent>())            e.Remove<JointComponent>();
         if (e.Has<NpcComponent>())              e.Remove<NpcComponent>();
         if (e.Has<PickupComponent>())           e.Remove<PickupComponent>();
     }

@@ -684,6 +684,22 @@ scene.spawn_particles(self.position, { preset = "Sparks", count = 40 })   -- one
 function on_collision_begin(self, other, hit)
     log("hit " .. other.name .. " at " .. tostring(hit.point))
 end</code></pre>
+<h3>Joints</h3>
+<p>A <b>Joint</b> (Add Component &gt; Joint) ties this entity's rigid body to another body, or to the world (a fixed point in space). It is built when Play starts, at the poses the two have then: angles and positions count from there.</p>
+<ul>
+  <li><b>Fixed</b> glues the two together. <b>Point</b> is a ball joint at the anchor (chains, pendulums). <b>Hinge</b> turns about an axis (doors, lids, wheels). <b>Slider</b> moves along an axis without turning (drawers, lifts, pistons). <b>Distance</b> keeps the anchor between a minimum and a maximum length from a point on the other body (ropes; without limits a rigid rod; <b>Spring</b> makes it bounce).</li>
+  <li><b>Anchor</b> and <b>Axis</b> are in the entity's local space (the anchor scales with it). <b>Limits</b>: degrees for a hinge (min -180..0, max 0..180), metres along the axis for a slider, metres of length for a distance joint.</li>
+  <li><b>Motor</b> (hinge, slider): <i>Velocity</i> drives at the target speed (degrees or metres a second), <i>Position</i> moves to the target angle or position, with at most <b>Max force</b>. <b>Friction</b> resists turning or sliding.</li>
+  <li><b>Break force</b>: pulled harder than this many newtons, the joint breaks for good (the shelf in the example breaks under a falling crate). Scripts get <code>on_joint_break(self, other, force)</code> on both entities; the broken state is saved, and the Inspector's <b>Mend</b> (or <code>e.joint.broken = false</code>) rebuilds it.</li>
+  <li>The two bodies don't collide with each other unless <b>Collide with connected</b> is on, so a door can overlap its frame and chain links can overlap.</li>
+  <li>The Viewport shows the anchor (a yellow dot), a hinge's axis, a slider's travel and a rope for selected joints, and for all with View &gt; Colliders. During Play the Inspector shows the angle, position or length and the force.</li>
+</ul>
+<pre><code class="lua">local j = door:add_joint{ type = "hinge", anchor = vec3(-0.5, 0, 0), axis = vec3(0, 1, 0), limits = { 0, 100 } }
+j.motor = "position"; j.motor_target = 90; j.motor_force = 500     -- swing it open
+lantern:add_joint{ type = "distance", connected = hook, limits = { 0, 2 }, spring = 2 }   -- a springy 2 m rope
+log(j.angle, j.force, j.active)        -- also position, length, broken; connected, anchor, axis, friction, break_force...
+function on_joint_break(self, other, force) log("snapped at " .. force .. " N") end</code></pre>
+<p>Example: <code>Scenes/joints.json</code> (a door, a breaking shelf, a lantern on a rope, a falling chain, a motor-driven turnstile, a lift). <code>Scripts/joint_test.lua</code> (18 checks). Joints between parts of one prefab are not remapped when the prefab is placed (duplicating keeps them). Not yet: ragdolls, cone / swing-twist limits, joints on character controllers.</p>
 <h3>Character controller</h3>
 <p>A <b>Character Controller</b> (Inspector &gt; Add Component, or <b>Create &gt; Character</b> for one with a capsule to look at and its origin at the feet) is for anything that walks: players, NPCs that need real collision. It is an upright capsule moved by Jolt's <code>CharacterVirtual</code>, by sweeps rather than by the solver, so it never tips, bounces or catches on seams. Each fixed step:</p>
 <ul>
@@ -901,6 +917,7 @@ audio.set_volume("music", 0.6)                    -- or "master"; audio.volume(b
 
 <section class="doc" data-group="Engine" id="engine-testing">
 <h2>Testing &amp; test hooks</h2>
+<p><b>Run them all</b> with <code>powershell -ExecutionPolicy Bypass -File Tools/run_tests.ps1</code> (build the editor first). It runs every <code>Examples/Assets/Scripts/*_test.lua</code> in the editor, one after another (about 2.5 minutes in Debug), and prints each test's result with the lines that failed; the exit code is 0 only if everything passed. <code>-Filter "ui_*"</code> runs some, <code>-Config Release</code> uses the Release editor, <code>-Timeout 150</code> sets the seconds per test. Logs go to <code>build/test-logs</code>. A new test needs no setup there: the runner reads the run line from the script's header (<code>MDB_SCENE=... MDB_AUTOPLAY=1 MDB_TEST_SCRIPT=Scripts/x.lua</code>, <code>MDB_SAVE_DIR=&lt;folder&gt;</code> for a fresh folder), and the script must finish by logging <code>x_test: N passed, M failed</code> or <code>x_test: done</code>.</p>
 <p>Test scripts run unattended in the editor and print PASS/FAIL lines to the log:</p>
 <table>
 <tr><th>Script</th><th>Checks</th></tr>

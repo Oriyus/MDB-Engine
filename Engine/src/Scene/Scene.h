@@ -47,6 +47,7 @@ namespace Engine {
         std::optional<TerrainComponent>             Terrain;
         std::optional<GrassBlockerComponent>        GrassBlocker;
         std::optional<ReflectionProbeComponent>     Probe;
+        std::optional<JointComponent>               Joint;
         std::optional<NpcComponent>                 Npc;
         std::optional<PickupComponent>              Pickup;
         std::optional<PrefabComponent>              Prefab;

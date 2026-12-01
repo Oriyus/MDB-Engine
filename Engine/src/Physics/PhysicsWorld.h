@@ -39,6 +39,19 @@ namespace Engine {
         entt::entity GroundEntity = entt::null;
     };
 
+    // A joint (JointComponent) as it stands after the last fixed step
+    struct JointState {
+        bool Active = false;              // built and holding
+        bool Broken = false;
+        float Angle = 0.0f;               // hinge: degrees from where it started
+        float Position = 0.0f;            // slider: metres from where it started
+        float Length = 0.0f;              // metres between the two anchor points now
+        float Force = 0.0f;               // newtons it held in the last step
+    };
+
+    // A joint that broke (its BreakForce was exceeded), gathered during Step()
+    struct JointBreak { entt::entity Entity = entt::null, Other = entt::null; float Force = 0.0f; };
+
     class PhysicsWorld {
     public:
         PhysicsWorld();
@@ -93,6 +106,13 @@ namespace Engine {
         // something (no room to stand up). On success the component is updated too.
         bool SetCharacterShape(entt::entity e, float height, float radius, const glm::vec3& center);
         uint32_t CharacterCount() const;
+
+        // ---- Joints (JointComponent): built in Sync after the bodies (both need one: a RigidBody each, or the
+        // world), at the poses they have then; rebuilt when the joint's shape-defining settings or either body change.
+        // Motor, friction and break force are read every step.
+        JointState GetJointState(entt::entity e) const;
+        const std::vector<JointBreak>& JointBreaks() const;   // broke during the last Step(), in order
+        uint32_t JointCount() const;
 
         // Closest hit along the ray (direction need not be normalized). Triggers are ignored,
         // and so is `ignore` (pass the caster to not hit yourself).

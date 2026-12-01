@@ -217,6 +217,38 @@ namespace Engine {
         float Softness = 0.0f;
     };
 
+    // A physics joint (Jolt constraint) from this entity's rigid body to another body, or to the world. Built when Play
+    // starts (or when the bodies appear), at the poses the two have then: angles and positions are measured from there.
+    //   Fixed     glued together                Point   a ball joint at the anchor (swings every way)
+    //   Hinge     turns about Axis at Anchor    Slider  moves along Axis only, without turning
+    //   Distance  the anchor stays between LimitMin and LimitMax metres from ConnectedAnchor on the other body (a rope
+    //             or rod; without limits, at the distance it starts at), springy with Spring (Hz) / Damping
+    // Anchor and Axis are in this entity's local space (its scale applies to the anchor). Limits: degrees for a hinge
+    // (LimitMin -180..0, LimitMax 0..180), metres along the axis for a slider, metres for a distance joint.
+    // Motor (hinge, slider): Velocity drives at MotorTarget (degrees / s or m / s), Position towards MotorTarget
+    // (degrees or metres), with at most MotorForce (N*m or N). Friction resists turning / sliding (N*m or N).
+    // BreakForce: over this many newtons the joint breaks for good (0 = never; scripts get on_joint_break).
+    // The two bodies don't collide with each other unless CollideConnected (a door overlapping its frame).
+    enum class JointType : int { Fixed = 0, Point = 1, Hinge = 2, Slider = 3, Distance = 4 };   // saved by name
+    enum class JointMotor : int { Off = 0, Velocity = 1, Position = 2 };
+    struct JointComponent {
+        JointType Type = JointType::Hinge;
+        uint64_t ConnectedID = 0;         // the other entity's IDComponent (0 = the world)
+        glm::vec3 Anchor{ 0.0f };
+        glm::vec3 ConnectedAnchor{ 0.0f };   // distance joints: the point on the other body (its local space; the world: a world point)
+        glm::vec3 Axis{ 0.0f, 1.0f, 0.0f };
+        bool  Limits = false;
+        float LimitMin = -90.0f, LimitMax = 90.0f;
+        JointMotor Motor = JointMotor::Off;
+        float MotorTarget = 0.0f;
+        float MotorForce = 1000.0f;
+        float Friction = 0.0f;
+        float Spring = 0.0f, Damping = 0.5f;   // distance joints: a springy rope (0 Hz = stiff)
+        float BreakForce = 0.0f;
+        bool  CollideConnected = false;
+        bool  Broken = false;             // broke during play (saved, so a save game keeps the door off its hinges)
+    };
+
     // A reflection probe: the scene seen from the entity's position, baked into a cubemap (SceneRenderer, Renderer/
     // ReflectionProbes) and used instead of the sky for reflections, and for the diffuse ambient light, by surfaces
     // inside its box. The box is Size metres in the entity's local axes (rotation and scale apply), centred on it.

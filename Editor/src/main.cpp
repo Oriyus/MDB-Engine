@@ -2214,6 +2214,51 @@ public:
         return false;
     }
 
+    // Joints: the anchor (a yellow dot), a hinge's or slider's axis (a slider's travel between its limits, brighter),
+    // a rope to its other end, and a faint line to the connected body. Selected joints always, all with View > Colliders.
+    // During Play the anchor follows the body (it moves with it).
+    void DrawJoints(const ImVec2& origin, const ImVec2& size) {
+        using namespace Engine;
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        for (auto [e, jc] : m_Scene.Registry().view<JointComponent>().each()) {
+            const bool selected = IsSelected(e);
+            if ((!selected && !m_ShowColliders) || m_Scene.IsEditorHidden(e)) continue;
+            const glm::mat4 world = m_Scene.GetWorldMatrix(e);
+            glm::vec3 t, s; glm::quat r;
+            Scene::Decompose(world, t, r, s);
+            const glm::vec3 anchor = glm::vec3(world * glm::vec4(jc.Anchor, 1.0f));
+            const glm::vec3 axis = glm::normalize(r * (glm::length(jc.Axis) > 1e-6f ? glm::normalize(jc.Axis) : glm::vec3(0, 1, 0)));
+            const ImU32 col = jc.Broken ? IM_COL32(255, 110, 70, 200) : selected ? IM_COL32(255, 220, 60, 255) : IM_COL32(230, 200, 70, 150);
+            const ImU32 faint = (col & 0x00FFFFFFu) | (90u << 24);
+            auto line = [&](const glm::vec3& a, const glm::vec3& b, ImU32 c, float w) {
+                ImVec2 pa, pb;
+                if (ProjectToViewport(a, origin, size, pa) && ProjectToViewport(b, origin, size, pb)) dl->AddLine(pa, pb, c, w);
+            };
+            glm::vec3 otherPos = anchor;
+            entt::entity other = jc.ConnectedID ? m_Scene.FindByID(jc.ConnectedID) : entt::null;
+            if (other != entt::null) otherPos = glm::vec3(m_Scene.GetWorldMatrix(other)[3]);
+            if (jc.Type == JointType::Hinge) {
+                line(anchor - axis * 0.5f, anchor + axis * 0.5f, col, selected ? 2.5f : 1.5f);
+            }
+            else if (jc.Type == JointType::Slider) {
+                line(anchor - axis * 0.3f, anchor + axis * 0.3f, faint, 1.0f);
+                if (jc.Limits) line(anchor + axis * std::min(jc.LimitMin, jc.LimitMax), anchor + axis * std::max(jc.LimitMin, jc.LimitMax), col, selected ? 3.0f : 2.0f);
+                else line(anchor - axis * 1.0f, anchor + axis * 1.0f, col, selected ? 2.0f : 1.0f);
+            }
+            else if (jc.Type == JointType::Distance) {
+                const glm::vec3 end = other != entt::null ? glm::vec3(m_Scene.GetWorldMatrix(other) * glm::vec4(jc.ConnectedAnchor, 1.0f)) : jc.ConnectedAnchor;
+                line(anchor, end, col, selected ? 2.0f : 1.2f);
+                otherPos = end;
+            }
+            if (other != entt::null && jc.Type != JointType::Distance) line(anchor, otherPos, faint, 1.0f);
+            ImVec2 pa;
+            if (ProjectToViewport(anchor, origin, size, pa)) {
+                dl->AddCircleFilled(pa, selected ? 5.0f : 3.5f, col, 12);
+                if (jc.Type == JointType::Fixed) dl->AddRect(ImVec2(pa.x - 6, pa.y - 6), ImVec2(pa.x + 6, pa.y + 6), col);
+            }
+        }
+    }
+
     void DrawColliders(const ImVec2& origin, const ImVec2& size) {
         PROFILE_SCOPE("Collider overlay");
         using namespace Engine;
@@ -4703,6 +4748,7 @@ private:
         const bool navigating = alt || m_NavMode != NavMode::None;
 
         if (m_ShowColliders && !m_ViewingGame) DrawColliders(origin, size);
+        if (!m_ViewingGame) DrawJoints(origin, size);
         if (!m_ViewingGame && m_ShowFrustums) DrawCameraFrustums(origin, size);
         if (!m_ViewingGame && m_ShowLightGizmos) { DrawReflectionProbes(origin, size); DrawSunGizmos(origin, size); DrawPointLightGizmos(origin, size); }
         if (!m_ViewingGame && m_ShowGrassBlockers) DrawGrassBlockers(origin, size);
@@ -5350,6 +5396,89 @@ private:
             ImGui::PopID();
         }
 
+        if (e.Has<JointComponent>() && ImGui::CollapsingHeader("Joint", ImGuiTreeNodeFlags_DefaultOpen)) {
+            auto& jc = e.Get<JointComponent>();
+            ImGui::PushID("joint");
+            int type = (int)jc.Type;
+            if (ImGui::Combo("Type", &type, "Fixed\0Point (ball)\0Hinge\0Slider\0Distance (rope)\0")) jc.Type = (JointType)type;
+            // The other body: any entity with a Rigid Body (or the world)
+            std::string current = "World";
+            if (jc.ConnectedID) {
+                const entt::entity o = m_Scene.FindByID(jc.ConnectedID);
+                current = o == entt::null ? "(missing)" : m_Scene.Registry().get<TagComponent>(o).Tag;
+            }
+            if (ImGui::BeginCombo("Connected to", current.c_str())) {
+                if (ImGui::Selectable("World", jc.ConnectedID == 0)) jc.ConnectedID = 0;
+                for (auto [oe, rb, id, tag] : m_Scene.Registry().view<RigidBodyComponent, IDComponent, TagComponent>().each()) {
+                    if (oe == e.GetHandle()) continue;
+                    ImGui::PushID((int)entt::to_integral(oe));
+                    if (ImGui::Selectable(tag.Tag.c_str(), jc.ConnectedID == id.ID)) jc.ConnectedID = id.ID;
+                    ImGui::PopID();
+                }
+                ImGui::EndCombo();
+            }
+            ImGui::SetItemTooltip("The body it is joined to (one with a Rigid Body), or the world: a fixed point in space");
+            ImGui::DragFloat3("Anchor", &jc.Anchor.x, 0.01f, 0.0f, 0.0f, "%.2f");
+            ImGui::SetItemTooltip("The joint's point, in this entity's local space (its scale applies)");
+            if (jc.Type == JointType::Hinge || jc.Type == JointType::Slider) {
+                ImGui::DragFloat3("Axis", &jc.Axis.x, 0.01f, -1.0f, 1.0f, "%.2f");
+                ImGui::SetItemTooltip(jc.Type == JointType::Hinge ? "What it turns about, in local space" : "What it slides along, in local space");
+            }
+            if (jc.Type == JointType::Distance) {
+                ImGui::DragFloat3("Other end", &jc.ConnectedAnchor.x, 0.01f, 0.0f, 0.0f, "%.2f");
+                ImGui::SetItemTooltip("The rope's other end: in the connected entity's local space, or a world point when connected to the world");
+            }
+            if (jc.Type != JointType::Fixed && jc.Type != JointType::Point) {
+                ImGui::Checkbox("Limits", &jc.Limits);
+                if (jc.Limits) {
+                    const char* unit = jc.Type == JointType::Hinge ? "%.1f deg" : "%.2f m";
+                    float range[2] = { jc.LimitMin, jc.LimitMax };
+                    if (ImGui::DragFloat2(jc.Type == JointType::Distance ? "Length min / max" : "Min / max", range, 0.1f, 0.0f, 0.0f, unit)) {
+                        jc.LimitMin = range[0];
+                        jc.LimitMax = range[1];
+                    }
+                    if (jc.Type == JointType::Hinge) ImGui::SetItemTooltip("Degrees from where it starts: min -180..0, max 0..180");
+                }
+                else if (jc.Type == JointType::Distance) ImGui::TextDisabled("Without limits it keeps the length it starts with (a rod)");
+            }
+            if (jc.Type == JointType::Hinge || jc.Type == JointType::Slider) {
+                const bool hinge = jc.Type == JointType::Hinge;
+                int motor = (int)jc.Motor;
+                if (ImGui::Combo("Motor", &motor, "Off\0Velocity\0Position\0")) jc.Motor = (JointMotor)motor;
+                if (jc.Motor != JointMotor::Off) {
+                    ImGui::DragFloat("Target", &jc.MotorTarget, 0.1f, 0.0f, 0.0f,
+                        jc.Motor == JointMotor::Velocity ? (hinge ? "%.1f deg/s" : "%.2f m/s") : (hinge ? "%.1f deg" : "%.2f m"));
+                    ImGui::DragFloat("Max force", &jc.MotorForce, 1.0f, 0.0f, 1e7f, hinge ? "%.0f N*m" : "%.0f N");
+                }
+                ImGui::DragFloat("Friction", &jc.Friction, 0.5f, 0.0f, 1e6f, hinge ? "%.1f N*m" : "%.1f N");
+            }
+            if (jc.Type == JointType::Distance) {
+                ImGui::DragFloat("Spring", &jc.Spring, 0.05f, 0.0f, 60.0f, jc.Spring > 0.0f ? "%.2f Hz" : "stiff");
+                if (jc.Spring > 0.0f) ImGui::DragFloat("Damping", &jc.Damping, 0.01f, 0.0f, 2.0f, "%.2f");
+            }
+            ImGui::DragFloat("Break force", &jc.BreakForce, 5.0f, 0.0f, 1e8f, jc.BreakForce > 0.0f ? "%.0f N" : "never");
+            ImGui::SetItemTooltip("Pulled harder than this, it breaks for good (scripts get on_joint_break)");
+            ImGui::Checkbox("Collide with connected", &jc.CollideConnected);
+            ImGui::SetItemTooltip("Off: the two bodies pass through each other (a door overlapping its frame)");
+            if (jc.Broken) {
+                ImGui::TextColored(ImVec4(1.0f, 0.5f, 0.3f, 1.0f), "Broken");
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Mend")) jc.Broken = false;
+            }
+            if (m_PlayState != PlayState::Edit) {
+                const JointState s = m_Session->Physics().GetJointState(e.GetHandle());
+                if (s.Active) {
+                    if (jc.Type == JointType::Hinge) ImGui::TextDisabled("Angle %.1f deg, force %.0f N", s.Angle, s.Force);
+                    else if (jc.Type == JointType::Slider) ImGui::TextDisabled("Position %.2f m, force %.0f N", s.Position, s.Force);
+                    else ImGui::TextDisabled("Length %.2f m, force %.0f N", s.Length, s.Force);
+                }
+                else if (!jc.Broken) ImGui::TextDisabled("Not active (see the Console)");
+            }
+            else ImGui::TextDisabled("Built when Play starts, at the poses then");
+            if (ImGui::Button("Remove##joint")) e.Remove<JointComponent>();
+            ImGui::PopID();
+        }
+
         if (e.Has<ReflectionProbeComponent>() && ImGui::CollapsingHeader("Reflection Probe", ImGuiTreeNodeFlags_DefaultOpen)) {
             auto& p = e.Get<ReflectionProbeComponent>();
             ImGui::PushID("reflectionprobe");
@@ -5843,6 +5972,7 @@ private:
             if (!e.Has<FoliageComponent>() && ImGui::MenuItem("Foliage")) e.Add<FoliageComponent>();
             if (!e.Has<GrassBlockerComponent>() && ImGui::MenuItem("Grass Blocker")) e.Add<GrassBlockerComponent>();
             if (!e.Has<ReflectionProbeComponent>() && ImGui::MenuItem("Reflection Probe")) e.Add<ReflectionProbeComponent>();
+            if (!e.Has<JointComponent>() && ImGui::MenuItem("Joint")) e.Add<JointComponent>();
             if (!e.Has<NpcComponent>() && ImGui::MenuItem("NPC")) {
                 auto db = m_Resources->LoadDatabase();
                 e.Add<NpcComponent>().Id = db->Npcs.empty() ? std::string() : db->Npcs.front().Id;

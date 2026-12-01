@@ -66,6 +66,10 @@ namespace Engine {
         s_ClientLogger = std::make_shared<spdlog::logger>("GAME", sinks);
         s_ClientLogger->set_level(spdlog::level::trace);
         spdlog::register_logger(s_ClientLogger);
+        // Every line reaches a redirected stdout at once (the C runtime buffers a file 4 KB at a time otherwise), so
+        // tools reading the log while the app runs (Tools/run_tests.ps1) see a test end when it ends. Logging is light.
+        s_CoreLogger->flush_on(spdlog::level::trace);
+        s_ClientLogger->flush_on(spdlog::level::trace);
     }
 
     std::vector<LogEntry> Log::History() { return s_Memory ? s_Memory->Copy() : std::vector<LogEntry>{}; }

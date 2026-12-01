@@ -693,6 +693,7 @@ namespace Engine {
         if (auto* c = m_Registry.try_get<TerrainComponent>(handle))          s.Terrain = *c;
         if (auto* c = m_Registry.try_get<GrassBlockerComponent>(handle))     s.GrassBlocker = *c;
         if (auto* c = m_Registry.try_get<ReflectionProbeComponent>(handle))  s.Probe = *c;
+        if (auto* c = m_Registry.try_get<JointComponent>(handle))            s.Joint = *c;
         if (auto* c = m_Registry.try_get<NpcComponent>(handle))              s.Npc = *c;
         if (auto* c = m_Registry.try_get<PickupComponent>(handle))           s.Pickup = *c;
         if (auto* c = m_Registry.try_get<PrefabComponent>(handle))           s.Prefab = *c;
@@ -726,6 +727,7 @@ namespace Engine {
         if (s.Terrain)          m_Registry.emplace<TerrainComponent>(e, *s.Terrain);
         if (s.GrassBlocker)     m_Registry.emplace<GrassBlockerComponent>(e, *s.GrassBlocker);
         if (s.Probe)            m_Registry.emplace<ReflectionProbeComponent>(e, *s.Probe);
+        if (s.Joint)            m_Registry.emplace<JointComponent>(e, *s.Joint);
         if (s.Npc)              m_Registry.emplace<NpcComponent>(e, *s.Npc);
         if (s.Pickup)           m_Registry.emplace<PickupComponent>(e, *s.Pickup);
         if (s.Prefab)           m_Registry.emplace<PrefabComponent>(e, *s.Prefab);
@@ -750,6 +752,10 @@ namespace Engine {
         for (auto& s : copies) { const uint64_t id = NewID(); newIDs[s.ID] = id; s.ID = id; }
         for (size_t i = 1; i < copies.size(); i++)           // the root keeps its parent: a sibling copy
             if (copies[i].Parent) copies[i].Parent->Parent = newIDs[copies[i].Parent->Parent];
+        // A joint between two copied entities connects the copies (a joint to anything else keeps its partner)
+        for (auto& s : copies)
+            if (s.Joint && s.Joint->ConnectedID)
+                if (auto it = newIDs.find(s.Joint->ConnectedID); it != newIDs.end()) s.Joint->ConnectedID = it->second;
 
         entt::entity root = entt::null;
         for (const auto& s : copies) {

@@ -26,6 +26,12 @@
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
 #include <Jolt/Physics/Body/BodyLock.h>
 #include <Jolt/Physics/Character/CharacterVirtual.h>
+#include <Jolt/Physics/Constraints/FixedConstraint.h>
+#include <Jolt/Physics/Constraints/PointConstraint.h>
+#include <Jolt/Physics/Constraints/HingeConstraint.h>
+#include <Jolt/Physics/Constraints/SliderConstraint.h>
+#include <Jolt/Physics/Constraints/DistanceConstraint.h>
+#include <Jolt/Physics/Collision/GroupFilter.h>
 
 #include "Physics/PhysicsWorld.h"
 #include "Scene/Scene.h"
@@ -205,6 +211,9 @@ namespace Engine {
         glm::vec3 WrittenPos{ 0.0f }, WrittenRot{ 0.0f };  // the transform as physics last left it
         glm::vec3 Force{ 0.0f };              // AddForce this frame, applied in each of its fixed steps
         glm::vec3 Impulse{ 0.0f };            // AddImpulse, applied once at the next fixed step
+        // Kinematic: the world position at the last frame and the velocity the transform moved with since then
+        glm::vec3 FramePos{ 0.0f }, FrameVel{ 0.0f };
+        bool HasFramePos = false;
     };
 
     // CharacterVirtual whose supporting volume (where ground contacts start) can follow a changed capsule
@@ -225,6 +234,28 @@ namespace Engine {
         CharacterControllerComponent Built;          // the settings the capsule was made with
         glm::vec3 BuiltScale{ 1.0f };
         uint32_t InnerId = 0;                        // the inner body's BodyID (index + sequence)
+    };
+
+    // Keeps the two bodies of a joint from colliding with each other (JointComponent::CollideConnected off). A body
+    // in a joint gets a collision group with this filter and its entity as sub-group; pairs listed here don't collide.
+    // Read during the step (worker threads), changed only between steps.
+    class JointPairFilter final : public JPH::GroupFilter {
+    public:
+        static uint64_t Key(uint32_t a, uint32_t b) { if (a > b) std::swap(a, b); return (uint64_t(a) << 32) | b; }
+        bool CanCollide(const JPH::CollisionGroup& a, const JPH::CollisionGroup& b) const override {
+            return Pairs.find(Key(a.GetSubGroupID(), b.GetSubGroupID())) == Pairs.end();
+        }
+        std::unordered_multiset<uint64_t> Pairs;   // multiset: two joints between the same pair
+    };
+
+    // A joint (JointComponent) as built: its constraint, what it was built from, the two bodies, its last state
+    struct JointBinding {
+        JPH::Ref<JPH::TwoBodyConstraint> C;
+        JointComponent Built;
+        JPH::BodyID A, B;                 // B invalid = the world
+        entt::entity Other = entt::null;
+        uint64_t PairKey = 0;             // in the filter (0 = they may collide)
+        JointState State;
     };
 
     // A pair of bodies that touch, with how many sub-shape contacts they currently share
@@ -266,8 +297,32 @@ namespace Engine {
         std::vector<CollisionEvent> Queued;    // gathered since the last Step (contacts, removed bodies)
         std::vector<CollisionEvent> Events;    // what the last Step published
         float Accumulator = 0.0f;
+        std::unordered_map<entt::entity, JointBinding> Joints;
+        JPH::Ref<JointPairFilter> JointFilter = new JointPairFilter();
+        std::vector<JointBreak> QueuedBreaks, Breaks;
+
+        void RemoveJoint(std::unordered_map<entt::entity, JointBinding>::iterator it) {
+            System.RemoveConstraint(it->second.C);
+            if (it->second.PairKey) {
+                auto p = JointFilter->Pairs.find(it->second.PairKey);
+                if (p != JointFilter->Pairs.end()) JointFilter->Pairs.erase(p);
+            }
+            Joints.erase(it);
+        }
+        // Before a body is destroyed: the constraints holding it go first (they point at the body)
+        void RemoveJointsWith(JPH::BodyID id) {
+            for (auto it = Joints.begin(); it != Joints.end();) {
+                auto next = std::next(it);
+                if (it->second.A == id || it->second.B == id) RemoveJoint(it);
+                it = next;
+            }
+        }
 
         void RemoveAll() {
+            while (!Joints.empty()) RemoveJoint(Joints.begin());
+            JointFilter->Pairs.clear();
+            QueuedBreaks.clear();
+            Breaks.clear();
             auto& bi = System.GetBodyInterface();
             for (auto& [e, b] : Bindings) {
                 bi.RemoveBody(b.Id);
@@ -312,6 +367,7 @@ namespace Engine {
         void RemoveBinding(std::unordered_map<entt::entity, Binding>::iterator it) {
             const uint32_t id = it->second.Id.GetIndexAndSequenceNumber();
             CloseTouches(id);
+            RemoveJointsWith(it->second.Id);
             auto& bi = System.GetBodyInterface();
             bi.RemoveBody(it->second.Id);
             bi.DestroyBody(it->second.Id);
@@ -722,6 +778,227 @@ namespace Engine {
                 [&](entt::entity e, TransformComponent& t, CharacterControllerComponent& c) {
                     if (!Characters.count(e)) CreateCharacter(e, t, c);
                 });
+            SyncJoints(reg);                      // after the bodies: a joint needs both of its bodies
+        }
+
+        // ---- joints
+        // The settings a joint is built from (the rest is applied every step: motor, friction, break force)
+        static bool SameJoint(const JointComponent& a, const JointComponent& b) {
+            return a.Type == b.Type && a.ConnectedID == b.ConnectedID && a.Anchor == b.Anchor && a.ConnectedAnchor == b.ConnectedAnchor
+                && a.Axis == b.Axis && a.Limits == b.Limits && a.LimitMin == b.LimitMin && a.LimitMax == b.LimitMax
+                && a.CollideConnected == b.CollideConnected && a.Spring == b.Spring && a.Damping == b.Damping;
+        }
+
+        static JPH::Vec3 Perpendicular(JPH::Vec3 axis) {
+            const JPH::Vec3 other = std::abs(axis.GetY()) < 0.9f ? JPH::Vec3::sAxisY() : JPH::Vec3::sAxisX();
+            return axis.Cross(other).Normalized();
+        }
+
+        // Motor, friction: read every step from the component (a script or the Inspector may change them)
+        void ApplyJointLive(JointBinding& jb, const JointComponent& jc) {
+            auto& bi = System.GetBodyInterface();
+            const bool motor = jc.Motor != JointMotor::Off;
+            if (jc.Type == JointType::Hinge) {
+                auto* h = static_cast<JPH::HingeConstraint*>(jb.C.GetPtr());
+                h->SetMaxFrictionTorque(std::max(jc.Friction, 0.0f));
+                h->GetMotorSettings().SetTorqueLimit(std::max(jc.MotorForce, 0.0f));
+                if (jc.Motor == JointMotor::Velocity) { h->SetMotorState(JPH::EMotorState::Velocity); h->SetTargetAngularVelocity(glm::radians(jc.MotorTarget)); }
+                else if (jc.Motor == JointMotor::Position) { h->SetMotorState(JPH::EMotorState::Position); h->SetTargetAngle(glm::radians(jc.MotorTarget)); }
+                else h->SetMotorState(JPH::EMotorState::Off);
+            }
+            else if (jc.Type == JointType::Slider) {
+                auto* s = static_cast<JPH::SliderConstraint*>(jb.C.GetPtr());
+                s->SetMaxFrictionForce(std::max(jc.Friction, 0.0f));
+                s->GetMotorSettings().SetForceLimit(std::max(jc.MotorForce, 0.0f));
+                if (jc.Motor == JointMotor::Velocity) { s->SetMotorState(JPH::EMotorState::Velocity); s->SetTargetVelocity(jc.MotorTarget); }
+                else if (jc.Motor == JointMotor::Position) { s->SetMotorState(JPH::EMotorState::Position); s->SetTargetPosition(jc.MotorTarget); }
+                else s->SetMotorState(JPH::EMotorState::Off);
+            }
+            if (motor) {                                   // a sleeping body would ignore its motor
+                bi.ActivateBody(jb.A);
+                if (!jb.B.IsInvalid()) bi.ActivateBody(jb.B);
+            }
+        }
+
+        bool CreateJoint(entt::entity e, const JointComponent& jc, JPH::BodyID ida, JPH::BodyID idb, entt::entity other) {
+            glm::vec3 pos, scale;
+            glm::quat q;
+            WorldPose(e, pos, q, scale);
+            const glm::mat4 world = Sc->GetWorldMatrix(e);
+            const JPH::Vec3 anchor = ToJolt(glm::vec3(world * glm::vec4(jc.Anchor, 1.0f)));
+            const glm::vec3 axisLocal = glm::length(jc.Axis) > 1e-6f ? glm::normalize(jc.Axis) : glm::vec3(0, 1, 0);
+            const JPH::Vec3 axis = ToJolt(glm::normalize(q * axisLocal));
+            const JPH::Vec3 normal = Perpendicular(axis);
+            const float lo = std::min(jc.LimitMin, jc.LimitMax), hi = std::max(jc.LimitMin, jc.LimitMax);
+
+            JPH::Ref<JPH::TwoBodyConstraintSettings> settings;
+            switch (jc.Type) {
+            case JointType::Fixed: {
+                auto* s = new JPH::FixedConstraintSettings();
+                s->mSpace = JPH::EConstraintSpace::WorldSpace;
+                s->mPoint1 = s->mPoint2 = JPH::RVec3(anchor);
+                settings = s;
+                break;
+            }
+            case JointType::Point: {
+                auto* s = new JPH::PointConstraintSettings();
+                s->mSpace = JPH::EConstraintSpace::WorldSpace;
+                s->mPoint1 = s->mPoint2 = JPH::RVec3(anchor);
+                settings = s;
+                break;
+            }
+            case JointType::Hinge: {
+                auto* s = new JPH::HingeConstraintSettings();
+                s->mSpace = JPH::EConstraintSpace::WorldSpace;
+                s->mPoint1 = s->mPoint2 = JPH::RVec3(anchor);
+                s->mHingeAxis1 = s->mHingeAxis2 = axis;
+                s->mNormalAxis1 = s->mNormalAxis2 = normal;
+                if (jc.Limits) {                          // Jolt: min in -pi..0, max in 0..pi
+                    s->mLimitsMin = glm::radians(std::clamp(lo, -180.0f, 0.0f));
+                    s->mLimitsMax = glm::radians(std::clamp(hi, 0.0f, 180.0f));
+                }
+                s->mMotorSettings = JPH::MotorSettings(4.0f, 1.0f);   // a position motor's spring: 4 Hz, critically damped
+                settings = s;
+                break;
+            }
+            case JointType::Slider: {
+                auto* s = new JPH::SliderConstraintSettings();
+                s->mSpace = JPH::EConstraintSpace::WorldSpace;
+                s->mPoint1 = s->mPoint2 = JPH::RVec3(anchor);
+                s->mSliderAxis1 = s->mSliderAxis2 = axis;
+                s->mNormalAxis1 = s->mNormalAxis2 = normal;
+                if (jc.Limits) { s->mLimitsMin = std::min(lo, 0.0f); s->mLimitsMax = std::max(hi, 0.0f); }
+                s->mMotorSettings = JPH::MotorSettings(4.0f, 1.0f);
+                settings = s;
+                break;
+            }
+            case JointType::Distance: {
+                auto* s = new JPH::DistanceConstraintSettings();
+                s->mSpace = JPH::EConstraintSpace::WorldSpace;
+                s->mPoint2 = JPH::RVec3(anchor);         // body 2 = this entity (see CreateConstraint below)
+                // The other end: the connected entity's ConnectedAnchor (its local space), or a world point
+                const glm::vec3 p2 = other != entt::null ? glm::vec3(Sc->GetWorldMatrix(other) * glm::vec4(jc.ConnectedAnchor, 1.0f)) : jc.ConnectedAnchor;
+                s->mPoint1 = JPH::RVec3(ToJolt(p2));
+                if (jc.Limits) { s->mMinDistance = std::max(lo, 0.0f); s->mMaxDistance = std::max(hi, 0.0f); }   // else: as it starts (Jolt: -1)
+                s->mLimitsSpringSettings.mFrequency = std::max(jc.Spring, 0.0f);
+                s->mLimitsSpringSettings.mDamping = std::max(jc.Damping, 0.0f);
+                settings = s;
+                break;
+            }
+            }
+            auto& bi = System.GetBodyInterface();
+            // Body 1 = the other body (invalid: the world), body 2 = this entity: Jolt measures body 2 against body 1, so a
+            // hinge's angle and a slider's position are this entity's own turn about / move along its axis
+            JPH::TwoBodyConstraint* c = bi.CreateConstraint(settings.GetPtr(), idb, ida);
+            if (!c) { WarnOnce(e, "its joint could not be made"); return false; }
+
+            JointBinding jb;
+            jb.C = c;
+            jb.Built = jc;
+            jb.A = ida;
+            jb.B = idb;
+            jb.Other = other;
+            if (!jc.CollideConnected && !idb.IsInvalid()) {
+                const uint32_t sa = (uint32_t)entt::to_integral(e), sb = (uint32_t)entt::to_integral(other);
+                for (auto [id, sub] : { std::pair{ ida, sa }, std::pair{ idb, sb } }) {
+                    JPH::BodyLockWrite lock(System.GetBodyLockInterface(), id);
+                    if (lock.Succeeded()) lock.GetBody().SetCollisionGroup(JPH::CollisionGroup(JointFilter, 0, sub));
+                }
+                jb.PairKey = JointPairFilter::Key(sa, sb);
+                JointFilter->Pairs.insert(jb.PairKey);
+            }
+            System.AddConstraint(c);
+            bi.ActivateBody(ida);
+            if (!idb.IsInvalid()) bi.ActivateBody(idb);
+            auto& slot = Joints[e] = std::move(jb);
+            ApplyJointLive(slot, jc);
+            return true;
+        }
+
+        // Every entity with a joint gets its constraint once both bodies exist; stale ones go
+        void SyncJoints(entt::registry& reg) {
+            for (auto it = Joints.begin(); it != Joints.end();) {
+                auto next = std::next(it);
+                const entt::entity e = it->first;
+                const auto* jc = reg.valid(e) ? reg.try_get<JointComponent>(e) : nullptr;
+                bool keep = jc && !jc->Broken && SameJoint(*jc, it->second.Built);
+                if (keep) {                               // the same bodies still (one rebuilt = a new BodyID)
+                    auto a = Bindings.find(e);
+                    keep = a != Bindings.end() && a->second.Id == it->second.A;
+                    if (keep && it->second.Other != entt::null) {
+                        auto b = Bindings.find(it->second.Other);
+                        keep = b != Bindings.end() && b->second.Id == it->second.B;
+                    }
+                }
+                if (!keep) RemoveJoint(it);
+                it = next;
+            }
+            std::vector<entt::entity> want;
+            for (auto [e, jc] : reg.view<JointComponent>().each())
+                if (!jc.Broken && !Joints.count(e)) want.push_back(e);
+            for (entt::entity e : want) {
+                const JointComponent jc = reg.get<JointComponent>(e);
+                if (reg.all_of<CharacterControllerComponent>(e)) { WarnOnce(e, "a character controller can't have a joint"); continue; }
+                const Binding* a = Find(e);
+                if (!a) { WarnOnce(e, "a joint needs a Rigid Body on its entity"); continue; }
+                const JPH::BodyID ida = a->Id;                 // copy now: Find below may move the map's contents
+                const bool aMoves = a->Type == BodyType::Dynamic;
+                JPH::BodyID idb;
+                entt::entity other = entt::null;
+                bool bMoves = false;
+                if (jc.ConnectedID) {
+                    other = Sc->FindByID(jc.ConnectedID);
+                    if (other == entt::null || other == e) { WarnOnce(e, "its joint's connected entity is missing"); continue; }
+                    const Binding* b = Find(other);
+                    if (!b) { WarnOnce(e, "its joint's connected entity has no Rigid Body"); continue; }
+                    idb = b->Id;
+                    bMoves = b->Type == BodyType::Dynamic;
+                }
+                if (!aMoves && !bMoves) { WarnOnce(e, "a joint between bodies that never move (static / kinematic) does nothing"); continue; }
+                CreateJoint(e, jc, ida, idb, other);
+            }
+        }
+
+        // After a fixed step: each joint's state, and breaking the ones pulled harder than their BreakForce
+        void UpdateJoints(entt::registry& reg, float dt) {
+            auto& bi = System.GetBodyInterface();
+            for (auto it = Joints.begin(); it != Joints.end();) {
+                auto next = std::next(it);
+                JointBinding& jb = it->second;
+                auto* jc = reg.valid(it->first) ? reg.try_get<JointComponent>(it->first) : nullptr;
+                if (!jc) { it = next; continue; }
+                // The force it held: the position constraint's impulse this step / dt
+                float lambda = 0.0f;
+                switch (jb.Built.Type) {
+                case JointType::Fixed:    lambda = static_cast<JPH::FixedConstraint*>(jb.C.GetPtr())->GetTotalLambdaPosition().Length(); break;
+                case JointType::Point:    lambda = static_cast<JPH::PointConstraint*>(jb.C.GetPtr())->GetTotalLambdaPosition().Length(); break;
+                case JointType::Hinge:    lambda = static_cast<JPH::HingeConstraint*>(jb.C.GetPtr())->GetTotalLambdaPosition().Length(); break;
+                case JointType::Slider: {
+                    const auto l = static_cast<JPH::SliderConstraint*>(jb.C.GetPtr())->GetTotalLambdaPosition();
+                    lambda = std::sqrt(l[0] * l[0] + l[1] * l[1]);
+                    break;
+                }
+                case JointType::Distance: lambda = std::abs(static_cast<JPH::DistanceConstraint*>(jb.C.GetPtr())->GetTotalLambdaPosition()); break;
+                }
+                JointState& st = jb.State;
+                st.Active = true;
+                st.Force = dt > 0.0f ? lambda / dt : 0.0f;
+                if (jb.Built.Type == JointType::Hinge) st.Angle = glm::degrees(static_cast<JPH::HingeConstraint*>(jb.C.GetPtr())->GetCurrentAngle());
+                if (jb.Built.Type == JointType::Slider) st.Position = static_cast<JPH::SliderConstraint*>(jb.C.GetPtr())->GetCurrentPosition();
+                {   // the two anchor points in the world now
+                    const JPH::RMat44 m1 = bi.GetCenterOfMassTransform(jb.A) * jb.C->GetConstraintToBody2Matrix();   // A is body 2
+                    const JPH::RMat44 m2 = jb.B.IsInvalid() ? jb.C->GetConstraintToBody1Matrix()
+                        : bi.GetCenterOfMassTransform(jb.B) * jb.C->GetConstraintToBody1Matrix();
+                    st.Length = (float)(m1.GetTranslation() - m2.GetTranslation()).Length();
+                }
+                if (jc->BreakForce > 0.0f && st.Force > jc->BreakForce) {
+                    jc->Broken = true;
+                    QueuedBreaks.push_back({ it->first, jb.Other, st.Force });
+                    RemoveJoint(it);
+                }
+                else ApplyJointLive(jb, *jc);
+                it = next;
+            }
         }
 
         // Turn what the listener recorded during one System.Update into begin / end events
@@ -776,6 +1053,16 @@ namespace Engine {
     void PhysicsWorld::SetGravity(float down) { m_Impl->System.SetGravity(JPH::Vec3(0.0f, -down, 0.0f)); }
 
     uint32_t PhysicsWorld::BodyCount() const { return (uint32_t)m_Impl->Bindings.size(); }
+
+    JointState PhysicsWorld::GetJointState(entt::entity e) const {
+        if (auto it = m_Impl->Joints.find(e); it != m_Impl->Joints.end()) return it->second.State;
+        JointState s;
+        if (m_Impl->Reg && m_Impl->Reg->valid(e))
+            if (const auto* jc = m_Impl->Reg->try_get<JointComponent>(e)) s.Broken = jc->Broken;
+        return s;
+    }
+    const std::vector<JointBreak>& PhysicsWorld::JointBreaks() const { return m_Impl->Breaks; }
+    uint32_t PhysicsWorld::JointCount() const { return (uint32_t)m_Impl->Joints.size(); }
 
     const std::vector<CollisionEvent>& PhysicsWorld::Events() const { return m_Impl->Events; }
 
@@ -839,16 +1126,31 @@ namespace Engine {
             }
         }
 
+        // How fast each kinematic body's transform moves (every frame, stepped or not)
+        const float frameDt = std::min(dt, 0.25f);
+        for (auto& [e, b] : I.Bindings) {
+            if (b.Type != BodyType::Kinematic) continue;
+            glm::vec3 pos, scale;
+            glm::quat q;
+            I.WorldPose(e, pos, q, scale);
+            b.FrameVel = (b.HasFramePos && frameDt > 0.0f) ? (pos - b.FramePos) / frameDt : glm::vec3(0.0f);
+            b.FramePos = pos;
+            b.HasFramePos = true;
+        }
+
         if (steps > 0) {
-            // Kinematic bodies follow their transform: give them the velocity that reaches it
-            // exactly when this batch of steps ends, so they push dynamic bodies properly
+            // Kinematic bodies follow their transform: give them the velocity that reaches it exactly when this batch
+            // of steps ends, so they push dynamic bodies properly. The batch ends Accumulator seconds before now (the
+            // time left over for the next frame), so the target is where the transform was then: now minus its
+            // velocity times that. Aiming at "now" over the batch's span made the velocity swing by up to a quarter
+            // with how frames fell on steps (a platform moved at 1.5 m/s read 1.85 at times, 144 Hz frames)
             const float span = steps * kFixedStep;
             for (auto& [e, b] : I.Bindings) {
                 if (b.Type == BodyType::Kinematic) {       // follows its world placement (parents included)
                     glm::vec3 pos, scale;
                     glm::quat q;
                     I.WorldPose(e, pos, q, scale);
-                    bi.MoveKinematic(b.Id, ToJolt(pos), ToJolt(q), span);
+                    bi.MoveKinematic(b.Id, ToJolt(pos - b.FrameVel * I.Accumulator), ToJolt(q), span);
                 }
                 else if (b.Type == BodyType::Dynamic && glm::dot(b.Impulse, b.Impulse) > 0.0f) {
                     bi.AddImpulse(b.Id, ToJolt(b.Impulse));
@@ -872,6 +1174,7 @@ namespace Engine {
 
                 I.System.Update(kFixedStep, 1, &I.Temp, &I.Jobs);
                 I.GatherContacts();
+                I.UpdateJoints(reg, kFixedStep);
 
                 for (auto& [e, b] : I.Bindings) {
                     if (b.Type != BodyType::Dynamic) continue;
@@ -911,6 +1214,8 @@ namespace Engine {
         // Publish everything since the last Step (including bodies removed between steps)
         I.Events.swap(I.Queued);
         I.Queued.clear();
+        I.Breaks.swap(I.QueuedBreaks);
+        I.QueuedBreaks.clear();
     }
 
     // ---------------------------------------------------------------- per-entity access
