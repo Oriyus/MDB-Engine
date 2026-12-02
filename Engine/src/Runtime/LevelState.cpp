@@ -14,24 +14,47 @@ namespace Engine {
         // Where an Animator is in its playback (runtime state the scene file never has): the graph's parameters and
         // each layer's state, phase and fade, or the clip and its time. Only save games and level changes keep it
         // (EntityState below), so scene files, prefab overrides and the undo history don't see it.
+        // One state machine level's runtime (a layer's, or a Machine state's inside: "sub", and the machine fading
+        // out: "fromSub"); a fade from a held pose (kept only in memory) ends at once when loaded
+        json LevelToJson(const AnimGraphLayerState& l, int depth) {
+            json jl = { { "state", l.State },{ "phase", l.Phase },{ "time", l.StateTime } };
+            if (l.Exited) jl["exited"] = true;
+            const bool fading = l.Fade < 1.0f && l.From >= 0 && !l.FromHeld;
+            if (fading) {
+                jl["from"] = l.From;
+                jl["fromPhase"] = l.FromPhase;
+                jl["fade"] = l.Fade;
+                jl["fadeDuration"] = l.FadeDuration;
+                jl["transition"] = l.Transition;
+            }
+            if (depth < 8) {
+                if (!l.Sub.empty()) jl["sub"] = LevelToJson(l.Sub.front(), depth + 1);
+                if (fading && !l.FromSub.empty()) jl["fromSub"] = LevelToJson(l.FromSub.front(), depth + 1);
+            }
+            return jl;
+        }
+        void LevelFromJson(const json& jl, AnimGraphLayerState& l, int depth) {
+            l.State = jl.value("state", -1);
+            l.Phase = jl.value("phase", 0.0f);
+            l.StateTime = jl.value("time", 0.0f);
+            l.Exited = jl.value("exited", false);
+            l.From = jl.value("from", -1);
+            l.FromPhase = jl.value("fromPhase", 0.0f);
+            l.Fade = l.From >= 0 ? jl.value("fade", 1.0f) : 1.0f;
+            l.FadeDuration = jl.value("fadeDuration", 0.0f);
+            l.Transition = l.From >= 0 ? jl.value("transition", -1) : -1;
+            if (depth >= 8) return;
+            if (auto s = jl.find("sub"); s != jl.end() && s->is_object()) { l.Sub.resize(1); LevelFromJson(*s, l.Sub.front(), depth + 1); }
+            if (auto s = jl.find("fromSub"); s != jl.end() && s->is_object() && l.From >= 0) { l.FromSub.resize(1); LevelFromJson(*s, l.FromSub.front(), depth + 1); }
+        }
+
         json AnimStateToJson(const AnimatorComponent& a) {
             json j;
             if (a.GraphData && !a.GraphLayers.empty()) {
                 json params = json::object();
                 for (const auto& [name, v] : a.Params) params[name] = v;
                 json layers = json::array();
-                for (const AnimGraphLayerState& l : a.GraphLayers) {
-                    json jl = { { "state", l.State },{ "phase", l.Phase },{ "time", l.StateTime } };
-                    // A fade from a held pose (kept only in memory) ends at once when loaded
-                    if (l.Fade < 1.0f && l.From >= 0 && !l.FromHeld) {
-                        jl["from"] = l.From;
-                        jl["fromPhase"] = l.FromPhase;
-                        jl["fade"] = l.Fade;
-                        jl["fadeDuration"] = l.FadeDuration;
-                        jl["transition"] = l.Transition;
-                    }
-                    layers.push_back(jl);
-                }
+                for (const AnimGraphLayerState& l : a.GraphLayers) layers.push_back(LevelToJson(l, 0));
                 j["params"] = params;
                 j["layers"] = layers;
             }
@@ -51,18 +74,7 @@ namespace Engine {
                 for (const auto& [name, v] : p->items()) if (v.is_number()) a.Params[name] = v.get<float>();
             if (auto ls = j.find("layers"); ls != j.end() && ls->is_array()) {
                 a.GraphLayers.assign(ls->size(), AnimGraphLayerState{});
-                for (size_t i = 0; i < ls->size(); i++) {
-                    const json& jl = (*ls)[i];
-                    AnimGraphLayerState& l = a.GraphLayers[i];
-                    l.State = jl.value("state", -1);
-                    l.Phase = jl.value("phase", 0.0f);
-                    l.StateTime = jl.value("time", 0.0f);
-                    l.From = jl.value("from", -1);
-                    l.FromPhase = jl.value("fromPhase", 0.0f);
-                    l.Fade = l.From >= 0 ? jl.value("fade", 1.0f) : 1.0f;
-                    l.FadeDuration = jl.value("fadeDuration", 0.0f);
-                    l.Transition = l.From >= 0 ? jl.value("transition", -1) : -1;
-                }
+                for (size_t i = 0; i < ls->size(); i++) LevelFromJson((*ls)[i], a.GraphLayers[i], 0);
             }
             if (auto c = j.find("clip"); c != j.end() && c->is_string()) {
                 a.ActiveClip = c->get<std::string>();

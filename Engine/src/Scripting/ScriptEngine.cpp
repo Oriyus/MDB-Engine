@@ -1808,10 +1808,21 @@ namespace Engine {
                 an.Params[name] = 1.0f;
             },
             "reset_trigger", [](const AnimatorRef& a, const std::string& name) { a.E.Get<AnimatorComponent>().Params[name] = 0.0f; },
-            // state([layer = 1]) -> the current state's name ("" without a graph); state_time([layer]) -> seconds in it;
-            // phase([layer]) -> 0..1 through it; in_transition([layer]) -> cross-fading into it
+            // state([layer = 1]) -> the current state's name ("" without a graph); state_path([layer]) -> the same down
+            // through machine states ("Combat/Attack"); state_time([layer]) -> seconds in the layer's state;
+            // phase([layer]) -> 0..1 through it (a machine: through its current state); in_transition([layer]) ->
+            // cross-fading into it, or inside a machine it is in; exited([layer]) -> the innermost machine it is in
+            // has gone to Exit
             "state", [](const AnimatorRef& a, sol::optional<int> layer) {
                 return AnimGraphStateName(a.E.Get<AnimatorComponent>(), (size_t)std::max(layer.value_or(1) - 1, 0));
+            },
+            "state_path", [](const AnimatorRef& a, sol::optional<int> layer) {
+                return AnimGraphStatePath(a.E.Get<AnimatorComponent>(), (size_t)std::max(layer.value_or(1) - 1, 0));
+            },
+            "exited", [](const AnimatorRef& a, sol::optional<int> layer) {
+                const AnimState* s = nullptr;
+                const AnimGraphLayerState* rt = nullptr;
+                return AnimGraphInnermost(a.E.Get<AnimatorComponent>(), (size_t)std::max(layer.value_or(1) - 1, 0), s, rt) && rt->Exited;
             },
             "state_time", [](const AnimatorRef& a, sol::optional<int> layer) {
                 const auto& an = a.E.Get<AnimatorComponent>();
@@ -1826,7 +1837,10 @@ namespace Engine {
             "in_transition", [](const AnimatorRef& a, sol::optional<int> layer) {
                 const auto& an = a.E.Get<AnimatorComponent>();
                 const size_t l = (size_t)std::max(layer.value_or(1) - 1, 0);
-                return l < an.GraphLayers.size() && an.GraphLayers[l].Fade < 1.0f;
+                if (l >= an.GraphLayers.size()) return false;
+                for (const AnimGraphLayerState* r = &an.GraphLayers[l]; r; r = r->Sub.empty() ? nullptr : &r->Sub.front())
+                    if (r->Fade < 1.0f) return true;
+                return false;
             },
             // blend_weights([layer = 1]) -> { [clip] = weight } of the current state with the parameters now
             // (a clip state: its clip at 1; summed when a blend uses a clip twice; empty without a graph)
@@ -1834,15 +1848,16 @@ namespace Engine {
                 const auto& an = a.E.Get<AnimatorComponent>();
                 sol::table out = Lua->create_table();
                 const size_t l = (size_t)std::max(layer.value_or(1) - 1, 0);
-                if (!an.GraphData || l >= an.GraphData->Layers.size() || l >= an.GraphLayers.size()) return out;
-                const AnimState* s = an.GraphData->Layers[l].Find(an.GraphLayers[l].State);
-                if (!s) return out;
+                const AnimState* s = nullptr;                          // a machine: the state it is in
+                const AnimGraphLayerState* rt = nullptr;
+                if (!AnimGraphInnermost(an, l, s, rt)) return out;
                 std::vector<std::pair<std::string, float>> w;          // nested blends multiplied out
                 AnimStateClipWeights(*s, *an.GraphData, an, w);
                 for (const auto& [clip, x] : w) if (x > 0.0f) out[clip] = x;
                 return out;
             },
-            // play_state(name [, layer = 1, blend = 0.2]): go to a state now, whatever the transitions say
+            // play_state(name [, layer = 1, blend = 0.2]): go to a state now, whatever the transitions say; a path
+            // "Combat/Attack" goes into the machine Combat (unless already in it) and there to Attack
             "play_state", [](const AnimatorRef& a, const std::string& name, sol::optional<int> layer, sol::optional<float> blend) {
                 if (!AnimGraphPlayState(a.E.Get<AnimatorComponent>(), (size_t)std::max(layer.value_or(1) - 1, 0), name, blend.value_or(0.2f)))
                     throw std::runtime_error("no state \"" + name + "\" in that layer of the animation graph");

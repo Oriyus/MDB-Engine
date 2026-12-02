@@ -30,7 +30,7 @@ public:
     void Open(const std::string& path);       // "AnimGraphs/fox.json" (asks first if there are unsaved changes)
     void Reopen(const std::string& path) { Load(path); }     // the file (moved or rewritten), unsaved changes dropped
     void New();
-    void SelectState(const std::string& name);   // the first state of that name, in whichever layer has it
+    void SelectState(const std::string& name);   // the first state of that name, in whichever layer has it ("Move/Walk": inside a machine)
     bool IsFocused() const { return m_Focused; }
     bool IsDirty() const;
     const std::string& Path() const { return m_Path; }
@@ -46,7 +46,7 @@ public:
     std::function<void(const std::string& path, std::shared_ptr<const Engine::AnimGraph>)> OnChanged;
 
 private:
-    enum class Sel { None, State, Transition, Entry, Any };
+    enum class Sel { None, State, Transition, Entry, Any, Exit };
     struct Geo { ImVec2 Min, Max, Out; };
 
     // file
@@ -57,6 +57,12 @@ private:
 
     // graph helpers
     Engine::AnimGraphLayer& Layer();
+    // The state machine shown: the layer's, or a Machine state's inside (m_MachinePath: state ids from the layer down)
+    Engine::AnimGraphLayer& Machine();
+    const Engine::AnimGraphLayer& Machine() const;
+    void OpenMachine(int stateId);             // show a Machine state's inside (one level down)
+    const Engine::AnimGraphLayerState* LiveLevel() const;   // the live runtime of the machine shown (null: not in it)
+    std::string LivePath(const std::string& state) const;    // "Combat/Attack" for play_state
     Engine::AnimState& AddState(Engine::AnimStateKind kind, ImVec2 pos, const std::string& clip = "");
     void RemoveState(int id);
     void RemoveTransition(int index);
@@ -99,6 +105,7 @@ private:
     std::string m_Path;
     Engine::AnimGraph m_Graph;
     int m_Layer = 0;
+    std::vector<int> m_MachinePath;            // Machine states opened inside the layer (see Machine())
     std::string m_SavedText, m_PublishedText;
 
     std::vector<std::string> m_History;

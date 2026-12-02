@@ -107,28 +107,32 @@ namespace Engine {
         }
     }
 
-    json AnimGraph::ToJson() const {
-        json j = { { "version", 1 } };
-        json params = json::array();
-        for (const AnimParam& p : Params) params.push_back({ { "name", p.Name },{ "type", TypeName(p.Type) },{ "default", p.Default } });
-        j["params"] = params;
-        json layers = json::array();
-        for (const AnimGraphLayer& L : Layers) {
-            json jl = { { "name", L.Name },{ "mask", L.Mask },{ "weight", L.Weight },{ "weightParam", L.WeightParam },
-                        { "additive", L.Additive },{ "entry", L.Entry },{ "entryPos", L.EntryPos },{ "anyPos", L.AnyPos } };
+    namespace {
+        // A state machine's own part (a layer's, or a Machine state's "machine"): entry, node positions, states and
+        // transitions. A transition to Exit is "to": "exit".
+        void MachineToJson(const AnimGraphLayer& L, json& jl) {
+            jl["entry"] = L.Entry;
+            jl["entryPos"] = L.EntryPos;
+            jl["anyPos"] = L.AnyPos;
             json states = json::array();
             for (const AnimState& s : L.States) {
-                const char* kind = s.Kind == AnimStateKind::Blend1D ? "blend1d" : s.Kind == AnimStateKind::Blend2D ? "blend2d" : "clip";
+                const char* kind = s.Kind == AnimStateKind::Blend1D ? "blend1d" : s.Kind == AnimStateKind::Blend2D ? "blend2d"
+                                 : s.Kind == AnimStateKind::Machine ? "machine" : "clip";
                 json js = { { "id", s.Id },{ "name", s.Name },{ "kind", kind },
                             { "speed", s.Speed },{ "speedParam", s.SpeedParam },{ "loop", s.Loop },{ "pos", s.Pos } };
                 if (s.Kind == AnimStateKind::Clip) js["clip"] = s.Clip;
+                else if (s.Kind == AnimStateKind::Machine) {
+                    json jm = json::object();
+                    if (!s.Sub.empty()) { MachineToJson(s.Sub.front(), jm); jm["exitPos"] = s.Sub.front().ExitPos; }
+                    js["machine"] = jm;
+                }
                 else BlendToJson(s.Kind, s.BlendParam, s.BlendParamY, s.Mode, s.Points, js);
                 states.push_back(js);
             }
             jl["states"] = states;
             json transitions = json::array();
             for (const AnimTransition& t : L.Transitions) {
-                json jt = { { "to", t.To },{ "duration", t.Duration } };
+                json jt = { { "to", t.To == AnimTransition::Exit ? json("exit") : json(t.To) },{ "duration", t.Duration } };
                 jt["from"] = t.From == AnimTransition::AnyState ? json("any") : json(t.From);
                 jt["exitTime"] = t.HasExitTime ? json(t.ExitTime) : json(nullptr);
                 json conds = json::array();
@@ -137,6 +141,60 @@ namespace Engine {
                 transitions.push_back(jt);
             }
             jl["transitions"] = transitions;
+        }
+
+        void MachineFromJson(const json& jl, AnimGraphLayer& L, int depth) {
+            L.Entry = jl.value("entry", 0);
+            if (jl.contains("entryPos")) L.EntryPos = jl["entryPos"].get<glm::vec2>();
+            if (jl.contains("anyPos")) L.AnyPos = jl["anyPos"].get<glm::vec2>();
+            if (jl.contains("exitPos")) L.ExitPos = jl["exitPos"].get<glm::vec2>();
+            for (const json& js : jl.value("states", json::array())) {
+                AnimState s;
+                s.Id = js.value("id", 0);
+                s.Name = js.value("name", s.Name);
+                const std::string kind = js.value("kind", std::string("clip"));
+                s.Kind = kind == "blend1d" ? AnimStateKind::Blend1D : kind == "blend2d" ? AnimStateKind::Blend2D
+                       : kind == "machine" ? AnimStateKind::Machine : AnimStateKind::Clip;
+                s.Clip = js.value("clip", std::string());
+                s.BlendParam = js.value("param", std::string());
+                s.BlendParamY = js.value("paramY", std::string());
+                s.Mode = js.value("mode", std::string("directional")) == "cartesian" ? AnimBlend2DMode::Cartesian : AnimBlend2DMode::Directional;
+                s.Points = PointsFromJson(js, 0);
+                s.Speed = js.value("speed", 1.0f);
+                s.SpeedParam = js.value("speedParam", std::string());
+                s.Loop = js.value("loop", true);
+                if (js.contains("pos")) s.Pos = js["pos"].get<glm::vec2>();
+                if (s.Kind == AnimStateKind::Machine) {
+                    s.Sub.emplace_back();
+                    if (auto jm = js.find("machine"); jm != js.end() && jm->is_object() && depth < 32) MachineFromJson(*jm, s.Sub.back(), depth + 1);
+                }
+                L.States.push_back(std::move(s));
+            }
+            for (const json& jt : jl.value("transitions", json::array())) {
+                AnimTransition t;
+                const json& from = jt.contains("from") ? jt["from"] : json("any");
+                t.From = from.is_number() ? from.get<int>() : AnimTransition::AnyState;
+                const json& to = jt.contains("to") ? jt["to"] : json(0);
+                t.To = to.is_number() ? to.get<int>() : to == "exit" ? AnimTransition::Exit : 0;
+                t.Duration = jt.value("duration", 0.25f);
+                if (jt.contains("exitTime") && jt["exitTime"].is_number()) { t.HasExitTime = true; t.ExitTime = jt["exitTime"].get<float>(); }
+                for (const json& jc : jt.value("conditions", json::array()))
+                    t.Conditions.push_back({ jc.value("param", std::string()), OpFrom(jc.value("op", std::string(">"))), jc.value("value", 0.0f) });
+                L.Transitions.push_back(t);
+            }
+        }
+    }
+
+    json AnimGraph::ToJson() const {
+        json j = { { "version", 1 } };
+        json params = json::array();
+        for (const AnimParam& p : Params) params.push_back({ { "name", p.Name },{ "type", TypeName(p.Type) },{ "default", p.Default } });
+        j["params"] = params;
+        json layers = json::array();
+        for (const AnimGraphLayer& L : Layers) {
+            json jl = { { "name", L.Name },{ "mask", L.Mask },{ "weight", L.Weight },{ "weightParam", L.WeightParam },
+                        { "additive", L.Additive } };
+            MachineToJson(L, jl);
             layers.push_back(jl);
         }
         j["layers"] = layers;
@@ -159,37 +217,7 @@ namespace Engine {
             L.Weight = jl.value("weight", 1.0f);
             L.WeightParam = jl.value("weightParam", std::string());
             L.Additive = jl.value("additive", false);
-            L.Entry = jl.value("entry", 0);
-            if (jl.contains("entryPos")) L.EntryPos = jl["entryPos"].get<glm::vec2>();
-            if (jl.contains("anyPos")) L.AnyPos = jl["anyPos"].get<glm::vec2>();
-            for (const json& js : jl.value("states", json::array())) {
-                AnimState s;
-                s.Id = js.value("id", 0);
-                s.Name = js.value("name", s.Name);
-                const std::string kind = js.value("kind", std::string("clip"));
-                s.Kind = kind == "blend1d" ? AnimStateKind::Blend1D : kind == "blend2d" ? AnimStateKind::Blend2D : AnimStateKind::Clip;
-                s.Clip = js.value("clip", std::string());
-                s.BlendParam = js.value("param", std::string());
-                s.BlendParamY = js.value("paramY", std::string());
-                s.Mode = js.value("mode", std::string("directional")) == "cartesian" ? AnimBlend2DMode::Cartesian : AnimBlend2DMode::Directional;
-                s.Points = PointsFromJson(js, 0);
-                s.Speed = js.value("speed", 1.0f);
-                s.SpeedParam = js.value("speedParam", std::string());
-                s.Loop = js.value("loop", true);
-                if (js.contains("pos")) s.Pos = js["pos"].get<glm::vec2>();
-                L.States.push_back(s);
-            }
-            for (const json& jt : jl.value("transitions", json::array())) {
-                AnimTransition t;
-                const json& from = jt.contains("from") ? jt["from"] : json("any");
-                t.From = from.is_number() ? from.get<int>() : AnimTransition::AnyState;
-                t.To = jt.value("to", 0);
-                t.Duration = jt.value("duration", 0.25f);
-                if (jt.contains("exitTime") && jt["exitTime"].is_number()) { t.HasExitTime = true; t.ExitTime = jt["exitTime"].get<float>(); }
-                for (const json& jc : jt.value("conditions", json::array()))
-                    t.Conditions.push_back({ jc.value("param", std::string()), OpFrom(jc.value("op", std::string(">"))), jc.value("value", 0.0f) });
-                L.Transitions.push_back(t);
-            }
+            MachineFromJson(jl, L, 0);
             g.Layers.push_back(std::move(L));
         }
         return g;
@@ -268,17 +296,28 @@ namespace Engine {
                 else if (!p.Clip.empty() && !clipOk(p.Clip)) out.push_back(where + "the model has no clip \"" + p.Clip + "\"");
             }
         };
-        if (Layers.empty()) out.push_back("The graph has no layers");
-        for (const AnimGraphLayer& L : Layers) {
-            const std::string at = L.Name + ": ";
-            if (L.States.empty()) { out.push_back(at + "no states"); continue; }
+        // A state machine: a layer's (depth 0) or a Machine state's inside ("Layer: Combat: " as `at`)
+        std::function<void(const AnimGraphLayer&, const std::string&, int)> checkMachine;
+        checkMachine = [&](const AnimGraphLayer& L, const std::string& at, int depth) {
+            if (L.States.empty()) { out.push_back(at + "no states"); return; }
             if (!L.Find(L.Entry)) out.push_back(at + "the entry state is missing");
-            if (!paramOk(L.WeightParam)) out.push_back(at + "no parameter \"" + L.WeightParam + "\" (weight)");
             for (const AnimState& s : L.States) {
                 const std::string where = at + s.Name + ": ";
                 if (s.Kind == AnimStateKind::Clip) {
                     if (s.Clip.empty()) out.push_back(where + "no clip");
                     else if (!clipOk(s.Clip)) out.push_back(where + "the model has no clip \"" + s.Clip + "\"");
+                }
+                else if (s.Kind == AnimStateKind::Machine) {
+                    if (depth + 1 > kMaxMachineDepth) out.push_back(where + "machines nested deeper than " + std::to_string(kMaxMachineDepth) + " play the rest pose");
+                    else if (s.Sub.empty()) out.push_back(where + "no states");
+                    else {
+                        checkMachine(s.Sub.front(), where, depth + 1);
+                        const AnimGraphLayer& M = s.Sub.front();
+                        const bool exits = std::any_of(M.Transitions.begin(), M.Transitions.end(), [](const AnimTransition& t) { return t.To == AnimTransition::Exit; });
+                        for (const AnimTransition& t : L.Transitions)
+                            if (t.From == s.Id && t.HasExitTime && !exits)
+                                out.push_back(where + "a transition out waits for the machine to exit, but nothing inside goes to Exit");
+                    }
                 }
                 else checkBlend(s.Kind, s.BlendParam, s.BlendParamY, s.Mode, s.Points, where, 0);
                 if (!paramOk(s.SpeedParam)) out.push_back(where + "no parameter \"" + s.SpeedParam + "\" (speed)");
@@ -297,14 +336,21 @@ namespace Engine {
             for (const AnimTransition& t : L.Transitions) {
                 const AnimState* from = L.Find(t.From);
                 const AnimState* to = L.Find(t.To);
+                const bool exit = t.To == AnimTransition::Exit;
                 const std::string name = at + (t.From == AnimTransition::AnyState ? std::string("Any State") : from ? from->Name : std::string("?")) +
-                                         " -> " + (to ? to->Name : std::string("?")) + ": ";
-                if (!to || (t.From != AnimTransition::AnyState && !from)) { out.push_back(name + "links a missing state"); continue; }
+                                         " -> " + (exit ? std::string("Exit") : to ? to->Name : std::string("?")) + ": ";
+                if ((!to && !exit) || (t.From != AnimTransition::AnyState && !from)) { out.push_back(name + "links a missing state"); continue; }
+                if (exit && depth == 0) { out.push_back(name + "Exit is only inside a machine state"); continue; }
                 if (t.Conditions.empty() && !t.HasExitTime) out.push_back(name + "no conditions and no exit time: never taken");
                 if (t.Conditions.empty() && t.From == AnimTransition::AnyState) out.push_back(name + "from Any State without conditions");
                 for (const AnimCondition& c : t.Conditions)
                     if (!FindParam(c.Param)) out.push_back(name + "no parameter \"" + c.Param + "\"");
             }
+        };
+        if (Layers.empty()) out.push_back("The graph has no layers");
+        for (const AnimGraphLayer& L : Layers) {
+            if (!paramOk(L.WeightParam)) out.push_back(L.Name + ": no parameter \"" + L.WeightParam + "\" (weight)");
+            checkMachine(L, L.Name + ": ", 0);
         }
         return out;
     }
@@ -574,14 +620,180 @@ namespace Engine {
             rt.Last.clear();
             rt.From = rt.State;
             rt.FromPhase = rt.Phase;
+            rt.FromSub = std::move(rt.Sub);                 // a machine fading out keeps running (silently)
+            rt.Sub.clear();                                 // a machine entered starts at its entry state
             rt.State = to.Id;
             rt.Phase = 0.0f;
             rt.StateTime = 0.0f;
             rt.FadeDuration = duration;
             rt.Transition = transition;
             rt.Fade = (instant || duration <= 0.0f || rt.From < 0) ? 1.0f : 0.0f;
-            if (rt.Fade >= 1.0f) { rt.From = -1; rt.Transition = -1; rt.FromHeld = false; }
+            if (rt.Fade >= 1.0f) { rt.From = -1; rt.Transition = -1; rt.FromHeld = false; rt.FromSub.clear(); }
             an.Fired.emplace_back("enter", to.Name);
+        }
+
+        // Scratch poses per machine level (RunMachine recurses: each level writes only its own and its caller's)
+        struct LevelScratch {
+            std::vector<Model::NodePose> From, Tmp;
+            std::vector<ClipSample> Clips, FromClips;
+        };
+        LevelScratch& ScratchAt(int depth) {
+            static thread_local LevelScratch s[kMaxMachineDepth + 2];
+            return s[std::clamp(depth, 0, kMaxMachineDepth + 1)];
+        }
+
+        // The innermost state playing in a machine (down through Machine states) and its level's runtime
+        void Innermost(const AnimGraphLayer& L, const AnimGraphLayerState& rt, const AnimState*& state, const AnimGraphLayerState*& level) {
+            const AnimGraphLayer* m = &L;
+            const AnimGraphLayerState* r = &rt;
+            const AnimState* s = m->Find(r->State);
+            for (int d = 0; s && s->IsMachine() && !r->Sub.empty() && d < kMaxMachineDepth; d++) {
+                m = &s->Sub.front();
+                r = &r->Sub.front();
+                s = m->Find(r->State);
+            }
+            state = s;
+            level = r;
+        }
+
+        // One state machine (a layer's, or a Machine state's inside at `depth`) for dt seconds: advance its state and
+        // the one fading out, write its pose into `out`, then take a transition. `speed` = the animator's x every
+        // enclosing machine state's. live = false for a machine that is fading out: it keeps moving (phases,
+        // fades) but fires no events and takes no transitions. base: the base layer's leading clip (root motion).
+        void RunMachine(AnimatorComponent& an, const Model& model, const AnimGraph& g, const AnimGraphLayer& L,
+                        AnimGraphLayerState& rt, float dt, float speed, int depth, bool live,
+                        std::vector<Model::NodePose>& out, AnimGraphBase* base) {
+            if (L.States.empty() || depth > kMaxMachineDepth) { model.SamplePose(-1, 0.0f, out); return; }
+            LevelScratch& S = ScratchAt(depth);
+            const bool advancing = an.Playing && dt != 0.0f;
+
+            // Not started, or its state was deleted (a live edit): the entry state
+            if (!L.Find(rt.State)) {
+                const AnimState* entry = L.Find(L.Entry);
+                if (!entry) entry = &L.States.front();
+                rt.State = -1;
+                Enter(an, rt, *entry, 0.0f, -1, true);
+            }
+            if (rt.From >= 0 && !L.Find(rt.From)) { rt.From = -1; rt.Fade = 1.0f; rt.Transition = -1; rt.FromSub.clear(); }
+            const AnimState& state = *L.Find(rt.State);
+            const float stateSpeed = speed * state.Speed * ParamValue(an, g, state.SpeedParam, 1.0f);
+
+            // ---- the current state: advance, pose (sampled before any transition below: a new state starts next frame)
+            bool wrapped = false;
+            if (state.Kind == AnimStateKind::Machine) {
+                if (rt.Sub.empty()) rt.Sub.resize(1);
+                if (state.Sub.empty()) model.SamplePose(-1, 0.0f, out);
+                else RunMachine(an, model, g, state.Sub.front(), rt.Sub.front(), dt, stateSpeed, depth + 1, live, out, base);
+                rt.Phase = rt.Sub.front().Phase;              // its current state's (for scripts and the editor)
+            }
+            else {
+                StateClips(state, g, an, model, S.Clips);
+                if (!S.Clips.empty()) {
+                    const float cycle = CycleLength(S.Clips);
+                    const ClipSample& dom = S.Clips[Dominant(S.Clips)];
+                    const float step = advancing ? dt * stateSpeed : 0.0f;
+                    const float phaseStep = cycle > 0.0f ? step / cycle : 0.0f;
+                    const float prevPhase = rt.Phase;
+                    if (!live) {                                 // fading out inside a machine: no events
+                        float ph = rt.Phase + phaseStep;
+                        if (state.Loop) { ph = std::fmod(ph, 1.0f); if (ph < 0.0f) ph += 1.0f; }
+                        else ph = std::clamp(ph, 0.0f, 1.0f);
+                        rt.Phase = ph;
+                    }
+                    else if (dom.Duration > 0.0f) {
+                        // The leading clip runs the phase: its events fire, a one-shot ends ("end")
+                        const float prevSec = ClipPhase(rt.Phase, dom) * dom.Duration;
+                        const float domStep = phaseStep * dom.Duration;
+                        const float sec = AdvanceClip(an, model, dom.Clip, *dom.Name, prevSec, domStep, state.Loop);
+                        rt.Phase = std::clamp(sec / dom.Duration, 0.0f, 1.0f);
+                        if (dom.Offset != 0.0f) { rt.Phase -= dom.Offset; if (rt.Phase < 0.0f) rt.Phase += 1.0f; }
+                        if (base) *base = { dom.Clip, prevSec, sec, domStep, state.Loop };
+                    }
+                    wrapped = state.Loop && phaseStep > 0.0f && rt.Phase < prevPhase;
+                }
+                SampleState(S.Clips, model, rt.Phase, out, S.Tmp);
+            }
+            if (advancing) rt.StateTime += std::abs(dt);
+
+            // ---- the state fading out
+            const bool held = rt.FromHeld && rt.Held.size() == out.size();
+            const AnimState* from = rt.From >= 0 ? L.Find(rt.From) : nullptr;
+            bool sampledFrom = false;
+            auto advanceFade = [&] { rt.Fade = dt == 0.0f ? 1.0f : std::min(1.0f, rt.Fade + std::abs(dt) / std::max(rt.FadeDuration, 1e-4f)); };
+            if (held && rt.Fade < 1.0f) advanceFade();
+            else if (from && rt.Fade < 1.0f) {
+                const float fromSpeed = speed * from->Speed * ParamValue(an, g, from->SpeedParam, 1.0f);
+                if (from->Kind == AnimStateKind::Machine) {
+                    if (rt.FromSub.empty()) rt.FromSub.resize(1);
+                    if (from->Sub.empty()) model.SamplePose(-1, 0.0f, S.From);
+                    else RunMachine(an, model, g, from->Sub.front(), rt.FromSub.front(), dt, fromSpeed, depth + 1, false, S.From, nullptr);
+                    rt.FromPhase = rt.FromSub.front().Phase;
+                }
+                else {
+                    StateClips(*from, g, an, model, S.FromClips);
+                    const float fcycle = CycleLength(S.FromClips);
+                    const float fstep = advancing ? dt * fromSpeed : 0.0f;
+                    float ph = rt.FromPhase + (fcycle > 0.0f ? fstep / fcycle : 0.0f);
+                    if (from->Loop) { ph = std::fmod(ph, 1.0f); if (ph < 0.0f) ph += 1.0f; }
+                    else ph = std::clamp(ph, 0.0f, 1.0f);
+                    rt.FromPhase = ph;
+                    SampleState(S.FromClips, model, rt.FromPhase, S.From, S.Tmp);
+                }
+                sampledFrom = true;
+                advanceFade();
+            }
+            else rt.Fade = 1.0f;
+            if ((held || sampledFrom) && rt.Fade < 1.0f) {
+                if (held) {
+                    S.From.resize(rt.Held.size());
+                    for (size_t i = 0; i < rt.Held.size(); i++) S.From[i] = { rt.Held[i].T, rt.Held[i].R, rt.Held[i].S };
+                }
+                Blend(S.From, out, rt.Fade, nullptr);
+                out.swap(S.From);
+            }
+            if (rt.Fade >= 1.0f) { rt.From = -1; rt.Transition = -1; rt.FromHeld = false; rt.Held.clear(); rt.Last.clear(); rt.FromSub.clear(); }
+            else {                                                  // kept for a state entered mid-fade (Enter)
+                rt.Last.resize(out.size());
+                for (size_t i = 0; i < out.size(); i++) rt.Last[i] = { out[i].T, out[i].R, out[i].S };
+            }
+            if (!live) return;
+
+            // ---- transitions: Any State first, then the current state's, in list order. While fading, only Any State.
+            // A transition out of a Machine state with an exit time waits for the machine to have gone to Exit.
+            const bool fading = rt.Fade < 1.0f;
+            const bool machineDone = state.Kind == AnimStateKind::Machine && !rt.Sub.empty() && rt.Sub.front().Exited;
+            for (int pass = 0; pass < 2; pass++) {
+                bool taken = false;
+                for (size_t ti = 0; ti < L.Transitions.size(); ti++) {
+                    const AnimTransition& t = L.Transitions[ti];
+                    const bool any = t.From == AnimTransition::AnyState;
+                    if ((pass == 0) != any) continue;
+                    if (!any && (fading || t.From != rt.State)) continue;
+                    const bool exit = t.To == AnimTransition::Exit;
+                    if (exit && (depth == 0 || rt.Exited)) continue;
+                    if (any && t.To == rt.State) continue;
+                    const AnimState* to = exit ? nullptr : L.Find(t.To);
+                    if (!to && !exit) continue;
+                    if (t.Conditions.empty() && !t.HasExitTime) continue;          // never taken (see Issues)
+                    if (t.HasExitTime) {
+                        if (state.Kind == AnimStateKind::Machine) { if (!machineDone) continue; }
+                        else {
+                            const float ex = std::clamp(t.ExitTime, 0.0f, 1.0f);
+                            if (!(rt.Phase >= ex || (wrapped && ex >= 0.999f))) continue;
+                        }
+                    }
+                    bool ok = true;
+                    for (const AnimCondition& c : t.Conditions) if (!Holds(c, an, g)) { ok = false; break; }
+                    if (!ok) continue;
+                    for (const AnimCondition& c : t.Conditions)                    // triggers are used up
+                        if (const AnimParam* p = g.FindParam(c.Param); p && p->Type == AnimParamType::Trigger) an.Params[c.Param] = 0.0f;
+                    if (exit) { rt.Exited = true; an.Fired.emplace_back("exit", state.Name); }
+                    else Enter(an, rt, *to, t.Duration, (int)ti, dt == 0.0f);
+                    taken = true;
+                    break;
+                }
+                if (taken) break;
+            }
         }
     }
 
@@ -604,9 +816,9 @@ namespace Engine {
 
     void EvaluateAnimGraph(AnimatorComponent& an, const Model& model, float dt, std::vector<Model::NodePose>& pose,
                            AnimGraphBase& base) {
-        static thread_local std::vector<Model::NodePose> layerPose, fromPose, ref, tmp;
+        static thread_local std::vector<Model::NodePose> layerPose, ref, tmp;
         static thread_local std::vector<uint8_t> mask;
-        static thread_local std::vector<ClipSample> clips, fromClips;
+        static thread_local std::vector<ClipSample> clips;
         const AnimGraph& g = *an.GraphData;
         base = AnimGraphBase{};
 
@@ -615,108 +827,12 @@ namespace Engine {
         if (an.GraphLayers.size() != g.Layers.size()) an.GraphLayers.resize(g.Layers.size());
 
         model.SamplePose(-1, 0.0f, pose);                       // a graph without layers: the rest pose
-        const bool advancing = an.Playing && dt != 0.0f;
 
         for (size_t li = 0; li < g.Layers.size(); li++) {
             const AnimGraphLayer& L = g.Layers[li];
             AnimGraphLayerState& rt = an.GraphLayers[li];
             if (L.States.empty()) continue;
-
-            // Not started, or its state was deleted (a live edit): the entry state
-            if (!L.Find(rt.State)) {
-                const AnimState* entry = L.Find(L.Entry);
-                if (!entry) entry = &L.States.front();
-                rt.State = -1;
-                Enter(an, rt, *entry, 0.0f, -1, true);
-            }
-            if (rt.From >= 0 && !L.Find(rt.From)) { rt.From = -1; rt.Fade = 1.0f; rt.Transition = -1; }
-            const AnimState& state = *L.Find(rt.State);
-
-            // ---- advance the state (and the one fading out)
-            StateClips(state, g, an, model, clips);
-            const float speed = an.Speed * state.Speed * ParamValue(an, g, state.SpeedParam, 1.0f);
-            const float step = advancing ? dt * speed : 0.0f;
-            bool wrapped = false;
-            if (!clips.empty()) {
-                const float cycle = CycleLength(clips);
-                const ClipSample& dom = clips[Dominant(clips)];
-                const float phaseStep = cycle > 0.0f ? step / cycle : 0.0f;
-                const float prevPhase = rt.Phase;
-                if (dom.Duration > 0.0f) {
-                    // The leading clip runs the phase: its events fire, a one-shot ends ("end")
-                    const float prevSec = ClipPhase(rt.Phase, dom) * dom.Duration;
-                    const float domStep = phaseStep * dom.Duration;
-                    const float sec = AdvanceClip(an, model, dom.Clip, *dom.Name, prevSec, domStep, state.Loop);
-                    rt.Phase = std::clamp(sec / dom.Duration, 0.0f, 1.0f);
-                    if (dom.Offset != 0.0f) { rt.Phase -= dom.Offset; if (rt.Phase < 0.0f) rt.Phase += 1.0f; }
-                    if (li == 0) base = { dom.Clip, prevSec, sec, domStep, state.Loop };
-                }
-                wrapped = state.Loop && phaseStep > 0.0f && rt.Phase < prevPhase;
-            }
-            if (advancing) rt.StateTime += std::abs(dt);
-
-            const bool held = rt.FromHeld && rt.Held.size() == pose.size();
-            const AnimState* from = rt.From >= 0 ? L.Find(rt.From) : nullptr;
-            if (held && rt.Fade < 1.0f) {
-                rt.Fade = dt == 0.0f ? 1.0f : std::min(1.0f, rt.Fade + std::abs(dt) / std::max(rt.FadeDuration, 1e-4f));
-            }
-            else if (from && rt.Fade < 1.0f) {
-                StateClips(*from, g, an, model, fromClips);
-                const float fcycle = CycleLength(fromClips);
-                const float fstep = advancing ? dt * an.Speed * from->Speed * ParamValue(an, g, from->SpeedParam, 1.0f) : 0.0f;
-                float ph = rt.FromPhase + (fcycle > 0.0f ? fstep / fcycle : 0.0f);
-                if (from->Loop) { ph = std::fmod(ph, 1.0f); if (ph < 0.0f) ph += 1.0f; }
-                else ph = std::clamp(ph, 0.0f, 1.0f);
-                rt.FromPhase = ph;
-                rt.Fade = dt == 0.0f ? 1.0f : std::min(1.0f, rt.Fade + std::abs(dt) / std::max(rt.FadeDuration, 1e-4f));
-            }
-            else rt.Fade = 1.0f;
-
-            // ---- this layer's pose (sampled before any transition below: a new state starts next frame)
-            SampleState(clips, model, rt.Phase, layerPose, tmp);
-            if ((held || from) && rt.Fade < 1.0f) {
-                if (held) {
-                    fromPose.resize(rt.Held.size());
-                    for (size_t i = 0; i < rt.Held.size(); i++) fromPose[i] = { rt.Held[i].T, rt.Held[i].R, rt.Held[i].S };
-                }
-                else SampleState(fromClips, model, rt.FromPhase, fromPose, tmp);
-                Blend(fromPose, layerPose, rt.Fade, nullptr);
-                layerPose.swap(fromPose);
-            }
-            if (rt.Fade >= 1.0f) { rt.From = -1; rt.Transition = -1; rt.FromHeld = false; rt.Held.clear(); rt.Last.clear(); }
-            else {                                                  // kept for a state entered mid-fade (Enter)
-                rt.Last.resize(layerPose.size());
-                for (size_t i = 0; i < layerPose.size(); i++) rt.Last[i] = { layerPose[i].T, layerPose[i].R, layerPose[i].S };
-            }
-
-            // ---- transitions: Any State first, then the current state's, in list order. While fading, only Any State.
-            const bool fading = rt.Fade < 1.0f;
-            for (int pass = 0; pass < 2; pass++) {
-                bool taken = false;
-                for (size_t ti = 0; ti < L.Transitions.size(); ti++) {
-                    const AnimTransition& t = L.Transitions[ti];
-                    const bool any = t.From == AnimTransition::AnyState;
-                    if ((pass == 0) != any) continue;
-                    if (!any && (fading || t.From != rt.State)) continue;
-                    if (any && t.To == rt.State) continue;
-                    const AnimState* to = L.Find(t.To);
-                    if (!to) continue;
-                    if (t.Conditions.empty() && !t.HasExitTime) continue;          // never taken (see Issues)
-                    if (t.HasExitTime) {
-                        const float exit = std::clamp(t.ExitTime, 0.0f, 1.0f);
-                        if (!(rt.Phase >= exit || (wrapped && exit >= 0.999f))) continue;
-                    }
-                    bool ok = true;
-                    for (const AnimCondition& c : t.Conditions) if (!Holds(c, an, g)) { ok = false; break; }
-                    if (!ok) continue;
-                    for (const AnimCondition& c : t.Conditions)                    // triggers are used up
-                        if (const AnimParam* p = g.FindParam(c.Param); p && p->Type == AnimParamType::Trigger) an.Params[c.Param] = 0.0f;
-                    Enter(an, rt, *to, t.Duration, (int)ti, dt == 0.0f);
-                    taken = true;
-                    break;
-                }
-                if (taken) break;
-            }
+            RunMachine(an, model, g, L, rt, dt, an.Speed, 0, true, layerPose, li == 0 ? &base : nullptr);
 
             // ---- into the result
             if (li == 0) { pose.swap(layerPose); continue; }
@@ -726,8 +842,11 @@ namespace Engine {
             if (!L.Mask.empty() && (root = model.FindNode(L.Mask)) < 0) continue;   // an unknown bone masks nothing
             model.SubtreeMask(root, mask);
             if (!L.Additive) { Blend(pose, layerPose, w, &mask); continue; }
-            // Additive: the change from the state's first frame (the same blend), scaled by the weight
-            StateClips(state, g, an, model, clips);
+            // Additive: the change from the (innermost) state's first frame (the same blend), scaled by the weight
+            const AnimState* inner = nullptr;
+            const AnimGraphLayerState* level = nullptr;
+            Innermost(L, rt, inner, level);
+            if (inner && inner->Kind != AnimStateKind::Machine) StateClips(*inner, g, an, model, clips); else clips.clear();
             SampleState(clips, model, 0.0f, ref, tmp);
             const glm::quat identity(1.0f, 0.0f, 0.0f, 0.0f);
             for (size_t i = 0; i < pose.size() && i < layerPose.size(); i++) {
@@ -745,16 +864,71 @@ namespace Engine {
         return s ? s->Name : "";
     }
 
+    std::string AnimGraphStatePath(const AnimatorComponent& an, size_t layer) {
+        if (!an.GraphData || layer >= an.GraphData->Layers.size() || layer >= an.GraphLayers.size()) return "";
+        std::string path;
+        const AnimGraphLayer* m = &an.GraphData->Layers[layer];
+        const AnimGraphLayerState* r = &an.GraphLayers[layer];
+        for (int d = 0; d <= kMaxMachineDepth; d++) {
+            const AnimState* s = m->Find(r->State);
+            if (!s) break;
+            if (!path.empty()) path += "/";
+            path += s->Name;
+            if (!s->IsMachine() || r->Sub.empty()) break;
+            m = &s->Sub.front();
+            r = &r->Sub.front();
+        }
+        return path;
+    }
+
+    bool AnimGraphInnermost(const AnimatorComponent& an, size_t layer, const AnimState*& state, const AnimGraphLayerState*& rt) {
+        state = nullptr;
+        rt = nullptr;
+        if (!an.GraphData || layer >= an.GraphData->Layers.size() || layer >= an.GraphLayers.size()) return false;
+        Innermost(an.GraphData->Layers[layer], an.GraphLayers[layer], state, rt);
+        return state != nullptr;
+    }
+
     bool AnimGraphPlayState(AnimatorComponent& an, size_t layer, const std::string& name, float blend) {
         if (!an.GraphData || layer >= an.GraphData->Layers.size()) return false;
         if (an.GraphLayers.size() != an.GraphData->Layers.size()) an.GraphLayers.resize(an.GraphData->Layers.size());
-        for (const AnimState& s : an.GraphData->Layers[layer].States) {
-            if (s.Name != name) continue;
-            AnimGraphLayerState& rt = an.GraphLayers[layer];
-            Enter(an, rt, s, blend, -1, rt.State < 0);
-            return true;
+        std::vector<std::string> parts;
+        for (size_t at = 0; at <= name.size();) {
+            const size_t slash = std::min(name.find('/', at), name.size());
+            parts.push_back(name.substr(at, slash - at));
+            at = slash + 1;
         }
-        return false;
+        // Find every state first, so a wrong path changes nothing
+        std::vector<const AnimState*> states;
+        const AnimGraphLayer* m = &an.GraphData->Layers[layer];
+        for (size_t k = 0; k < parts.size(); k++) {
+            const AnimState* found = nullptr;
+            for (const AnimState& s : m->States) if (s.Name == parts[k]) { found = &s; break; }
+            if (!found || (k + 1 < parts.size() && !found->IsMachine())) return false;
+            states.push_back(found);
+            if (found->IsMachine()) m = &found->Sub.front();
+        }
+        AnimGraphLayerState* r = &an.GraphLayers[layer];
+        for (size_t k = 0; k < states.size(); k++) {
+            const bool last = k + 1 == states.size();
+            if (last || r->State != states[k]->Id) Enter(an, *r, *states[k], blend, -1, r->State < 0);
+            if (last) break;
+            if (r->Sub.empty()) r->Sub.resize(1);
+            r = &r->Sub.front();
+        }
+        // A machine played: its inside starts at its entry state now (state_path says so at once), down every level
+        const AnimState* s = states.back();
+        for (int d = 0; s->IsMachine() && d < kMaxMachineDepth; d++) {
+            const AnimGraphLayer& inner = s->Sub.front();
+            if (inner.States.empty()) break;
+            const AnimState* entry = inner.Find(inner.Entry);
+            if (!entry) entry = &inner.States.front();
+            r->Sub.assign(1, AnimGraphLayerState{});
+            r = &r->Sub.front();
+            Enter(an, *r, *entry, 0.0f, -1, true);
+            s = entry;
+        }
+        return true;
     }
 
 } // namespace Engine

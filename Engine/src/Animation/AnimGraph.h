@@ -9,6 +9,7 @@
 namespace Engine {
 
     struct AnimatorComponent;
+    struct AnimGraphLayerState;
 
     // An animation graph (Assets/AnimGraphs/<name>.json, edited in the editor's AnimGraph Editor): parameters, and
     // layers that each run a state machine. An Animator with Graph set plays it instead of its Clip.
@@ -24,6 +25,11 @@ namespace Engine {
     //               can hold another blend space instead of a clip (a blend tree: walk / run by speed, each of them
     //               a lean left / straight / right by turn); it all flattens into one weighted list of clips that
     //               share the state's phase (AnimStateClipWeights).
+    //   Sub-graphs  a Machine state holds a state machine of its own (AnimState::Sub: Entry, Any State, states,
+    //               transitions; up to kMaxMachineDepth levels) and plays whatever it is in. Its inner transitions
+    //               may go to Exit, which marks the machine done (it keeps playing that state); a transition out of
+    //               the machine with an exit time waits for that (any exit time value), one without leaves from
+    //               any inner state when its conditions hold. Entering the machine starts it at its entry state.
     //   Transitions from a state (or from Any State) to another when all conditions hold and, with an exit time,
     //               once the state's phase has passed it; the two states cross-fade over Duration seconds.
     //               Triggers in the conditions are reset when it is taken. Entering a state sends scripts
@@ -43,7 +49,7 @@ namespace Engine {
         float Value = 0.0f;
     };
 
-    enum class AnimStateKind : int { Clip = 0, Blend1D = 1, Blend2D = 2 };
+    enum class AnimStateKind : int { Clip = 0, Blend1D = 1, Blend2D = 2, Machine = 3 };
     // How a 2D blend weighs its clips (gradient bands, Johansen 2009):
     //   Directional  in polar terms about the origin (speed and heading): for locomotion, where the points are
     //                velocities (idle at 0, walks in four or eight directions, runs further out). Between two
@@ -74,6 +80,8 @@ namespace Engine {
         std::vector<AnimBlendPoint> Points;
     };
     constexpr int kMaxBlendDepth = 4;    // nesting levels below a state (deeper ones play nothing; Issues says so)
+    struct AnimGraphLayer;
+    constexpr int kMaxMachineDepth = 4;  // machines inside machines below a layer (deeper ones play the rest pose)
     struct AnimState {
         int Id = 0;                      // unique in its layer; transitions refer to it
         std::string Name = "State";
@@ -83,7 +91,11 @@ namespace Engine {
         std::string BlendParamY;         // Blend2D's Y
         AnimBlend2DMode Mode = AnimBlend2DMode::Directional;   // Blend2D
         std::vector<AnimBlendPoint> Points;   // Blend1D (any order, sorted by threshold when used) and Blend2D
-        bool IsBlend() const { return Kind != AnimStateKind::Clip; }
+        bool IsBlend() const { return Kind == AnimStateKind::Blend1D || Kind == AnimStateKind::Blend2D; }
+        // Machine: one entry, the state machine it runs (an AnimGraphLayer whose Mask / Weight / Additive / Name are
+        // unused). Speed and SpeedParam multiply its states' speeds; Loop is unused.
+        std::vector<AnimGraphLayer> Sub;
+        bool IsMachine() const { return Kind == AnimStateKind::Machine && !Sub.empty(); }
         float Speed = 1.0f;
         std::string SpeedParam;          // optional: the speed is also multiplied by this parameter
         bool Loop = true;
@@ -92,12 +104,13 @@ namespace Engine {
 
     struct AnimTransition {
         int From = -1;                   // a state id, or AnyState
-        int To = 0;
+        int To = 0;                      // a state id, or Exit (inside a machine)
         float Duration = 0.25f;          // cross-fade seconds
         bool HasExitTime = false;
         float ExitTime = 1.0f;           // the From state's phase (0..1 of its length) it waits for
         std::vector<AnimCondition> Conditions;   // all must hold (none: just the exit time)
         static constexpr int AnyState = -1;
+        static constexpr int Exit = -2;
     };
 
     struct AnimGraphLayer {
@@ -110,6 +123,7 @@ namespace Engine {
         std::vector<AnimState> States;
         std::vector<AnimTransition> Transitions;
         glm::vec2 EntryPos{ 40.0f, 80.0f }, AnyPos{ 40.0f, 200.0f };   // editor canvas positions
+        glm::vec2 ExitPos{ 40.0f, 320.0f };   // the Exit node (inside a machine)
 
         const AnimState* Find(int id) const;
         AnimState* Find(int id);
@@ -164,7 +178,12 @@ namespace Engine {
 
     // The current state's name in layer `layer` ("" if none), for scripts and the editor
     std::string AnimGraphStateName(const AnimatorComponent& an, size_t layer);
-    // Force a state (cross-fade over `blend` seconds). False if no state has that name.
+    // The same down through machines: "Combat/Attack"
+    std::string AnimGraphStatePath(const AnimatorComponent& an, size_t layer);
+    // The innermost state playing in the layer and its runtime (a machine's current state, and so on); false if none
+    bool AnimGraphInnermost(const AnimatorComponent& an, size_t layer, const AnimState*& state, const AnimGraphLayerState*& rt);
+    // Force a state (cross-fade over `blend` seconds); a path "Combat/Attack" enters the machine Combat (unless it
+    // is already in it) and then its state Attack. False if no state has that name.
     bool AnimGraphPlayState(AnimatorComponent& an, size_t layer, const std::string& state, float blend);
 
 } // namespace Engine

@@ -83,6 +83,7 @@ bool AnimGraphEditor::Load(const std::string& path) {
     m_Graph = *g;
     m_Path = path;
     m_Layer = 0;
+    m_MachinePath.clear();
     m_Sel = Sel::None;
     m_SelState = 0;
     m_SelTransition = -1;
@@ -131,6 +132,7 @@ void AnimGraphEditor::New() {
     m_Graph.Layers.push_back(AnimGraphLayer{});
     m_Path.clear();
     m_Layer = 0;
+    m_MachinePath.clear();
     AnimState& s = AddState(AnimStateKind::Clip, ImVec2(240, 70), m_Clips.empty() ? std::string() : m_Clips.front());
     s.Name = "Idle";
     m_Sel = Sel::None;
@@ -157,9 +159,32 @@ void AnimGraphEditor::SetModel(const std::vector<std::string>& clips, const std:
 }
 
 void AnimGraphEditor::SelectState(const std::string& name) {
+    // "Move/Fast/Run": open the machines on the way, select the last one
+    std::vector<std::string> parts;
+    for (size_t at = 0; at <= name.size();) {
+        const size_t slash = std::min(name.find('/', at), name.size());
+        parts.push_back(name.substr(at, slash - at));
+        at = slash + 1;
+    }
     for (size_t li = 0; li < m_Graph.Layers.size(); li++)
-        for (const AnimState& s : m_Graph.Layers[li].States)
-            if (s.Name == name) { m_Layer = (int)li; m_Sel = Sel::State; m_SelState = s.Id; m_SelTransition = -1; return; }
+        for (const AnimState& s : m_Graph.Layers[li].States) {
+            if (s.Name != parts.front()) continue;
+            m_Layer = (int)li;
+            m_MachinePath.clear();
+            m_Sel = Sel::State;
+            m_SelState = s.Id;
+            m_SelTransition = -1;
+            for (size_t k = 1; k < parts.size(); k++) {
+                OpenMachine(m_SelState);
+                const AnimGraphLayer& m = Machine();
+                const AnimState* next = nullptr;
+                for (const AnimState& x : m.States) if (x.Name == parts[k]) { next = &x; break; }
+                if (!next) break;
+                m_Sel = Sel::State;
+                m_SelState = next->Id;
+            }
+            return;
+        }
 }
 
 // ------------------------------------------------------------------ graph helpers
@@ -169,8 +194,76 @@ AnimGraphLayer& AnimGraphEditor::Layer() {
     return m_Graph.Layers[m_Layer];
 }
 
+// The machine shown: down m_MachinePath from the layer (an id that is no longer a Machine state ends the walk)
+const AnimGraphLayer& AnimGraphEditor::Machine() const {
+    const AnimGraphLayer* m = &m_Graph.Layers[std::clamp(m_Layer, 0, (int)m_Graph.Layers.size() - 1)];
+    for (int id : m_MachinePath) {
+        const AnimState* s = m->Find(id);
+        if (!s || !s->IsMachine()) break;
+        m = &s->Sub.front();
+    }
+    return *m;
+}
+
+AnimGraphLayer& AnimGraphEditor::Machine() {
+    AnimGraphLayer* m = &Layer();
+    for (size_t i = 0; i < m_MachinePath.size(); i++) {
+        AnimState* s = m->Find(m_MachinePath[i]);
+        if (!s || !s->IsMachine()) { m_MachinePath.resize(i); break; }   // gone (undo, deleted): show what is left
+        m = &s->Sub.front();
+    }
+    return *m;
+}
+
+// A new machine's inside: one state (the clip given, else the first clip), the entry
+static AnimGraphLayer NewMachine(const std::string& clip) {
+    AnimGraphLayer m;
+    m.Name.clear();
+    AnimState s;
+    s.Id = m.NewId();
+    s.Clip = clip;
+    s.Name = clip.empty() ? "State" : clip;
+    s.Pos = { 240.0f, 70.0f };
+    m.States.push_back(s);
+    m.Entry = s.Id;
+    return m;
+}
+
+void AnimGraphEditor::OpenMachine(int stateId) {
+    AnimState* s = Machine().Find(stateId);
+    if (!s || s->Kind != AnimStateKind::Machine) return;
+    if (s->Sub.empty()) s->Sub.push_back(NewMachine(m_Clips.empty() ? std::string() : m_Clips.front()));
+    m_MachinePath.push_back(stateId);
+    m_Sel = Sel::None;
+    m_SelTransition = -1;
+    m_FrameNext = true;
+}
+
+// The live runtime of the machine shown, if the animator is inside it now (every machine state on the path current)
+const AnimGraphLayerState* AnimGraphEditor::LiveLevel() const {
+    if (!m_Live || m_Layer >= (int)m_Live->GraphLayers.size()) return nullptr;
+    const AnimGraphLayerState* r = &m_Live->GraphLayers[m_Layer];
+    for (int id : m_MachinePath) {
+        if (r->State != id || r->Sub.empty()) return nullptr;
+        r = &r->Sub.front();
+    }
+    return r;
+}
+
+std::string AnimGraphEditor::LivePath(const std::string& state) const {
+    std::string path;
+    const AnimGraphLayer* m = &m_Graph.Layers[std::clamp(m_Layer, 0, (int)m_Graph.Layers.size() - 1)];
+    for (int id : m_MachinePath) {
+        const AnimState* s = m->Find(id);
+        if (!s || !s->IsMachine()) break;
+        path += s->Name + "/";
+        m = &s->Sub.front();
+    }
+    return path + state;
+}
+
 std::string AnimGraphEditor::UniqueStateName(const std::string& base) const {
-    const AnimGraphLayer& L = m_Graph.Layers[m_Layer];
+    const AnimGraphLayer& L = Machine();
     auto used = [&](const std::string& n) { for (const AnimState& s : L.States) if (s.Name == n) return true; return false; };
     if (!used(base)) return base;
     for (int i = 2; ; i++) if (!used(base + " " + std::to_string(i))) return base + " " + std::to_string(i);
@@ -193,7 +286,7 @@ void AnimGraphEditor::Default2DPoints(AnimState& s) const {
 }
 
 AnimState& AnimGraphEditor::AddState(AnimStateKind kind, ImVec2 pos, const std::string& clip) {
-    AnimGraphLayer& L = Layer();
+    AnimGraphLayer& L = Machine();
     AnimState s;
     s.Id = L.NewId();
     s.Kind = kind;
@@ -208,6 +301,10 @@ AnimState& AnimGraphEditor::AddState(AnimStateKind kind, ImVec2 pos, const std::
             if (p.Type == AnimParamType::Float) { s.BlendParam = p.Name; break; }
         for (size_t i = 0; i < 2; i++)
             s.Points.push_back({ i < m_Clips.size() ? m_Clips[i] : std::string(), (float)i, 1.0f });
+    }
+    else if (kind == AnimStateKind::Machine) {
+        s.Name = UniqueStateName("Machine");
+        s.Sub.push_back(NewMachine(!clip.empty() ? clip : m_Clips.empty() ? std::string() : m_Clips.front()));
     }
     else {
         s.Name = UniqueStateName("Blend 2D");
@@ -226,7 +323,7 @@ AnimState& AnimGraphEditor::AddState(AnimStateKind kind, ImVec2 pos, const std::
 }
 
 void AnimGraphEditor::RemoveState(int id) {
-    AnimGraphLayer& L = Layer();
+    AnimGraphLayer& L = Machine();
     L.States.erase(std::remove_if(L.States.begin(), L.States.end(), [&](const AnimState& s) { return s.Id == id; }), L.States.end());
     L.Transitions.erase(std::remove_if(L.Transitions.begin(), L.Transitions.end(),
         [&](const AnimTransition& t) { return t.From == id || t.To == id; }), L.Transitions.end());
@@ -236,7 +333,7 @@ void AnimGraphEditor::RemoveState(int id) {
 }
 
 void AnimGraphEditor::RemoveTransition(int index) {
-    AnimGraphLayer& L = Layer();
+    AnimGraphLayer& L = Machine();
     if (index < 0 || index >= (int)L.Transitions.size()) return;
     L.Transitions.erase(L.Transitions.begin() + index);
     if (m_Sel == Sel::Transition) m_Sel = Sel::None;
@@ -259,11 +356,15 @@ void AnimGraphEditor::RenameParam(const std::string& from, const std::string& to
         for (AnimBlendPoint& p : pts)
             for (AnimBlendSpace& b : p.Nested) { fix(b.BlendParam); fix(b.BlendParamY); fixPoints(b.Points); }
     };
-    for (AnimGraphLayer& L : m_Graph.Layers) {
+    std::function<void(AnimGraphLayer&)> fixMachine = [&](AnimGraphLayer& L) {
         fix(L.WeightParam);
-        for (AnimState& s : L.States) { fix(s.BlendParam); fix(s.BlendParamY); fix(s.SpeedParam); fixPoints(s.Points); }
+        for (AnimState& s : L.States) {
+            fix(s.BlendParam); fix(s.BlendParamY); fix(s.SpeedParam); fixPoints(s.Points);
+            for (AnimGraphLayer& m : s.Sub) fixMachine(m);
+        }
         for (AnimTransition& t : L.Transitions) for (AnimCondition& c : t.Conditions) fix(c.Param);
-    }
+    };
+    for (AnimGraphLayer& L : m_Graph.Layers) fixMachine(L);
     if (m_Live) {
         if (auto it = m_Live->Params.find(from); it != m_Live->Params.end()) { m_Live->Params[to] = it->second; m_Live->Params.erase(from); }
     }
@@ -305,7 +406,7 @@ ImVec2 AnimGraphEditor::ToCanvas(ImVec2 s) const { return Mul(Sub(Sub(s, m_Canva
 
 AnimGraphEditor::Geo AnimGraphEditor::StateGeo(const AnimState& s) const {
     const float line = ImGui::GetFontSize() * 1.25f;
-    const int lines = s.Kind == AnimStateKind::Clip ? 1 : 1 + (int)std::min<size_t>(s.Points.size(), 4);
+    const int lines = s.Kind == AnimStateKind::Clip ? 1 : s.Kind == AnimStateKind::Machine ? 2 : 1 + (int)std::min<size_t>(s.Points.size(), 4);
     const float h = kHeaderH + lines * line + 10.0f + kBarH;
     Geo g;
     g.Min = ToScreen(V(s.Pos));
@@ -323,7 +424,7 @@ AnimGraphEditor::Geo AnimGraphEditor::PillGeo(glm::vec2 pos) const {
 }
 
 int AnimGraphEditor::StateAt(ImVec2 p) const {
-    const AnimGraphLayer& L = m_Graph.Layers[m_Layer];
+    const AnimGraphLayer& L = Machine();
     if (m_Sel == Sel::State) if (const AnimState* s = L.Find(m_SelState)) { Geo g = StateGeo(*s); if (Inside(p, g.Min, g.Max)) return s->Id; }
     for (auto it = L.States.rbegin(); it != L.States.rend(); ++it) {
         Geo g = StateGeo(*it);
@@ -335,14 +436,15 @@ int AnimGraphEditor::StateAt(ImVec2 p) const {
 // The two ends of a transition's arrow on screen (box edges, shifted sideways so A->B and B->A sit apart).
 // False for a state's transition to itself (drawn as a loop).
 bool AnimGraphEditor::ArrowEnds(const AnimTransition& t, ImVec2& a, ImVec2& b) const {
-    const AnimGraphLayer& L = m_Graph.Layers[m_Layer];
+    const AnimGraphLayer& L = Machine();
     const AnimState* to = L.Find(t.To);
-    if (!to || t.From == t.To) return false;
+    const bool exit = t.To == AnimTransition::Exit && !m_MachinePath.empty();
+    if ((!to && !exit) || t.From == t.To) return false;
     Geo from;
     if (t.From == AnimTransition::AnyState) from = PillGeo(L.AnyPos);
     else if (const AnimState* f = L.Find(t.From)) from = StateGeo(*f);
     else return false;
-    const Geo dst = StateGeo(*to);
+    const Geo dst = exit ? PillGeo(L.ExitPos) : StateGeo(*to);
     const ImVec2 ca((from.Min.x + from.Max.x) * 0.5f, (from.Min.y + from.Max.y) * 0.5f);
     const ImVec2 cb((dst.Min.x + dst.Max.x) * 0.5f, (dst.Min.y + dst.Max.y) * 0.5f);
     ImVec2 d = Sub(cb, ca);
@@ -356,7 +458,7 @@ bool AnimGraphEditor::ArrowEnds(const AnimTransition& t, ImVec2& a, ImVec2& b) c
 }
 
 int AnimGraphEditor::TransitionAt(ImVec2 p) const {
-    const AnimGraphLayer& L = m_Graph.Layers[m_Layer];
+    const AnimGraphLayer& L = Machine();
     for (int i = (int)L.Transitions.size() - 1; i >= 0; i--) {
         const AnimTransition& t = L.Transitions[i];
         ImVec2 a, b;
@@ -372,7 +474,7 @@ int AnimGraphEditor::TransitionAt(ImVec2 p) const {
 
 void AnimGraphEditor::FrameAll() {
     if (m_CanvasSize.x <= 0) return;
-    const AnimGraphLayer& L = Layer();
+    const AnimGraphLayer& L = Machine();
     ImVec2 mn(FLT_MAX, FLT_MAX), mx(-FLT_MAX, -FLT_MAX);
     auto add = [&](glm::vec2 p, float w, float h) {
         mn = ImVec2(std::min(mn.x, p.x), std::min(mn.y, p.y));
@@ -380,6 +482,7 @@ void AnimGraphEditor::FrameAll() {
     };
     add(L.EntryPos, kPillW, kPillH);
     add(L.AnyPos, kPillW, kPillH);
+    if (!m_MachinePath.empty()) add(L.ExitPos, kPillW, kPillH);
     for (const AnimState& s : L.States) add(s.Pos, kNodeW, 110.0f);
     const float zx = (m_CanvasSize.x - 80) / std::max(1.0f, mx.x - mn.x), zy = (m_CanvasSize.y - 80) / std::max(1.0f, mx.y - mn.y);
     m_Zoom = std::clamp(std::min(zx, zy), 0.25f, 1.25f);
@@ -441,12 +544,12 @@ void AnimGraphEditor::Draw(bool* open) {
             if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Z, false)) { if (io.KeyShift) Redo(); else Undo(); }
             if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Y, false)) Redo();
             if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_D, false) && m_Sel == Sel::State) {
-                if (const AnimState* s = Layer().Find(m_SelState)) {
+                if (const AnimState* s = Machine().Find(m_SelState)) {
                     AnimState copy = *s;
-                    copy.Id = Layer().NewId();
+                    copy.Id = Machine().NewId();
                     copy.Name = UniqueStateName(copy.Name);
                     copy.Pos += glm::vec2(30.0f);
-                    Layer().States.push_back(copy);
+                    Machine().States.push_back(copy);
                     m_SelState = copy.Id;
                     Commit();
                 }
@@ -456,6 +559,9 @@ void AnimGraphEditor::Draw(bool* open) {
                 else if (m_Sel == Sel::Transition) { RemoveTransition(m_SelTransition); Commit(); }
             }
             if (!io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_F, false)) FrameAll();
+            if (ImGui::IsKeyPressed(ImGuiKey_Backspace, false) && !m_MachinePath.empty()) {   // up one machine
+                m_MachinePath.pop_back(); m_Sel = Sel::None; m_SelTransition = -1; m_FrameNext = true;
+            }
         }
     }
 
@@ -507,6 +613,7 @@ void AnimGraphEditor::DrawMenuBar() {
         if (ImGui::MenuItem("Add State")) { AddState(AnimStateKind::Clip, at); Commit(); }
         if (ImGui::MenuItem("Add Blend State (1D)")) { AddState(AnimStateKind::Blend1D, at); Commit(); }
         if (ImGui::MenuItem("Add Blend State (2D)")) { AddState(AnimStateKind::Blend2D, at); Commit(); }
+        if (ImGui::MenuItem("Add State Machine")) { AddState(AnimStateKind::Machine, at); Commit(); }
         if (ImGui::MenuItem("Delete", "Delete", false, m_Sel == Sel::State || m_Sel == Sel::Transition)) {
             if (m_Sel == Sel::State) RemoveState(m_SelState); else RemoveTransition(m_SelTransition);
             Commit();
@@ -536,9 +643,9 @@ void AnimGraphEditor::DrawSidePanel() {
         ImGui::PushID(i);
         const AnimGraphLayer& L = m_Graph.Layers[i];
         std::string label = L.Name + (i == 0 ? "  (base)" : L.Additive ? "  (additive)" : "");
-        if (m_Live && i < (int)m_Live->GraphLayers.size()) label += "   > " + AnimGraphStateName(*m_Live, (size_t)i);
+        if (m_Live && i < (int)m_Live->GraphLayers.size()) label += "   > " + AnimGraphStatePath(*m_Live, (size_t)i);
         if (ImGui::Selectable(label.c_str(), i == m_Layer)) {
-            if (i != m_Layer) { m_Layer = i; m_Sel = Sel::None; m_SelTransition = -1; m_FrameNext = true; }
+            if (i != m_Layer) { m_Layer = i; m_MachinePath.clear(); m_Sel = Sel::None; m_SelTransition = -1; m_FrameNext = true; }
         }
         ImGui::PopID();
     }
@@ -548,6 +655,7 @@ void AnimGraphEditor::DrawSidePanel() {
         L.Weight = 1.0f;
         m_Graph.Layers.push_back(L);
         m_Layer = (int)m_Graph.Layers.size() - 1;
+        m_MachinePath.clear();
         m_Sel = Sel::None;
         AddState(AnimStateKind::Clip, ImVec2(240, 70));
         m_FrameNext = true;
@@ -563,6 +671,7 @@ void AnimGraphEditor::DrawSidePanel() {
         if (ImGui::SmallButton("Delete##layer")) {
             m_Graph.Layers.erase(m_Graph.Layers.begin() + m_Layer);
             m_Layer--;
+            m_MachinePath.clear();
             m_Sel = Sel::None;
             Commit();
             return;
@@ -668,7 +777,34 @@ void AnimGraphEditor::DrawSidePanel() {
 void AnimGraphEditor::DrawCanvas() {
     ImGuiIO& io = ImGui::GetIO();
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    AnimGraphLayer& L = Layer();
+    // ---- breadcrumb: the layer, then every machine state opened (click one to go back up to it)
+    {
+        const AnimGraphLayer& layer = Layer();
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(6, 2));
+        int goTo = -1;
+        const std::string root = layer.Name + (m_Layer == 0 ? "  (base layer)" : "");
+        if (m_MachinePath.empty()) ImGui::TextDisabled("%s", root.c_str());
+        else if (ImGui::SmallButton((root + "##crumb").c_str())) goTo = 0;
+        const AnimGraphLayer* m = &layer;
+        for (size_t i = 0; i < m_MachinePath.size(); i++) {
+            const AnimState* s = m->Find(m_MachinePath[i]);
+            if (!s || !s->IsMachine()) break;
+            ImGui::SameLine();
+            ImGui::TextDisabled(">");
+            ImGui::SameLine();
+            ImGui::PushID((int)i);
+            if (i + 1 == m_MachinePath.size()) ImGui::Text("%s", s->Name.c_str());
+            else if (ImGui::SmallButton(s->Name.c_str())) goTo = (int)i + 1;
+            ImGui::PopID();
+            m = &s->Sub.front();
+        }
+        if (!m_MachinePath.empty()) { ImGui::SameLine(); ImGui::TextDisabled("   (Backspace: up)"); }
+        ImGui::PopStyleVar();
+        if (goTo >= 0) { m_MachinePath.resize(goTo); m_Sel = Sel::None; m_SelTransition = -1; m_FrameNext = true; }
+    }
+    AnimGraphLayer& L = Machine();
+    const bool inside = !m_MachinePath.empty();
+    int openMachine = 0;
     m_CanvasMin = ImGui::GetCursorScreenPos();
     m_CanvasSize = ImGui::GetContentRegionAvail();
     if (m_CanvasSize.x < 50 || m_CanvasSize.y < 50) return;
@@ -692,7 +828,8 @@ void AnimGraphEditor::DrawCanvas() {
         if (ImGui::IsMouseDragging(ImGuiMouseButton_Right)) m_RightDragged = true;
     }
 
-    const Geo entry = PillGeo(L.EntryPos), any = PillGeo(L.AnyPos);
+    const Geo entry = PillGeo(L.EntryPos), any = PillGeo(L.AnyPos), exitPill = PillGeo(L.ExitPos);
+    auto overExit = [&](ImVec2 p) { return inside && Inside(p, exitPill.Min, exitPill.Max); };
     auto nearPin = [&](ImVec2 pin) { return Len(Sub(mouse, pin)) <= (kPinR + 4.0f) * m_Zoom; };
 
     // ---- left button: a transition from a pin, move a node, select an arrow, or select nothing
@@ -705,6 +842,7 @@ void AnimGraphEditor::DrawCanvas() {
             if (const int id = StateAt(mouse)) { m_Sel = Sel::State; m_SelState = id; m_Drag = Sel::State; m_DragState = id; m_DragMoved = false; }
             else if (Inside(mouse, entry.Min, entry.Max)) { m_Sel = Sel::Entry; m_Drag = Sel::Entry; m_DragMoved = false; }
             else if (Inside(mouse, any.Min, any.Max)) { m_Sel = Sel::Any; m_Drag = Sel::Any; m_DragMoved = false; }
+            else if (overExit(mouse)) { m_Sel = Sel::Exit; m_Drag = Sel::Exit; m_DragMoved = false; }
             else if (const int t = TransitionAt(mouse); t >= 0) { m_Sel = Sel::Transition; m_SelTransition = t; }
             else m_Sel = Sel::None;
         }
@@ -714,16 +852,20 @@ void AnimGraphEditor::DrawCanvas() {
         if (m_Drag == Sel::State) { if (AnimState* s = L.Find(m_DragState)) s->Pos += d; }
         else if (m_Drag == Sel::Entry) L.EntryPos += d;
         else if (m_Drag == Sel::Any) L.AnyPos += d;
+        else if (m_Drag == Sel::Exit) L.ExitPos += d;
         m_DragMoved = true;
     }
     if (m_Drag != Sel::None && ImGui::IsMouseReleased(ImGuiMouseButton_Left)) m_Drag = Sel::None;   // committed by Draw
     if (m_LinkFrom != Sel::None && ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
-        if (const int target = StateAt(mouse)) {
+        const int target = StateAt(mouse);
+        const bool toExit = !target && overExit(mouse) && m_LinkFrom != Sel::Entry;
+        if (target || toExit) {
             if (m_LinkFrom == Sel::Entry) L.Entry = target;
             else {
                 AnimTransition t;
                 t.From = m_LinkFrom == Sel::Any ? AnimTransition::AnyState : m_LinkState;
-                t.To = target;
+                t.To = toExit ? AnimTransition::Exit : target;
+                if (toExit && t.From != AnimTransition::AnyState) { t.HasExitTime = true; t.ExitTime = 1.0f; }   // leave at the end
                 L.Transitions.push_back(t);
                 m_Sel = Sel::Transition;
                 m_SelTransition = (int)L.Transitions.size() - 1;
@@ -731,9 +873,12 @@ void AnimGraphEditor::DrawCanvas() {
         }
         m_LinkFrom = Sel::None;
     }
-    if (hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && !StateAt(mouse) && TransitionAt(mouse) < 0 &&
-        !Inside(mouse, entry.Min, entry.Max) && !Inside(mouse, any.Min, any.Max)) {
-        AddState(AnimStateKind::Clip, ToCanvas(mouse));
+    if (hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+        const int at = StateAt(mouse);
+        const AnimState* s = at ? L.Find(at) : nullptr;
+        if (s && s->Kind == AnimStateKind::Machine) openMachine = at;           // into it (after drawing this one)
+        else if (!at && TransitionAt(mouse) < 0 && !Inside(mouse, entry.Min, entry.Max) && !Inside(mouse, any.Min, any.Max) && !overExit(mouse))
+            AddState(AnimStateKind::Clip, ToCanvas(mouse));
     }
 
     // ---- right click (not a drag): state menu, transition menu, or the add menu
@@ -745,7 +890,7 @@ void AnimGraphEditor::DrawCanvas() {
     if (!ImGui::IsMouseDown(ImGuiMouseButton_Right)) m_RightDragged = false;
 
     // ---- live state of this layer
-    const AnimGraphLayerState* live = (m_Live && m_Layer < (int)m_Live->GraphLayers.size()) ? &m_Live->GraphLayers[m_Layer] : nullptr;
+    const AnimGraphLayerState* live = LiveLevel();          // null when the animator isn't inside the machine shown
     const bool liveFading = live && live->Fade < 1.0f;
 
     // ---- draw
@@ -812,16 +957,28 @@ void AnimGraphEditor::DrawCanvas() {
     };
     pill(entry, "Entry", IM_COL32(52, 128, 72, 255), m_Sel == Sel::Entry);
     pill(any, "Any State", IM_COL32(36, 112, 122, 255), m_Sel == Sel::Any);
+    if (inside) {                                             // Exit: a target only (no pin)
+        const float r = kPillH * 0.5f * m_Zoom;
+        const bool exited = live && live->Exited;
+        dl->AddRectFilled(Add(exitPill.Min, ImVec2(3, 4)), Add(exitPill.Max, ImVec2(3, 4)), IM_COL32(0, 0, 0, 70), r);
+        dl->AddRectFilled(exitPill.Min, exitPill.Max, exited ? IM_COL32(190, 80, 70, 255) : IM_COL32(140, 58, 52, 255), r);
+        const char* text = exited ? "Exit (gone)" : "Exit";
+        const ImVec2 ts = font->CalcTextSizeA(fs, FLT_MAX, 0, text);
+        dl->AddText(font, fs, ImVec2((exitPill.Min.x + exitPill.Max.x - ts.x) * 0.5f, (exitPill.Min.y + exitPill.Max.y - ts.y) * 0.5f), IM_COL32(255, 255, 255, 240), text);
+        if (m_Sel == Sel::Exit) dl->AddRect(exitPill.Min, exitPill.Max, IM_COL32(255, 200, 80, 255), r, 0, 2.5f);
+        if (m_LinkFrom == Sel::State || m_LinkFrom == Sel::Any)
+            if (overExit(mouse)) dl->AddRect(exitPill.Min, exitPill.Max, IM_COL32(255, 210, 100, 255), r, 0, 2.0f);
+    }
 
     const float line = ImGui::GetFontSize() * 1.25f * m_Zoom;
     auto drawState = [&](const AnimState& s) {
         const Geo g = StateGeo(s);
         const float r = 6.0f * m_Zoom;
-        const bool blend = s.IsBlend(), blend2 = s.Kind == AnimStateKind::Blend2D;
+        const bool blend = s.IsBlend(), blend2 = s.Kind == AnimStateKind::Blend2D, machine = s.Kind == AnimStateKind::Machine;
         dl->AddRectFilled(Add(g.Min, ImVec2(3, 4)), Add(g.Max, ImVec2(3, 4)), IM_COL32(0, 0, 0, 70), r);
         dl->AddRectFilled(g.Min, g.Max, IM_COL32(36, 39, 47, 245), r);
         const float headerBottom = g.Min.y + kHeaderH * m_Zoom;
-        dl->AddRectFilled(g.Min, ImVec2(g.Max.x, headerBottom), blend2 ? IM_COL32(150, 70, 120, 255) : blend ? IM_COL32(118, 72, 150, 255) : IM_COL32(52, 88, 150, 255), r, ImDrawFlags_RoundCornersTop);
+        dl->AddRectFilled(g.Min, ImVec2(g.Max.x, headerBottom), machine ? IM_COL32(40, 120, 96, 255) : blend2 ? IM_COL32(150, 70, 120, 255) : blend ? IM_COL32(118, 72, 150, 255) : IM_COL32(52, 88, 150, 255), r, ImDrawFlags_RoundCornersTop);
         dl->PushClipRect(g.Min, g.Max, true);
         dl->AddText(font, fs, ImVec2(g.Min.x + 8 * m_Zoom, g.Min.y + (kHeaderH * m_Zoom - fs) * 0.5f), IM_COL32(255, 255, 255, 240), s.Name.c_str());
         if (s.Id == L.Entry) {
@@ -841,7 +998,16 @@ void AnimGraphEditor::DrawCanvas() {
             const bool ok = !c.empty() && (m_Clips.empty() || std::find(m_Clips.begin(), m_Clips.end(), c) != m_Clips.end());
             return ok ? IM_COL32(220, 222, 228, 230) : IM_COL32(240, 120, 100, 240);
         };
-        if (!blend) text(s.Clip.empty() ? std::string("(no clip)") : "> " + s.Clip + (s.Loop ? "" : "  (once)"), clipCol(s.Clip));
+        if (machine) {
+            const size_t n = s.Sub.empty() ? 0 : s.Sub.front().States.size();
+            text("state machine: " + std::to_string(n) + (n == 1 ? " state" : " states"), IM_COL32(170, 230, 205, 230));
+            std::string inner = "double-click to open";
+            if (live && live->State == s.Id && !live->Sub.empty() && !s.Sub.empty())
+                if (const AnimState* in = s.Sub.front().Find(live->Sub.front().State))
+                    inner = "> " + in->Name + (live->Sub.front().Exited ? "  (exited)" : "");
+            text(inner, IM_COL32(200, 205, 215, 190));
+        }
+        else if (!blend) text(s.Clip.empty() ? std::string("(no clip)") : "> " + s.Clip + (s.Loop ? "" : "  (once)"), clipCol(s.Clip));
         else {
             auto pname = [](const std::string& p) { return p.empty() ? std::string("?") : p; };
             text("blend by " + pname(s.BlendParam) + (blend2 ? ", " + pname(s.BlendParamY) : std::string()), IM_COL32(210, 190, 240, 230));
@@ -886,9 +1052,9 @@ void AnimGraphEditor::DrawCanvas() {
         arrow(from, mouse, IM_COL32(255, 210, 100, 255), 2.5f);
     }
 
-    dl->AddText(ImVec2(m_CanvasMin.x + 8, m_CanvasMin.y + 6), IM_COL32(255, 255, 255, 110), (L.Name + (m_Layer == 0 ? "  (base layer)" : "")).c_str());
     dl->AddText(ImVec2(m_CanvasMin.x + 8, canvasMax.y - 22), IM_COL32(255, 255, 255, 80),
-        "Drag a pin onto a state: transition (from Entry: the entry state).  Click an arrow to select it.  Right-click: menus.  Double-click: new state.  F: frame");
+        inside ? "Drag a pin onto a state or onto Exit.  Double-click a state machine to open it, Backspace: back up.  Right-click: menus.  F: frame"
+           : "Drag a pin onto a state: transition (from Entry: the entry state).  Click an arrow to select it.  Right-click: menus.  Double-click: new state (a state machine: open it).  F: frame");
     dl->PopClipRect();
 
     // ---- popups (opened above, drawn in this child)
@@ -896,6 +1062,8 @@ void AnimGraphEditor::DrawCanvas() {
         if (ImGui::MenuItem("State")) { AddState(AnimStateKind::Clip, m_PopupPos); Commit(); }
         if (ImGui::MenuItem("Blend State (1D)")) { AddState(AnimStateKind::Blend1D, m_PopupPos); Commit(); }
         if (ImGui::MenuItem("Blend State (2D)")) { AddState(AnimStateKind::Blend2D, m_PopupPos); Commit(); }
+        if (ImGui::MenuItem("State Machine")) { AddState(AnimStateKind::Machine, m_PopupPos); Commit(); }
+        ImGui::SetItemTooltip("A state that plays a whole state machine of its own (double-click it to open it)");
         if (!m_Clips.empty() && ImGui::BeginMenu("State for Clip")) {
             for (const std::string& c : m_Clips)
                 if (ImGui::MenuItem(c.c_str())) { AddState(AnimStateKind::Clip, m_PopupPos, c); Commit(); }
@@ -913,7 +1081,8 @@ void AnimGraphEditor::DrawCanvas() {
                 m_Sel = Sel::Transition; m_SelTransition = (int)L.Transitions.size() - 1;
                 Commit();
             }
-            if (m_Live && ImGui::MenuItem("Play Now (live)")) AnimGraphPlayState(*m_Live, (size_t)m_Layer, s->Name, 0.2f);
+            if (s->Kind == AnimStateKind::Machine && ImGui::MenuItem("Open")) openMachine = s->Id;
+            if (m_Live && ImGui::MenuItem("Play Now (live)")) AnimGraphPlayState(*m_Live, (size_t)m_Layer, LivePath(s->Name), 0.2f);
             if (ImGui::MenuItem("Duplicate", "Ctrl+D")) {
                 AnimState copy = *s;
                 copy.Id = L.NewId();
@@ -933,11 +1102,12 @@ void AnimGraphEditor::DrawCanvas() {
         }
         ImGui::EndPopup();
     }
+    if (openMachine) OpenMachine(openMachine);
 }
 
 // ------------------------------------------------------------------ properties
 void AnimGraphEditor::DrawProperties() {
-    AnimGraphLayer& L = Layer();
+    AnimGraphLayer& L = Machine();
     if (m_Sel == Sel::State) {
         if (AnimState* s = L.Find(m_SelState)) DrawStateProperties(*s);
         else m_Sel = Sel::None;
@@ -957,6 +1127,12 @@ void AnimGraphEditor::DrawProperties() {
                            "and even during a cross-fade: hits, deaths, jumps. Drag its pin onto a state to add one; "
                            "give it a condition (a trigger, usually).");
     }
+    else if (m_Sel == Sel::Exit) {
+        ImGui::SeparatorText("Exit");
+        ImGui::TextWrapped("A transition onto Exit says this machine is done (scripts get on_anim_event \"exit\"). It keeps "
+                           "playing its state; the transition out of the machine state that has an exit time is then "
+                           "taken. Transitions without one leave whenever their conditions hold, from any state inside.");
+    }
     else {
         ImGui::SeparatorText("Graph");
         ImGui::TextWrapped("Select a state or an arrow to edit it.");
@@ -965,7 +1141,8 @@ void AnimGraphEditor::DrawProperties() {
         ImGui::TextWrapped("States play a clip, or blend clips along a parameter (walk at 1, run at 4). "
                            "Arrows are transitions: taken when their conditions hold (and the exit time has passed), "
                            "cross-fading for their duration. Layers play their own state machines over a part of the "
-                           "skeleton. Give an Animator this graph in the Inspector.");
+                           "skeleton. A state machine state plays a whole machine of its own: double-click it to open it. Give an Animator "
+                           "this graph in the Inspector.");
         ImGui::PopStyleColor();
     }
 
@@ -973,7 +1150,7 @@ void AnimGraphEditor::DrawProperties() {
     if (m_Live && m_Layer < (int)m_Live->GraphLayers.size()) {
         const AnimGraphLayerState& rt = m_Live->GraphLayers[m_Layer];
         ImGui::SeparatorText("Live");
-        ImGui::Text("%s: %s", m_LiveName.c_str(), AnimGraphStateName(*m_Live, (size_t)m_Layer).c_str());
+        ImGui::TextWrapped("%s: %s", m_LiveName.c_str(), AnimGraphStatePath(*m_Live, (size_t)m_Layer).c_str());
         ImGui::ProgressBar(rt.Phase, ImVec2(-FLT_MIN, 0), nullptr);
         ImGui::TextDisabled("%.2f s in the state%s", rt.StateTime, rt.Fade < 1.0f ? ", cross-fading" : "");
     }
@@ -1138,20 +1315,21 @@ void AnimGraphEditor::DrawBlendSpace(AnimBlendSpace& b, int depth) {
 }
 
 void AnimGraphEditor::DrawStateProperties(AnimState& s) {
-    AnimGraphLayer& L = Layer();
+    AnimGraphLayer& L = Machine();
     const bool twoD = s.Kind == AnimStateKind::Blend2D;
-    ImGui::SeparatorText(s.Kind == AnimStateKind::Blend1D ? "Blend state (1D)" : twoD ? "Blend state (2D)" : "State");
+    ImGui::SeparatorText(s.Kind == AnimStateKind::Blend1D ? "Blend state (1D)" : twoD ? "Blend state (2D)" :
+                         s.Kind == AnimStateKind::Machine ? "State machine" : "State");
     ImGui::PushItemWidth(-110.0f);
     InputString("Name", s.Name);
     int kind = (int)s.Kind;
-    ImGui::RadioButton("Clip", &kind, 0);
-    ImGui::SameLine();
-    ImGui::RadioButton("Blend 1D", &kind, 1);
-    ImGui::SameLine();
-    ImGui::RadioButton("Blend 2D", &kind, 2);
+    ImGui::Combo("Kind", &kind, "Clip\0Blend 1D\0Blend 2D\0State machine\0");
+    ImGui::SetItemTooltip("Clip: one clip. Blend: clips mixed by parameters. State machine: a whole machine inside\n"
+                          "this state (double-click the node to open it)");
     if (kind != (int)s.Kind) {
         const AnimStateKind was = s.Kind;
         s.Kind = (AnimStateKind)kind;
+        if (s.Kind == AnimStateKind::Machine && s.Sub.empty())
+            s.Sub.push_back(NewMachine(!s.Clip.empty() ? s.Clip : m_Clips.empty() ? std::string() : m_Clips.front()));
         if (s.Kind == AnimStateKind::Blend1D && s.Points.empty()) {
             s.Points.push_back({ s.Clip, 0.0f, 1.0f });
             s.Points.push_back({ m_Clips.size() > 1 ? m_Clips[1] : std::string(), 1.0f, 1.0f });
@@ -1171,6 +1349,15 @@ void AnimGraphEditor::DrawStateProperties(AnimState& s) {
         }
     }
     if (s.Kind == AnimStateKind::Clip) ClipCombo("Clip", s.Clip);
+    else if (s.Kind == AnimStateKind::Machine) {
+        const AnimGraphLayer* m = s.Sub.empty() ? nullptr : &s.Sub.front();
+        const AnimState* entry = m ? m->Find(m->Entry) : nullptr;
+        ImGui::TextDisabled("%zu state(s) inside, starting in %s", m ? m->States.size() : 0, entry ? entry->Name.c_str() : "(nothing)");
+        if (ImGui::Button("Open")) OpenMachine(s.Id);
+        ImGui::SetItemTooltip("Edit the machine inside (or double-click the node). Backspace comes back up.");
+        ImGui::TextDisabled("Entering it starts at its entry state. A transition out with an exit time waits\n"
+                            "for it to reach Exit; one without leaves from any state inside.");
+    }
     else {
         auto liveValue = [&](const std::string& param) {
             if (!m_Live || param.empty()) return;
@@ -1199,11 +1386,13 @@ void AnimGraphEditor::DrawStateProperties(AnimState& s) {
     ImGui::DragFloat("Speed", &s.Speed, 0.01f, -5.0f, 10.0f);
     ParamCombo("Speed x", s.SpeedParam, true, "(nothing)");
     ImGui::SetItemTooltip("Multiply the speed by a parameter (a walk that speeds up with the character)");
-    ImGui::Checkbox("Loop", &s.Loop);
-    ImGui::SetItemTooltip("Off: play once and hold the last frame (fires \"end\"); use an exit time to move on");
+    if (s.Kind != AnimStateKind::Machine) {
+        ImGui::Checkbox("Loop", &s.Loop);
+        ImGui::SetItemTooltip("Off: play once and hold the last frame (fires \"end\"); use an exit time to move on");
+    }
     ImGui::PopItemWidth();
     if (L.Entry != s.Id) { if (ImGui::Button("Set as Entry")) L.Entry = s.Id; ImGui::SameLine(); }
-    if (m_Live) { if (ImGui::Button("Play now")) AnimGraphPlayState(*m_Live, (size_t)m_Layer, s.Name, 0.2f); ImGui::SameLine(); }
+    if (m_Live) { if (ImGui::Button("Play now")) AnimGraphPlayState(*m_Live, (size_t)m_Layer, LivePath(s.Name), 0.2f); ImGui::SameLine(); }
     if (ImGui::Button("Delete state")) { RemoveState(s.Id); Commit(); return; }
 
     ImGui::SeparatorText("Transitions out");
@@ -1213,7 +1402,7 @@ void AnimGraphEditor::DrawStateProperties(AnimState& s) {
         if (t.From != s.Id) continue;
         any = true;
         const AnimState* to = L.Find(t.To);
-        std::string label = "-> " + (to ? to->Name : std::string("?"));
+        std::string label = "-> " + (t.To == AnimTransition::Exit ? std::string("Exit") : to ? to->Name : std::string("?"));
         for (size_t c = 0; c < t.Conditions.size(); c++) label += (c ? " and " : "  if ") + ConditionText(t.Conditions[c], m_Graph);
         if (t.HasExitTime) { char b[32]; std::snprintf(b, sizeof(b), "  (after %.0f%%)", t.ExitTime * 100.0f); label += b; }
         ImGui::PushID(i);
@@ -1360,24 +1549,31 @@ void AnimGraphEditor::DrawBlend2DPlot(AnimState& s) {
 }
 
 void AnimGraphEditor::DrawTransitionProperties(int index) {
-    AnimGraphLayer& L = Layer();
+    AnimGraphLayer& L = Machine();
     AnimTransition& t = L.Transitions[index];
     const AnimState* from = L.Find(t.From);
     const AnimState* to = L.Find(t.To);
     ImGui::SeparatorText("Transition");
-    ImGui::Text("%s  ->  %s", t.From == AnimTransition::AnyState ? "Any State" : from ? from->Name.c_str() : "?", to ? to->Name.c_str() : "?");
+    const char* toName = t.To == AnimTransition::Exit ? "Exit" : to ? to->Name.c_str() : "?";
+    ImGui::Text("%s  ->  %s", t.From == AnimTransition::AnyState ? "Any State" : from ? from->Name.c_str() : "?", toName);
     ImGui::PushItemWidth(-110.0f);
-    if (ImGui::BeginCombo("To", to ? to->Name.c_str() : "?")) {
+    if (ImGui::BeginCombo("To", toName)) {
         for (const AnimState& s : L.States)
             if (ImGui::Selectable(s.Name.c_str(), s.Id == t.To)) t.To = s.Id;
+        if (!m_MachinePath.empty() && ImGui::Selectable("Exit (the machine is done)", t.To == AnimTransition::Exit)) t.To = AnimTransition::Exit;
         ImGui::EndCombo();
     }
+    if (t.To == AnimTransition::Exit)
+        ImGui::TextDisabled("Going to Exit keeps the state playing and lets the machine\nstate's transition with an exit time leave.");
     ImGui::DragFloat("Blend", &t.Duration, 0.005f, 0.0f, 5.0f, "%.2f s");
     ImGui::SetItemTooltip("Cross-fade time");
     ImGui::Checkbox("Exit time", &t.HasExitTime);
     ImGui::SetItemTooltip("Wait until the state has played this far (a share of its length) before moving on.\n"
                           "Alone (no conditions): move on when it gets there, like the end of an attack.");
-    if (t.HasExitTime) ImGui::SliderFloat("At", &t.ExitTime, 0.0f, 1.0f, "%.2f of the state");
+    if (t.HasExitTime) {
+        if (from && from->Kind == AnimStateKind::Machine) ImGui::TextDisabled("Waits for the machine inside to reach Exit");
+        else ImGui::SliderFloat("At", &t.ExitTime, 0.0f, 1.0f, "%.2f of the state");
+    }
 
     ImGui::SeparatorText("Conditions (all must hold)");
     int remove = -1;

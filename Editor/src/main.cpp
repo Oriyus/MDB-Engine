@@ -5824,7 +5824,7 @@ private:
                     else {
                         const AnimGraph& g = *an.GraphData;
                         for (size_t l = 0; l < g.Layers.size(); l++)
-                            ImGui::TextDisabled("%s: %s", g.Layers[l].Name.c_str(), AnimGraphStateName(an, l).c_str());
+                            ImGui::TextDisabled("%s: %s", g.Layers[l].Name.c_str(), AnimGraphStatePath(an, l).c_str());
                         // the parameters' current values (Edit mode: a preview; Play: the running game's)
                         for (const AnimParam& p : g.Params) {
                             auto it = an.Params.find(p.Name);

@@ -642,6 +642,10 @@ namespace Engine {
         std::vector<Node> Last;           // the layer's blended pose last frame, kept while fading
         std::vector<Node> Held;           // the pose fading out when FromHeld
         bool FromHeld = false;
+        // Sub-graphs: the runtime of the machine the current state runs (one entry while State is a Machine state),
+        // and of the one fading out (From); Exited = this level (a machine's inside) has taken a transition to Exit
+        std::vector<AnimGraphLayerState> Sub, FromSub;
+        bool Exited = false;
     };
     struct AnimGraph;
 
