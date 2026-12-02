@@ -364,7 +364,7 @@ e.Add&lt;RigidBodyComponent&gt;().Type = BodyType::Static;</code></pre>
   <li><b>Apply</b> writes the whole instance back to the prefab; other instances keep their overrides on top.</li>
   <li><b>Revert</b> (per entity or per override) and <b>Unpack</b> (make it a plain entity).</li>
   <li>When a prefab file changes, instances gain new parts and unlink removed ones on load.</li>
-  <li>Prefabs do not nest.</li>
+  <li><b>Nesting:</b> a prefab can hold instances of other prefabs (a house with two doors). Saving a group that holds an instance of <code>door.json</code> stores a <i>reference</i> to it in the house, with what the house changes there (a red handle, a moved door, parts added or deleted). Edit <code>door.json</code> and every house follows, keeping its own changes; doors already placed in the level update at once. Changing a nested part and pressing <b>Apply</b> writes the change to the house only, never to the door. A prefab can't nest one that nests it: its parts are copied in instead (logged).</li>
 </ul>
 <pre><code class="lua">local coin = scene.spawn_prefab("coin", vec3(0, 1, 0))   -- Prefabs/coin.json</code></pre>
 </section>
@@ -999,6 +999,7 @@ audio.set_volume("music", 0.6)                    -- or "master"; audio.volume(b
 <tr><td><code>nav_test.lua</code></td><td>Navigation grid (22 checks)</td></tr>
 <tr><td><code>nav_rebake_test.lua</code></td><td>Partial re-bakes: static walls added, moved and removed, a nav-obstacle door raised, a plain kinematic body ignored, blocked marks and far cells kept (17; <code>MDB_SCENE=demo.json</code>)</td></tr>
 <tr><td><code>save_test.lua</code></td><td>Saves, loads, level changes, restart (46)</td></tr>
+<tr><td><code>prefab_nest_test.lua</code></td><td>Nested prefabs: a house nesting two doors, overrides inside nested parts, door edits reaching every house, apply from a nested part, loops refused, three levels (21; <code>MDB_SCENE=demo.json</code>; writes <code>Prefabs/_test</code>)</td></tr>
 <tr><td><code>anim_save_test.lua</code></td><td>Animators in save games: graph state, phase and parameters, a cross-fade in progress, a clip's time (12; <code>MDB_SCENE=demo.json</code>)</td></tr>
 <tr><td><code>ui_test.lua</code></td><td>Laid-out UI with a simulated pointer (21)</td></tr>
 <tr><td><code>dialogue_test.lua</code></td><td>Dialogue runner on the Sage's dialogue (31)</td></tr>
@@ -1227,7 +1228,8 @@ MDBEditor.exe &gt; log.txt</code></pre>
 <ol>
   <li>Select an entity (with children if you like) and click <b>Save as prefab…</b> in the Inspector.</li>
   <li>Place instances with <b>Create &gt; Prefab</b>, the Hierarchy <b>+</b>, or by dragging the prefab from Assets.</li>
-  <li>Edit an instance; its overrides are listed in the Inspector. <b>Apply to prefab</b> updates the prefab and every other instance (they keep their own overrides).</li>
+  <li>Edit an instance; its overrides are listed in the Inspector. <b>Apply to prefab</b> updates the prefab and every other instance (they keep their own overrides), and every instance of a prefab that nests it.</li>
+  <li>To nest, place instances of other prefabs under an entity and save it as a prefab. A part that comes from a nested prefab says <i>from nested door.json</i> in the Inspector.</li>
 </ol>
 </section>
 
@@ -1722,6 +1724,9 @@ function on_anim_event(self, name, state) if name == "enter" then log("now " .. 
 <tr><td><code>scene.find_uid(uid)</code></td><td>The entity with that stable ID</td></tr>
 <tr><td><code>scene.spawn(name [, pos])</code></td><td>A new empty entity</td></tr>
 <tr><td><code>scene.spawn_prefab(name [, pos])</code></td><td>A prefab instance (nil if missing)</td></tr>
+<tr><td><code>prefab.info(e)</code></td><td>e's prefab link: <code>{ path, node, modified, overrides, nested = { prefab, ref, inner } }</code> (<code>nested</code> when the part comes from a nested prefab), or nil</td></tr>
+<tr><td><code>prefab.save(e, name)</code> / <code>apply(e)</code> / <code>revert(e)</code></td><td>Save e and its children as a prefab (nesting instances of other prefabs); apply e's instance back (returns how many other instances were updated, -1 on failure); drop e's overrides</td></tr>
+<tr><td><code>prefab.nests(a, b)</code></td><td>Whether prefab a nests b, at any depth</td></tr>
 <tr><td><code>scene.raycast(origin, dir, dist [, ignore])</code></td><td>nil or <code>{ entity, point, normal, distance }</code></td></tr>
 <tr><td><code>scene.screen_ray(x, y)</code></td><td>Ray origin, direction through the game camera</td></tr>
 <tr><td><code>scene.pick(x, y [, dist])</code></td><td>What is under a screen point</td></tr>

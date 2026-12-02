@@ -31,6 +31,19 @@ namespace Engine {
     // prefab edit reaches every instance, in every level, the next time it loads or right away on
     // Apply. An instance also remembers which child nodes were deleted from it ("removedNodes").
     //
+    // NESTING: a child node may instead be a reference to another prefab, with what this prefab changes in it:
+    //   { "key", "name", "transform", "prefab": "Prefabs/door.json",
+    //     "nodes": { "<inner key>": { "components": overrides, "transform", "name" } },   ("0" = its root)
+    //     "removed": [ inner keys ],  "added": [ { "parent": inner key, "node": { ...a node of this file... } } ] }
+    // Reading a file expands each reference into the inner prefab's own (expanded) tree: its root keeps the
+    // reference's key, every other node gets ComposeKey(reference key, inner key) and a "nested" note
+    // { prefab, ref, inner }. So the rest (instances, overrides, sync, scene files) sees one plain tree, and an
+    // edit to door.json reaches every house that nests it (a cached prefab is re-read when any file it nests
+    // changes). Saving writes references back: a part from a nested prefab is compared with that prefab's node,
+    // and the root of an instance of another prefab inside the group being saved becomes a new reference
+    // (unless that prefab nests this one: a loop, then its parts are copied in). Apply also updates instances of
+    // every prefab that nests the one applied. A prefab that nests itself gets an empty part there (logged).
+    //
     // Files are cached, re-read when they change on disk, and normalised (see Prefab.cpp).
     class PrefabLibrary {
     public:
@@ -62,8 +75,8 @@ namespace Engine {
         // Child nodes of the prefab that this instance doesn't have (it deleted them)
         std::vector<uint64_t> MissingNodes(Scene& scene, Entity root);
 
-        // Write e and all its children as a prefab file, and link them to it. Overwrites the file.
-        // Children that belonged to another prefab become parts of this one (prefabs don't nest).
+        // Write e and all its children as a prefab file, and link them to it. Overwrites the file. Instances of
+        // other prefabs among the children are nested (see above); every part is linked to this file.
         bool Save(Entity e, const std::string& path);
 
         // Write the instance that `part` belongs to (any part works) to its prefab. Every other
@@ -77,6 +90,9 @@ namespace Engine {
         bool Revert(Entity part);               // drop every override of this one entity
         bool IsModified(Entity part);           // has overrides (or its prefab can't be read)
         bool TransformOverridden(Entity part);  // a child part moved away from its node's transform
+        // The nested prefab a part comes from: { prefab, ref (the reference's key), inner (its key there) }, or null
+        nlohmann::json NestedInfo(Entity part);
+        bool DependsOn(const std::string& path, const std::string& nested);   // path nests `nested`, at any depth
 
         // Overrides of a live part ({} if none), and as readable items: "meshRenderer.color"
         // (changed field), "+audio" (added), "-spin" (removed), "transform" (a moved child part)

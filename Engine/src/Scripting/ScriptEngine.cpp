@@ -1219,6 +1219,35 @@ namespace Engine {
             if (pos) e.Get<TransformComponent>().Position = *pos;
             return Wrap(e.GetHandle());
         });
+        // Prefab links and files (Scene/Prefab.h): editor tools and tests. prefab.info(e) = { path, node, nested =
+        // { prefab, ref, inner } } or nil; save writes e and its children as a prefab (nesting instances of other
+        // prefabs) and links them; apply writes e's instance back and updates the others (returns how many)
+        sol::table prefabT = lua.create_named_table("prefab");
+        auto live = [](const ScriptEntity& se) {
+            if (!se.Valid()) throw std::runtime_error("entity no longer exists");
+            return Entity(se.Handle, se.Owner);
+        };
+        prefabT.set_function("info", [this, live](const ScriptEntity& se) -> sol::object {
+            Entity e = live(se);
+            if (!Prefabs || !e.Has<PrefabComponent>()) return sol::make_object(*Lua, sol::lua_nil);
+            nlohmann::json j = { { "path", e.Get<PrefabComponent>().Path }, { "node", std::to_string(e.Get<PrefabComponent>().Node) },
+                                 { "modified", Prefabs->IsModified(e) }, { "overrides", Prefabs->ListOverrides(e) } };
+            const nlohmann::json n = Prefabs->NestedInfo(e);
+            if (n.is_object()) j["nested"] = { { "prefab", n.value("prefab", std::string()) },
+                                               { "ref", std::to_string(n.value("ref", uint64_t(0))) },
+                                               { "inner", std::to_string(n.value("inner", uint64_t(0))) } };
+            return FromJson(j);
+        });
+        prefabT.set_function("save", [this, live](const ScriptEntity& se, const std::string& name) {
+            return Prefabs && Prefabs->Save(live(se), PrefabLibrary::Resolve(name));
+        });
+        prefabT.set_function("apply", [this, live](const ScriptEntity& se) {
+            return Prefabs ? Prefabs->Apply(*ActiveScene, live(se)) : -1;
+        });
+        prefabT.set_function("revert", [this, live](const ScriptEntity& se) { return Prefabs && Prefabs->Revert(live(se)); });
+        prefabT.set_function("nests", [this](const std::string& a, const std::string& b) {
+            return Prefabs && Prefabs->DependsOn(PrefabLibrary::Resolve(a), PrefabLibrary::Resolve(b));
+        });
         scene.set_function("time", [this]() { return Time; });
         // A ripple ring spreading from pos over water whose shader graph has a Ripple Rings node (strength 1 = normal)
         scene.set_function("ripple", [this](const glm::vec3& pos, sol::optional<float> strength) {

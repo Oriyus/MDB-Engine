@@ -72,3 +72,6 @@ Desktop.ini
 # Compressed texture cache (made again when missing)
 /Examples/Library/
 *.gltf
+
+# written by Scripts/prefab_nest_test.lua
+/Examples/Assets/Prefabs/_test/

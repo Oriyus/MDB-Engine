@@ -4578,6 +4578,17 @@ private:
             ImGui::SameLine();
             if (!loadable)     ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.3f, 1.0f), "(file missing or broken)");
             else if (modified) ImGui::TextColored(ImVec4(1.0f, 0.7f, 0.2f, 1.0f), "(%d override%s)", (int)overrides.size(), overrides.size() == 1 ? "" : "s");
+            if (loadable) {
+                const auto nested = prefabs.NestedInfo(e);
+                if (nested.is_object()) {
+                    ImGui::TextDisabled("  from nested %s%s", std::filesystem::path(nested.value("prefab", std::string())).filename().string().c_str(),
+                        nested.value("inner", uint64_t(0)) == 0 ? " (its root)" : "");
+                    if (ImGui::IsItemHovered())
+                        ImGui::SetTooltip("This part comes from a prefab nested in %s. Edits to %s reach it;\n"
+                            "what you change here is kept as this prefab's override when you Apply.",
+                            std::filesystem::path(path).filename().string().c_str(), nested.value("prefab", std::string()).c_str());
+                }
+            }
 
             // Apply works on the whole instance (its root and every part), whichever part is selected.
             // Always available: adding or deleting children changes the instance without overriding anything.

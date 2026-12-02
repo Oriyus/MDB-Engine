@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <optional>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -84,6 +85,26 @@ namespace Engine {
             for (auto c : scene.GetChildren(h)) CollectParts(scene, c, path, out);
         }
 
+        // The key a nested prefab's node gets in the prefab that nests it: the reference's own key for the inner
+        // root, else a mix of both (splitmix64), never 0. The same every time, so links in scene files stay valid.
+        uint64_t ComposeKey(uint64_t ref, uint64_t inner) {
+            if (inner == 0) return ref;
+            uint64_t x = ref * 0x9E3779B97F4A7C15ull ^ inner;
+            x ^= x >> 30; x *= 0xBF58476D1CE4E5B9ull;
+            x ^= x >> 27; x *= 0x94D049BB133111EBull;
+            x ^= x >> 31;
+            return x ? x : 1;
+        }
+
+        // The node of an expanded reference (ref key) that came from the inner node `inner`
+        json* FindNested(json& node, uint64_t ref, uint64_t inner) {
+            if (node.contains("nested") && node["nested"].value("ref", uint64_t(0)) == ref &&
+                node["nested"].value("inner", uint64_t(0)) == inner) return &node;
+            if (node.contains("children"))
+                for (auto& c : node["children"]) if (json* f = FindNested(c, ref, inner)) return f;
+            return nullptr;
+        }
+
     } // namespace
 
     struct PrefabLibrary::Impl {
@@ -91,11 +112,108 @@ namespace Engine {
         ResourceRegistry Resources;
 
         struct Cached {
-            json File;                             // the whole prefab file, normalised
+            json File;                             // the whole prefab file, nested references expanded, normalised
             fs::file_time_type Time{};
+            std::vector<std::pair<std::string, fs::file_time_type>> Deps;   // every prefab file it nests, at any depth
         };
         std::unordered_map<std::string, Cached> Cache;
         std::unordered_set<std::string> Warned;    // report a broken prefab once, not every frame
+        std::vector<std::string> Resolving;        // the files being expanded (a prefab that nests itself is an error)
+
+        bool DepsCurrent(const Cached& c) {
+            for (const auto& [p, t] : c.Deps) {
+                std::error_code ec;
+                const auto now = fs::last_write_time(fs::path(AssetDir) / p, ec);
+                if (ec || now != t) return false;
+            }
+            return true;
+        }
+
+        bool DependsOn(const std::string& path, const std::string& dep) {
+            const json* p = Get(path);
+            if (!p) return false;
+            auto it = Cache.find(path);
+            if (it == Cache.end()) return false;
+            for (const auto& d : it->second.Deps) if (d.first == dep) return true;
+            return false;
+        }
+
+        // Children that are references to other prefabs become those prefabs' trees (see Prefab.h); recursive
+        void Expand(json& node, std::vector<std::pair<std::string, fs::file_time_type>>& deps) {
+            if (!node.contains("children") || !node["children"].is_array()) return;
+            for (auto& c : node["children"]) {
+                if (c.contains("prefab") && c["prefab"].is_string()) c = ExpandRef(c, deps);
+                else Expand(c, deps);
+            }
+        }
+
+        json ExpandRef(const json& ref, std::vector<std::pair<std::string, fs::file_time_type>>& deps) {
+            const std::string inner = ref["prefab"].get<std::string>();
+            const uint64_t refKey = ref.value("key", uint64_t(0));
+            const json* tree = Get(inner);
+            if (!tree) {
+                // Kept as an empty node that remembers the reference, so saving writes it back unchanged
+                ENGINE_WARN("Prefab {} is nested but can't be read: an empty part stands in", inner);
+                json n = { { "key", refKey }, { "name", ref.value("name", fs::path(inner).stem().string()) },
+                           { "components", json::object() },
+                           { "nested", { { "prefab", inner }, { "ref", refKey }, { "inner", 0 }, { "missing", true }, { "source", ref } } } };
+                if (ref.contains("transform")) n["transform"] = ref["transform"];
+                return n;
+            }
+            {
+                std::error_code ec;
+                deps.emplace_back(inner, fs::last_write_time(fs::path(AssetDir) / inner, ec));
+                if (auto it = Cache.find(inner); it != Cache.end())
+                    deps.insert(deps.end(), it->second.Deps.begin(), it->second.Deps.end());
+            }
+            json out = *tree;
+            const json nodes = ref.contains("nodes") && ref["nodes"].is_object() ? ref["nodes"] : json::object();
+            std::unordered_set<uint64_t> removed;
+            if (ref.contains("removed") && ref["removed"].is_array())
+                for (const auto& k : ref["removed"]) if (k.is_number_unsigned()) removed.insert(k.get<uint64_t>());
+
+            std::function<void(json&, uint64_t)> walk = [&](json& n, uint64_t ik) {
+                const std::string id = std::to_string(ik);
+                if (nodes.contains(id) && nodes[id].is_object()) {
+                    const json& o = nodes[id];
+                    if (o.contains("components")) n["components"] = MergeOverrides(n["components"], o["components"]);
+                    if (o.contains("name")) n["name"] = o["name"];
+                    if (ik != 0 && o.contains("transform")) n["transform"] = o["transform"];
+                }
+                n["nested"] = { { "prefab", inner }, { "ref", refKey }, { "inner", ik } };
+                if (ik != 0) n["key"] = ComposeKey(refKey, ik);
+                if (n.contains("children")) {
+                    json kept = json::array();
+                    for (auto& ch : n["children"]) {
+                        const uint64_t ck = ch.value("key", uint64_t(0));
+                        if (removed.count(ck)) continue;
+                        walk(ch, ck);
+                        kept.push_back(std::move(ch));
+                    }
+                    n["children"] = std::move(kept);
+                }
+            };
+            walk(out, 0);
+            out.erase("version");
+            out["key"] = refKey;
+            if (ref.contains("name")) out["name"] = ref["name"];
+            if (ref.contains("transform")) out["transform"] = ref["transform"];
+
+            // Nodes this prefab added under parts of the nested one (ordinary nodes of this file)
+            if (ref.contains("added") && ref["added"].is_array())
+                for (const auto& a : ref["added"]) {
+                    if (!a.contains("node") || !a["node"].is_object()) continue;
+                    json node = a["node"];
+                    if (!node.contains("components")) node["components"] = json::object();
+                    if (node.contains("prefab") && node["prefab"].is_string()) node = ExpandRef(node, deps);
+                    else Expand(node, deps);
+                    json* target = FindNested(out, refKey, a.value("parent", uint64_t(0)));
+                    if (!target) target = &out;
+                    if (!target->contains("children")) (*target)["children"] = json::array();
+                    (*target)["children"].push_back(std::move(node));
+                }
+            return out;
+        }
 
         // Canonical form: every node's components and transform go through a scratch entity and
         // back. A hand-edited "0.2" becomes the float the engine actually stores, so parts compare
@@ -128,20 +246,29 @@ namespace Engine {
                 return nullptr;
             }
             auto it = Cache.find(path);
-            if (it != Cache.end() && it->second.Time == time) return &it->second.File;
+            if (it != Cache.end() && it->second.Time == time && DepsCurrent(it->second)) return &it->second.File;
 
+            if (std::find(Resolving.begin(), Resolving.end(), path) != Resolving.end()) {
+                if (Warned.insert(path + "#loop").second) ENGINE_ERROR("Prefab {} nests itself (through other prefabs): that part is left empty", path);
+                return nullptr;
+            }
+            Resolving.push_back(path);
             try {
                 std::ifstream in(full);
                 json j;
                 in >> j;
                 if (!j.contains("components") || !j["components"].is_object())
                     throw std::runtime_error("no \"components\" object");
+                std::vector<std::pair<std::string, fs::file_time_type>> deps;
+                Expand(j, deps);
                 Scene scratch;
                 Normalise(j, scratch);
                 Warned.erase(path);
-                return &(Cache[path] = Cached{ std::move(j), time }).File;
+                Resolving.pop_back();
+                return &(Cache[path] = Cached{ std::move(j), time, std::move(deps) }).File;
             }
             catch (const std::exception& ex) {
+                Resolving.pop_back();
                 if (Warned.insert(path).second) ENGINE_ERROR("Prefab {} is malformed: {}", path, ex.what());
                 Cache.erase(path);
                 return nullptr;
@@ -162,6 +289,11 @@ namespace Engine {
             out << j.dump(2);
             out.close();
             Cache.erase(path);                     // re-read (and re-timestamp) on next use
+            for (auto it = Cache.begin(); it != Cache.end();) {   // and every prefab that nests it
+                bool dep = false;
+                for (const auto& d : it->second.Deps) dep = dep || d.first == path;
+                it = dep ? Cache.erase(it) : std::next(it);
+            }
             Warned.erase(path);
             return true;
         }
@@ -217,9 +349,100 @@ namespace Engine {
 
         // The prefab tree for an entity and its descendants. Parts already linked to this prefab
         // keep their node keys, so Apply doesn't break other instances' links.
+        // The "nested" note of a part's node (empty if it isn't from a nested prefab)
+        json NestedMeta(Entity e) {
+            if (!e.Has<PrefabComponent>()) return json();
+            const auto& pc = e.Get<PrefabComponent>();
+            const json* n = Node(pc.Path, pc.Node);
+            return n && n->contains("nested") ? (*n)["nested"] : json();
+        }
+
+        // A nested reference for the subtree at h: an instance of another prefab (`inner`) inside the prefab being
+        // written. Its parts are compared with the inner prefab's nodes; what differs becomes the reference's
+        // overrides, entities that are no part of it become "added" nodes, and inner nodes it lacks "removed".
+        // isPart(entity) -> the inner node key, or nothing.
+        json BuildRef(Scene& scene, entt::entity h, const std::string& path, const std::string& inner, uint64_t refKey,
+            const std::function<std::optional<uint64_t>(Entity)>& isPart, std::unordered_map<entt::entity, uint64_t>& keys) {
+            Entity e(h, &scene);
+            const json* tp = Get(inner);
+            const json tree = tp ? *tp : json();
+            json ref = { { "key", refKey }, { "name", e.Get<TagComponent>().Tag }, { "prefab", inner },
+                         { "transform", TransformToJson(e.Get<TransformComponent>()) } };
+            json nodes = json::object(), added = json::array();
+            std::unordered_set<uint64_t> present{ 0 };
+            auto record = [&](Entity part, uint64_t ik, const json& n) {
+                json o = json::object();
+                json diff = DiffComponents(n["components"], ComponentsToJson(part, Resources));
+                if (!diff.empty()) o["components"] = std::move(diff);
+                if (ik != 0) {
+                    const json t = TransformToJson(part.Get<TransformComponent>());
+                    if (!n.contains("transform") || t != n["transform"]) o["transform"] = t;
+                    if (part.Get<TagComponent>().Tag != n.value("name", std::string())) o["name"] = part.Get<TagComponent>().Tag;
+                }
+                if (!o.empty()) nodes[std::to_string(ik)] = std::move(o);
+            };
+            record(e, 0, tree);
+            keys[h] = refKey;
+            std::function<void(entt::entity, uint64_t)> visit = [&](entt::entity ch, uint64_t parentInner) {
+                Entity c(ch, &scene);
+                const std::optional<uint64_t> ik = isPart(c);
+                const json* n = ik ? FindNode(tree, *ik) : nullptr;
+                if (!n || present.count(*ik)) {               // not a part of it (or its node is gone): an added node
+                    added.push_back({ { "parent", parentInner }, { "node", BuildNode(scene, ch, path, false, keys) } });
+                    return;
+                }
+                present.insert(*ik);
+                record(c, *ik, *n);
+                keys[ch] = ComposeKey(refKey, *ik);
+                for (auto g : scene.GetChildren(ch)) visit(g, *ik);
+            };
+            for (auto ch : scene.GetChildren(h)) visit(ch, 0);
+            std::vector<uint64_t> all;
+            CollectKeys(tree, all);
+            json removed = json::array();
+            for (auto k : all) if (!present.count(k)) removed.push_back(k);
+            if (!nodes.empty()) ref["nodes"] = std::move(nodes);
+            if (!removed.empty()) ref["removed"] = std::move(removed);
+            if (!added.empty()) ref["added"] = std::move(added);
+            return ref;
+        }
+
         json BuildNode(Scene& scene, entt::entity h, const std::string& path, bool isRoot,
             std::unordered_map<entt::entity, uint64_t>& keys) {
             Entity e(h, &scene);
+            if (!isRoot && e.Has<PrefabComponent>()) {
+                const auto pc = e.Get<PrefabComponent>();
+                const json meta = NestedMeta(e);
+                // The root of a nested reference (in this prefab, or in the one an instance being saved as a new prefab came
+                // from): written as that reference again
+                if (meta.is_object() && meta.value("inner", uint64_t(1)) == 0 &&
+                    meta.value("prefab", std::string()) != path && !DependsOn(meta.value("prefab", std::string()), path)) {   // (not a loop)
+                    const uint64_t refKey = meta.value("ref", pc.Node);
+                    if (meta.value("missing", false)) {      // its file can't be read: the reference as it was
+                        keys[h] = refKey;
+                        return meta["source"];
+                    }
+                    return BuildRef(scene, h, path, meta["prefab"].get<std::string>(), refKey, [&](Entity c) -> std::optional<uint64_t> {
+                        if (!LinkedTo(c, pc.Path)) return std::nullopt;
+                        const json m = NestedMeta(c);
+                        if (!m.is_object() || m.value("ref", uint64_t(0)) != refKey) return std::nullopt;
+                        return m.value("inner", uint64_t(0));
+                    }, keys);
+                }
+                // The root of an instance of another prefab: nested, as a new reference
+                if (pc.Path != path && pc.Node == 0 && Get(pc.Path)) {
+                    if (DependsOn(pc.Path, path)) {         // it nests the prefab being written: a loop
+                        ENGINE_WARN("{} nests {}, so it can't be nested in it: its parts are copied in", pc.Path, path);
+                        goto plain;
+                    }
+                    const std::string inner = pc.Path;
+                    return BuildRef(scene, h, path, inner, Scene::NewID(), [&](Entity c) -> std::optional<uint64_t> {
+                        if (!LinkedTo(c, inner) || NodeOf(c) == 0) return std::nullopt;   // node 0: another instance
+                        return NodeOf(c);
+                    }, keys);
+                }
+            }
+        plain:
             TransformComponent t = e.Get<TransformComponent>();
             if (isRoot) t.Position = glm::vec3(0.0f);                // instances are placed freely
             json n = { { "name", e.Get<TagComponent>().Tag }, { "transform", TransformToJson(t) },
@@ -342,9 +565,6 @@ namespace Engine {
         e.Add<PrefabComponent>(PrefabComponent{ path, 0 });
         for (auto& [h, key] : keys) {
             Entity part(h, &scene);
-            if (part.Has<PrefabComponent>() && part.Get<PrefabComponent>().Path != path)
-                ENGINE_INFO("'{}' was an instance of {}; it is now part of {}", part.Get<TagComponent>().Tag,
-                    part.Get<PrefabComponent>().Path, path);
             part.Add<PrefabComponent>(PrefabComponent{ path, key });
         }
         ENGINE_INFO("Saved prefab {} ({} entities)", path, keys.size() + 1);
@@ -373,13 +593,14 @@ namespace Engine {
         // Every other instance: remember each part's overrides and whether it was moved, plus the
         // child nodes it deleted, all measured against the old prefab
         struct Part { entt::entity H; uint64_t Node; json Overrides; bool KeepTransform; };
-        struct Other { entt::entity Root; std::vector<Part> Parts; std::vector<uint64_t> Missing; };
+        struct Other { entt::entity Root; std::string Path; std::vector<Part> Parts; std::vector<uint64_t> Missing; };
         std::vector<Other> others;
         for (auto [h, pc] : scene.Registry().view<PrefabComponent>().each()) {
-            if (h == root.GetHandle() || pc.Path != path || pc.Node != 0) continue;
-            Other o{ h, {}, MissingNodes(scene, Entity(h, &scene)) };
+            // instances of this prefab, and of every prefab that nests it
+            if (h == root.GetHandle() || pc.Node != 0 || (pc.Path != path && !m_Impl->DependsOn(pc.Path, path))) continue;
+            Other o{ h, pc.Path, {}, MissingNodes(scene, Entity(h, &scene)) };
             std::vector<entt::entity> parts;
-            CollectParts(scene, h, path, parts);
+            CollectParts(scene, h, pc.Path, parts);
             for (auto ph : parts) {
                 Entity pe(ph, &scene);
                 o.Parts.push_back({ ph, NodeOf(pe), m_Impl->OverridesOf(pe), m_Impl->TransformOverridden(pe) });
@@ -393,7 +614,7 @@ namespace Engine {
             for (auto& pt : o.Parts) {
                 Entity pe(pt.H, &scene);
                 if (!scene.Registry().valid(pt.H)) continue;
-                if (m_Impl->Node(path, pt.Node)) m_Impl->Fill(pe, path, pt.Node, pt.Overrides, !pt.KeepTransform);
+                if (m_Impl->Node(o.Path, pt.Node)) m_Impl->Fill(pe, o.Path, pt.Node, pt.Overrides, !pt.KeepTransform);
                 // (a part whose node is gone is unlinked by SyncInstance below)
             }
             SyncInstance(scene, Entity(o.Root, &scene), o.Missing);
@@ -416,6 +637,14 @@ namespace Engine {
     }
 
     bool PrefabLibrary::TransformOverridden(Entity part) { return m_Impl->TransformOverridden(part); }
+
+    json PrefabLibrary::NestedInfo(Entity part) {
+        json m = m_Impl->NestedMeta(part);
+        if (m.is_object()) { m.erase("source"); m.erase("missing"); }
+        return m;
+    }
+
+    bool PrefabLibrary::DependsOn(const std::string& path, const std::string& nested) { return m_Impl->DependsOn(path, nested); }
 
     json PrefabLibrary::GetOverrides(Entity part) { return m_Impl->OverridesOf(part); }
 
