@@ -1296,7 +1296,27 @@ namespace Engine {
                 "probes", c.Probes, "probe_bakes", c.ProbeBakes, "probe_cache_loads", c.ProbeCacheLoads,
                 "occlusion_tested", c.OcclusionTested, "occlusion_culled", c.OcclusionCulled,
                 "occlusion_phase0", c.OcclusionPhase0, "occlusion_phase1", c.OcclusionPhase1,
-                "shadow_casters_tested", c.ShadowCastersTested, "shadow_casters_culled", c.ShadowCastersCulled);
+                "shadow_casters_tested", c.ShadowCastersTested, "shadow_casters_culled", c.ShadowCastersCulled,
+                "screen_reflections", c.ScreenReflections != 0);
+        });
+        // Screen-space reflections (Scene::Reflections): sets what the table gives (enabled, intensity, max_distance,
+        // max_roughness, thickness), returns the settings
+        scene.set_function("reflections", [this](sol::optional<sol::table> t, sol::this_state s) {
+            auto& r = ActiveScene->Reflections;
+            if (t) {
+                for (const auto& [k, v] : *t) {
+                    const std::string key = k.as<std::string>();
+                    if (key == "enabled") r.Enabled = v.as<bool>();
+                    else if (key == "intensity") r.Intensity = std::clamp(v.as<float>(), 0.0f, 1.0f);
+                    else if (key == "max_distance") r.MaxDistance = std::clamp(v.as<float>(), 0.5f, 500.0f);
+                    else if (key == "max_roughness") r.MaxRoughness = std::clamp(v.as<float>(), 0.05f, 1.0f);
+                    else if (key == "thickness") r.Thickness = std::clamp(v.as<float>(), 0.01f, 10.0f);
+                    else throw std::runtime_error("scene.reflections: unknown key '" + key + "' (enabled, intensity, max_distance, max_roughness, thickness)");
+                }
+            }
+            sol::state_view L(s);
+            return L.create_table_with("enabled", r.Enabled, "intensity", r.Intensity, "max_distance", r.MaxDistance,
+                                       "max_roughness", r.MaxRoughness, "thickness", r.Thickness);
         });
         // Where point lights are sorted into clusters (Scene::GpuLightBinning): "gpu" (a compute shader, the default)
         // or "cpu"; sets it first if given, returns the one in use

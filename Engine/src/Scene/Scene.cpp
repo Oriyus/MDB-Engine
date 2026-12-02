@@ -2446,11 +2446,21 @@ namespace Engine {
         shader.SetFloat("u_ContactLength", contact ? ctx->Settings.ContactLength : 0.0f);
         shader.SetInt("u_SunContact", contact && ctx->Settings.SunContact ? 1 : 0);
         shader.SetMat4("u_ContactVP", camera.GetViewProjection());      // also AO's view depth
-        if (contact) {
+        const bool ssr = ctx && ctx->SSRColor != 0 && ctx->ContactDepth != 0;   // screen-space reflections march the same depth
+        if (contact || ssr) {
 #ifndef __EMSCRIPTEN__
             glBindTextureUnit(1, ctx->ContactDepth);
 #endif
             shader.SetVec2("u_ContactNearFar", glm::vec2(camera.GetNear(), camera.GetFar()));
+        }
+        shader.SetInt("u_SSRColor", 33);
+        shader.SetInt("u_SSROn", ssr ? 1 : 0);
+        if (ssr) {
+#ifndef __EMSCRIPTEN__
+            glBindTextureUnit(33, ctx->SSRColor);
+#endif
+            shader.SetMat4("u_SSRPrevVP", ctx->SSRPrevVP);
+            shader.SetVec4("u_SSRParams", ctx->SSRParams);
         }
         // Ambient occlusion on the ambient light only (unit 21), when SceneRenderer computed it before this pass
         shader.SetInt("u_AOMap", 21);

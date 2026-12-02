@@ -138,6 +138,17 @@ namespace Engine {
             // view (TerrainData::SelectLods; 0 = always full detail; Lua scene.terrain_lod_error). Saved when not 1.
             float TerrainError = 1.0f;
         } Lod;
+        // Screen-space reflections (lit.frag ScreenReflection): smooth surfaces reflect what is on screen, from last
+        // frame's picture (needs TAA, the depth pre-pass and the Rendered view; desktop only). Saved as the "ssr"
+        // settings section when enabled or changed; Lua scene.reflections{}.
+        struct ReflectionSettings {
+            bool Enabled = false;
+            float Intensity = 1.0f;     // 0..1: how much of the reflection found replaces the environment's
+            float MaxDistance = 25.0f;  // metres a ray goes
+            float MaxRoughness = 0.5f;  // rougher surfaces keep the environment / probes (faded from 60% of it)
+            float Thickness = 0.4f;     // metres: how far behind the depth seen a ray still counts as a hit
+            bool operator==(const ReflectionSettings&) const = default;
+        } Reflections;
         bool TintLodLevels = false;        // debug (Viewport > Debug > LOD Levels): colour parts by their level, not saved
         bool ClusterDebug = false;         // debug (Viewport > Debug > Light Clusters): tint by how many point lights each pixel weighs, not saved
 #ifdef __EMSCRIPTEN__

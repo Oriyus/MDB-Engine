@@ -3218,6 +3218,23 @@ private:
             ImGui::TextDisabled("Sways Mesh Renderers with Wind > 0 (trees).\nGrass fields have their own wind.");
         }
 
+        if (ImGui::CollapsingHeader("Screen-Space Reflections")) {
+            auto& r = m_Scene.Reflections;
+            ImGui::Checkbox("Enabled##ssr", &r.Enabled);
+            ImGui::SetItemTooltip("Smooth surfaces reflect what is on screen (from the frame before), in place of the\n"
+                "environment or a reflection probe where a ray finds something. Needs TAA, the depth pre-pass\n"
+                "and the Rendered view; not in the web build.");
+            ImGui::BeginDisabled(!r.Enabled);
+            ImGui::SliderFloat("Intensity##ssr", &r.Intensity, 0.0f, 1.0f);
+            ImGui::SliderFloat("Max distance##ssr", &r.MaxDistance, 1.0f, 100.0f, "%.0f m", ImGuiSliderFlags_Logarithmic);
+            ImGui::SliderFloat("Max roughness##ssr", &r.MaxRoughness, 0.05f, 1.0f);
+            ImGui::SetItemTooltip("Rougher surfaces keep the environment's reflection (faded in from 60% of this)");
+            ImGui::SliderFloat("Thickness##ssr", &r.Thickness, 0.01f, 2.0f, "%.2f m");
+            ImGui::SetItemTooltip("How far behind what is seen a ray still counts as hitting it: thin objects need more,\n"
+                "too much makes reflections stretch behind objects");
+            ImGui::EndDisabled();
+            if (r.Enabled && !m_Renderer->Post.TAA) ImGui::TextColored(ImVec4(1.0f, 0.7f, 0.3f, 1.0f), "Turn TAA on (Post Processing)");
+        }
         if (ImGui::CollapsingHeader("Levels of Detail")) {
             ImGui::SliderFloat("Distance scale##lod", &m_Scene.Lod.DistanceScale, 0.25f, 4.0f, "x %.2f", ImGuiSliderFlags_Logarithmic);
             m_Scene.Lod.DistanceScale = std::max(m_Scene.Lod.DistanceScale, 0.01f);
@@ -3460,6 +3477,7 @@ private:
         }
         m_Renderer->VolFog = Engine::VolumetricFogSettings{};   // a new scene has no fog (not the last scene's)
         m_Scene.Lod = Engine::Scene::LodSettings{};             // nor its level-of-detail scale
+        m_Scene.Reflections = Engine::Scene::ReflectionSettings{};
         {
             Entity e = m_Scene.CreateEntity("Floor");
             e.Get<TransformComponent>().Position = glm::vec3(0.0f, -1.0f, 0.0f);

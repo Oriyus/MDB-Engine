@@ -572,6 +572,22 @@ local s = scene.render_stats()   -- s.probes: probes the camera uses; s.probe_ba
 <p>Example: <code>Scenes/probes.json</code> (a closed room with a doorway, a chrome and a gold ball). <code>Scripts/probe_test.lua</code> checks when probes are captured, when a saved capture is used, and the Lua side (18 checks: <code>MDB_SCENE=demo.json MDB_AUTOPLAY=1 MDB_TEST_SCRIPT=Scripts/probe_test.lua</code>).</p>
 </section>
 
+<section class="doc" data-group="Engine" id="engine-ssr">
+<h2>Screen-space reflections</h2>
+<p>Probes and the sky are captured once, so moving things (and small things a probe can't see) never show up in reflections. <b>Screen-space reflections</b> add what is on screen: a smooth floor reflects the balls standing on it, and a chrome ball the gold one next to it. Scene Settings &rsaquo; <b>Screen-Space Reflections</b> (off by default, saved in the scene as <code>"ssr"</code>).</p>
+<ul>
+  <li>For each pixel of the opaque scene the reflection ray is marched across the screen through this frame's depth (16 steps, denser near the surface, then refined). Where it hits something, the colour comes from <b>the frame before</b> (where that point was then), which already holds the sky, glass, fog and the reflections of that frame, so reflections of reflections build up over frames.</li>
+  <li>Where a ray finds nothing (off the screen, behind something, too far), the probe or the sky stays, with a soft blend at the screen's edges, the ray's end and for rays coming back towards the camera.</li>
+  <li><b>Intensity</b> (how much of what is found replaces the environment), <b>Max distance</b> (how far a ray goes, 25 m), <b>Max roughness</b> (rougher surfaces keep the environment; faded in from 60% of it; 0.5) and <b>Thickness</b> (how far behind what is seen a ray still counts as hitting it; thin objects need more, too much stretches reflections behind objects; 0.4 m).</li>
+  <li>It needs TAA (which smooths its noise and keeps the frame it reads), the depth pre-pass and the Rendered view. Not in the web build, nor on grass, see-through surfaces or shader graph materials.</li>
+  <li>The ray march is compiled into the lit shader only while it is on. Cost (Release, RTX 2060, 1600 x 900, the probes room, floor 40% of the screen): +0.85 ms on the opaque pass; 16 steps cost the same as 28 (scattered texture reads are the cost, not the steps), and the steady picture doesn't flicker more (0.16% of pixels against 0.15%).</li>
+</ul>
+<pre><code class="lua">scene.reflections{ enabled = true, intensity = 1, max_distance = 25, max_roughness = 0.5, thickness = 0.4 }
+local r = scene.reflections()          -- the settings
+scene.render_stats().screen_reflections   -- true if the last frame traced them</code></pre>
+<p>Example: <code>Scenes/probes.json</code> has them on. <code>Scripts/ssr_test.lua</code> checks the settings and that the lit pass traces them.</p>
+</section>
+
 <section class="doc" data-group="Engine" id="engine-post">
 <h2>Post-processing</h2>
 <ul>
@@ -1048,6 +1064,7 @@ audio.occlusion(entity)                               -- how muffled it is now, 
 <tr><td><code>nav_rebake_test.lua</code></td><td>Partial re-bakes: static walls added, moved and removed, a nav-obstacle door raised, a plain kinematic body ignored, blocked marks and far cells kept (17; <code>MDB_SCENE=demo.json</code>)</td></tr>
 <tr><td><code>save_test.lua</code></td><td>Saves, loads, level changes, restart (46)</td></tr>
 <tr><td><code>prefab_nest_test.lua</code></td><td>Nested prefabs: a house nesting two doors, overrides inside nested parts, door edits reaching every house, apply from a nested part, loops refused, three levels (21; <code>MDB_SCENE=demo.json</code>; writes <code>Prefabs/_test</code>)</td></tr>
+<tr><td><code>ssr_test.lua</code></td><td>Screen-space reflections: settings (defaults, set, clamped, wrong keys) and the lit pass tracing them while on and only then (7; <code>MDB_SCENE=demo.json</code>)</td></tr>
 <tr><td><code>audio_fx_test.lua</code></td><td>Sound occlusion (open, behind a wall, strength 0, partly covered, cleared) and bus effects (round trip, clamping, errors, the meter moving through every effect) (15; <code>MDB_SCENE=demo.json</code>)</td></tr>
 <tr><td><code>level_load_test.lua</code></td><td>Level changes read in the background: the old level keeps running while <code>level.loading()</code> rises, the new one is entered, <code>level.preload</code>, a missing level refused (11; <code>MDB_SCENE=demo.json</code>)</td></tr>
 <tr><td><code>anim_save_test.lua</code></td><td>Animators in save games: graph state, phase and parameters, a cross-fade in progress, a clip's time (12; <code>MDB_SCENE=demo.json</code>)</td></tr>

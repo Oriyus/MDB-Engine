@@ -433,6 +433,7 @@ namespace Engine {
         std::unique_ptr<DrawList> Draws = std::make_unique<DrawList>();   // this frame's batches and instances
         std::unique_ptr<Environment> Env;
         std::unique_ptr<ReflectionProbes> Probes;   // reflection probes: captured scene cubemaps (ReflectionProbeComponent)
+        bool SSRVariant = false;                 // Lit / LitArea are compiled with MDB_SSR (screen-space reflections on)
         bool WebProbes = false;                  // the web build: Lit / LitArea are lit.frag's MDB_WEB_PROBES variant (the level has probes)
         std::unique_ptr<ShadowAtlas> Atlas;
         std::unique_ptr<DirectionalShadowMap> SunShadow;
@@ -611,6 +612,18 @@ namespace Engine {
             }
         }
 #endif
+#ifndef __EMSCRIPTEN__
+        // Screen-space reflections: the ray march is compiled into the lit shaders only while they are on (unused code
+        // still costs registers: the area-light loop did, about 0.35 ms on the village)
+        if (scene.Reflections.Enabled != I.SSRVariant) {
+            I.SSRVariant = scene.Reflections.Enabled;
+            const std::string ssr = I.SSRVariant ? "#define MDB_SSR 1\n" : "";
+            I.Lit->SetInjection(Shader::Injection{ ssr, "", "", "" });
+            I.LitArea->SetInjection(Shader::Injection{ "#define MDB_AREA_LIGHTS 1\n" + ssr, "", "", "" });
+            I.Lit->Reload();
+            I.LitArea->Reload();
+        }
+#endif
         if (rendered) I.Probes->Update(scene, { I.Lit.get(), I.LitArea.get(), I.PointDepth.get(), I.SunDepth.get() }, I.Env.get(), I.Shadows.Settings);
         { PROFILE_SCOPE("Build draw list"); scene.BuildDrawList(*I.Draws, view, shadows); }
         if (rendered) I.Probes->Fill(scene, camera, *I.Draws);
@@ -644,6 +657,10 @@ namespace Engine {
             // Depth pre-pass: the opaque scene and the grass, depth only, so the lit passes below shade each pixel
             // once instead of once per overlapping leaf card or blade (they test LEQUAL against it, writing nothing)
             const bool prepass = DepthPrepass;
+            // Screen-space reflections read last frame's resolved picture (the TAA history) and march this frame's
+            // opaque depth (the contact-shadow copy, made for them if contact shadows are off)
+            const bool ssr = I.SSRVariant && rendered && taa && prepass && shadows && I.HistoryValid && I.HistoryTex[I.HistoryIndex] &&
+                I.HistoryW == I.HDR->GetWidth() && I.HistoryH == I.HDR->GetHeight();
             bool contactCopied = false;                // the depth copy for contact shadows (and AO's upsample) is made
             if (prepass) {
                 PROFILE_SCOPE("Depth pre-pass");
@@ -671,7 +688,7 @@ namespace Engine {
                 // the ground between them flickered (each frame's jittered rays hit or missed thin blades; measured on
                 // the terrain demo: 9.9% of pixels changing by more than 3/255 a frame against 4.5% without contact
                 // shadows), and grass casts no shadows of its own anyway
-                if (rendered && shadows && I.Shadows.Settings.Enabled && I.Shadows.Settings.ContactLength > 0.0f)
+                if ((rendered && shadows && I.Shadows.Settings.Enabled && I.Shadows.Settings.ContactLength > 0.0f) || ssr)
                 {
                     I.Shadows.ContactDepth = I.CopyDepthInto(I.ContactDepth, I.ContactDepthW, I.ContactDepthH, I.HDR->GetWidth(), I.HDR->GetHeight());
                     contactCopied = true;
@@ -733,6 +750,14 @@ namespace Engine {
                 I.Gpu.Mark("SSAO");
             }
             if (taa) I.HDR->SetVelocityWrites(true);
+            if (ssr) {
+                const auto& r = scene.Reflections;
+                I.Shadows.SSRColor = I.HistoryTex[I.HistoryIndex];
+                I.Shadows.SSRPrevVP = I.PrevViewProj;
+                I.Shadows.SSRParams = glm::vec4(std::clamp(r.Intensity, 0.0f, 1.0f), std::max(r.MaxDistance, 0.5f),
+                                                std::clamp(r.MaxRoughness, 0.05f, 1.0f), std::max(r.Thickness, 0.01f));
+                RenderStats::ScreenReflections = 1;
+            }
             { PROFILE_SCOPE("Opaque pass"); scene.Render(view, I.Draws->AreaLights ? *I.LitArea : *I.Lit, *I.Draws, shadows, env); }
             if (I.Occlusion && I.Draws->Cull.Section >= 0) {   // the other passes draw the whole list again
                 I.Occlusion->End(*I.Draws);
@@ -746,6 +771,7 @@ namespace Engine {
             }
             I.Gpu.Mark("opaque scene");
             I.Shadows.ContactDepth = 0;                    // no contact shadows on grass (thin blades: not worth the rays)
+            I.Shadows.SSRColor = 0;                        // nor reflections (grass, glass, decals, fog)
             if (!prepass && !I.Draws->Selected.empty())
                 selDepth = I.CopyDepthInto(I.SelDepth, I.SelDepthW, I.SelDepthH, I.HDR->GetWidth(), I.HDR->GetHeight());
             { PROFILE_SCOPE("Foliage"); I.Foliage->Render(scene, view, I.Draws->AreaLights ? *I.FoliageArea : *I.FoliageShader, *I.Draws, shadows, env, !prepass); }   // grass: opaque, before the sky

@@ -199,6 +199,9 @@ namespace Engine {
             root["settings"]["wind"] = { { "direction", m_Scene.Wind.Direction },{ "speed", m_Scene.Wind.Speed },{ "strength", m_Scene.Wind.Strength } };
             if (m_Scene.Lod.DistanceScale != 1.0f) root["settings"]["lod"]["distanceScale"] = m_Scene.Lod.DistanceScale;
             if (m_Scene.Lod.TerrainError != 1.0f) root["settings"]["lod"]["terrainError"] = m_Scene.Lod.TerrainError;
+            if (const auto& r = m_Scene.Reflections; !(r == Scene::ReflectionSettings{}))
+                root["settings"]["ssr"] = { { "enabled", r.Enabled },{ "intensity", r.Intensity },{ "maxDistance", r.MaxDistance },
+                                            { "maxRoughness", r.MaxRoughness },{ "thickness", r.Thickness } };
         }
 
         std::ofstream file(path);
@@ -280,6 +283,7 @@ namespace Engine {
         float ambient = m_Scene.AmbientIntensity;
         Scene::WindSettings wind = m_Scene.Wind;
         Scene::LodSettings lod;                         // a scene without the section: the default
+        Scene::ReflectionSettings ssr;                  // the same
         try {
             if (root.contains("settings")) {
                 ReadSettings(root["settings"], parsedSettings, ambient);
@@ -291,6 +295,13 @@ namespace Engine {
                 if (auto it = root["settings"].find("lod"); it != root["settings"].end() && it->is_object()) {
                     lod.DistanceScale = std::max(it->value("distanceScale", lod.DistanceScale), 0.01f);
                     lod.TerrainError = std::max(it->value("terrainError", lod.TerrainError), 0.0f);
+                }
+                if (auto it = root["settings"].find("ssr"); it != root["settings"].end() && it->is_object()) {
+                    ssr.Enabled = it->value("enabled", ssr.Enabled);
+                    ssr.Intensity = std::clamp(it->value("intensity", ssr.Intensity), 0.0f, 1.0f);
+                    ssr.MaxDistance = std::clamp(it->value("maxDistance", ssr.MaxDistance), 0.5f, 500.0f);
+                    ssr.MaxRoughness = std::clamp(it->value("maxRoughness", ssr.MaxRoughness), 0.05f, 1.0f);
+                    ssr.Thickness = std::clamp(it->value("thickness", ssr.Thickness), 0.01f, 10.0f);
                 }
             }
         }
@@ -309,6 +320,7 @@ namespace Engine {
             m_Scene.AmbientIntensity = ambient;
             m_Scene.Wind = wind;
             m_Scene.Lod = lod;
+            m_Scene.Reflections = ssr;
             if (settings) *settings = parsedSettings;
         }
 

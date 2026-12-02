@@ -387,6 +387,84 @@ float AmbientOcclusion() {
     return mix(1.0, sum / weights, u_AOStrength);
 #endif
 }
+// Screen-space reflections (SceneRenderer, Scene::Reflections; compiled in only with MDB_SSR): the reflection ray is
+// marched through this frame's opaque depth (u_ContactDepth, the jittered camera u_ContactVP) evenly in screen space,
+// then refined; a hit is looked up in last frame's resolved picture (u_SSRColor, the TAA history) where that point was
+// then (u_SSRPrevVP). a = how much to trust it: faded with roughness, at the screen's edges, towards the ray's end and
+// for rays coming back at the camera.
+#if defined(MDB_SSR) && !defined(MDB_WEB) && !defined(MDB_GRAPH)
+uniform int u_SSROn;
+uniform sampler2D u_SSRColor;     // unit 33
+uniform mat4 u_SSRPrevVP;
+uniform vec4 u_SSRParams;         // intensity, max distance (m), max roughness, thickness (m)
+float SSRViewDepth(vec2 ndc) {
+    float n = u_ContactNearFar.x, f = u_ContactNearFar.y, z = textureLod(u_ContactDepth, ndc * 0.5 + 0.5, 0.0).r * 2.0 - 1.0;
+    return 2.0 * n * f / (f + n - z * (f - n));
+}
+vec4 ScreenReflection(vec3 P, vec3 Ng, vec3 R, vec3 V, float rough) {
+    if (u_SSROn != 1 || u_SSRParams.x <= 0.0) return vec4(0.0);
+    float roughFade = 1.0 - smoothstep(u_SSRParams.z * 0.6, u_SSRParams.z, rough);
+    float facing = 1.0 - smoothstep(0.25, 0.75, dot(R, V));          // rays back at the camera leave the screen's depth
+    if (roughFade * facing <= 0.0) return vec4(0.0);
+    float viewDepth = (u_ContactVP * vec4(P, 1.0)).w;
+    vec3 start = P + Ng * (0.01 + 0.002 * viewDepth);
+    float len = u_SSRParams.y;
+    vec3 end = start + R * len;
+    vec4 c0 = u_ContactVP * vec4(start, 1.0), c1 = u_ContactVP * vec4(end, 1.0);
+    float nearW = u_ContactNearFar.x * 1.5;
+    if (c1.w < nearW) {                                              // stop in front of the near plane
+        float tc = (c0.w - nearW) / max(c0.w - c1.w, 1e-5);
+        c1 = mix(c0, c1, tc);
+        end = mix(start, end, tc);
+    }
+    // Screen position and 1 / depth interpolate linearly in screen space
+    float k0 = 1.0 / c0.w, k1 = 1.0 / c1.w;
+    vec2 s0 = c0.xy * k0, s1 = c1.xy * k1;
+    // keep the segment on the screen
+    vec2 d = s1 - s0;
+    float fEnd = 1.0;
+    if (d.x > 1e-6) fEnd = min(fEnd, (1.0 - s0.x) / d.x); else if (d.x < -1e-6) fEnd = min(fEnd, (-1.0 - s0.x) / d.x);
+    if (d.y > 1e-6) fEnd = min(fEnd, (1.0 - s0.y) / d.y); else if (d.y < -1e-6) fEnd = min(fEnd, (-1.0 - s0.y) / d.y);
+    fEnd = max(fEnd, 0.0);
+    float pixels = length(d * fEnd * vec2(textureSize(u_ContactDepth, 0)) * 0.5);
+    if (pixels < 2.0) return vec4(0.0);
+    const int STEPS = 16;
+    float jitter = ShadowNoise();
+    float thickness = u_SSRParams.w;
+    float fPrev = 0.0, fHit = -1.0, prevDepth = c0.w;
+    for (int i = 1; i <= STEPS; i++) {
+        float t = (float(i) - 1.0 + jitter) / float(STEPS);
+        float f = fEnd * t * t * 0.5 + fEnd * t * 0.5;                 // denser near the start (where hits matter most)
+        vec2 s = mix(s0, s1, f);
+        float rayDepth = 1.0 / mix(k0, k1, f);
+        float diff = rayDepth - SSRViewDepth(s);
+        // a hit: behind the depth seen, by less than the thickness plus how far this step went in depth (no gaps)
+        if (diff > 0.0 && diff < thickness + 0.01 * rayDepth + abs(rayDepth - prevDepth)) { fHit = f; break; }
+        fPrev = f;
+        prevDepth = rayDepth;
+    }
+    if (fHit < 0.0) return vec4(0.0);
+    // refine between the last sample in front and the hit
+    float lo = fPrev, hi = fHit;
+    for (int i = 0; i < 4; i++) {
+        float m = 0.5 * (lo + hi);
+        float rayDepth = 1.0 / mix(k0, k1, m);
+        if (rayDepth - SSRViewDepth(mix(s0, s1, m)) > 0.0) hi = m; else lo = m;
+    }
+    float w = 1.0 / mix(k0, k1, hi);
+    float tWorld = abs(c1.w - c0.w) > 1e-4 * c0.w ? clamp((w - c0.w) / (c1.w - c0.w), 0.0, 1.0) : hi;   // clip space is linear along the ray
+    vec3 hitPos = mix(start, end, tWorld);
+    vec4 pc = u_SSRPrevVP * vec4(hitPos, 1.0);
+    if (pc.w <= 0.0) return vec4(0.0);
+    vec2 uv = pc.xy / pc.w * 0.5 + 0.5;
+    if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) return vec4(0.0);
+    vec2 edge = smoothstep(vec2(0.0), vec2(0.08), uv) * (1.0 - smoothstep(vec2(0.92), vec2(1.0), uv));
+    float endFade = 1.0 - smoothstep(0.7, 1.0, tWorld);
+    vec3 c = textureLod(u_SSRColor, uv, 0.0).rgb;
+    return vec4(min(c, vec3(64.0)), roughFade * facing * edge.x * edge.y * endFade * u_SSRParams.x);
+}
+#endif
+
 uniform float u_PrefilterMaxLod;
 uniform float u_EnvRot;
 
@@ -784,7 +862,14 @@ void main() {
 #if !defined(MDB_WEB) || defined(MDB_WEB_PROBES)
     ProbeLighting(v_WorldPos, N, R, roughness, u_Ambient, diffuseLight, specularLight);
 #endif
-    color += ((1.0 - metallic) * diffuse * (1.0 - specAmb) * diffuseLight + specAmb * specularLight) * u_Ambient * AmbientOcclusion() * (1.0 - 0.5 * grassShade);
+    vec3 ambientSpec = specularLight * u_Ambient;
+#if defined(MDB_SSR) && !defined(MDB_WEB) && !defined(MDB_GRAPH)
+    if (!blend) {                                            // what is on screen replaces the environment where it's found
+        vec4 ssr = ScreenReflection(v_WorldPos, Ng, R, V, roughness);
+        ambientSpec = mix(ambientSpec, ssr.rgb, ssr.a);
+    }
+#endif
+    color += ((1.0 - metallic) * diffuse * (1.0 - specAmb) * diffuseLight * u_Ambient + specAmb * ambientSpec) * AmbientOcclusion() * (1.0 - 0.5 * grassShade);
 
     vec3 emissive = v_Emissive;
     if (u_UseEmissive == 1) emissive *= texture(u_EmissiveMap, v_TexCoord).rgb;

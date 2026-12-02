@@ -163,6 +163,12 @@ namespace Engine {
         // resolution (AO, view depth) texture, and how strong; 0 = not here (applied afterwards, or off)
         uint32_t AOMap = 0;
         float AOStrength = 1.0f;
+        // Screen-space reflections for the lit opaque pass (SceneRenderer): last frame's picture (the TAA history) and the
+        // view-projection it was drawn with; params = intensity, max distance, max roughness, thickness. 0 = off (and
+        // the rays march through ContactDepth, which SceneRenderer copies for them)
+        uint32_t SSRColor = 0;
+        glm::mat4 SSRPrevVP{ 1.0f };
+        glm::vec4 SSRParams{ 0.0f };
         glm::vec2 ScreenSize{ 1.0f };
     };
 
