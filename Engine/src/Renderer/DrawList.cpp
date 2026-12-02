@@ -34,6 +34,8 @@ namespace Engine {
         Transparent.clear();
         Selected.clear();
         for (auto& v : ShadowViews) v.clear();
+        for (auto& v : ShadowBoxes) v.clear();
+        ShadowCull.Section = -1;
         Views.clear();
         CascadeSplits = glm::vec4(0.0f);
         CascadeCount = 0;

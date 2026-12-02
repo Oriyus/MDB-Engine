@@ -121,6 +121,7 @@ namespace Engine {
             return e && std::string(e) == "1" ? std::make_unique<OcclusionOracle>() : nullptr;
         }();
         std::unique_ptr<OcclusionCulling> Occlusion;   // GPU occlusion culling of the opaque passes (made on first use)
+        uint32_t ShadowCullLog = 0;
         uint64_t OcclusionLog = 0;
         std::string AssetDir;                    // the project's Assets (Environments)
         std::string EngineDir;                   // the engine's files (Shaders)
@@ -588,6 +589,12 @@ namespace Engine {
         const bool occlusion = rendered && DepthPrepass && scene.OcclusionCulling && !I.Oracle && OcclusionCulling::Supported();
         if (!occlusion && I.Occlusion) I.Occlusion->Reset();
         I.Draws->WantBoxes = I.Oracle != nullptr || occlusion;   // the boxes only occlusion culling reads
+        // Sun shadow caster culling (OcclusionCulling::CullShadows) tests casters against this frame's pre-pass depth, so
+        // the shadow maps are drawn after the pre-pass then (it needs no shadows; the lit passes come after both)
+        const bool shadowCull = shadows && rendered && DepthPrepass && !wireframe && scene.ShadowCasterCulling &&
+            !I.Oracle && OcclusionCulling::Supported() && !(I.Occlusion && I.Occlusion->ShadowResting());
+        I.Draws->WantShadowBoxes = shadowCull;
+        if (!scene.ShadowCasterCulling && I.Occlusion) I.Occlusion->WakeShadows();
         // Reflection probes first: a capture draws the scene with the same shaders and its own draw list (Rendered only)
 #ifdef __EMSCRIPTEN__
         {   // WebGL2: probes need the lit shaders' MDB_WEB_PROBES variant (no texture unit to spare otherwise): switch while the
@@ -609,8 +616,10 @@ namespace Engine {
         if (rendered) I.Probes->Fill(scene, camera, *I.Draws);
         else { I.Draws->Probes.clear(); I.Draws->ProbeTexture = 0; }
         I.Gpu.Mark("uploads");
-        if (shadows) { PROFILE_SCOPE("Shadow passes"); scene.RenderShadows(I.Shadows, *I.Draws); }
-        I.Gpu.Mark("shadows");
+        if (shadows && !shadowCull) {
+            { PROFILE_SCOPE("Shadow passes"); scene.RenderShadows(I.Shadows, *I.Draws); }
+            I.Gpu.Mark("shadows");
+        }
 
         // 2) Scene into the HDR framebuffer, then the sky behind it
         I.HDR->Bind();
@@ -674,6 +683,29 @@ namespace Engine {
                 glDepthMask(GL_FALSE);
                 if (culling) { PROFILE_SCOPE("Occlusion culling"); I.Occlusion->Phase2(*I.Draws, I.HDR->GetDepthAttachment()); }
                 I.Gpu.Mark("depth pre-pass");
+                if (shadowCull) {
+                    {
+                        PROFILE_SCOPE("Shadow culling");
+                        if (!I.Occlusion) {
+                            I.Occlusion = std::make_unique<OcclusionCulling>();
+                            I.Occlusion->SetShaderDir(I.EngineDir + "Shaders");
+                        }
+                        I.Occlusion->CullShadows(*I.Draws, I.HDR->GetDepthAttachment(), view.GetViewProjection(),
+                            I.HDR->GetWidth(), I.HDR->GetHeight(), culling);   // Phase2 built this frame's pyramid
+                        const OcclusionCulling::Stats& st = I.Occlusion->LastShadowStats();
+                        RenderStats::ShadowCastersTested = st.Tested;
+                        RenderStats::ShadowCastersCulled = st.Culled;
+                        if (Profiler::Enabled() && ++I.ShadowCullLog % 300 == 0)
+                            ENGINE_INFO("profile: shadow caster culling: {} of {} sun casters left out", st.Culled, st.Tested);
+                    }
+                    glDepthMask(GL_TRUE);                  // the maps' clears and depth writes
+                    glDepthFunc(GL_LESS);
+                    { PROFILE_SCOPE("Shadow passes"); scene.RenderShadows(I.Shadows, *I.Draws); }
+                    I.Gpu.Mark("shadows");
+                    I.HDR->Bind();
+                    glDepthFunc(GL_LEQUAL);
+                    glDepthMask(GL_FALSE);
+                }
                 if (I.Oracle && rendered) { PROFILE_SCOPE("Occlusion oracle"); I.Oracle->Run(*I.Draws, view, I.HDR->GetDepthAttachment(), I.HDR->GetWidth(), I.HDR->GetHeight()); }
             }
             // Grass shading the ground under it (lit.frag GroundGrassShade): the fields' maps, for every lit pass below

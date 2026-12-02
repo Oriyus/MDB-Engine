@@ -4222,7 +4222,7 @@ private:
     // Stats drawn over the top-right corner of the viewport image
     void DrawStatsOverlay(const ImVec2& origin, const ImVec2& size) {
         using namespace Engine;
-        char lines[16][96];
+        char lines[20][96];
         int n = 0;
         std::snprintf(lines[n++], 96, "%.0f FPS  (%.2f ms)", ImGui::GetIO().Framerate, 1000.0f / std::max(ImGui::GetIO().Framerate, 1.0f));
         std::snprintf(lines[n++], 96, "Draw calls  %u", RenderStats::DrawCalls);
@@ -4239,6 +4239,8 @@ private:
         if (RenderStats::OcclusionTested > 0)
             std::snprintf(lines[n++], 96, "Occlusion   %u / %u hidden (%u + %u drawn)", RenderStats::OcclusionCulled, RenderStats::OcclusionTested,
                 RenderStats::OcclusionPhase0, RenderStats::OcclusionPhase1);
+        if (RenderStats::ShadowCastersTested > 0)
+            std::snprintf(lines[n++], 96, "Sun casters %u / %u culled", RenderStats::ShadowCastersCulled, RenderStats::ShadowCastersTested);
         if (RenderStats::Lights > 0)
             std::snprintf(lines[n++], 96, "Lights      %u / %u seen, %u max (%s)", RenderStats::LightsVisible, RenderStats::Lights, RenderStats::LightsPerCluster,
                 m_Scene.GpuLightBinning && Engine::LightClusters::GpuAvailable() ? "GPU" : "CPU");
@@ -4854,6 +4856,7 @@ private:
                 ImGui::MenuItem("GPU Light Binning", nullptr, &m_Scene.GpuLightBinning);
                 ImGui::SetItemTooltip("Sort point lights into clusters with a compute shader (off: on the CPU, to compare)");
                 ImGui::MenuItem("Occlusion Culling", nullptr, &m_Scene.OcclusionCulling, Engine::OcclusionCulling::Supported());
+                ImGui::MenuItem("Shadow Caster Culling", nullptr, &m_Scene.ShadowCasterCulling, Engine::OcclusionCulling::Supported());
                 ImGui::SetItemTooltip("Leave out of the opaque passes what the depth shows is hidden (GPU, two-phase Hi-Z;\n"
                     "rests where little is hidden). Needs the depth pre-pass and the Rendered view.");
                 ImGui::MenuItem("Shadow Atlas", nullptr, &m_ShowShadowAtlas);

@@ -1294,7 +1294,8 @@ namespace Engine {
                 "sun_cascades", c.SunCascades, "sun_cascades_drawn", c.SunCascadesDrawn,
                 "probes", c.Probes, "probe_bakes", c.ProbeBakes, "probe_cache_loads", c.ProbeCacheLoads,
                 "occlusion_tested", c.OcclusionTested, "occlusion_culled", c.OcclusionCulled,
-                "occlusion_phase0", c.OcclusionPhase0, "occlusion_phase1", c.OcclusionPhase1);
+                "occlusion_phase0", c.OcclusionPhase0, "occlusion_phase1", c.OcclusionPhase1,
+                "shadow_casters_tested", c.ShadowCastersTested, "shadow_casters_culled", c.ShadowCastersCulled);
         });
         // Where point lights are sorted into clusters (Scene::GpuLightBinning): "gpu" (a compute shader, the default)
         // or "cpu"; sets it first if given, returns the one in use
@@ -1311,6 +1312,11 @@ namespace Engine {
         scene.set_function("occlusion_culling", [this](sol::optional<bool> on) {
             if (on) ActiveScene->OcclusionCulling = *on;
             return ActiveScene->OcclusionCulling && OcclusionCulling::Supported();
+        });
+        // GPU culling of sun shadow casters (Scene::ShadowCasterCulling): sets it first if given, returns whether it is on
+        scene.set_function("shadow_culling", [this](sol::optional<bool> on) {
+            if (on) ActiveScene->ShadowCasterCulling = *on;
+            return ActiveScene->ShadowCasterCulling && OcclusionCulling::Supported();
         });
         // Level-of-detail distance scale (Scene::Lod.DistanceScale): reads it, or sets it first
         scene.set_function("lod_scale", [this](sol::optional<float> v) {

@@ -71,6 +71,7 @@ namespace Engine {
         int SunPass = 0;
         float TexelWorld = 0.0f;            // sun: size of one shadow-map texel in world units
         float DepthRange = 1.0f;            // sun: world distance covered by depth 0..1
+        bool GpuCull = false;               // its casters were culled on the GPU this frame (OcclusionCulling::CullShadows): drawn through DrawList::ShadowCull
     };
 
     // Everything one frame draws, built by Scene::BuildDrawList and uploaded once:
@@ -119,22 +120,40 @@ namespace Engine {
             std::vector<uint32_t> Vaos;     // per command
             std::vector<uint32_t> Tris;     // per command: triangles a draw of one instance (stats count every instance, as without culling)
         } Cull;
+        // Sun shadow caster culling (OcclusionCulling::CullShadows): the views marked GpuCull draw their batches through
+        // this (section 0, binding 1 = its Indices); ShadowBoxes: per view, two vec4 per index (world box), filled for the
+        // uncached sun cascades while WantShadowBoxes (input, kept across Clear)
+        GpuCull ShadowCull;
+        std::vector<std::vector<glm::vec4>> ShadowBoxes;
+        bool WantShadowBoxes = false;
         uint32_t IndexBufferID() const { return m_Buffers[1]; }
         std::vector<DrawBatch> Selected;    // the highlighted parts inside the view (editor outline), albedo only for alpha tests
         // Input, kept across Clear: entity handles (entt integral, sorted) to collect into Selected. Null or empty: none.
         const std::vector<uint32_t>* Highlight = nullptr;
-        // Motion vectors: each drawn entity's world matrix (with LocalOffset) last frame and this frame, by entt handle.
-        // Kept across Clear; BuildDrawList swaps them. A part not drawn last frame gets PrevModel = Model (no motion).
-        std::unordered_map<uint32_t, glm::mat4> PrevWorld, CurWorld;
+        // What the draw list keeps of each drawn entity from build to build (kept across Clear), in a flat table by entity
+        // index (Residents; terrains in TerrainResidents), so nothing is hashed or allocated per object per frame: its key
+        // (the entt integral: a reused index is a new entity), the build it was last seen in, its world matrix then (with
+        // LocalOffset: last frame's for motion vectors; not seen in the build before = no motion), whether it was a
+        // moving shadow caster (one starting or stopping refreshes the cached sun cascades' still casters), and its
+        // normal matrix, worked out once while the world matrix stays the same.
+        struct Resident {
+            uint32_t Key = ~0u;
+            uint64_t Seen = 0;
+            bool Moving = false, NormalOk = false;
+            glm::mat4 World{ 1.0f }, Normal{ 1.0f };
+        };
+        std::vector<Resident> Residents, TerrainResidents;
+        Resident& ResidentAt(uint32_t index, bool terrain) {
+            std::vector<Resident>& v = terrain ? TerrainResidents : Residents;
+            if (index >= v.size()) v.resize(size_t(index) + 1);
+            return v[index];
+        }
         // Skinned parts: each entity's bone palette this frame and last (by entt handle; kept across Clear), so lit.vert
         // can skin last frame's position too and the limbs get motion vectors of their own. Frame = the BuildDrawList
         // count it was last seen at; entries unseen for two builds are dropped. Batches point at Prev (map nodes are stable).
         struct BoneHistory { std::vector<glm::mat4> Prev, Cur; uint64_t Frame = 0; };
         std::unordered_map<uint32_t, BoneHistory> Bones;
         uint64_t BuildCount = 0;
-        // Shadow-casting parts that moved (or animate) last frame and this frame: one starting or stopping refreshes the
-        // cached sun cascades' still casters
-        std::unordered_set<uint32_t> PrevMoving, CurMoving;
         std::vector<std::vector<DrawBatch>> ShadowViews;    // the casters in each of Views
         std::vector<ShadowView> Views;      // this frame's shadow views (each point-light face, then the sun cascades)
         glm::vec4 CascadeSplits{ 0.0f };    // view depth where each sun cascade ends

@@ -148,6 +148,11 @@ namespace Engine {
         // GPU occlusion culling of the opaque scene (Renderer/OcclusionCulling; with the depth pre-pass, Rendered view,
         // desktop only). Not saved; MDB_OCCLUSION_CULLING=0 starts with it off (comparisons)
         bool OcclusionCulling = [] { const char* v = std::getenv("MDB_OCCLUSION_CULLING"); return !(v && std::string(v) == "0"); }();
+        // GPU culling of sun shadow casters whose shadow can't fall on anything seen (OcclusionCulling::CullShadows; same
+        // conditions, uncached cascades only). Off by default: on the sunlit village it culled 18% of the near cascades'
+        // casters for no frame-time gain (the pyramid and the dispatch cost what they saved). Not saved;
+        // MDB_SHADOW_CULLING=1 starts with it on
+        bool ShadowCasterCulling = [] { const char* v = std::getenv("MDB_SHADOW_CULLING"); return v && std::string(v) == "1"; }();
         // Entities the editor hides (the Hierarchy's eye; filled each frame in Edit mode, empty in the game): sorted
         // entt integrals of every hidden entity, descendants included. Their mesh parts, terrain chunks and grass
         // fields are not drawn (no shadows, no click picking either). Not saved.

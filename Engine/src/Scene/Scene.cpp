@@ -1803,6 +1803,12 @@ namespace Engine {
         viewFrusta.reserve(views.size());
         for (const auto& v : views) viewFrusta.emplace_back(v.ViewProj);
         list.ShadowViews.resize(views.size());
+        // Sun shadow caster culling on the GPU (OcclusionCulling::CullShadows) needs each caster's world box in the
+        // cascades drawn whole this frame (cached ones keep their content across frames, so they are never culled)
+        list.ShadowBoxes.resize(views.size());
+        bool shadowBoxes = false;
+        if (list.WantShadowBoxes)
+            for (const ShadowView& v : views) shadowBoxes = shadowBoxes || (v.Light < 0 && v.SunPass == 0 && !v.Cached);
 
         static thread_local std::vector<DrawList::Item> opaque, transparent;       // reused each frame
         static thread_local std::vector<std::vector<DrawList::Item>> shadow;
@@ -1959,11 +1965,14 @@ namespace Engine {
             glm::mat4 prevWorld = world;
             bool isNew = true, wasMoving = false;
             const uint32_t moveKey = (uint32_t)entt::to_integral(entity);
+            DrawList::Resident& res = list.ResidentAt((uint32_t)entt::to_entity(entity), false);
             {
-                const auto prev = list.PrevWorld.find(moveKey);
-                if (prev != list.PrevWorld.end()) { prevWorld = prev->second; isNew = false; }
-                list.CurWorld[moveKey] = world;
-                wasMoving = list.PrevMoving.count(moveKey) != 0;
+                if (res.Key == moveKey && res.Seen + 1 == list.BuildCount) { prevWorld = res.World; isNew = false; wasMoving = res.Moving; }
+                if (res.Key != moveKey || res.World != world) res.NormalOk = false;
+                res.Key = moveKey;
+                res.Seen = list.BuildCount;
+                res.World = world;
+                res.Moving = false;
             }
             // Last frame's bone palette (motion vectors of the limbs): the one kept from the build before, if there was one
             const std::vector<glm::mat4>* prevBones = bones;
@@ -1983,7 +1992,7 @@ namespace Engine {
             // neither pass, and its shadow would blink out for a frame (a caster that jitters still/moving flickers)
             casterMoving = moving || wasMoving || isNew;
             if (shadowSettings && mr.CastShadows) {
-                if (moving) list.CurMoving.insert(moveKey);
+                if (moving) res.Moving = true;
                 if (moving || moving != wasMoving || isNew) {
                     glm::vec3 center, extent;
                     Frustum::WorldBox(world, mn, mx, center, extent);
@@ -2004,7 +2013,8 @@ namespace Engine {
             InstanceData base;
             base.Model = world;
             base.PrevModel = prevWorld;
-            base.Normal = glm::mat4(glm::transpose(glm::inverse(glm::mat3(world))));
+            if (!res.NormalOk) { res.Normal = glm::mat4(glm::transpose(glm::inverse(glm::mat3(world)))); res.NormalOk = true; }
+            base.Normal = res.Normal;
             // Info.w: the drawn geometry carries wind weights per vertex (vegetation COLOR_0): lit.vert / shadow.vert use them
             base.Info = glm::ivec4((int)entt::to_integral(entity), 0, 0, geometry->HasVertexWind() ? 1 : 0);
             // Wind (lit.vert / shadow.vert): its amount, and the mesh's height range (local) that sets how much each vertex moves
@@ -2036,6 +2046,11 @@ namespace Engine {
 
                 DrawList::Item item;
                 item.Instance = list.AddInstance(inst);
+                if (anyShadow && shadowBoxes) {              // shadow caster culling: the box goes with the shadow items
+                    if (!boxKnown) { Frustum::WorldBox(world, mn, mx, boxCenter, boxExtent); boxKnown = true; }
+                    item.BoxCenter = boxCenter;
+                    item.BoxExtent = boxExtent;
+                }
                 DrawBatch& b = item.State;
                 b.Geometry = geometry;
                 b.Part = split ? (int32_t)i : -1;
@@ -2116,8 +2131,11 @@ namespace Engine {
             const glm::mat4 world = GetWorldMatrix(entity);
             const uint32_t key = (uint32_t)entt::to_integral(entity) | 0x80000000u;   // apart from a Mesh Renderer's entry
             glm::mat4 prevWorld = world;
-            if (const auto prev = list.PrevWorld.find(key); prev != list.PrevWorld.end()) prevWorld = prev->second;
-            list.CurWorld[key] = world;
+            DrawList::Resident& res = list.ResidentAt((uint32_t)entt::to_entity(entity), true);
+            if (res.Key == key && res.Seen + 1 == list.BuildCount) prevWorld = res.World;
+            res.Key = key;
+            res.Seen = list.BuildCount;
+            res.World = world;
             // Sculpted or moved: the point lights near the changed ground draw their shadows again next frame
             const bool changed = prevWorld != world || data.DrawnRevision != data.Revision();
             data.DrawnRevision = data.Revision();
@@ -2177,6 +2195,7 @@ namespace Engine {
                 item.Instance = use;
                 item.State.Geometry = ch.Geometry.get();
                 item.State.Part = ch.Part();               // the level and stitch variant (TerrainChunkMesh)
+                if (anyShadow && shadowBoxes) Frustum::WorldBox(world, ch.Min, ch.Max, item.BoxCenter, item.BoxExtent);
                 if (anyShadow) {
                     DrawList::Item sh = item;                // plain opaque casters
                     for (size_t v = 0; v < views.size(); v++) if (inView[v]) shadow[v].push_back(sh);
@@ -2189,16 +2208,15 @@ namespace Engine {
             }
         }
 
-        list.PrevWorld.swap(list.CurWorld);               // this frame's matrices are next frame's "previous"
-        list.CurWorld.clear();
-        list.PrevMoving.swap(list.CurMoving);
-        list.CurMoving.clear();
         { PROFILE_SCOPE("Sort into batches");
         list.OpaqueFirst = (uint32_t)list.Indices.size();
         list.AddBatches(opaque, list.Opaque, DrawList::Order::ByState, list.WantBoxes ? &list.OpaqueBoxes : nullptr);
         list.AddBatches(transparent, list.Transparent, DrawList::Order::BackToFront);
         if (!selected.empty()) list.AddBatches(selected, list.Selected, DrawList::Order::ByState);
-        for (size_t v = 0; v < views.size(); v++) list.AddBatches(shadow[v], list.ShadowViews[v], DrawList::Order::ByState);
+        for (size_t v = 0; v < views.size(); v++) {
+            const bool boxes = shadowBoxes && views[v].Light < 0 && views[v].SunPass == 0 && !views[v].Cached;
+            list.AddBatches(shadow[v], list.ShadowViews[v], DrawList::Order::ByState, boxes ? &list.ShadowBoxes[v] : nullptr);
+        }
         }
         {   // Point lights without a shadow slot into the camera's clusters
             PROFILE_SCOPE("Light clusters");
@@ -2243,7 +2261,7 @@ namespace Engine {
         if (views.size() != list.ShadowViews.size()) return;   // the list was built without shadows
         list.Bind();
 
-        auto drawCasters = [&](Shader& base, const std::vector<DrawBatch>& batches) {
+        auto drawCasters = [&](Shader& base, const std::vector<DrawBatch>& batches, const DrawList::GpuCull* gpuCull = nullptr) {
             base.SetInt("u_Texture", 0);
             CullSwitch cull;
             const SGBinding* graph = nullptr;
@@ -2270,7 +2288,7 @@ namespace Engine {
                 }
                 SetBones(sh, b.Bones);
                 sh.SetInt("u_InstanceBase", (int)b.First);
-                DrawBatchGeometry(b);
+                DrawBatchGeometry(b, gpuCull);
             }
         };
 
@@ -2311,7 +2329,12 @@ namespace Engine {
                     cc.LiveDirty = movers;
                 } else ctx.Sun->Bind(face);                      // this cascade's layer
                 sh.SetMat4("u_LightVP", view.ViewProj);
-                drawCasters(sh, list.ShadowViews[v]);
+                if (view.GpuCull && list.ShadowCull.Section >= 0) {   // casters culled on the GPU: their compacted indices
+                    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, list.ShadowCull.Indices);
+                    drawCasters(sh, list.ShadowViews[v], &list.ShadowCull);
+                    list.Bind();
+                }
+                else drawCasters(sh, list.ShadowViews[v]);
             }
         }
         if (inAtlas) ctx.Atlas->EndTiles();

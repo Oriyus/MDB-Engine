@@ -31,6 +31,7 @@ namespace Engine {
     // are copied as they are. Measured in Scenes/interiors.json: see CLAUDE.md.
     class OcclusionCulling {
     public:
+        struct Stats { uint32_t Tested = 0, Culled = 0, Phase0 = 0, Phase1 = 0; };   // see LastStats / LastShadowStats
         OcclusionCulling();
         ~OcclusionCulling();
         OcclusionCulling(const OcclusionCulling&) = delete;
@@ -57,12 +58,29 @@ namespace Engine {
         // pyramids and dispatches only cost time (the village: about 0.2 ms a frame for 3% hidden)
         bool Resting() const { return m_Rest > 0; }
 
+        // Sun shadow caster culling, after the whole pre-pass (SceneRenderer draws the shadow maps after it then): every
+        // caster of an uncached sun cascade (ShadowView::SunPass 0, boxes in DrawList::ShadowBoxes) is tested as its box
+        // swept along the light through the cascade's depth range (the convex hull of the box and the box moved that far:
+        // everything its shadow can fall on) against this frame's pyramid from the camera. If that volume is off the
+        // screen, wholly behind the camera, or behind the depth everywhere it covers, no visible surface can receive its
+        // shadow (glass and fog lie in front of the depth, so they count as visible): it is left out of that cascade.
+        // Cached cascades and lights' atlas squares are never culled (their maps are kept for later frames, when the
+        // camera may see more). pyramidReady: Phase2 built this frame's pyramid already (else it is built from depthTex).
+        // Sets list.ShadowCull and the views' GpuCull; false when nothing could be culled.
+        bool CullShadows(DrawList& list, uint32_t depthTex, const glm::mat4& viewProj, uint32_t width, uint32_t height, bool pyramidReady);
+        const Stats& LastShadowStats() const { return m_ShadowStats; }   // Tested / Culled casters (view x part pairs)
+        // Shadow culling rests like the opaque one (under kMinShare culled for kLowReads readings: kRestFrames frames off).
+        // Called once a frame before the draw list is built: true = not this frame (the maps are drawn as usual)
+        bool ShadowResting();
+        void WakeShadows() { m_SRest = 0; m_SLow = 0; m_SRunFrames = 0; }   // the setting turned off: next time it starts afresh
+
         // Counts from a few frames ago (read back without waiting): parts that could be culled, culled from the lit
         // pass, drawn in phase 0 and found visible in phase 1
-        struct Stats { uint32_t Tested = 0, Culled = 0, Phase0 = 0, Phase1 = 0; };
         const Stats& LastStats() const { return m_Stats; }
 
     private:
+        bool EnsureShaders();
+        void EnsureHiZ(uint32_t width, uint32_t height);
         void BuildHiZ(uint32_t depthTex);
         void Dispatch(int phase, const glm::mat4& viewProj, bool acceptAll);
         void ReadStats();
@@ -79,7 +97,8 @@ namespace Engine {
         uint32_t m_Entries = 0, m_Flags = 0, m_Commands = 0, m_Out[3] = { 0, 0, 0 }, m_StatsBuf = 0;
         size_t m_EntryCap = 0, m_FlagCap = 0, m_CmdCap = 0, m_OutCap = 0;
         uint32_t m_Count = 0, m_CmdCount = 0, m_Tested = 0;
-        struct Entry { glm::vec4 Center, Extent; uint32_t Instance, Cmd, First, Slot; };
+        // Sweep: xyz = how far the box is swept (shadow culling; w 1), w 0 = a plain box
+        struct Entry { glm::vec4 Center, Extent, Sweep; uint32_t Instance, Cmd, First, Slot; };
         std::vector<Entry> m_EntryData;
         std::vector<uint32_t> m_CmdData;
 
@@ -93,6 +112,18 @@ namespace Engine {
         static constexpr int kLowReads = 8, kRestFrames = 120;
         int m_Rest = 0, m_Low = 0, m_RunFrames = 0;
         Stats m_Stats;
+
+        // Shadow caster culling: its own entries, commands, compacted indices and stats (and stats ring)
+        uint32_t m_SEntries = 0, m_SCommands = 0, m_SOut = 0, m_SStats = 0;
+        size_t m_SEntryCap = 0, m_SCmdCap = 0, m_SOutCap = 0;
+        uint32_t m_SRing[kRing] = {};
+        void* m_SRingPtr[kRing] = {};
+        int m_SRingAt = 0;
+        uint64_t m_SFrames = 0;
+        std::vector<Entry> m_SEntryData;
+        std::vector<uint32_t> m_SCmdData;
+        Stats m_ShadowStats;
+        int m_SRest = 0, m_SLow = 0, m_SRunFrames = 0;
     };
 
 } // namespace Engine
