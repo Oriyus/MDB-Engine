@@ -7,6 +7,7 @@
 #include "Renderer/Buffer.h"
 #include "Core/Log.h"
 #include "Runtime/AssetPrefetch.h"
+#include <cstring>
 
 #include <glad/glad.h>
 #include <stb_image.h>
@@ -208,6 +209,80 @@ namespace Engine {
             for (int x = sx; x <= sx + qx; x++)
                 if ((*m_Holes)[size_t(z) * m_Res + x]) return true;
         return false;
+    }
+
+    bool TerrainData::PatchFrom(const TerrainData& base, Patch& out) const {
+        out = Patch{};
+        if (m_Res != base.m_Res || m_SplatRes != base.m_SplatRes) return false;
+        const int n = (int)m_Res;
+        glm::ivec4 r(n, n, -1, -1);
+        const std::vector<float>& a = *m_Heights, & b = *base.m_Heights;
+        const bool holes = m_Holes || base.m_Holes;
+        for (int z = 0; z < n; z++)
+            for (int x = 0; x < n; x++) {
+                const size_t i = size_t(z) * n + x;
+                if (a[i] != b[i] || (holes && HoleAt(x, z) != base.HoleAt(x, z)))
+                    r = glm::ivec4(std::min(r.x, x), std::min(r.y, z), std::max(r.z, x), std::max(r.w, z));
+            }
+        if (r.z >= r.x) {
+            out.Rect = r;
+            bool anyHole = false;
+            for (int z = r.y; z <= r.w; z++)
+                for (int x = r.x; x <= r.z; x++) {
+                    out.Heights.push_back(a[size_t(z) * n + x]);
+                    const bool h = HoleAt(x, z);
+                    out.Holes.push_back(h ? 1 : 0);
+                    anyHole = anyHole || h || base.HoleAt(x, z);
+                }
+            if (!anyHole) out.Holes.clear();
+        }
+        const int s = (int)m_SplatRes;
+        glm::ivec4 q(s, s, -1, -1);
+        const std::vector<uint8_t>& p = *m_Splat, & o = *base.m_Splat;
+        if (&p != &o)
+            for (int z = 0; z < s; z++)
+                for (int x = 0; x < s; x++) {
+                    const size_t i = (size_t(z) * s + x) * 4;
+                    if (std::memcmp(&p[i], &o[i], 4) != 0)
+                        q = glm::ivec4(std::min(q.x, x), std::min(q.y, z), std::max(q.z, x), std::max(q.w, z));
+                }
+        if (q.z >= q.x) {
+            out.SplatRect = q;
+            for (int z = q.y; z <= q.w; z++)
+                out.Splat.insert(out.Splat.end(), p.begin() + (size_t(z) * s + q.x) * 4, p.begin() + (size_t(z) * s + q.z + 1) * 4);
+        }
+        return true;
+    }
+
+    bool TerrainData::ApplyPatch(const Patch& patch) {
+        const glm::ivec4 r = patch.Rect, q = patch.SplatRect;
+        const bool heights = r.z >= r.x, paint = q.z >= q.x;
+        const size_t hn = heights ? size_t(r.z - r.x + 1) * (r.w - r.y + 1) : 0;
+        const size_t sn = paint ? size_t(q.z - q.x + 1) * (q.w - q.y + 1) * 4 : 0;
+        if (heights && (r.x < 0 || r.y < 0 || r.z >= (int)m_Res || r.w >= (int)m_Res || patch.Heights.size() != hn ||
+                        (!patch.Holes.empty() && patch.Holes.size() != hn))) return false;
+        if (paint && (q.x < 0 || q.y < 0 || q.z >= (int)m_SplatRes || q.w >= (int)m_SplatRes || patch.Splat.size() != sn)) return false;
+        if (heights) {
+            OwnHeights();
+            const int w = r.z - r.x + 1;
+            for (int z = r.y; z <= r.w; z++)
+                std::copy_n(patch.Heights.begin() + size_t(z - r.y) * w, w, m_Heights->begin() + size_t(z) * m_Res + r.x);
+            if (!patch.Holes.empty()) {
+                OwnHoles();
+                for (int z = r.y; z <= r.w; z++)
+                    std::copy_n(patch.Holes.begin() + size_t(z - r.y) * w, w, m_Holes->begin() + size_t(z) * m_Res + r.x);
+                if (std::find(m_Holes->begin(), m_Holes->end(), 1) == m_Holes->end()) m_Holes.reset();
+            }
+            MarkHeights(r.x, r.y, r.z, r.w);
+        }
+        if (paint) {
+            OwnSplat();
+            const size_t w = size_t(q.z - q.x + 1) * 4;
+            for (int z = q.y; z <= q.w; z++)
+                std::copy_n(patch.Splat.begin() + size_t(z - q.y) * w, w, m_Splat->begin() + (size_t(z) * m_SplatRes + q.x) * 4);
+            MarkSplat(q.x, q.y, q.z, q.w);
+        }
+        return true;
     }
 
     bool TerrainData::TakeEditRect(glm::ivec4& rect) const {

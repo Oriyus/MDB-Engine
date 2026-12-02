@@ -2899,6 +2899,13 @@ namespace Engine {
             float h;
             return !tp.T->Data->HeightAt(tp.T->Size, tp.Local.x, tp.Local.z, h);
         });
+        // The paint weights at a point (4 layers, 0..1, summing to 1), or nil off every terrain
+        terrain.set_function("weights", [this, pickTerrain](const glm::vec3& pos) -> sol::object {
+            TerrainPick tp;
+            if (!pickTerrain(pos, sol::object(), tp)) return sol::make_object(*Lua, sol::lua_nil);
+            const glm::vec4 w = tp.T->Data->WeightsAt(tp.Local.x / tp.T->Size.x + 0.5f, tp.Local.z / tp.T->Size.y + 0.5f);
+            return sol::make_object(*Lua, Lua->create_table_with(1, w.x, 2, w.y, 3, w.z, 4, w.w));
+        });
         terrain.set_function("revision", [this, pickTerrain](const glm::vec3& pos) -> sol::object {
             TerrainPick tp;
             if (!pickTerrain(pos, sol::object(), tp)) return sol::make_object(*Lua, sol::lua_nil);

@@ -5,6 +5,8 @@
 #include "Scene/EntityJson.h"
 #include "Scene/SceneSerializer.h"
 #include "Core/Log.h"
+#include "Scene/Terrain.h"
+#include <cstring>
 
 namespace Engine {
 
@@ -90,6 +92,74 @@ namespace Engine {
         }
     }
 
+    // ---- terrains sculpted at run time: what differs from the terrain file, as base64 bytes
+    namespace {
+        const char* kB64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        std::string ToBase64(const void* data, size_t size) {
+            const uint8_t* p = static_cast<const uint8_t*>(data);
+            std::string out;
+            out.reserve((size + 2) / 3 * 4);
+            for (size_t i = 0; i < size; i += 3) {
+                const uint32_t v = (uint32_t(p[i]) << 16) | (i + 1 < size ? uint32_t(p[i + 1]) << 8 : 0) | (i + 2 < size ? p[i + 2] : 0);
+                out += kB64[(v >> 18) & 63];
+                out += kB64[(v >> 12) & 63];
+                out += i + 1 < size ? kB64[(v >> 6) & 63] : '=';
+                out += i + 2 < size ? kB64[v & 63] : '=';
+            }
+            return out;
+        }
+        bool FromBase64(const std::string& s, std::vector<uint8_t>& out) {
+            out.clear();
+            uint32_t v = 0;
+            int bits = 0;
+            for (char c : s) {
+                if (c == '=') break;
+                const char* f = std::strchr(kB64, c);
+                if (!f || !c) return false;
+                v = (v << 6) | uint32_t(f - kB64);
+                bits += 6;
+                if (bits >= 8) { bits -= 8; out.push_back(uint8_t(v >> bits)); }
+            }
+            return true;
+        }
+        // The terrain an entity's file gives (flat when it has none)
+        std::shared_ptr<TerrainData> TerrainBase(const TerrainComponent& t, const ResourceRegistry& resources) {
+            std::shared_ptr<TerrainData> base;
+            if (!t.DataPath.empty() && resources.LoadTerrain) base = resources.LoadTerrain(t.DataPath);
+            if (!base) base = std::make_shared<TerrainData>(t.Data ? t.Data->Resolution() : 129u);
+            return base;
+        }
+        json PatchToJson(const TerrainData::Patch& p) {
+            json j;
+            if (p.Rect.z >= p.Rect.x) {
+                j["rect"] = { p.Rect.x, p.Rect.y, p.Rect.z, p.Rect.w };
+                j["heights"] = ToBase64(p.Heights.data(), p.Heights.size() * sizeof(float));
+                if (!p.Holes.empty()) j["holes"] = ToBase64(p.Holes.data(), p.Holes.size());
+            }
+            if (p.SplatRect.z >= p.SplatRect.x) {
+                j["splatRect"] = { p.SplatRect.x, p.SplatRect.y, p.SplatRect.z, p.SplatRect.w };
+                j["splat"] = ToBase64(p.Splat.data(), p.Splat.size());
+            }
+            return j;
+        }
+        bool PatchFromJson(const json& j, TerrainData::Patch& p) {
+            std::vector<uint8_t> bytes;
+            auto rect = [](const json& r) { return glm::ivec4(r.at(0).get<int>(), r.at(1).get<int>(), r.at(2).get<int>(), r.at(3).get<int>()); };
+            if (j.contains("rect")) {
+                p.Rect = rect(j["rect"]);
+                if (!FromBase64(j.value("heights", std::string()), bytes) || bytes.size() % sizeof(float)) return false;
+                p.Heights.resize(bytes.size() / sizeof(float));
+                std::memcpy(p.Heights.data(), bytes.data(), bytes.size());
+                if (j.contains("holes") && !FromBase64(j["holes"].get<std::string>(), p.Holes)) return false;
+            }
+            if (j.contains("splatRect")) {
+                p.SplatRect = rect(j["splatRect"]);
+                if (!FromBase64(j.value("splat", std::string()), p.Splat)) return false;
+            }
+            return true;
+        }
+    }
+
     json EntityState(Scene& scene, entt::entity handle, const ResourceRegistry& resources) {
         Entity e(handle, &scene);
         json j;
@@ -120,6 +190,15 @@ namespace Engine {
             }
             j["ragdollPose"] = { { "nodes", std::move(nodes) }, { "world", std::move(world) } };
         }
+        // A terrain sculpted or painted at run time (terrain.sculpt): the rectangle that differs from its file
+        if (const auto* tc = scene.Registry().try_get<TerrainComponent>(handle); tc && tc->Data) {
+            const std::shared_ptr<TerrainData> base = TerrainBase(*tc, resources);
+            TerrainData::Patch patch;
+            if (base.get() != tc->Data.get() && base->Hash() != tc->Data->Hash()) {
+                if (tc->Data->PatchFrom(*base, patch)) { if (!patch.Empty()) j["terrainPatch"] = PatchToJson(patch); }
+                else ENGINE_WARN("Saving '{}': its terrain's resolution differs from its file, the changes are not kept", j["name"].get<std::string>());
+            }
+        }
         return j;
     }
 
@@ -145,6 +224,21 @@ namespace Engine {
         ComponentsFromJson(j, e, resources);
         if (auto as = j.find("animState"); as != j.end() && as->is_object())
             if (auto* an = scene.Registry().try_get<AnimatorComponent>(e.GetHandle())) AnimStateFromJson(*as, *an);
+        // A terrain: its file's data plus what was sculpted (the data object it may still have can hold later edits)
+        if (auto* tc = scene.Registry().try_get<TerrainComponent>(e.GetHandle()); tc && tc->Data && j.contains("terrain")) {
+            char hex[17];
+            std::snprintf(hex, sizeof(hex), "%016llx", (unsigned long long)tc->Data->Hash());
+            const std::string want = j["terrain"].value("dataHash", std::string());
+            if (!want.empty() && want != hex) {
+                std::shared_ptr<TerrainData> base = TerrainBase(*tc, resources);
+                auto data = std::make_shared<TerrainData>(*base);
+                TerrainData::Patch patch;
+                if (auto tp = j.find("terrainPatch"); tp != j.end() && tp->is_object())
+                    if (!PatchFromJson(*tp, patch) || !data->ApplyPatch(patch))
+                        ENGINE_WARN("'{}': the saved terrain changes don't fit its terrain file any more", name);
+                tc->Data = std::move(data);
+            }
+        }
         if (auto rp = j.find("ragdollPose"); rp != j.end() && rp->is_object())
             if (auto* rc = scene.Registry().try_get<RagdollComponent>(e.GetHandle()); rc && rc->Active) {
                 rc->RestoreNodes.clear();

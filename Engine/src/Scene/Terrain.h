@@ -85,6 +85,20 @@ namespace Engine {
         void ClearHoles();
         const std::vector<uint8_t>* Holes() const { return m_Holes.get(); }   // null when there are none
 
+        // ---- differences from another terrain of the same resolution: the smallest rectangle of samples whose height
+        // or hole differs, and of paint texels that differ (save games store only what was sculpted at run time).
+        // An empty rectangle has z < x.
+        struct Patch {
+            glm::ivec4 Rect{ 0, 0, -1, -1 };          // samples x0, z0, x1, z1 (inclusive)
+            std::vector<float> Heights;               // the rectangle, row-major
+            std::vector<uint8_t> Holes;               // the same, 1 = hole; empty = no holes in it on either side
+            glm::ivec4 SplatRect{ 0, 0, -1, -1 };     // paint texels
+            std::vector<uint8_t> Splat;               // RGBA8
+            bool Empty() const { return Rect.z < Rect.x && SplatRect.z < SplatRect.x; }
+        };
+        bool PatchFrom(const TerrainData& base, Patch& out) const;   // false: the resolutions differ
+        bool ApplyPatch(const Patch& patch);                          // false: it doesn't fit (nothing changed)
+
         // ---- what changed since the last call (samples, inclusive): physics rebuilds that part, navigation re-bakes it.
         // False if nothing changed. Any copy starts with what its original had pending.
         bool TakeEditRect(glm::ivec4& rect) const;
