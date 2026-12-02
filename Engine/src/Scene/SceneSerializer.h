@@ -9,6 +9,7 @@
 #include <nlohmann/json.hpp>
 #include <memory>
 #include <string>
+#include <unordered_set>
 
 namespace Engine {
 
@@ -44,6 +45,10 @@ namespace Engine {
         // A material file with this look (older files kept it on the Mesh Renderer): an existing one under
         // Materials/Generated with the same values, else a new one named after nameHint. Its path; "" if it can't be made.
         std::function<std::string(const std::string& nameHint, const MaterialDesc&)> MaterialForLook;
+        // For reading a level's files ahead (Runtime/AssetPrefetch): the Assets folder (ends in '/'), and the absolute
+        // paths of the models and images loaded already. Either may be empty (no prefetch).
+        std::string AssetDir, BuiltinModel;   // BuiltinModel: the file of geometry "model"
+        std::function<std::unordered_set<std::string>()> LoadedAssets;
     };
 
     // Everything about a level that isn't an entity. The scene's ambient intensity is saved

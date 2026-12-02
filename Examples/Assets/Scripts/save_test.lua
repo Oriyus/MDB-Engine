@@ -2,7 +2,8 @@
 --   MDB_SCENE=tactics_test.json MDB_AUTOPLAY=1 MDB_TEST_SCRIPT=Scripts/save_test.lua MDB_SAVE_DIR=<folder>
 -- Prints "save_test: PASS ..." / "FAIL ..." lines and "save_test: done" at the end.
 -- The script keeps its progress (phase) through on_save / on_load, and travels between the levels
--- with level.change{ carry = { self } }, so each load or level change continues where it left off.
+-- with level.change{ carry = { self } }, so each load or level change continues where it left off (doing
+-- nothing while a change waits for the next level to be read: level.loading()).
 
 local phase = 1
 local frame = 0
@@ -40,6 +41,7 @@ function on_load(self, data)
 end
 
 function on_update(self, dt)
+    if level.loading() then return end   -- a level change waits while the next level is read: still the old level
     frame = frame + 1
     if frame < 5 then return end      -- let the level's own scripts settle first
     step = step + 1

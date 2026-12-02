@@ -1,5 +1,6 @@
 #include "Renderer/TextureCompress.h"
 #include "Core/Log.h"
+#include "Runtime/AssetPrefetch.h"
 #include "Core/Parallel.h"
 
 #include <glad/glad.h>
@@ -10,6 +11,8 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <memory>
+#include <sstream>
 #include <condition_variable>
 #include <deque>
 #include <functional>
@@ -245,7 +248,11 @@ namespace Engine::TextureCompress {
         if (g_CacheDir.empty() || !Enabled()) return false;
         Scan();
         if (!g_Entries.count(name)) return false;
-        std::ifstream f(std::filesystem::u8path(g_CacheDir + name + ".mdbtex"), std::ios::binary);
+        const std::string file = g_CacheDir + name + ".mdbtex";
+        std::unique_ptr<std::istream> in;
+        if (std::string pre; AssetPrefetch::TakeFile(file, pre)) in = std::make_unique<std::istringstream>(std::move(pre));   // read ahead
+        else in = std::make_unique<std::ifstream>(std::filesystem::u8path(file), std::ios::binary);
+        std::istream& f = *in;
         char magic[8];
         uint32_t head[5];                                    // format, width, height, levels, srgb
         if (!f.read(magic, 8) || std::memcmp(magic, kMagic, 8) != 0 || !f.read(reinterpret_cast<char*>(head), sizeof(head))) return false;
@@ -294,6 +301,14 @@ namespace Engine::TextureCompress {
         constexpr uint8_t kEncoderVersion = 1;
         const uint8_t tag[2] = { kEncoderVersion, (uint8_t)(srgb ? 1 : 0) };
         return Hash(tag, 2, Hash(data, size));
+    }
+
+    void ContentKeys(const void* data, size_t size, uint64_t& srgbKey, uint64_t& linearKey) {
+        constexpr uint8_t kEncoderVersion = 1;   // as in ContentKey
+        const uint64_t h = Hash(data, size);
+        const uint8_t a[2] = { kEncoderVersion, 1 }, b[2] = { kEncoderVersion, 0 };
+        srgbKey = Hash(a, 2, h);
+        linearKey = Hash(b, 2, h);
     }
 
     std::vector<std::string> EntriesFor(const std::string& hashName) {

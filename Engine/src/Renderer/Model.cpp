@@ -1,7 +1,9 @@
 #include "Renderer/Model.h"
 #include "Core/Log.h"
+#include "Runtime/AssetPrefetch.h"
 
 #include <assimp/Importer.hpp>
+#include <chrono>
 #include <assimp/scene.h>
 #include <assimp/postprocess.h>
 #include <assimp/material.h>
@@ -188,16 +190,32 @@ namespace Engine {
         }
     }
 
+    void Model::FlattenImport(Assimp::Importer& importer, const std::string& path) {
+        const aiScene* scene = importer.GetScene();
+        if (!scene || (scene->mFlags & AI_SCENE_FLAGS_INCOMPLETE) || scene->mNumMeshes == 0) return;
+        for (unsigned i = 0; i < scene->mNumMeshes; i++) if (scene->mMeshes[i]->HasBones()) return;
+        std::string ext = fs::path(path).extension().string();
+        std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return (char)std::tolower(c); });
+        const bool gltfFile = ext == ".gltf" || ext == ".glb";
+        const nlohmann::json gltf = gltfFile ? ReadGltfJson(path, ext == ".glb") : nlohmann::json(nlohmann::json::value_t::discarded);
+        std::vector<TaggedMesh> tagged;
+        if (DescribeNodes(scene, ReadGltfNodeExtras(gltf), tagged)) return;
+        if (importer.ApplyPostProcessing(aiProcess_PreTransformVertices)) importer.SetPropertyInteger("MDB_FLATTENED", 1);
+    }
+
     Model::Model(const std::string& path) {
+        struct Timer {               // Model::LoadSeconds (nested constructors counted once)
+            std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+            Timer() { s_LoadDepth++; }
+            ~Timer() { if (--s_LoadDepth == 0) s_LoadSeconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(); }
+        } timer;
         // Read without flattening first: a model with bones keeps its node tree for animation.
         // Anything else is flattened afterwards (PreTransformVertices), as before.
-        Assimp::Importer importer;
-        const aiScene* scene = importer.ReadFile(path,
-            aiProcess_Triangulate |
-            aiProcess_GenSmoothNormals |
-            aiProcess_JoinIdenticalVertices |
-            aiProcess_SortByPType |
-            aiProcess_LimitBoneWeights);          // at most 4 bones per vertex
+        // A level load may have imported it already on a worker thread (Runtime/AssetPrefetch), with the same flags
+        std::unique_ptr<Assimp::Importer> prefetched = AssetPrefetch::TakeModel(path);
+        Assimp::Importer own;
+        Assimp::Importer& importer = prefetched ? *prefetched : own;
+        const aiScene* scene = prefetched ? importer.GetScene() : importer.ReadFile(path, AssetPrefetch::ModelImportFlags());
 
         if (!scene || (scene->mFlags & AI_SCENE_FLAGS_INCOMPLETE) || scene->mNumMeshes == 0) {
             ENGINE_ERROR("Failed to load model '{}': {}", path, importer.GetErrorString());
@@ -226,7 +244,8 @@ namespace Engine {
         // (PreTransformVertices joins every mesh of one material into one, levels included)
         std::vector<TaggedMesh> tagged;
         const bool hasTags = !skinned && DescribeNodes(scene, ReadGltfNodeExtras(gltf), tagged);
-        if (!skinned && !hasTags) scene = importer.ApplyPostProcessing(aiProcess_PreTransformVertices);
+        if (!skinned && !hasTags && importer.GetPropertyInteger("MDB_FLATTENED", 0) == 0)   // (done already by FlattenImport)
+            scene = importer.ApplyPostProcessing(aiProcess_PreTransformVertices);
         if (!scene) {
             ENGINE_ERROR("Failed to load model '{}': {}", path, importer.GetErrorString());
             return;

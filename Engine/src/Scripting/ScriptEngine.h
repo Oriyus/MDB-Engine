@@ -34,6 +34,10 @@ namespace Engine {
         virtual std::string LevelEntry() const = 0;
         virtual bool Arrived() const = 0;          // this level was entered by level.change (not a load or a new game)
         virtual float PlayTime() const = 0;
+        // Read a level's files ahead (level.preload); false if there is no such scene file
+        virtual bool PreloadLevel(const std::string& scene) { (void)scene; return false; }
+        // A level change or load waiting for its files: 0..1; -1 = none (level.loading)
+        virtual float LevelLoading() const { return -1.0f; }
     };
 
     // What video.* reaches: the Game app implements it (window and renderer; saved in the player's settings file).

@@ -3222,6 +3222,14 @@ namespace Engine {
         });
         level.set_function("play_time", [this]() { return Host ? Host->PlayTime() : 0.0f; });
         level.set_function("arrived", [this]() { return Host && Host->Arrived(); });
+        level.set_function("preload", [this](const std::string& file) {
+            if (!Host) throw std::runtime_error("level.preload is not available here");
+            return Host->PreloadLevel(file);
+        });
+        level.set_function("loading", [this]() -> sol::object {
+            const float p = Host ? Host->LevelLoading() : -1.0f;
+            return p < 0.0f ? sol::make_object(*Lua, sol::lua_nil) : sol::make_object(*Lua, p);
+        });
 
         // ---- events: one script (or a dialogue) tells every script something happened
         sol::table events = lua.create_named_table("events");

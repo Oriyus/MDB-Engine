@@ -5,10 +5,14 @@
 #include "Scene/EntityJson.h"
 #include "Scene/Prefab.h"
 #include "Core/Log.h"
+#include "Runtime/AssetPrefetch.h"
+#include "Renderer/Model.h"
+#include "Renderer/Texture.h"
 
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <fstream>
+#include <chrono>
 
 using json = nlohmann::json;
 
@@ -205,12 +209,22 @@ namespace Engine {
     }
 
     bool SceneSerializer::Load(const std::string& path, SceneSettings* settings) {
-        std::ifstream file(path);
-        if (!file) { ENGINE_ERROR("Could not open scene file: {}", path); return false; }
+        const auto t0 = std::chrono::steady_clock::now();
+        const double model0 = Model::LoadSeconds(), tex0 = Texture2D::LoadSeconds();
+        // Take what level.change / saves.load / level.preload read ahead on worker threads (waiting for the rest);
+        // what nothing took is dropped when this returns
+        const bool prefetch = !m_Resources.AssetDir.empty() && AssetPrefetch::Enabled();
+        if (prefetch) AssetPrefetch::LoadNow(path);
+        struct ReleaseAtEnd { bool On; const std::string& P; ~ReleaseAtEnd() { if (On) AssetPrefetch::Release(P); } } release{ prefetch, path };
+        const double prefetchSeconds = prefetch ? AssetPrefetch::LastStats(path).Seconds : 0.0;
 
         json root;
         try {
-            file >> root;
+            if (!AssetPrefetch::TakeScene(path, root)) {
+                std::ifstream file(path);
+                if (!file) { ENGINE_ERROR("Could not open scene file: {}", path); return false; }
+                file >> root;
+            }
         }
         catch (const std::exception& ex) {
             ENGINE_ERROR("Scene file is not valid JSON: {}", ex.what());
@@ -298,7 +312,13 @@ namespace Engine {
             if (settings) *settings = parsedSettings;
         }
 
-        ENGINE_INFO("Loaded scene from {}", path);
+        {
+            const AssetPrefetch::Stats ps = prefetch ? AssetPrefetch::LastStats(path) : AssetPrefetch::Stats{};
+            ENGINE_INFO("Loaded scene from {} in {:.0f} ms (read ahead {:.0f} ms: {} of {} models, {} of {} files used; then models {:.0f} ms, textures {:.0f} ms)", path,
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(), prefetchSeconds * 1000.0,
+                ps.ModelsTaken, ps.Models, ps.FilesTaken, ps.Files,
+                (Model::LoadSeconds() - model0) * 1000.0, (Texture2D::LoadSeconds() - tex0) * 1000.0);
+        }
         return true;
     }
 

@@ -1,6 +1,7 @@
 #include "Runtime/GameSession.h"
 #include "Core/Profiler.h"
 #include "Runtime/LevelState.h"
+#include "Runtime/AssetPrefetch.h"
 #include "Scene/Scene.h"
 #include "Scene/Entity.h"
 #include "Scene/Components.h"
@@ -75,6 +76,7 @@ namespace Engine {
 
         PendingKind Pending = PendingKind::None;
         std::string PendingSlot, PendingLevel, PendingEntry;
+        std::string PendingFile;             // the scene file a pending level change or load enters (read ahead first)
         std::vector<uint64_t> PendingCarry;
 
         fs::path SlotPath(const std::string& slot) const { return fs::path(SaveDir) / (slot + ".json"); }
@@ -111,6 +113,7 @@ namespace Engine {
 
     GameSession::~GameSession() {
         if (m_Running) Stop();
+        AssetPrefetch::Cancel();          // no worker left reading for a level nobody will enter
     }
 
     void GameSession::Start() {
@@ -222,6 +225,8 @@ namespace Engine {
         c.Replaced = false;
         c.Arrived = false;
         c.Pending = PendingKind::None;
+        c.PendingFile.clear();
+        AssetPrefetch::Cancel();         // nothing read ahead for an earlier game
         // A restart goes back to the scene as it is now: its file plus whatever differs (in the editor,
         // edits not saved yet and test entities)
         c.EntryState = { { "level", levelFile }, { "entry", "" },
@@ -245,6 +250,24 @@ namespace Engine {
         c.PendingLevel = scene;
         c.PendingEntry = entry;
         c.PendingCarry = carry;
+        c.PendingFile = PreloadLevel(scene) ? c.AssetDir + "Scenes/" + scene : std::string();
+    }
+
+    // Read a level's files ahead on worker threads (Runtime/AssetPrefetch); level.change waits for it
+    bool GameSession::PreloadLevel(const std::string& scene) {
+        Campaign& c = *m_Campaign;
+        const std::string file = c.AssetDir + "Scenes/" + scene;
+        std::error_code ec;
+        if (scene.empty() || !fs::is_regular_file(file, ec)) return false;
+        if (AssetPrefetch::Enabled())
+            AssetPrefetch::Start(file, AssetPrefetch::SourcesFrom(c.Resources));
+        return true;
+    }
+
+    float GameSession::LevelLoading() const {
+        const Campaign& c = *m_Campaign;
+        if (c.Pending != PendingKind::Level || c.PendingFile.empty()) return -1.0f;
+        return std::max(AssetPrefetch::Progress(c.PendingFile), 0.0f);
     }
 
     bool GameSession::RequestLoad(const std::string& slot) {
@@ -252,6 +275,15 @@ namespace Engine {
         if (!ValidSlot(slot) || c.SaveDir.empty() || !fs::exists(c.SlotPath(slot))) return false;
         c.Pending = PendingKind::Load;
         c.PendingSlot = slot;
+        c.PendingFile.clear();
+        {   // read the saved level's files ahead while this one keeps running
+            std::ifstream in(c.SlotPath(slot));
+            const json save = json::parse(in, nullptr, false);
+            if (save.is_object()) {
+                const std::string level = save.value("level", std::string());
+                if (PreloadLevel(level)) c.PendingFile = c.AssetDir + "Scenes/" + level;
+            }
+        }
         return true;
     }
 
@@ -324,8 +356,14 @@ namespace Engine {
 
     bool GameSession::ApplyPending(SceneSettings& settings) {
         Campaign& c = *m_Campaign;
+        // A level change waits until its files are read (the level being left keeps playing meanwhile). A save loads on
+        // the next frame as it always did (scripts rely on it), taking what was read so far and reading the rest then.
+        if (c.Pending == PendingKind::Level && m_Running && !c.PendingFile.empty() &&
+            AssetPrefetch::Progress(c.PendingFile) >= 0.0f && !AssetPrefetch::Ready(c.PendingFile))
+            return false;
         const PendingKind what = c.Pending;
         c.Pending = PendingKind::None;
+        c.PendingFile.clear();
         if (what == PendingKind::None || !m_Running) return false;
 
         json enter;

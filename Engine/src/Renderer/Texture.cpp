@@ -1,6 +1,7 @@
 #include "Renderer/Texture.h"
 #include "Renderer/TextureCompress.h"
 #include "Core/Log.h"
+#include "Runtime/AssetPrefetch.h"
 
 #include <glad/glad.h>
 #define STB_IMAGE_IMPLEMENTATION
@@ -56,9 +57,12 @@ namespace Engine {
 
     Texture2D::Texture2D(const std::string& path, bool srgb, bool compress) {
         LoadTimer timer;
-        std::ifstream f(std::filesystem::u8path(path), std::ios::binary);
         std::vector<uint8_t> bytes;
-        if (f) bytes.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+        if (std::string pre; AssetPrefetch::TakeFile(path, pre)) bytes.assign(pre.begin(), pre.end());   // read ahead by a level load
+        else {
+            std::ifstream f(std::filesystem::u8path(path), std::ios::binary);
+            if (f) bytes.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+        }
         if (bytes.empty()) { ENGINE_ERROR("Failed to load texture: {}", path); return; }
         m_Label = std::filesystem::u8path(path).filename().string();
         m_SRGB = srgb;

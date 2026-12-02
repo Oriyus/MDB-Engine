@@ -867,6 +867,15 @@ audio.set_volume("music", 0.6)                    -- or "master"; audio.volume(b
   <li>A <b>save slot</b> holds the current level, every visited level, <code>game</code> and play time; written safely (temp file, then rename).</li>
   <li>Save folders: the game uses <code>%APPDATA%\&lt;title&gt;\Saves</code> (or <code>--save-dir</code>); the editor uses <code>%APPDATA%\MDB Engine\Editor Saves</code> (or <code>MDB_SAVE_DIR</code>).</li>
 </ul>
+<h3>Loading in the background</h3>
+<p>Before a level change enters the next level, worker threads read what it uses: every model is imported (with assimp, several at a time), and its image files, texture cache entries, terrain files and the scene file itself are read, while the level being left keeps running. Then the level is entered, taking those instead of reading them, and only the work that needs the GPU (meshes and textures) is left for that frame. What a level uses is found by walking its scene file, the prefabs and material files it names, and the models' materials; models and images already loaded are skipped.</p>
+<ul>
+  <li><code>level.loading()</code> is the progress (0..1) while a change waits; <code>level.preload(file)</code> starts reading a level early.</li>
+  <li>Measured in the Debug editor, demo to village: the frame that enters the village went from 0.5 s to 0.12 s, and the demo kept running for the 0.3 s the reading took. In Release the entering frame goes from about 95 to 45 ms.</li>
+  <li>A save load (<code>saves.load</code>) takes what was read ahead by the next frame and reads the rest then, so it is not delayed.</li>
+  <li>On the web there are no threads: the reading happens at once.</li>
+  <li><code>MDB_PREFETCH=0</code> turns it off (each load reads its own files, as before). The log line "Loaded scene from ..." says how long it took and how much of what was read ahead was used.</li>
+</ul>
 <p>Animators are saved where they are: an animation graph's states and parameters, or a clip and its time. Not saved: physics velocities, live particles, the nav grid, Lua locals without <code>on_save</code>. See <a href="#script-saves">Scripting › Save games</a>.</p>
 </section>
 
@@ -1029,6 +1038,7 @@ audio.set_volume("music", 0.6)                    -- or "master"; audio.volume(b
 <tr><td><code>nav_rebake_test.lua</code></td><td>Partial re-bakes: static walls added, moved and removed, a nav-obstacle door raised, a plain kinematic body ignored, blocked marks and far cells kept (17; <code>MDB_SCENE=demo.json</code>)</td></tr>
 <tr><td><code>save_test.lua</code></td><td>Saves, loads, level changes, restart (46)</td></tr>
 <tr><td><code>prefab_nest_test.lua</code></td><td>Nested prefabs: a house nesting two doors, overrides inside nested parts, door edits reaching every house, apply from a nested part, loops refused, three levels (21; <code>MDB_SCENE=demo.json</code>; writes <code>Prefabs/_test</code>)</td></tr>
+<tr><td><code>level_load_test.lua</code></td><td>Level changes read in the background: the old level keeps running while <code>level.loading()</code> rises, the new one is entered, <code>level.preload</code>, a missing level refused (11; <code>MDB_SCENE=demo.json</code>)</td></tr>
 <tr><td><code>anim_save_test.lua</code></td><td>Animators in save games: graph state, phase and parameters, a cross-fade in progress, a clip's time (12; <code>MDB_SCENE=demo.json</code>)</td></tr>
 <tr><td><code>ui_test.lua</code></td><td>Laid-out UI with a simulated pointer (21)</td></tr>
 <tr><td><code>dialogue_test.lua</code></td><td>Dialogue runner on the Sage's dialogue (31)</td></tr>
@@ -2135,7 +2145,14 @@ function on_create(self)
     end
 end
 
-log(level.current(), level.play_time())</code></pre>
+log(level.current(), level.play_time())
+
+-- level.change reads the next level's files in the background first: this level keeps running meanwhile
+local p = level.loading()            -- nil, or 0..1 while a change waits
+if p then ui.bar(0.3, 0.9, 0.4, 0.02, p) end
+
+level.preload("tactics_cellar.json") -- start reading early (near the exit), so the change itself is quick</code></pre>
+<p>A script that changes levels keeps running until the new level is entered, usually a few frames: don't count on the change happening on the next frame (check <code>level.loading()</code> or <code>level.current()</code>). <code>saves.load</code> still loads on the next frame.</p>
 </section>
 
 <section class="doc" data-group="Scripting" id="script-events">

@@ -73,6 +73,8 @@ namespace Engine {
         std::string LevelEntry() const override;
         bool Arrived() const override;
         float PlayTime() const override;
+        bool PreloadLevel(const std::string& scene) override;
+        float LevelLoading() const override;
 
         // Point `camera` at the scene's primary CameraComponent (or the first one), with the given
         // aspect ratio. False if the scene has no camera entity.

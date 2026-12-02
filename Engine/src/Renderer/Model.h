@@ -10,12 +10,20 @@
 #include <vector>
 
 struct aiScene;   // assimp (global namespace)
+namespace Assimp { class Importer; }
 
 namespace Engine {
 
     class Model : public Renderable {
     public:
+        // Time spent in model constructors so far (file parsing and GPU upload; nested ones counted once): load logs
+        static double LoadSeconds() { return s_LoadSeconds; }
+        static inline double s_LoadSeconds = 0.0;
+        static inline int s_LoadDepth = 0;
         explicit Model(const std::string& path);
+        // What the constructor does to a fresh import before reading it (flatten a file without bones or tagged
+        // levels), callable on any thread: AssetPrefetch does it on its workers. Marks the importer as done.
+        static void FlattenImport(Assimp::Importer& importer, const std::string& path);
 
         void Draw() const override;                       // everything, ignoring materials
         void DrawInstanced(uint32_t count) const override;

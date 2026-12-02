@@ -6,6 +6,7 @@
 #include "Renderer/VertexArray.h"
 #include "Renderer/Buffer.h"
 #include "Core/Log.h"
+#include "Runtime/AssetPrefetch.h"
 
 #include <glad/glad.h>
 #include <stb_image.h>
@@ -14,6 +15,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <sstream>
 #include <functional>
 #include <map>
 #include <utility>
@@ -869,7 +871,10 @@ namespace Engine {
 
     std::shared_ptr<TerrainData> TerrainData::Load(const std::string& path, std::string* error) {
         auto fail = [&](const std::string& why) -> std::shared_ptr<TerrainData> { if (error) *error = why; return nullptr; };
-        std::ifstream f(path, std::ios::binary);
+        std::unique_ptr<std::istream> in;
+        if (std::string pre; AssetPrefetch::TakeFile(path, pre)) in = std::make_unique<std::istringstream>(std::move(pre));   // read ahead
+        else in = std::make_unique<std::ifstream>(std::filesystem::u8path(path), std::ios::binary);
+        std::istream& f = *in;
         if (!f) return fail("can't open the file");
         char magic[4];
         uint32_t version = 0, res = 0, splatRes = 0;

@@ -408,6 +408,16 @@ namespace Engine {
         r.LoadMaterial = [this](const std::string& path) { return LoadMaterial(path); };
         r.SetMaterialFile = [this](const std::string& path, const nlohmann::json& j) { SetMaterialFile(path, j); };
         r.MaterialForLook = [this](const std::string& hint, const MaterialDesc& d) { return MaterialForLook(hint, d); };
+        r.AssetDir = m_AssetDir;
+        r.BuiltinModel = m_EngineDir + "Models/BoomBox.glb";
+        r.LoadedAssets = [this]() {
+            std::unordered_set<std::string> out;
+            if (m_Model) out.insert(m_EngineDir + "Models/BoomBox.glb");
+            for (const auto& [path, m] : m_Models) out.insert(m_AssetDir + path);    // failed ones too: not retried
+            for (const auto& [path, t] : m_Textures) if (t) out.insert(m_AssetDir + path);
+            for (const auto& [path, t] : m_DataTextures) if (t) out.insert(m_AssetDir + path);
+            return out;
+        };
         return r;
     }
 

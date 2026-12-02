@@ -64,6 +64,7 @@ namespace Engine {
         std::string HashName(uint64_t hash);
         // The cache key of an image file's (or embedded image's) bytes as Texture2D uses it (encoder version and sRGB in it)
         uint64_t ContentKey(const void* data, size_t size, bool srgb);
+        void ContentKeys(const void* data, size_t size, uint64_t& srgbKey, uint64_t& linearKey);   // both, one pass
         // Every cache entry made from this key ("<hash>" and "<hash>-a..."), file names without folder or extension
         std::vector<std::string> EntriesFor(const std::string& hashName);
 
