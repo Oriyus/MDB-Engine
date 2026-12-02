@@ -333,6 +333,7 @@ public:
 
         const uint32_t w = std::max(GetWindow().GetWidth(), 1u), h = std::max(GetWindow().GetHeight(), 1u);
         const float aspect = (float)w / (float)h;
+        if (m_Scene.CameraCuts != m_CameraCuts) { m_CameraCuts = m_Scene.CameraCuts; m_Renderer->ResetTemporalHistory(); }   // a sequence cut cameras
         Camera* view = &m_GameCamera;
         if (!m_Session->UpdateGameCamera(m_GameCamera, aspect)) {
             m_FallbackCamera.SetAspect(aspect);
@@ -744,6 +745,7 @@ private:
     std::unique_ptr<Engine::SceneRenderer> m_Renderer;
     std::unique_ptr<Engine::FlickerMeter> m_Flicker;      // MDB_FLICKER test hook
     bool m_FlickerChecked = false;
+    uint32_t m_CameraCuts = 0;               // Scene::CameraCuts seen (a new value = a camera cut: TAA starts over)
     std::unique_ptr<Engine::GameSession> m_Session;
     Engine::Camera m_GameCamera, m_FallbackCamera;
     Engine::UIFonts m_Fonts;                 // script UI and the pause menu

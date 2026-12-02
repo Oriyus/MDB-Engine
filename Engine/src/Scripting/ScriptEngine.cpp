@@ -1,6 +1,7 @@
 #include "Scripting/ScriptEngine.h"
 #include "Scene/Scene.h"
 #include "Scene/Entity.h"
+#include "Runtime/Sequence.h"
 #include "Scene/Components.h"
 #include "Scene/Terrain.h"
 #include "Animation/AnimGraph.h"
@@ -164,6 +165,12 @@ namespace Engine {
         std::vector<QueuedEvent> Events;                  // events.emit, delivered after this frame's on_update
         void DispatchEvents();
         void LoadLibraries();
+        // ---- cinematic sequences (Runtime/Sequence, Lua sequence.*)
+        SequencePlayer Sequences;
+        std::unordered_map<std::string, std::shared_ptr<const Sequence>> SequenceOverrides;   // the editor's unsaved copies
+        std::shared_ptr<const Sequence> LoadSequence(const std::string& path);
+        int PlaySequence(std::shared_ptr<const Sequence> seq, const std::string& name, const SequencePlayer::Options& o);
+        void UpdateSequences(Scene& scene, float dt);
         // ---- the game database and its NPCs (BindDatabase; Runtime/Characters)
         std::shared_ptr<const GameDatabase> Db;
         nlohmann::json DbJson;                            // Db as JSON (records handed to Lua as tables)
@@ -3217,6 +3224,77 @@ namespace Engine {
             Events.push_back({ name, data ? *data : sol::make_object(*Lua, sol::lua_nil) });
         });
 
+        // ---- sequences (Runtime/Sequence.h): play(name | path | table [, { speed, start, loop, restore_camera, bindings =
+        // { TrackTarget = entity } }]) -> id; name "intro" = Sequences/intro.json; sequence_started / sequence_ended events
+        sol::table seqT = lua.create_named_table("sequence");
+        auto seqPath = [](const std::string& n) {
+            return n.find('/') == std::string::npos && n.find(".json") == std::string::npos ? "Sequences/" + n + ".json" : n;
+        };
+        auto seqId = [this, seqPath](sol::object o) -> std::vector<int> {   // an id, a sequence name / path, or nil = all
+            if (o.is<int>()) return Sequences.IsPlaying(o.as<int>()) ? std::vector<int>{ o.as<int>() } : std::vector<int>{};
+            std::vector<int> out;
+            const bool all = !o.valid() || o.get_type() == sol::type::lua_nil;
+            const std::string name = o.is<std::string>() ? seqPath(o.as<std::string>()) : std::string();
+            for (int id : Sequences.Ids()) if (all || *Sequences.NameOf(id) == name) out.push_back(id);
+            return out;
+        };
+        seqT.set_function("play", [this, seqPath](sol::object what, sol::optional<sol::table> opts) -> int {
+            std::shared_ptr<const Sequence> seq;
+            std::string name;
+            if (what.is<std::string>()) {
+                name = seqPath(what.as<std::string>());
+                seq = LoadSequence(name);
+            }
+            else if (what.is<sol::table>()) {
+                auto s = std::make_shared<Sequence>();
+                std::string err;
+                if (!SequenceFromJson(ToJson(what), *s, &err)) throw std::runtime_error("sequence.play: " + err);
+                seq = s;
+                name = opts ? opts->get<sol::optional<std::string>>("name").value_or("(table)") : "(table)";
+            }
+            else throw std::runtime_error("sequence.play: a name, a path or a table");
+            SequencePlayer::Options o;
+            if (opts) {
+                const sol::table& t = *opts;
+                o.Speed = t.get<sol::optional<float>>("speed").value_or(1.0f);
+                o.Start = t.get<sol::optional<float>>("start").value_or(0.0f);
+                o.Loop = t.get<sol::optional<bool>>("loop").value_or(false);
+                o.RestoreCamera = t.get<sol::optional<bool>>("restore_camera").value_or(true);
+                if (auto b = t.get<sol::optional<sol::table>>("bindings"))
+                    for (auto& [k, v] : *b) {
+                        if (!k.is<std::string>() || !v.is<ScriptEntity>()) throw std::runtime_error("sequence.play: bindings are name = entity");
+                        o.Bindings[k.as<std::string>()] = v.as<ScriptEntity>().Handle;
+                    }
+            }
+            return PlaySequence(seq, name, o);
+        });
+        seqT.set_function("stop", [this, seqId](sol::object o) {
+            int n = 0;
+            for (int id : seqId(o)) n += Sequences.Stop(id, *ActiveScene) ? 1 : 0;
+            return n;
+        });
+        seqT.set_function("pause", [this](int id) { return Sequences.SetPaused(id, true); });
+        seqT.set_function("resume", [this](int id) { return Sequences.SetPaused(id, false); });
+        seqT.set_function("paused", [this](int id) { return Sequences.Paused(id); });
+        seqT.set_function("seek", [this](int id, float t) { return Sequences.Seek(id, t, *ActiveScene); });
+        seqT.set_function("set_speed", [this](int id, float v) { return Sequences.SetSpeed(id, v); });
+        seqT.set_function("playing", [this, seqId](sol::object o) { return !seqId(o).empty(); });
+        seqT.set_function("time", [this, seqId](sol::object o) -> float {
+            const auto ids = seqId(o);
+            return ids.empty() ? -1.0f : Sequences.Time(ids.front());
+        });
+        seqT.set_function("length", [this, seqPath, seqId](sol::object o) -> float {
+            if (o.is<std::string>()) return LoadSequence(seqPath(o.as<std::string>()))->Length;
+            const auto ids = seqId(o);
+            return ids.empty() ? -1.0f : Sequences.Length(ids.front());
+        });
+        seqT.set_function("list", [this]() {
+            sol::table out = Lua->create_table();
+            int n = 1;
+            for (int id : Sequences.Ids()) out[n++] = Lua->create_table_with("id", id, "name", *Sequences.NameOf(id), "time", Sequences.Time(id));
+            return out;
+        });
+
         // ---- data files: any JSON under Assets as a Lua table (dialogues, item tables, quest lists)
         sol::table dataT = lua.create_named_table("data");
         dataT.set_function("load", [this](const std::string& path) -> std::tuple<sol::object, sol::object> {
@@ -4091,6 +4169,63 @@ namespace Engine {
         return scale;
     }
 
+    std::shared_ptr<const Sequence> ScriptEngine::Impl::LoadSequence(const std::string& path) {
+        if (auto it = SequenceOverrides.find(path); it != SequenceOverrides.end()) return it->second;
+        auto s = std::make_shared<Sequence>();
+        std::string err;
+        if (!LoadSequenceFile(AssetDir + path, *s, &err)) throw std::runtime_error("sequence " + path + ": " + err);
+        return s;
+    }
+
+    int ScriptEngine::Impl::PlaySequence(std::shared_ptr<const Sequence> seq, const std::string& name, const SequencePlayer::Options& o) {
+        const int id = Sequences.Play(std::move(seq), name, *ActiveScene, o);
+        if (id && Events.size() < 1024)
+            Events.push_back({ "sequence_started", sol::make_object(*Lua, Lua->create_table_with("sequence", name, "id", id)) });
+        return id;
+    }
+
+    void ScriptEngine::Impl::UpdateSequences(Scene& scene, float dt) {
+        SequenceHooks hooks;
+        hooks.Sound = [this, &scene](const SeqKey& k, entt::entity at) {
+            if (!Audio) return;
+            AudioBus bus = AudioBus::SFX;
+            if (!AudioBusFromName(k.Bus, bus)) bus = AudioBus::SFX;
+            if (at != entt::null && scene.Registry().valid(at)) Audio->PlayAt(k.Text, glm::vec3(scene.GetWorldMatrix(at)[3]), k.Value, 1.0f, bus);
+            else Audio->Play(k.Text, k.Value, 1.0f, bus);
+        };
+        hooks.Event = [this](const std::string& seq, const SeqKey& k) {
+            if (Events.size() >= 1024) return;
+            nlohmann::json data = k.Data.is_object() ? k.Data : nlohmann::json::object();
+            data["sequence"] = seq;
+            data["time"] = k.Time;
+            Events.push_back({ k.Text, FromJson(data) });
+        };
+        std::vector<SequencePlayer::Ended> ended;
+        Sequences.Update(scene, dt, hooks, ended);
+        for (const auto& e : ended)
+            if (Events.size() < 1024)
+                Events.push_back({ "sequence_ended", sol::make_object(*Lua, Lua->create_table_with("sequence", e.Name, "id", e.Id)) });
+    }
+
+    int ScriptEngine::PlaySequence(const std::string& path, float start) {
+        Impl& m = *m_Impl;
+        if (!m.Lua || !m.ActiveScene) return 0;
+        try {
+            SequencePlayer::Options o;
+            o.Start = start;
+            return m.PlaySequence(m.LoadSequence(path), path, o);
+        }
+        catch (const std::exception& ex) { m.ReportError(std::string("[script] ") + ex.what()); return 0; }
+    }
+    void ScriptEngine::StopSequence(const std::string& path) {
+        if (m_Impl->Lua && m_Impl->ActiveScene) m_Impl->Sequences.StopNamed(path, *m_Impl->ActiveScene);
+    }
+    float ScriptEngine::SequenceTime(const std::string& path) const { return m_Impl->Sequences.TimeNamed(path); }
+    void ScriptEngine::SetSequenceOverride(const std::string& path, std::shared_ptr<const Sequence> seq) {
+        if (seq) m_Impl->SequenceOverrides[path] = std::move(seq);
+        else m_Impl->SequenceOverrides.erase(path);
+    }
+
     void ScriptEngine::EmitEvent(const std::string& name, const nlohmann::json& data) {
         Impl& m = *m_Impl;
         if (!m.Lua || m.Events.size() >= 1024) return;
@@ -4209,6 +4344,7 @@ namespace Engine {
             m.Check(it->second.OnUpdate(it->second.Self, dt), it->second, "on_update");
         }
 
+        m.UpdateSequences(scene, dt);   // after on_update: a cutscene wins over scripts moving the same things
         m.DispatchEvents();         // events.emit from on_update (on_event may destroy things too)
         if (m.Fog) m.Fog->EndFrame(scene.Fog, dt);   // what was revealed this frame: explored, faded, drawn
         m.FlushDestroys(scene);
@@ -4317,6 +4453,7 @@ namespace Engine {
         m.QuitRequested = false;
         m.RestartRequested = false;
         m.Events.clear();           // they hold Lua values
+        m.Sequences.Clear();        // the scene is about to be restored
         m.UICode.clear();           // so do these
         for (auto& [path, original] : m.MaterialOriginals)   // material.set lasts one Play
             if (m.Resources.SetMaterialFile) m.Resources.SetMaterialFile(path, original);

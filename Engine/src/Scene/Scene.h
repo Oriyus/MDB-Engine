@@ -157,6 +157,7 @@ namespace Engine {
         }
         float WindTime = 0.0f;             // seconds, advanced by SceneRenderer (runs in Edit mode too)
         float WindTimePrev = 0.0f;         // last frame's WindTime (motion vectors of swaying parts)
+        uint32_t CameraCuts = 0;           // counts camera cuts made by sequences (Runtime/Sequence): the apps reset temporal history
         std::vector<Decal> Decals;         // this frame's decals (scripts add them with decal.draw; drawn by SceneRenderer)
         FogOfWarState Fog;                 // fog of war (fog.* in Lua, Navigation/FogOfWar; drawn by SceneRenderer)
         // Grass pushes from scripts (foliage.push), used and cleared by the foliage renderer on the next frame

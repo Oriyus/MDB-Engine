@@ -1,0 +1,525 @@
+#include "Runtime/Sequence.h"
+#include "Scene/Scene.h"
+#include "Scene/Components.h"
+#include "Animation/AnimGraph.h"
+#include "Core/Log.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+
+namespace fs = std::filesystem;
+using json = nlohmann::json;
+
+namespace Engine {
+
+    namespace {
+        const char* kKinds[] = { "transform", "camera", "animation", "audio", "event", "visibility" };
+        const char* kEases[] = { "linear", "smooth", "step" };
+
+        double R(float v) { return std::round((double)v * 1e4) / 1e4; }   // clean numbers in files (no float noise)
+        json Vec(const glm::vec3& v) { return json::array({ R(v.x), R(v.y), R(v.z) }); }
+        glm::vec3 Vec(const json& j, const glm::vec3& def) {
+            if (!j.is_array() || j.size() != 3) return def;
+            return { j[0].get<float>(), j[1].get<float>(), j[2].get<float>() };
+        }
+
+        void SetHidden(Scene& scene, entt::entity e, bool hidden) {
+            auto& reg = scene.Registry();
+            std::vector<entt::entity> todo{ e };
+            for (size_t i = 0; i < todo.size(); i++) {
+                if (auto* mr = reg.try_get<MeshRendererComponent>(todo[i])) mr->Hidden = hidden;
+                for (entt::entity c : scene.GetChildren(todo[i])) todo.push_back(c);
+            }
+        }
+
+        void ApplyAnimationKey(Scene& scene, entt::entity e, const SeqKey& k) {
+            auto* an = scene.Registry().try_get<AnimatorComponent>(e);
+            if (!an || k.Text.empty()) return;
+            if (an->GraphData) {
+                if (!AnimGraphPlayState(*an, 0, k.Text, k.Blend))
+                    ENGINE_WARN("Sequence: no state \"{}\" in the animation graph of {}", k.Text, scene.Registry().get<TagComponent>(e).Tag);
+                return;
+            }
+            an->BlendTime = std::max(k.Blend, 0.0f);
+            an->Clip = k.Text;
+            an->Speed = k.Value;
+            an->Loop = k.Flag;
+            an->Playing = true;
+        }
+
+        void ApplyPose(Scene& scene, entt::entity e, const SeqPose& p) {
+            auto& t = scene.Registry().get<TransformComponent>(e);
+            t.Position = p.Position;
+            t.Rotation = Scene::EulerFromQuat(p.Rotation);
+            t.Scale = p.Scale;
+            if (p.Fov > 0.0f)
+                if (auto* c = scene.Registry().try_get<CameraComponent>(e)) c->FOV = p.Fov;
+        }
+
+        float Ease(SeqEase e, float s) {
+            switch (e) {
+            case SeqEase::Step:   return 0.0f;
+            case SeqEase::Smooth: return s * s * (3.0f - 2.0f * s);
+            default:              return s;
+            }
+        }
+    }
+
+    const char* SeqTrackKindName(SeqTrackKind kind) { return kKinds[(int)kind]; }
+    bool SeqTrackKindFromName(const std::string& name, SeqTrackKind& out) {
+        for (int i = 0; i < 6; i++) if (name == kKinds[i]) { out = (SeqTrackKind)i; return true; }
+        return false;
+    }
+    const char* SeqEaseName(SeqEase ease) { return kEases[(int)ease]; }
+    bool SeqTrackHasTarget(SeqTrackKind k) {
+        return k == SeqTrackKind::Transform || k == SeqTrackKind::Animation || k == SeqTrackKind::Visibility;
+    }
+
+    void SeqTrack::Sort() {
+        std::stable_sort(Keys.begin(), Keys.end(), [](const SeqKey& a, const SeqKey& b) { return a.Time < b.Time; });
+    }
+
+    std::string SeqTrack::Label() const {
+        if (!Name.empty()) return Name;
+        std::string k = SeqTrackKindName(Kind);
+        k[0] = (char)std::toupper((unsigned char)k[0]);
+        return SeqTrackHasTarget(Kind) ? k + ": " + (Target.empty() ? "(none)" : Target) : k;
+    }
+
+    void Sequence::Sort() { for (auto& t : Tracks) t.Sort(); }
+
+    // ---- files
+
+    bool SequenceFromJson(const json& j, Sequence& out, std::string* error) {
+        try {
+            if (!j.is_object()) throw std::runtime_error("not an object");
+            Sequence s;
+            s.Length = std::max(j.value("length", 5.0f), 0.0f);
+            if (j.contains("tracks")) {
+                if (!j["tracks"].is_array()) throw std::runtime_error("\"tracks\" is not a list");
+                for (const auto& jt : j["tracks"]) {
+                    SeqTrack t;
+                    if (!SeqTrackKindFromName(jt.value("kind", std::string("transform")), t.Kind))
+                        throw std::runtime_error("unknown track kind \"" + jt.value("kind", std::string()) + "\"");
+                    t.Target = jt.value("target", std::string());
+                    t.Name = jt.value("name", std::string());
+                    t.Spline = jt.value("spline", true);
+                    t.Muted = jt.value("muted", false);
+                    if (jt.contains("keys") && jt["keys"].is_array())
+                        for (const auto& jk : jt["keys"]) {
+                            SeqKey k;
+                            k.Time = std::max(jk.value("t", 0.0f), 0.0f);
+                            switch (t.Kind) {
+                            case SeqTrackKind::Transform: {
+                                k.Position = Vec(jk.value("position", json()), glm::vec3(0.0f));
+                                k.Rotation = Vec(jk.value("rotation", json()), glm::vec3(0.0f));
+                                k.Scale = Vec(jk.value("scale", json()), glm::vec3(1.0f));
+                                k.Fov = jk.value("fov", 0.0f);
+                                const std::string e = jk.value("ease", std::string("smooth"));
+                                k.Ease = e == "linear" ? SeqEase::Linear : e == "step" ? SeqEase::Step : SeqEase::Smooth;
+                                break;
+                            }
+                            case SeqTrackKind::Camera: k.Text = jk.value("camera", std::string()); break;
+                            case SeqTrackKind::Animation:
+                                k.Text = jk.value("clip", std::string());
+                                k.Blend = jk.value("blend", 0.2f);
+                                k.Value = jk.value("speed", 1.0f);
+                                k.Flag = jk.value("loop", true);
+                                break;
+                            case SeqTrackKind::Audio:
+                                k.Text = jk.value("sound", std::string());
+                                k.Value = jk.value("volume", 1.0f);
+                                k.Bus = jk.value("bus", std::string("sfx"));
+                                k.At = jk.value("at", std::string());
+                                break;
+                            case SeqTrackKind::Event:
+                                k.Text = jk.value("event", std::string());
+                                if (jk.contains("data") && jk["data"].is_object()) k.Data = jk["data"];
+                                break;
+                            case SeqTrackKind::Visibility: k.Flag = jk.value("visible", true); break;
+                            }
+                            t.Keys.push_back(std::move(k));
+                        }
+                    s.Tracks.push_back(std::move(t));
+                }
+            }
+            s.Sort();
+            out = std::move(s);
+            return true;
+        }
+        catch (const std::exception& ex) {
+            if (error) *error = ex.what();
+            return false;
+        }
+    }
+
+    json SequenceToJson(const Sequence& s) {
+        json tracks = json::array();
+        for (const auto& t : s.Tracks) {
+            json jt = { { "kind", SeqTrackKindName(t.Kind) } };
+            if (SeqTrackHasTarget(t.Kind)) jt["target"] = t.Target;
+            if (!t.Name.empty()) jt["name"] = t.Name;
+            if (t.Kind == SeqTrackKind::Transform && !t.Spline) jt["spline"] = false;
+            if (t.Muted) jt["muted"] = true;
+            json keys = json::array();
+            for (const auto& k : t.Keys) {
+                json jk = { { "t", R(k.Time) } };
+                switch (t.Kind) {
+                case SeqTrackKind::Transform:
+                    jk["position"] = Vec(k.Position);
+                    jk["rotation"] = Vec(k.Rotation);
+                    if (k.Scale != glm::vec3(1.0f)) jk["scale"] = Vec(k.Scale);
+                    if (k.Fov > 0.0f) jk["fov"] = R(k.Fov);
+                    if (k.Ease != SeqEase::Smooth) jk["ease"] = SeqEaseName(k.Ease);
+                    break;
+                case SeqTrackKind::Camera: jk["camera"] = k.Text; break;
+                case SeqTrackKind::Animation:
+                    jk["clip"] = k.Text;
+                    if (k.Blend != 0.2f) jk["blend"] = R(k.Blend);
+                    if (k.Value != 1.0f) jk["speed"] = R(k.Value);
+                    if (!k.Flag) jk["loop"] = false;
+                    break;
+                case SeqTrackKind::Audio:
+                    jk["sound"] = k.Text;
+                    if (k.Value != 1.0f) jk["volume"] = R(k.Value);
+                    if (k.Bus != "sfx") jk["bus"] = k.Bus;
+                    if (!k.At.empty()) jk["at"] = k.At;
+                    break;
+                case SeqTrackKind::Event:
+                    jk["event"] = k.Text;
+                    if (k.Data.is_object() && !k.Data.empty()) jk["data"] = k.Data;
+                    break;
+                case SeqTrackKind::Visibility: jk["visible"] = k.Flag; break;
+                }
+                keys.push_back(std::move(jk));
+            }
+            jt["keys"] = std::move(keys);
+            tracks.push_back(std::move(jt));
+        }
+        return { { "version", 1 }, { "length", R(s.Length) }, { "tracks", std::move(tracks) } };
+    }
+
+    bool LoadSequenceFile(const std::string& fullPath, Sequence& out, std::string* error) {
+        std::ifstream in(fullPath);
+        if (!in) { if (error) *error = "can't open " + fullPath; return false; }
+        json j;
+        try { in >> j; }
+        catch (const std::exception& ex) { if (error) *error = ex.what(); return false; }
+        return SequenceFromJson(j, out, error);
+    }
+
+    bool SaveSequenceFile(const std::string& fullPath, const Sequence& s) {
+        std::error_code ec;
+        fs::create_directories(fs::path(fullPath).parent_path(), ec);
+        const std::string tmp = fullPath + ".tmp";
+        {
+            std::ofstream out(tmp, std::ios::binary);
+            if (!out) return false;
+            out << SequenceToJson(s).dump(2);
+            if (!out) return false;
+        }
+        fs::rename(tmp, fullPath, ec);
+        if (ec) { fs::remove(tmp, ec); return false; }
+        return true;
+    }
+
+    // ---- sampling
+
+    int KeyAtOrBefore(const SeqTrack& track, float t) {
+        int found = -1;
+        for (int i = 0; i < (int)track.Keys.size(); i++) {
+            if (track.Keys[i].Time <= t + 1e-6f) found = i;
+            else break;
+        }
+        return found;
+    }
+
+    bool SampleTransformTrack(const SeqTrack& track, float t, SeqPose& out) {
+        const auto& K = track.Keys;
+        if (K.empty()) return false;
+        auto pose = [](const SeqKey& k) {
+            SeqPose p;
+            p.Position = k.Position;
+            p.Rotation = glm::quat(glm::radians(k.Rotation));
+            p.Scale = k.Scale;
+            p.Fov = k.Fov;
+            return p;
+        };
+        if (t <= K.front().Time || K.size() == 1) { out = pose(K.front()); return true; }
+        if (t >= K.back().Time) { out = pose(K.back()); return true; }
+        size_t i = 0;
+        while (i + 1 < K.size() && K[i + 1].Time <= t) i++;
+        const SeqKey& a = K[i];
+        const SeqKey& b = K[i + 1];
+        const float d = std::max(b.Time - a.Time, 1e-6f);
+        const float u = std::clamp((t - a.Time) / d, 0.0f, 1.0f);
+        const float s = Ease(a.Ease, u);
+
+        if (track.Spline && K.size() > 2 && a.Ease != SeqEase::Step) {
+            // Hermite with Catmull-Rom tangents that follow the keys' times (one-sided at the ends)
+            auto tangent = [&](size_t k) -> glm::vec3 {
+                if (k == 0) return (K[1].Position - K[0].Position) / std::max(K[1].Time - K[0].Time, 1e-6f);
+                if (k + 1 == K.size()) return (K[k].Position - K[k - 1].Position) / std::max(K[k].Time - K[k - 1].Time, 1e-6f);
+                return (K[k + 1].Position - K[k - 1].Position) / std::max(K[k + 1].Time - K[k - 1].Time, 1e-6f);
+            };
+            const glm::vec3 m0 = tangent(i) * d, m1 = tangent(i + 1) * d;
+            const float s2 = s * s, s3 = s2 * s;
+            out.Position = (2 * s3 - 3 * s2 + 1) * a.Position + (s3 - 2 * s2 + s) * m0 + (-2 * s3 + 3 * s2) * b.Position + (s3 - s2) * m1;
+        }
+        else out.Position = glm::mix(a.Position, b.Position, s);
+
+        glm::quat qa = glm::quat(glm::radians(a.Rotation)), qb = glm::quat(glm::radians(b.Rotation));
+        if (glm::dot(qa, qb) < 0.0f) qb = -qb;
+        out.Rotation = glm::normalize(glm::slerp(qa, qb, s));
+        out.Scale = glm::mix(a.Scale, b.Scale, s);
+        out.Fov = (a.Fov > 0.0f && b.Fov > 0.0f) ? glm::mix(a.Fov, b.Fov, s) : a.Fov;
+        return true;
+    }
+
+    SeqResolve SeqResolveByName(Scene& scene, const std::unordered_map<std::string, entt::entity>* bindings) {
+        return [&scene, bindings](const std::string& name) -> entt::entity {
+            if (name.empty()) return entt::null;
+            if (bindings) {
+                auto it = bindings->find(name);
+                if (it != bindings->end()) return scene.Registry().valid(it->second) ? it->second : entt::null;
+            }
+            for (auto [e, tag] : scene.Registry().view<TagComponent>().each())
+                if (tag.Tag == name) return e;
+            return entt::null;
+        };
+    }
+
+    entt::entity PrimaryCamera(Scene& scene) {
+        entt::entity chosen = entt::null;
+        for (auto [e, c] : scene.Registry().view<CameraComponent>().each()) {
+            if (chosen == entt::null) chosen = e;
+            if (c.Primary) return e;
+        }
+        return chosen;
+    }
+
+    void MakePrimaryCamera(Scene& scene, entt::entity cam) {
+        auto& reg = scene.Registry();
+        if (!reg.valid(cam) || !reg.all_of<CameraComponent>(cam)) return;
+        const bool already = PrimaryCamera(scene) == cam && reg.get<CameraComponent>(cam).Primary;
+        for (auto [e, c] : reg.view<CameraComponent>().each()) c.Primary = e == cam;
+        if (!already) scene.CameraCuts++;
+    }
+
+    entt::entity ApplySequenceState(const Sequence& s, float t, Scene& scene, const SeqResolve& resolve, bool animations) {
+        entt::entity cam = entt::null;
+        for (const auto& track : s.Tracks) {
+            if (track.Muted || track.Keys.empty()) continue;
+            switch (track.Kind) {
+            case SeqTrackKind::Transform: {
+                const entt::entity e = resolve(track.Target);
+                SeqPose p;
+                if (e != entt::null && SampleTransformTrack(track, t, p)) ApplyPose(scene, e, p);
+                break;
+            }
+            case SeqTrackKind::Camera: {
+                const int k = KeyAtOrBefore(track, t);
+                const entt::entity c = resolve(track.Keys[k < 0 ? 0 : k].Text);
+                if (c != entt::null) cam = c;
+                break;
+            }
+            case SeqTrackKind::Visibility: {
+                const entt::entity e = resolve(track.Target);
+                const int k = KeyAtOrBefore(track, t);
+                if (e != entt::null) SetHidden(scene, e, !track.Keys[k < 0 ? 0 : k].Flag);
+                break;
+            }
+            case SeqTrackKind::Animation: {
+                if (!animations) break;
+                const entt::entity e = resolve(track.Target);
+                const int k = KeyAtOrBefore(track, t);
+                if (e != entt::null && k >= 0) ApplyAnimationKey(scene, e, track.Keys[k]);
+                break;
+            }
+            default: break;
+            }
+        }
+        if (cam != entt::null) MakePrimaryCamera(scene, cam);
+        return cam;
+    }
+
+    // ---- player
+
+    SequencePlayer::Play_* SequencePlayer::Find(int id) {
+        for (auto& p : m_Plays) if (p.Id == id) return &p;
+        return nullptr;
+    }
+    const SequencePlayer::Play_* SequencePlayer::Find(int id) const {
+        for (const auto& p : m_Plays) if (p.Id == id) return &p;
+        return nullptr;
+    }
+
+    int SequencePlayer::Play(std::shared_ptr<const Sequence> seq, const std::string& name, Scene& scene, const Options& opts) {
+        if (!seq) return 0;
+        Play_ p;
+        p.Id = m_NextId++;
+        p.Name = name;
+        p.Seq = std::move(seq);
+        p.Opts = opts;
+        p.Opts.Speed = std::max(p.Opts.Speed, 0.0f);
+        p.Time = std::clamp(opts.Start, 0.0f, p.Seq->Length);
+        p.CameraBefore = PrimaryCamera(scene);
+        m_Plays.push_back(std::move(p));
+        return m_Plays.back().Id;
+    }
+
+    void SequencePlayer::Finish(Play_& p, Scene& scene) {
+        if (p.Opts.RestoreCamera && p.CameraChanged && scene.Registry().valid(p.CameraBefore))
+            MakePrimaryCamera(scene, p.CameraBefore);
+    }
+
+    bool SequencePlayer::Stop(int id, Scene& scene) {
+        for (size_t i = 0; i < m_Plays.size(); i++)
+            if (m_Plays[i].Id == id) {
+                Finish(m_Plays[i], scene);
+                m_Plays.erase(m_Plays.begin() + i);
+                return true;
+            }
+        return false;
+    }
+
+    int SequencePlayer::StopNamed(const std::string& name, Scene& scene) {
+        std::vector<int> ids;
+        for (const auto& p : m_Plays) if (p.Name == name) ids.push_back(p.Id);
+        for (int id : ids) Stop(id, scene);
+        return (int)ids.size();
+    }
+
+    void SequencePlayer::StopAll(Scene& scene) {
+        while (!m_Plays.empty()) Stop(m_Plays.back().Id, scene);
+    }
+
+    bool SequencePlayer::Seek(int id, float t, Scene& scene) {
+        Play_* p = Find(id);
+        if (!p) return false;
+        p->Time = std::clamp(t, 0.0f, p->Seq->Length);
+        p->Fresh = false;
+        if (ApplySequenceState(*p->Seq, p->Time, scene, SeqResolveByName(scene, &p->Opts.Bindings), true) != entt::null)
+            p->CameraChanged = true;
+        return true;
+    }
+
+    bool SequencePlayer::SetPaused(int id, bool paused) {
+        Play_* p = Find(id);
+        if (p) p->Paused = paused;
+        return p != nullptr;
+    }
+
+    bool SequencePlayer::SetSpeed(int id, float speed) {
+        Play_* p = Find(id);
+        if (p) p->Opts.Speed = std::max(speed, 0.0f);
+        return p != nullptr;
+    }
+
+    void SequencePlayer::Advance(Play_& p, Scene& scene, float from, float to, bool inclusiveFrom, const SequenceHooks& hooks) {
+        const SeqResolve resolve = SeqResolveByName(scene, &p.Opts.Bindings);
+        // Every discrete key crossed, in time order (ties: track order)
+        struct Hit { float T; const SeqTrack* Track; const SeqKey* Key; };
+        std::vector<Hit> hits;
+        for (const auto& track : p.Seq->Tracks) {
+            if (track.Muted || track.Kind == SeqTrackKind::Transform) continue;
+            for (const auto& k : track.Keys) {
+                const bool after = inclusiveFrom ? k.Time >= from - 1e-5f : k.Time > from;
+                if (after && k.Time <= to + 1e-6f) hits.push_back({ k.Time, &track, &k });
+            }
+        }
+        std::stable_sort(hits.begin(), hits.end(), [](const Hit& a, const Hit& b) { return a.T < b.T; });
+        for (const Hit& h : hits) {
+            const SeqKey& k = *h.Key;
+            switch (h.Track->Kind) {
+            case SeqTrackKind::Camera: {
+                const entt::entity c = resolve(k.Text);
+                if (c != entt::null) { MakePrimaryCamera(scene, c); p.CameraChanged = true; }
+                else ENGINE_WARN("Sequence {}: no camera named \"{}\"", p.Name, k.Text);
+                break;
+            }
+            case SeqTrackKind::Visibility: {
+                const entt::entity e = resolve(h.Track->Target);
+                if (e != entt::null) SetHidden(scene, e, !k.Flag);
+                break;
+            }
+            case SeqTrackKind::Animation: {
+                const entt::entity e = resolve(h.Track->Target);
+                if (e != entt::null) ApplyAnimationKey(scene, e, k);
+                break;
+            }
+            case SeqTrackKind::Audio:
+                if (hooks.Sound && !k.Text.empty()) hooks.Sound(k, k.At.empty() ? entt::null : resolve(k.At));
+                break;
+            case SeqTrackKind::Event:
+                if (hooks.Event && !k.Text.empty()) hooks.Event(p.Name, k);
+                break;
+            default: break;
+            }
+        }
+        // Transforms where the play has got to
+        for (const auto& track : p.Seq->Tracks) {
+            if (track.Muted || track.Kind != SeqTrackKind::Transform) continue;
+            const entt::entity e = resolve(track.Target);
+            SeqPose pose;
+            if (e != entt::null && SampleTransformTrack(track, to, pose)) ApplyPose(scene, e, pose);
+        }
+    }
+
+    void SequencePlayer::Update(Scene& scene, float dt, const SequenceHooks& hooks, std::vector<Ended>& ended) {
+        // Plays may be started or stopped by the hooks (events reach scripts later, but be safe): work on ids
+        std::vector<int> ids;
+        for (const auto& p : m_Plays) ids.push_back(p.Id);
+        for (int id : ids) {
+            Play_* p = Find(id);
+            if (!p || p->Paused) continue;
+            const float L = p->Seq->Length;
+            const bool fresh = p->Fresh;
+            p->Fresh = false;
+            const float from = p->Time;
+            float to = fresh ? from : from + dt * p->Opts.Speed;    // the first update shows the start
+            if (to < L) {
+                Advance(*p, scene, from, to, fresh, hooks);
+                if ((p = Find(id))) p->Time = to;
+                continue;
+            }
+            if (p->Opts.Loop && L > 0.0f) {
+                Advance(*p, scene, from, L, fresh, hooks);
+                if (!(p = Find(id))) continue;
+                while (to >= L) to -= L;
+                Advance(*p, scene, 0.0f, to, true, hooks);
+                if ((p = Find(id))) p->Time = to;
+                continue;
+            }
+            Advance(*p, scene, from, L, fresh, hooks);
+            if (!(p = Find(id))) continue;
+            p->Time = L;
+            Finish(*p, scene);
+            ended.push_back({ p->Id, p->Name, false });
+            m_Plays.erase(std::remove_if(m_Plays.begin(), m_Plays.end(), [id](const Play_& q) { return q.Id == id; }), m_Plays.end());
+        }
+    }
+
+    bool SequencePlayer::IsPlaying(int id) const { return Find(id) != nullptr; }
+    bool SequencePlayer::IsPlayingNamed(const std::string& name) const {
+        for (const auto& p : m_Plays) if (p.Name == name) return true;
+        return false;
+    }
+    float SequencePlayer::Time(int id) const { const Play_* p = Find(id); return p ? p->Time : -1.0f; }
+    float SequencePlayer::TimeNamed(const std::string& name) const {
+        for (const auto& p : m_Plays) if (p.Name == name) return p.Time;
+        return -1.0f;
+    }
+    float SequencePlayer::Length(int id) const { const Play_* p = Find(id); return p ? p->Seq->Length : -1.0f; }
+    bool SequencePlayer::Paused(int id) const { const Play_* p = Find(id); return p && p->Paused; }
+    std::vector<int> SequencePlayer::Ids() const {
+        std::vector<int> out;
+        for (const auto& p : m_Plays) out.push_back(p.Id);
+        return out;
+    }
+    const std::string* SequencePlayer::NameOf(int id) const { const Play_* p = Find(id); return p ? &p->Name : nullptr; }
+
+} // namespace Engine

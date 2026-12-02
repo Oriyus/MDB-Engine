@@ -50,6 +50,7 @@
 #include "AnimGraphEditor.h"
 #include "DatabaseEditor.h"
 #include "UIEditor.h"
+#include "SequenceEditor.h"
 #include "MaterialEditor.h"
 #include "ShaderGraphEditor.h"
 #include "Renderer/ShaderGraph.h"
@@ -369,6 +370,12 @@ public:
             if (EnvVar("MDB_SAVE_MATERIAL") == "1") m_MaterialEditor.Save();   // re-save it through the editor
             m_ShowMaterialEditor = true;
         }
+        if (auto sq = EnvVar("MDB_OPEN_SEQUENCE"); !sq.empty()) {   // test hook: "Sequences/x.json"
+            m_Sequencer.Open(sq);
+            if (EnvVar("MDB_SAVE_SEQUENCE") == "1") m_Sequencer.SaveIfNamed();   // re-save it through the editor
+            if (auto t = EnvVar("MDB_SEQUENCE_PREVIEW"); !t.empty()) m_SeqPreviewHook = std::stof(t);   // preview at that time (once the scene is in)
+            m_ShowSequencer = true;
+        }
         if (auto ul = EnvVar("MDB_OPEN_UI"); !ul.empty()) {   // test hook: "UI/x.json[#widget name]"
             const size_t hash = ul.find('#');
             m_UIEditor.Open(ul.substr(0, hash));
@@ -448,13 +455,14 @@ public:
             LoadScene(m_PendingSceneLoad);
             m_PendingSceneLoad.clear();
         }
+        else if (m_SeqPreviewHook >= 0.0f) { m_Sequencer.PreviewAt(m_Scene, m_SeqPreviewHook); m_SeqPreviewHook = -1.0f; }
 
         // Undo history: once an interaction is over (nothing held or being edited), record the
         // scene if it changed. A whole drag or typed name becomes one step this way.
         const bool interacting = ImGui::IsAnyItemActive() || m_GizmoBusy
             || ImGui::IsMouseDown(ImGuiMouseButton_Left) || ImGui::IsMouseDown(ImGuiMouseButton_Right)
             || ImGui::IsMouseDown(ImGuiMouseButton_Middle);
-        if (m_PlayState == PlayState::Edit && m_MaybeChanged && !interacting) {
+        if (m_PlayState == PlayState::Edit && m_MaybeChanged && !interacting && !m_Sequencer.Previewing()) {   // (a sequence preview: later)
             PROFILE_SCOPE("Undo history check");
             m_History.Track(m_Scene, m_Selected, m_Resources->Registry());
             m_MaybeChanged = false;
@@ -507,7 +515,7 @@ public:
         bool kesc = EdgePressed(Key::Escape, m_EscDown);
         bool kp = EdgePressed(Key::P, m_PDown);
         const bool dialogueKeys = (m_ShowDialogue && m_Dialogue.IsFocused()) || (m_ShowAnimGraph && m_AnimGraph.IsFocused()) ||
-                                  (m_ShowDatabase && m_Database.IsFocused()) || (m_ShowUIEditor && m_UIEditor.IsFocused()) ||
+                                  (m_ShowDatabase && m_Database.IsFocused()) || (m_ShowUIEditor && m_UIEditor.IsFocused()) || (m_ShowSequencer && m_Sequencer.IsFocused()) ||
                                   (m_ShowMaterialEditor && m_MaterialEditor.IsFocused()) || (m_ShowShaderGraph && m_ShaderGraph.IsFocused());   // those editors have their own shortcuts
         // A closable game panel is up (inventory, a menu): Escape is its Back, not Stop
         const bool gameBack = m_PlayState == PlayState::Play && m_ViewingGame && m_Session->Scripts().WantsBack();
@@ -651,10 +659,12 @@ public:
 
         // During Play, look through the scene's game camera (after scripts moved it this frame)
         const bool wasViewingGame = m_ViewingGame;
-        m_ViewingGame = m_PlayState != PlayState::Edit && m_PlayThroughGameCamera
+        m_ViewingGame = ((m_PlayState != PlayState::Edit && m_PlayThroughGameCamera) ||
+                         (m_PlayState == PlayState::Edit && m_ShowSequencer && m_Sequencer.WantsCameraView()))   // a sequence preview
             && m_Session->UpdateGameCamera(*m_GameCamera, aspect);
         Camera& view = ViewCamera();
         if (m_ViewingGame != wasViewingGame) m_Renderer->ResetTemporalHistory();   // switched cameras: a cut
+        if (m_Scene.CameraCuts != m_CameraCuts) { m_CameraCuts = m_Scene.CameraCuts; if (m_ViewingGame) m_Renderer->ResetTemporalHistory(); }   // a sequence cut
         m_Session->SetListener(view);
 
         // Shading and the selection outline are editor views: the game camera shows the game as it is
@@ -776,6 +786,22 @@ public:
                 ImGui::SetNextWindowDockID(vp->DockId, ImGuiCond_FirstUseEver);
             m_UIEditor.Draw(&m_ShowUIEditor);
         }
+        if (m_ShowSequencer) {
+            if (ImGuiWindow* con = ImGui::FindWindowByName("Console"); con && con->DockId)
+                ImGui::SetNextWindowDockID(con->DockId, ImGuiCond_FirstUseEver);   // a tab beside the Console (wide, low)
+            SequenceEditor::Context sc;
+            sc.Scene = &m_Scene;
+            sc.Selected = m_Selected;
+            sc.Playing = m_PlayState != PlayState::Edit;
+            sc.Scripts = &m_Session->Scripts();
+            sc.ClipsOf = [this](entt::entity e) -> std::vector<std::string> {
+                const auto* mr = m_Scene.Registry().try_get<Engine::MeshRendererComponent>(e);
+                const auto* m = mr ? dynamic_cast<const Engine::Model*>(mr->Geometry.get()) : nullptr;
+                return m ? m->AnimationNames() : std::vector<std::string>{};
+            };
+            m_Sequencer.Draw(&m_ShowSequencer, sc, ImGui::GetIO().DeltaTime);
+        }
+        else m_Sequencer.EndPreview(m_Scene);
         if (m_ShowMaterialEditor) {
             if (ImGuiWindow* ins = ImGui::FindWindowByName("Inspector"); ins && ins->DockId)
                 ImGui::SetNextWindowDockID(ins->DockId, ImGuiCond_FirstUseEver);   // a tab beside the Inspector
@@ -790,6 +816,7 @@ public:
         DrawShaderGraphQuitModal();
         DrawDatabaseQuitModal();
         DrawUIQuitModal();
+        DrawSequenceQuitModal();
         DrawGraphQuitModal();
         DrawDialogueQuitModal();
         DrawUnsavedChangesModal();
@@ -806,6 +833,7 @@ public:
     // ------------------------------------------------------------------ undo / redo, unsaved changes
     void UndoStep() {
         if (!m_History.CanUndo()) return;
+        m_Sequencer.EndPreview(m_Scene);
         LOG_INFO("Undo: {}", m_History.UndoLabel());
         m_Selection.clear();        // the old handles are gone; the history gives back the active one
         m_Selected = m_History.Undo(m_Scene);
@@ -815,6 +843,7 @@ public:
 
     void RedoStep() {
         if (!m_History.CanRedo()) return;
+        m_Sequencer.EndPreview(m_Scene);
         LOG_INFO("Redo: {}", m_History.RedoLabel());
         m_Selection.clear();
         m_Selected = m_History.Redo(m_Scene);
@@ -853,6 +882,7 @@ public:
     void RequestQuit() {
         if (m_Database.IsDirty() && !m_DbDiscarded) { m_AskDbQuit = true; m_ShowDatabase = true; return; }
         if (m_UIEditor.IsDirty() && !m_UIDiscarded) { m_AskUIQuit = true; m_ShowUIEditor = true; return; }
+        if (m_Sequencer.IsDirty() && !m_SeqDiscarded) { m_AskSeqQuit = true; m_ShowSequencer = true; return; }
         if (m_MaterialEditor.IsDirty() && !m_MaterialDiscarded) { m_AskMaterialQuit = true; m_ShowMaterialEditor = true; return; }
         if (m_ShaderGraph.IsDirty() && !m_GraphEditorDiscarded) { m_AskGraphEditorQuit = true; m_ShowShaderGraph = true; return; }
         if (m_AnimGraph.IsDirty() && !m_GraphDiscarded) { m_AskGraphQuit = true; m_ShowAnimGraph = true; return; }
@@ -930,6 +960,7 @@ public:
         unsaved(m_ShaderGraph.IsDirty(), "the Shader Graph Editor");
         unsaved(m_MaterialEditor.IsDirty(), "the Material Editor");
         unsaved(m_UIEditor.IsDirty(), "the UI Editor");
+        unsaved(m_Sequencer.IsDirty(), "the Sequencer");
         unsaved(m_Database.IsDirty(), "the Database");
         unsaved(m_History.IsDirty(), "the scene");
         m_BuildCheckOnly = false;
@@ -1194,6 +1225,7 @@ public:
     bool OnCloseRequested() override {
         if (m_Database.IsDirty() && !m_DbDiscarded && !m_QuitConfirmed) { m_AskDbQuit = true; m_ShowDatabase = true; return false; }
         if (m_UIEditor.IsDirty() && !m_UIDiscarded && !m_QuitConfirmed) { m_AskUIQuit = true; m_ShowUIEditor = true; return false; }
+        if (m_Sequencer.IsDirty() && !m_SeqDiscarded && !m_QuitConfirmed) { m_AskSeqQuit = true; m_ShowSequencer = true; return false; }
         if (m_MaterialEditor.IsDirty() && !m_MaterialDiscarded && !m_QuitConfirmed) { m_AskMaterialQuit = true; m_ShowMaterialEditor = true; return false; }
         if (m_ShaderGraph.IsDirty() && !m_GraphEditorDiscarded && !m_QuitConfirmed) { m_AskGraphEditorQuit = true; m_ShowShaderGraph = true; return false; }
         if (m_AnimGraph.IsDirty() && !m_GraphDiscarded && !m_QuitConfirmed) { m_AskGraphQuit = true; m_ShowAnimGraph = true; return false; }
@@ -1274,6 +1306,32 @@ public:
         }
         ImGui::SameLine();
         if (ImGui::Button("Cancel", ImVec2(110, 0))) { m_AskMaterialQuit = false; m_SwitchProject.clear(); ImGui::CloseCurrentPopup(); }
+        ImGui::EndPopup();
+    }
+
+    // Quitting with unsaved changes in the Sequencer: asked first
+    void DrawSequenceQuitModal() {
+        if (m_AskSeqQuit && !ImGui::IsPopupOpen("Unsaved sequence changes")) ImGui::OpenPopup("Unsaved sequence changes");
+        ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+        if (!ImGui::BeginPopupModal("Unsaved sequence changes", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
+        const std::string path = m_Sequencer.Path();
+        ImGui::Text("The sequence %s has unsaved changes.", path.empty() ? "(not saved yet)" : path.c_str());
+        if (path.empty()) ImGui::TextDisabled("Use File > Save As in the Sequencer to keep it.");
+        ImGui::Spacing();
+        if (!path.empty() && ImGui::Button("Save", ImVec2(110, 0)) && m_Sequencer.SaveIfNamed()) {
+            m_AskSeqQuit = false;
+            ImGui::CloseCurrentPopup();
+            RequestQuit();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Discard", ImVec2(110, 0))) {
+            m_AskSeqQuit = false;
+            m_SeqDiscarded = true;
+            ImGui::CloseCurrentPopup();
+            RequestQuit();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel", ImVec2(110, 0))) { m_AskSeqQuit = false; m_SwitchProject.clear(); ImGui::CloseCurrentPopup(); }
         ImGui::EndPopup();
     }
 
@@ -1465,6 +1523,7 @@ public:
 
     void StartPlay() {
         if (m_PlayState != PlayState::Edit) return;
+        m_Sequencer.EndPreview(m_Scene);   // the scene as it really is
         m_Snapshot = m_Scene.Capture(m_Selected, m_SnapshotSelected);
         m_PlaySettings = GatherSettings();   // put back on Stop if a level change replaced them
         m_PlayMix = m_Session->Audio().GetMix();   // scripts' audio.set_volume lasts until Stop
@@ -1624,6 +1683,7 @@ public:
     }
 
     bool SaveScene(const std::string& file) {
+        m_Sequencer.EndPreview(m_Scene);   // never save a preview's poses
         if (m_PlayState != PlayState::Edit) { LOG_WARN("Stop Play before saving the scene"); return false; }
         const Engine::SceneSettings s = GatherSettings();
         // Terrain heights and paint go to their own files (Assets/Terrains), which the scene file names
@@ -1639,6 +1699,7 @@ public:
     }
 
     bool LoadScene(const std::string& file) {
+        m_Sequencer.EndPreview(m_Scene);
         if (m_PlayState != PlayState::Edit) { LOG_WARN("Stop Play before loading a scene"); return false; }
         Engine::SceneSettings s = GatherSettings();   // older files without a section keep these
         if (!Engine::SceneSerializer(m_Scene, m_Resources->Registry(), &m_Session->Prefabs()).Load(ScenePath(file), &s)) return false;
@@ -2730,6 +2791,7 @@ private:
             ImGui::MenuItem("AnimGraph Editor", nullptr, &m_ShowAnimGraph);
             ImGui::MenuItem("Database", nullptr, &m_ShowDatabase);
             ImGui::MenuItem("UI Editor", nullptr, &m_ShowUIEditor);
+            ImGui::MenuItem("Sequencer", nullptr, &m_ShowSequencer);
             ImGui::MenuItem("Material Editor", nullptr, &m_ShowMaterialEditor);
             ImGui::MenuItem("Shader Graph", nullptr, &m_ShowShaderGraph);
             ImGui::Separator();
@@ -3849,6 +3911,7 @@ private:
             { "Dialogue Editor", m_Dialogue.Path(), m_Dialogue.IsDirty() },
             { "AnimGraph Editor", m_AnimGraph.Path(), m_AnimGraph.IsDirty() },
             { "UI Editor", m_UIEditor.Path(), m_UIEditor.IsDirty() },
+            { "Sequencer", m_Sequencer.Path(), m_Sequencer.IsDirty() },
             { "Database window", Engine::GameDatabase::kPath, m_Database.IsDirty() },
         };
         for (const Open& o : open)
@@ -3896,6 +3959,7 @@ private:
         reopen(m_Dialogue);
         reopen(m_AnimGraph);
         reopen(m_UIEditor);
+        reopen(m_Sequencer);
         if (changed(Engine::GameDatabase::kPath) && !m_Database.IsDirty()) m_Database.Reload();
 
         // Material and graph files whose contents were rewritten
@@ -3941,6 +4005,11 @@ private:
                 m_MaterialEditor.Open(a.Path);
                 m_ShowMaterialEditor = true;
                 ImGui::SetWindowFocus("Material Editor");
+                break;
+            case AssetBrowser::Action::OpenSequence:
+                m_Sequencer.Open(a.Path);
+                m_ShowSequencer = true;
+                ImGui::SetWindowFocus("###Sequencer");
                 break;
             case AssetBrowser::Action::OpenUILayout:
                 m_UIEditor.Open(a.Path);
@@ -6423,6 +6492,7 @@ private:
     std::unique_ptr<Engine::Camera> m_GameCamera;      // follows the scene's primary CameraComponent
     bool m_PlayThroughGameCamera = true;
     bool m_ViewingGame = false;                        // this frame renders through m_GameCamera
+    uint32_t m_CameraCuts = 0;                         // Scene::CameraCuts seen
     Engine::UIFonts m_GameFonts;                       // large fonts for script UI (null: the default font)
     std::shared_ptr<Engine::Mesh> m_Cube;              // shortcuts into m_Resources
     std::shared_ptr<Engine::Mesh> m_Sphere;
@@ -6494,6 +6564,10 @@ private:
     MaterialEditor m_MaterialEditor{ Projects::EngineDir(), Projects::Current().AssetDir() };   // .mat files
     ShaderGraphEditor m_ShaderGraph{ Projects::EngineDir(), Projects::Current().AssetDir() };    // .shadergraph files
     bool  m_ShowUIEditor = false;
+    bool  m_ShowSequencer = false;
+    float m_SeqPreviewHook = -1.0f;                  // MDB_SEQUENCE_PREVIEW
+    bool  m_AskSeqQuit = false, m_SeqDiscarded = false;
+    SequenceEditor m_Sequencer{ Projects::Current().AssetDir() };   // the Sequencer (cinematics in Assets/Sequences)
     bool  m_ShowMaterialEditor = false;
     bool  m_ShowShaderGraph = false;
     bool  m_AskGraphEditorQuit = false, m_GraphEditorDiscarded = false;

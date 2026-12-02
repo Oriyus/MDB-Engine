@@ -9,6 +9,7 @@ local total                      -- coins in the level (counted on the first fra
 local last_state                 -- to play the win / lose sound once
 local message, message_time = nil, 0
 local started_at = 0             -- scene.time() when Play was pressed
+local intro                      -- the title-screen camera flyover (a sequence id)
 
 local white = vec3(1, 1, 1)
 local grey = vec3(0.8, 0.8, 0.8)
@@ -18,6 +19,8 @@ local dark = vec3(0.02, 0.03, 0.06)
 
 function on_create(self)
     shared.state = "menu"
+    -- the camera circles the arena behind the title screen (Sequences/coin_rush_intro.json) until Play
+    intro = sequence.play("coin_rush_intro", { loop = true })
     shared.time_left = time_limit
     shared.say = function(text, seconds)
         message = text
@@ -27,6 +30,7 @@ end
 
 local function start()
     shared.state = "playing"
+    if intro then sequence.stop(intro); intro = nil end   -- the follow camera takes over
     started_at = scene.time()
     audio.play("Sounds/unlock.wav", { volume = 0.6 })
 end

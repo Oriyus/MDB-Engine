@@ -360,6 +360,10 @@ namespace {
                 needles.push_back({ "\"" + StemOf(target) + "\"", "may open the dialogue by name" });
                 needles.push_back({ "'" + StemOf(target) + "'", "may open the dialogue by name" });
             }
+            if (f.Kind == FileKind::Lua && StartsWith(target, "Sequences/") && ExtOf(target) == ".json") {
+                needles.push_back({ "\"" + StemOf(target) + "\"", "may play the sequence by name" });
+                needles.push_back({ "'" + StemOf(target) + "'", "may play the sequence by name" });
+            }
             for (const auto& [needle, note] : needles) {
                 if (needle.size() < 3) continue;
                 for (size_t p = f.Text.find(needle); p != std::string::npos; p = f.Text.find(needle, p + needle.size()))
@@ -725,6 +729,7 @@ UsedAssets FindUsedAssets(const std::string& projectDir, const std::string& asse
                 else if (value.find_first_of("./ ") == std::string::npos) {
                     add("Prefabs/" + value + ".json", where(tok.Begin));
                     add("Dialogues/" + value + ".json", where(tok.Begin));
+                    add("Sequences/" + value + ".json", where(tok.Begin));   // sequence.play("intro")
                 }
             }
             // A scene entity named like a dialogue: npc.lua plays Dialogues/<name in lower case>.json

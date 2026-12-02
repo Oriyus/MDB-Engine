@@ -1,0 +1,812 @@
+#include "SequenceEditor.h"
+
+#include "Scene/Scene.h"
+#include "Scene/Components.h"
+#include "Scripting/ScriptEngine.h"
+#include "Core/Log.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <filesystem>
+#include <set>
+
+namespace fs = std::filesystem;
+using json = nlohmann::json;
+using namespace Engine;
+
+namespace {
+    constexpr float kRowH = 24.0f, kRulerH = 26.0f, kHeaderW = 230.0f;
+    constexpr float kFrame = 1.0f / 30.0f;
+
+    ImU32 KindColor(SeqTrackKind k) {
+        switch (k) {
+        case SeqTrackKind::Transform:  return IM_COL32(110, 170, 255, 255);
+        case SeqTrackKind::Camera:     return IM_COL32(255, 190, 90, 255);
+        case SeqTrackKind::Animation:  return IM_COL32(140, 220, 130, 255);
+        case SeqTrackKind::Audio:      return IM_COL32(220, 130, 230, 255);
+        case SeqTrackKind::Event:      return IM_COL32(240, 110, 110, 255);
+        case SeqTrackKind::Visibility: return IM_COL32(200, 200, 200, 255);
+        }
+        return IM_COL32_WHITE;
+    }
+
+    std::string NameOf(Scene& scene, entt::entity e) {
+        if (e == entt::null || !scene.Registry().valid(e)) return {};
+        return scene.Registry().get<TagComponent>(e).Tag;
+    }
+
+    std::vector<std::string> EntityNames(Scene& scene, bool camerasOnly) {
+        std::set<std::string> names;
+        auto& reg = scene.Registry();
+        for (auto [e, tag] : reg.view<TagComponent>().each()) {
+            if (camerasOnly && !reg.all_of<CameraComponent>(e)) continue;
+            names.insert(tag.Tag);
+            if (names.size() > 3000) break;
+        }
+        return { names.begin(), names.end() };
+    }
+}
+
+SequenceEditor::SequenceEditor(std::string assetDir) : m_AssetDir(std::move(assetDir)) {
+    m_SavedText = Text();
+    ResetHistory();
+}
+
+// ------------------------------------------------------------------ file
+std::string SequenceEditor::Text() const { return SequenceToJson(m_Seq).dump(); }
+bool SequenceEditor::IsDirty() const { return Text() != m_SavedText; }
+
+std::vector<std::string> SequenceEditor::ListFiles() const {
+    std::vector<std::string> out;
+    std::error_code ec;
+    for (const auto& f : fs::recursive_directory_iterator(m_AssetDir + "Sequences", ec))
+        if (f.path().extension() == ".json")
+            out.push_back("Sequences/" + fs::relative(f.path(), m_AssetDir + "Sequences", ec).generic_string());
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
+void SequenceEditor::New() {
+    if (IsDirty()) { m_PendingNew = true; m_PendingOpen.clear(); m_AskUnsaved = true; return; }
+    m_Seq = Sequence{};
+    m_Path.clear();
+    m_SavedText = Text();
+    m_Time = 0.0f;
+    m_SelTrack = m_SelKey = -1;
+    m_Revision++;
+    ResetHistory();
+}
+
+void SequenceEditor::Open(const std::string& path) {
+    if (path == m_Path && !IsDirty()) return;
+    if (IsDirty()) { m_PendingOpen = path; m_PendingNew = false; m_AskUnsaved = true; return; }
+    Load(path);
+}
+
+bool SequenceEditor::Load(const std::string& path) {
+    Sequence s;
+    std::string err;
+    if (!LoadSequenceFile(m_AssetDir + path, s, &err)) {
+        LOG_ERROR("Sequencer: can't open {}: {}", path, err);
+        return false;
+    }
+    m_Seq = std::move(s);
+    m_Path = path;
+    m_SavedText = Text();
+    m_Time = std::min(m_Time, m_Seq.Length);
+    m_SelTrack = m_SelKey = -1;
+    m_Revision++;
+    ResetHistory();
+    return true;
+}
+
+bool SequenceEditor::SaveTo(const std::string& path) {
+    m_Seq.Sort();
+    if (!SaveSequenceFile(m_AssetDir + path, m_Seq)) {
+        LOG_ERROR("Sequencer: can't write {}", path);
+        return false;
+    }
+    m_Path = path;
+    m_SavedText = Text();
+    m_Status = "Saved " + path;
+    m_StatusUntil = (float)ImGui::GetTime() + 3.0f;
+    LOG_INFO("Saved sequence {}", path);
+    return true;
+}
+
+bool SequenceEditor::SaveIfNamed() { return !m_Path.empty() && SaveTo(m_Path); }
+
+// ------------------------------------------------------------------ undo
+void SequenceEditor::ResetHistory() {
+    m_History.assign(1, Text());
+    m_HistoryPos = 0;
+}
+
+void SequenceEditor::Commit() {
+    const std::string s = Text();
+    if (m_HistoryPos >= 0 && m_History[m_HistoryPos] == s) return;
+    m_History.resize(m_HistoryPos + 1);
+    m_History.push_back(s);
+    if (m_History.size() > 200) m_History.erase(m_History.begin());
+    m_HistoryPos = (int)m_History.size() - 1;
+}
+
+void SequenceEditor::Undo() {
+    Commit();
+    if (m_HistoryPos <= 0) return;
+    SequenceFromJson(json::parse(m_History[--m_HistoryPos]), m_Seq);
+    m_SelKey = -1;
+    if (m_SelTrack >= (int)m_Seq.Tracks.size()) m_SelTrack = -1;
+    m_Revision++;
+}
+
+void SequenceEditor::Redo() {
+    if (m_HistoryPos + 1 >= (int)m_History.size()) return;
+    SequenceFromJson(json::parse(m_History[++m_HistoryPos]), m_Seq);
+    m_SelKey = -1;
+    if (m_SelTrack >= (int)m_Seq.Tracks.size()) m_SelTrack = -1;
+    m_Revision++;
+}
+
+// ------------------------------------------------------------------ preview
+void SequenceEditor::BeginPreview(Scene& scene) {
+    m_Saved.clear();
+    auto& reg = scene.Registry();
+    // Everything a sequence can change: transforms and visibility of track targets, every camera
+    auto keep = [&](entt::entity e) {
+        if (e == entt::null || !reg.valid(e) || !reg.all_of<IDComponent>(e)) return;
+        const uint64_t id = reg.get<IDComponent>(e).ID;
+        if (m_Saved.count(id)) return;
+        const auto& t = reg.get<TransformComponent>(e);
+        Saved s{ t.Position, t.Rotation, t.Scale };
+        if (auto* c = reg.try_get<CameraComponent>(e)) { s.HasCamera = true; s.Primary = c->Primary; s.Fov = c->FOV; }
+        if (auto* m = reg.try_get<MeshRendererComponent>(e)) { s.HasMesh = true; s.Hidden = m->Hidden; }
+        m_Saved[id] = s;
+    };
+    for (auto [e, c] : reg.view<CameraComponent>().each()) keep(e);
+    const SeqResolve resolve = SeqResolveByName(scene);
+    for (const auto& t : m_Seq.Tracks) {
+        if (!SeqTrackHasTarget(t.Kind)) continue;
+        const entt::entity e = resolve(t.Target);
+        if (e == entt::null) continue;
+        std::vector<entt::entity> todo{ e };   // visibility reaches the whole subtree
+        for (size_t i = 0; i < todo.size(); i++) {
+            keep(todo[i]);
+            for (auto c : scene.GetChildren(todo[i])) todo.push_back(c);
+        }
+    }
+    m_Previewing = true;
+    m_AppliedRevision = -1;
+}
+
+void SequenceEditor::EndPreview(Scene& scene) {
+    if (!m_Previewing) return;
+    auto& reg = scene.Registry();
+    for (auto [e, id] : reg.view<IDComponent>().each()) {
+        auto it = m_Saved.find(id.ID);
+        if (it == m_Saved.end()) continue;
+        const Saved& s = it->second;
+        auto& t = reg.get<TransformComponent>(e);
+        t.Position = s.Position; t.Rotation = s.Rotation; t.Scale = s.Scale;
+        if (s.HasCamera) if (auto* c = reg.try_get<CameraComponent>(e)) { c->Primary = s.Primary; c->FOV = s.Fov; }
+        if (s.HasMesh) if (auto* m = reg.try_get<MeshRendererComponent>(e)) m->Hidden = s.Hidden;
+    }
+    m_Saved.clear();
+    m_Previewing = false;
+    m_PreviewPlaying = false;
+}
+
+void SequenceEditor::ApplyPreview(Scene& scene) {
+    if (m_AppliedRevision == m_Revision && m_AppliedTime == m_Time) return;
+    // Targets added since the preview began are kept too, so they go back as well
+    const SeqResolve resolve = SeqResolveByName(scene);
+    auto& reg = scene.Registry();
+    for (const auto& t : m_Seq.Tracks) {
+        if (!SeqTrackHasTarget(t.Kind)) continue;
+        const entt::entity e = resolve(t.Target);
+        if (e == entt::null || !reg.all_of<IDComponent>(e) || m_Saved.count(reg.get<IDComponent>(e).ID)) continue;
+        std::vector<entt::entity> todo{ e };
+        for (size_t i = 0; i < todo.size(); i++) {
+            if (reg.all_of<IDComponent>(todo[i]) && !m_Saved.count(reg.get<IDComponent>(todo[i]).ID)) {
+                const auto& tc = reg.get<TransformComponent>(todo[i]);
+                Saved s{ tc.Position, tc.Rotation, tc.Scale };
+                if (auto* m = reg.try_get<MeshRendererComponent>(todo[i])) { s.HasMesh = true; s.Hidden = m->Hidden; }
+                m_Saved[reg.get<IDComponent>(todo[i]).ID] = s;
+            }
+            for (auto c : scene.GetChildren(todo[i])) todo.push_back(c);
+        }
+    }
+    ApplySequenceState(m_Seq, m_Time, scene, resolve, false);
+    m_AppliedRevision = m_Revision;
+    m_AppliedTime = m_Time;
+}
+
+// ------------------------------------------------------------------ editing
+float SequenceEditor::Snap(float t) const {
+    t = std::max(t, 0.0f);
+    if (ImGui::GetIO().KeyAlt) return t;
+    return std::round(t / kFrame) * kFrame;
+}
+
+void SequenceEditor::FillKey(const SeqTrack& track, SeqKey& k, const Context& ctx, bool fresh) const {
+    Scene& scene = *ctx.Scene;
+    auto& reg = scene.Registry();
+    const entt::entity target = SeqTrackHasTarget(track.Kind) ? SeqResolveByName(scene)(track.Target) : entt::null;
+    switch (track.Kind) {
+    case SeqTrackKind::Transform:
+        if (target != entt::null) {
+            const auto& t = reg.get<TransformComponent>(target);
+            k.Position = t.Position;
+            k.Rotation = glm::degrees(t.Rotation);
+            k.Scale = t.Scale;
+            if (auto* c = reg.try_get<CameraComponent>(target)) k.Fov = c->FOV;
+        }
+        break;
+    case SeqTrackKind::Camera:
+        if (fresh) {
+            std::string name = NameOf(scene, ctx.Selected);
+            if (name.empty() || !reg.all_of<CameraComponent>(ctx.Selected)) {
+                const auto cams = EntityNames(scene, true);
+                name = cams.empty() ? std::string() : cams.front();
+            }
+            k.Text = name;
+        }
+        break;
+    case SeqTrackKind::Animation:
+        if (fresh && target != entt::null)
+            if (auto* an = reg.try_get<AnimatorComponent>(target)) k.Text = an->Clip;
+        break;
+    case SeqTrackKind::Event:
+        if (fresh) k.Text = "cutscene_event";
+        break;
+    case SeqTrackKind::Visibility:
+        if (fresh) {
+            const int before = KeyAtOrBefore(track, k.Time - 1e-4f);
+            k.Flag = before >= 0 ? !track.Keys[before].Flag : false;
+        }
+        break;
+    default: break;
+    }
+}
+
+int SequenceEditor::AddKey(int ti, float t, const Context& ctx) {
+    if (ti < 0 || ti >= (int)m_Seq.Tracks.size()) return -1;
+    SeqTrack& track = m_Seq.Tracks[ti];
+    t = std::max(t, 0.0f);
+    // A key already there (within half a frame) is updated instead
+    for (int i = 0; i < (int)track.Keys.size(); i++)
+        if (std::fabs(track.Keys[i].Time - t) < kFrame * 0.5f) {
+            FillKey(track, track.Keys[i], ctx, false);
+            m_Revision++;
+            m_WantCommit = true;
+            return i;
+        }
+    SeqKey k;
+    k.Time = t;
+    const int before = KeyAtOrBefore(track, t);
+    if (before >= 0) {   // carry the previous key's settings (sound, bus, clip...)
+        const SeqKey& p = track.Keys[before];
+        k.Ease = p.Ease; k.Text = p.Text; k.At = p.At; k.Bus = p.Bus; k.Value = p.Value; k.Blend = p.Blend;
+        k.Flag = p.Flag; k.Data = p.Data; k.Fov = p.Fov;
+    }
+    FillKey(track, k, ctx, before < 0 || track.Kind == SeqTrackKind::Visibility);
+    track.Keys.push_back(k);
+    track.Sort();
+    if (t > m_Seq.Length) m_Seq.Length = t;
+    m_Revision++;
+    m_WantCommit = true;
+    for (int i = 0; i < (int)track.Keys.size(); i++) if (track.Keys[i].Time == t) return i;
+    return -1;
+}
+
+void SequenceEditor::AddTrack(SeqTrackKind kind, const Context& ctx) {
+    SeqTrack t;
+    t.Kind = kind;
+    if (SeqTrackHasTarget(kind)) t.Target = NameOf(*ctx.Scene, ctx.Selected);
+    m_Seq.Tracks.push_back(t);
+    m_SelTrack = (int)m_Seq.Tracks.size() - 1;
+    m_SelKey = -1;
+    // A first key at the playhead, so the track does something at once
+    if (kind != SeqTrackKind::Audio) m_SelKey = AddKey(m_SelTrack, m_Time, ctx);
+    m_Revision++;
+    m_WantCommit = true;
+}
+
+void SequenceEditor::DeleteSelectedKey() {
+    if (m_SelTrack < 0 || m_SelTrack >= (int)m_Seq.Tracks.size()) return;
+    auto& keys = m_Seq.Tracks[m_SelTrack].Keys;
+    if (m_SelKey < 0 || m_SelKey >= (int)keys.size()) return;
+    keys.erase(keys.begin() + m_SelKey);
+    m_SelKey = -1;
+    m_Revision++;
+    m_WantCommit = true;
+}
+
+// ------------------------------------------------------------------ drawing
+bool SequenceEditor::InputString(const char* label, std::string& s) {
+    char buf[512];
+    std::snprintf(buf, sizeof(buf), "%s", s.c_str());
+    if (ImGui::InputText(label, buf, sizeof(buf))) { s = buf; return true; }
+    return false;
+}
+
+bool SequenceEditor::EntityCombo(const char* label, std::string& name, const Context& ctx, bool camerasOnly) {
+    bool changed = false;
+    ImGui::PushID(label);
+    ImGui::SetNextItemWidth(ImGui::CalcItemWidth() - 60.0f);
+    if (ImGui::BeginCombo("##combo", name.empty() ? "(none)" : name.c_str())) {
+        for (const auto& n : EntityNames(*ctx.Scene, camerasOnly))
+            if (ImGui::Selectable(n.c_str(), n == name)) { name = n; changed = true; }
+        ImGui::EndCombo();
+    }
+    ImGui::SameLine();
+    const std::string sel = NameOf(*ctx.Scene, ctx.Selected);
+    ImGui::BeginDisabled(sel.empty() || (camerasOnly && !ctx.Scene->Registry().all_of<CameraComponent>(ctx.Selected)));
+    if (ImGui::Button("Selected", ImVec2(56, 0))) { name = sel; changed = true; }
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Use the selected entity");
+    ImGui::EndDisabled();
+    ImGui::SameLine(0, ImGui::GetStyle().ItemInnerSpacing.x);
+    ImGui::TextUnformatted(label);
+    ImGui::PopID();
+    return changed;
+}
+
+void SequenceEditor::Draw(bool* open, const Context& ctx, float dt) {
+    ImGui::SetNextWindowSize(ImVec2(900, 380), ImGuiCond_FirstUseEver);
+    const std::string title = "Sequencer" + std::string(m_Path.empty() ? "" : " - " + fs::path(m_Path).stem().string()) +
+                              (IsDirty() ? " *" : "") + "###Sequencer";
+    const bool visible = ImGui::Begin(title.c_str(), open, ImGuiWindowFlags_MenuBar);
+    m_Focused = visible && ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
+    if (!visible || !ctx.Scene) {
+        ImGui::End();
+        if (open && !*open && ctx.Scene) EndPreview(*ctx.Scene);
+        return;
+    }
+    if (ctx.Playing && m_Previewing) EndPreview(*ctx.Scene);
+
+    // Shortcuts while the window has focus (not while typing)
+    if (m_Focused && !ImGui::GetIO().WantTextInput) {
+        const bool ctrl = ImGui::GetIO().KeyCtrl, shift = ImGui::GetIO().KeyShift;
+        if (ctrl && ImGui::IsKeyPressed(ImGuiKey_S, false)) { if (!SaveIfNamed()) m_AskSaveAs = true; }
+        if (ctrl && ImGui::IsKeyPressed(ImGuiKey_Z, false)) { if (shift) Redo(); else Undo(); }
+        if (ctrl && ImGui::IsKeyPressed(ImGuiKey_Y, false)) Redo();
+        if (!ctrl && ImGui::IsKeyPressed(ImGuiKey_Delete, false)) DeleteSelectedKey();
+        if (!ctrl && ImGui::IsKeyPressed(ImGuiKey_K, false) && m_SelTrack >= 0) m_SelKey = AddKey(m_SelTrack, m_Time, ctx);
+        if (!ctrl && ImGui::IsKeyPressed(ImGuiKey_Space, false) && !ctx.Playing) {
+            if (!m_Previewing) BeginPreview(*ctx.Scene);
+            m_PreviewPlaying = !m_PreviewPlaying;
+            if (m_PreviewPlaying && m_Time >= m_Seq.Length) m_Time = 0.0f;
+        }
+    }
+
+    DrawMenuBar(ctx);
+    DrawToolbar(ctx, dt);
+    const float propsH = 150.0f;
+    ImGui::BeginChild("##timeline", ImVec2(0, std::max(ImGui::GetContentRegionAvail().y - propsH, 80.0f)), ImGuiChildFlags_Border,
+                      ImGuiWindowFlags_NoScrollWithMouse);
+    DrawTimeline(ctx);
+    ImGui::EndChild();
+    ImGui::BeginChild("##props", ImVec2(0, 0), ImGuiChildFlags_Border);
+    DrawProperties(ctx);
+    ImGui::EndChild();
+    DrawPopups();
+
+    // One undo step per finished interaction
+    if (m_WantCommit && !ImGui::IsAnyItemActive() && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+        m_Seq.Sort();
+        Commit();
+        m_WantCommit = false;
+        if (ctx.Scripts && !m_Path.empty())   // what plays in game is what is here
+            ctx.Scripts->SetSequenceOverride(m_Path, IsDirty() ? std::make_shared<Sequence>(m_Seq) : nullptr);
+    }
+
+    if (m_Previewing) ApplyPreview(*ctx.Scene);
+    ImGui::End();
+}
+
+void SequenceEditor::DrawMenuBar(const Context& ctx) {
+    if (!ImGui::BeginMenuBar()) return;
+    if (ImGui::BeginMenu("File")) {
+        if (ImGui::MenuItem("New")) New();
+        if (ImGui::BeginMenu("Open")) {
+            const auto files = ListFiles();
+            if (files.empty()) ImGui::TextDisabled("No sequences in Assets/Sequences");
+            for (const auto& f : files) if (ImGui::MenuItem(f.c_str(), nullptr, f == m_Path)) Open(f);
+            ImGui::EndMenu();
+        }
+        if (ImGui::MenuItem("Save", "Ctrl+S")) { if (!SaveIfNamed()) m_AskSaveAs = true; }
+        if (ImGui::MenuItem("Save As...")) m_AskSaveAs = true;
+        ImGui::EndMenu();
+    }
+    if (ImGui::BeginMenu("Edit")) {
+        if (ImGui::MenuItem("Undo", "Ctrl+Z", false, m_HistoryPos > 0)) Undo();
+        if (ImGui::MenuItem("Redo", "Ctrl+Y", false, m_HistoryPos + 1 < (int)m_History.size())) Redo();
+        ImGui::Separator();
+        if (ImGui::MenuItem("Delete key", "Delete", false, m_SelKey >= 0)) DeleteSelectedKey();
+        if (ImGui::MenuItem("Key selected track", "K", false, m_SelTrack >= 0)) m_SelKey = AddKey(m_SelTrack, m_Time, ctx);
+        ImGui::EndMenu();
+    }
+    if (ImGui::BeginMenu("Track")) {
+        for (int k = 0; k < 6; k++) {
+            std::string label = SeqTrackKindName((SeqTrackKind)k);
+            label[0] = (char)std::toupper((unsigned char)label[0]);
+            if (ImGui::MenuItem(("Add " + label).c_str())) AddTrack((SeqTrackKind)k, ctx);
+        }
+        ImGui::EndMenu();
+    }
+    if (ImGui::GetTime() < m_StatusUntil) ImGui::TextDisabled("%s", m_Status.c_str());
+    ImGui::EndMenuBar();
+}
+
+void SequenceEditor::DrawToolbar(const Context& ctx, float dt) {
+    // Live: a play of this sequence in the running game moves the playhead
+    float live = -1.0f;
+    if (ctx.Playing && ctx.Scripts && !m_Path.empty()) live = ctx.Scripts->SequenceTime(m_Path);
+    if (live >= 0.0f) m_Time = live;
+
+    if (ctx.Playing) {
+        ImGui::BeginDisabled(m_Path.empty() || !ctx.Scripts);
+        if (ImGui::Button(live >= 0.0f ? "Restart in game" : "Play in game")) {
+            ctx.Scripts->StopSequence(m_Path);
+            ctx.Scripts->PlaySequence(m_Path, 0.0f);
+        }
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip(m_Path.empty() ? "Save the sequence first" : "Play it through the script engine (sequence.play), with these edits");
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        ImGui::BeginDisabled(live < 0.0f);
+        if (ImGui::Button("Stop")) ctx.Scripts->StopSequence(m_Path);
+        ImGui::EndDisabled();
+    }
+    else {
+        bool preview = m_Previewing;
+        if (ImGui::Checkbox("Preview", &preview)) { if (preview) BeginPreview(*ctx.Scene); else EndPreview(*ctx.Scene); }
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Show the sequence at the playhead in the scene. Turning it off puts everything back.\n"
+                              "While previewing, the scene's undo history waits.");
+        ImGui::SameLine();
+        if (ImGui::Button("|<")) m_Time = 0.0f;
+        ImGui::SameLine();
+        if (ImGui::Button(m_PreviewPlaying ? "Pause" : "Play", ImVec2(52, 0))) {
+            if (!m_Previewing) BeginPreview(*ctx.Scene);
+            m_PreviewPlaying = !m_PreviewPlaying;
+            if (m_PreviewPlaying && m_Time >= m_Seq.Length) m_Time = 0.0f;
+        }
+        ImGui::SameLine();
+        ImGui::BeginDisabled(!m_Previewing);
+        ImGui::Checkbox("Camera view", &m_CameraView);
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Look through the sequence's camera in the Viewport while previewing");
+        ImGui::EndDisabled();
+    }
+    if (m_PreviewPlaying) {
+        m_Time += dt;
+        if (m_Time >= m_Seq.Length) { m_Time = m_Seq.Length; m_PreviewPlaying = false; }
+    }
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(80);
+    ImGui::DragFloat("##time", &m_Time, 0.01f, 0.0f, m_Seq.Length, "%.2f s");
+    m_Time = std::clamp(m_Time, 0.0f, std::max(m_Seq.Length, 0.0f));
+    ImGui::SameLine();
+    ImGui::TextUnformatted("of");
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(80);
+    if (ImGui::DragFloat("##length", &m_Seq.Length, 0.05f, 0.1f, 3600.0f, "%.2f s")) { m_Revision++; m_WantCommit = true; }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("The sequence's length");
+    ImGui::SameLine();
+    ImGui::BeginDisabled(m_SelTrack < 0);
+    if (ImGui::Button("Key (K)")) m_SelKey = AddKey(m_SelTrack, m_Time, ctx);
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        ImGui::SetTooltip("Add or update a key on the selected track at the playhead: a transform track keys its entity where it is now");
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    if (ImGui::Button("+ Track")) ImGui::OpenPopup("##addtrack");
+    if (ImGui::BeginPopup("##addtrack")) {
+        for (int k = 0; k < 6; k++) {
+            std::string label = SeqTrackKindName((SeqTrackKind)k);
+            label[0] = (char)std::toupper((unsigned char)label[0]);
+            if (ImGui::MenuItem(label.c_str())) AddTrack((SeqTrackKind)k, ctx);
+        }
+        ImGui::EndPopup();
+    }
+}
+
+void SequenceEditor::DrawTimeline(const Context& ctx) {
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImVec2 origin = ImGui::GetCursorScreenPos();
+    const ImVec2 avail = ImGui::GetContentRegionAvail();
+    const float rows = (float)m_Seq.Tracks.size();
+    const float tlX = origin.x + kHeaderW;                       // the timeline's left edge
+    const float tlW = std::max(avail.x - kHeaderW, 50.0f);
+    const float bottom = origin.y + std::max(avail.y, kRulerH + rows * kRowH);
+    auto toX = [&](float t) { return tlX + (t - m_ViewStart) * m_PxPerSec; };
+    auto toT = [&](float x) { return m_ViewStart + (x - tlX) / m_PxPerSec; };
+    const ImVec2 mouse = ImGui::GetIO().MousePos;
+    const bool hovered = ImGui::IsWindowHovered();
+
+    // Zoom (wheel about the pointer) and pan (middle / right drag)
+    if (hovered && mouse.x > tlX) {
+        const float wheel = ImGui::GetIO().MouseWheel;
+        if (wheel != 0.0f) {
+            const float t = toT(mouse.x);
+            m_PxPerSec = std::clamp(m_PxPerSec * std::pow(1.15f, wheel), 5.0f, 2000.0f);
+            m_ViewStart = t - (mouse.x - tlX) / m_PxPerSec;
+        }
+        if (ImGui::IsMouseDragging(ImGuiMouseButton_Middle) || ImGui::IsMouseDragging(ImGuiMouseButton_Right))
+            m_ViewStart -= ImGui::GetIO().MouseDelta.x / m_PxPerSec;
+    }
+    m_ViewStart = std::max(m_ViewStart, -1.0f);
+
+    // Background, the sequence's span
+    dl->AddRectFilled(ImVec2(tlX, origin.y), ImVec2(tlX + tlW, bottom), IM_COL32(28, 30, 34, 255));
+    dl->AddRectFilled(ImVec2(std::max(toX(0.0f), tlX), origin.y + kRulerH), ImVec2(std::min(toX(m_Seq.Length), tlX + tlW), bottom),
+                      IM_COL32(36, 39, 45, 255));
+    dl->PushClipRect(ImVec2(tlX, origin.y), ImVec2(tlX + tlW, bottom), true);
+
+    // Ruler: a tick spacing about 60 px apart
+    const float steps[] = { 0.1f, 0.2f, 0.5f, 1, 2, 5, 10, 20, 30, 60, 120, 300 };
+    float step = steps[0];
+    for (float s : steps) { step = s; if (s * m_PxPerSec >= 60.0f) break; }
+    dl->AddRectFilled(ImVec2(tlX, origin.y), ImVec2(tlX + tlW, origin.y + kRulerH), IM_COL32(45, 48, 55, 255));
+    for (float t = std::floor(m_ViewStart / step) * step; toX(t) < tlX + tlW; t += step) {
+        const float x = toX(t);
+        dl->AddLine(ImVec2(x, origin.y + kRulerH - 8), ImVec2(x, origin.y + kRulerH), IM_COL32(150, 150, 150, 255));
+        dl->AddLine(ImVec2(x, origin.y + kRulerH), ImVec2(x, bottom), IM_COL32(255, 255, 255, 14));
+        char s[16];
+        std::snprintf(s, sizeof(s), step < 1.0f ? "%.1f" : "%.0f", t);
+        dl->AddText(ImVec2(x + 3, origin.y + 3), IM_COL32(190, 190, 190, 255), s);
+        for (int i = 1; i < 5; i++) {
+            const float xs = toX(t + step * i / 5.0f);
+            dl->AddLine(ImVec2(xs, origin.y + kRulerH - 4), ImVec2(xs, origin.y + kRulerH), IM_COL32(110, 110, 110, 255));
+        }
+    }
+
+    // Track rows and keys
+    int hitTrack = -1, hitKey = -1;
+    for (int ti = 0; ti < (int)m_Seq.Tracks.size(); ti++) {
+        const SeqTrack& tr = m_Seq.Tracks[ti];
+        const float y0 = origin.y + kRulerH + ti * kRowH, yc = y0 + kRowH * 0.5f;
+        if (ti == m_SelTrack) dl->AddRectFilled(ImVec2(tlX, y0), ImVec2(tlX + tlW, y0 + kRowH), IM_COL32(255, 255, 255, 12));
+        dl->AddLine(ImVec2(tlX, y0 + kRowH), ImVec2(tlX + tlW, y0 + kRowH), IM_COL32(0, 0, 0, 90));
+        const ImU32 col = tr.Muted ? IM_COL32(110, 110, 110, 255) : KindColor(tr.Kind);
+        // transform: a line joining the keys
+        if (tr.Kind == SeqTrackKind::Transform && tr.Keys.size() > 1)
+            dl->AddLine(ImVec2(toX(tr.Keys.front().Time), yc), ImVec2(toX(tr.Keys.back().Time), yc), (col & 0x00FFFFFF) | 0x50000000, 2.0f);
+        for (int ki = 0; ki < (int)tr.Keys.size(); ki++) {
+            const float x = toX(tr.Keys[ki].Time);
+            const float r = 6.0f;
+            const bool sel = ti == m_SelTrack && ki == m_SelKey;
+            const ImVec2 pts[4] = { { x, yc - r }, { x + r, yc }, { x, yc + r }, { x - r, yc } };
+            dl->AddConvexPolyFilled(pts, 4, sel ? IM_COL32(255, 255, 255, 255) : col);
+            dl->AddPolyline(pts, 4, IM_COL32(0, 0, 0, 200), ImDrawFlags_Closed, 1.0f);
+            if (tr.Kind != SeqTrackKind::Transform && !tr.Keys[ki].Text.empty() && m_PxPerSec > 40.0f)
+                dl->AddText(ImVec2(x + r + 3, y0 + 4), IM_COL32(200, 200, 200, 200), tr.Keys[ki].Text.c_str());
+            if (std::fabs(mouse.x - x) <= r + 1 && std::fabs(mouse.y - yc) <= r + 1) { hitTrack = ti; hitKey = ki; }
+        }
+    }
+
+    // The playhead
+    const float px = toX(m_Time);
+    dl->AddLine(ImVec2(px, origin.y), ImVec2(px, bottom), IM_COL32(255, 80, 70, 255), 1.5f);
+    dl->AddTriangleFilled(ImVec2(px - 6, origin.y), ImVec2(px + 6, origin.y), ImVec2(px, origin.y + 9), IM_COL32(255, 80, 70, 255));
+    dl->PopClipRect();
+
+    // Interaction on the timeline
+    const bool inTimeline = hovered && mouse.x >= tlX && mouse.x < tlX + tlW && mouse.y >= origin.y && mouse.y < bottom;
+    const bool inRuler = inTimeline && mouse.y < origin.y + kRulerH;
+    const int rowAt = inTimeline && !inRuler ? (int)((mouse.y - origin.y - kRulerH) / kRowH) : -1;
+    if (inTimeline && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+        if (inRuler) m_Scrubbing = true;
+        else if (hitKey >= 0) {
+            m_SelTrack = hitTrack; m_SelKey = hitKey;
+            m_DragTrack = hitTrack; m_DragKey = hitKey;
+            m_DragGrab = toT(mouse.x) - m_Seq.Tracks[hitTrack].Keys[hitKey].Time;
+        }
+        else if (rowAt >= 0 && rowAt < (int)m_Seq.Tracks.size()) { m_SelTrack = rowAt; m_SelKey = -1; }
+    }
+    if (inTimeline && !inRuler && hitKey < 0 && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) &&
+        rowAt >= 0 && rowAt < (int)m_Seq.Tracks.size()) {
+        m_SelTrack = rowAt;
+        m_SelKey = AddKey(rowAt, Snap(toT(mouse.x)), ctx);
+    }
+    if (m_Scrubbing) {
+        if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) m_Scrubbing = false;
+        else if (!ctx.Playing) { m_Time = std::clamp(Snap(toT(mouse.x)), 0.0f, m_Seq.Length); m_PreviewPlaying = false; }
+    }
+    if (m_DragKey >= 0) {
+        if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+            // Re-sort, keeping the selection on the moved key
+            if (m_DragTrack < (int)m_Seq.Tracks.size()) {
+                auto& keys = m_Seq.Tracks[m_DragTrack].Keys;
+                const float t = keys[m_DragKey].Time;
+                const SeqKey moved = keys[m_DragKey];
+                m_Seq.Tracks[m_DragTrack].Sort();
+                for (int i = 0; i < (int)keys.size(); i++)
+                    if (keys[i].Time == t && keys[i].Text == moved.Text && keys[i].Position == moved.Position) { m_SelKey = i; break; }
+                if (t > m_Seq.Length) m_Seq.Length = t;
+            }
+            m_DragKey = m_DragTrack = -1;
+        }
+        else if (ImGui::IsMouseDragging(ImGuiMouseButton_Left, 2.0f) && m_DragTrack < (int)m_Seq.Tracks.size()) {
+            float& kt = m_Seq.Tracks[m_DragTrack].Keys[m_DragKey].Time;
+            const float t = Snap(toT(mouse.x) - m_DragGrab);
+            if (t != kt) { kt = t; m_Revision++; m_WantCommit = true; }
+            ImGui::SetTooltip("%.2f s", kt);
+        }
+    }
+    if (hitKey >= 0 && m_DragKey < 0) {
+        const SeqKey& k = m_Seq.Tracks[hitTrack].Keys[hitKey];
+        ImGui::SetTooltip("%.2f s%s%s", k.Time, k.Text.empty() ? "" : "  ", k.Text.c_str());
+    }
+
+    // Track headers (widgets) on the left
+    for (int ti = 0; ti < (int)m_Seq.Tracks.size(); ti++) {
+        SeqTrack& tr = m_Seq.Tracks[ti];
+        ImGui::PushID(ti);
+        const float y0 = origin.y + kRulerH + ti * kRowH;
+        dl->AddRectFilled(ImVec2(origin.x, y0 + 3), ImVec2(origin.x + 4, y0 + kRowH - 3), KindColor(tr.Kind));
+        ImGui::SetCursorScreenPos(ImVec2(origin.x + 8, y0 + 2));
+        bool on = !tr.Muted;
+        if (ImGui::Checkbox("##on", &on)) { tr.Muted = !on; m_Revision++; m_WantCommit = true; }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Track on / off");
+        ImGui::SameLine();
+        if (ImGui::Selectable(tr.Label().c_str(), ti == m_SelTrack, 0, ImVec2(kHeaderW - 40, kRowH - 4))) { m_SelTrack = ti; m_SelKey = -1; }
+        if (ImGui::BeginPopupContextItem("##trackmenu")) {
+            if (ImGui::MenuItem("Move up", nullptr, false, ti > 0)) { std::swap(m_Seq.Tracks[ti], m_Seq.Tracks[ti - 1]); m_SelTrack = ti - 1; m_Revision++; m_WantCommit = true; }
+            if (ImGui::MenuItem("Move down", nullptr, false, ti + 1 < (int)m_Seq.Tracks.size())) { std::swap(m_Seq.Tracks[ti], m_Seq.Tracks[ti + 1]); m_SelTrack = ti + 1; m_Revision++; m_WantCommit = true; }
+            if (ImGui::MenuItem("Duplicate")) { m_Seq.Tracks.insert(m_Seq.Tracks.begin() + ti + 1, tr); m_Revision++; m_WantCommit = true; }
+            if (ImGui::MenuItem("Delete")) {
+                m_Seq.Tracks.erase(m_Seq.Tracks.begin() + ti);
+                m_SelTrack = -1; m_SelKey = -1;
+                m_Revision++; m_WantCommit = true;
+                ImGui::EndPopup();
+                ImGui::PopID();
+                break;
+            }
+            ImGui::EndPopup();
+        }
+        ImGui::PopID();
+    }
+    if (m_Seq.Tracks.empty()) {
+        ImGui::SetCursorScreenPos(ImVec2(origin.x + 8, origin.y + kRulerH + 6));
+        ImGui::TextDisabled("No tracks: + Track, or Track > Add...");
+    }
+    ImGui::SetCursorScreenPos(ImVec2(origin.x, bottom));
+    ImGui::Dummy(ImVec2(1, 1));
+}
+
+void SequenceEditor::DrawProperties(const Context& ctx) {
+    if (m_SelTrack < 0 || m_SelTrack >= (int)m_Seq.Tracks.size()) {
+        ImGui::TextDisabled("Select a track or a key. Double-click a row to add a key; K keys the selected track at the playhead.");
+        return;
+    }
+    SeqTrack& tr = m_Seq.Tracks[m_SelTrack];
+    bool changed = false;
+    ImGui::PushItemWidth(220);
+    if (ImGui::BeginTable("##props", 2, ImGuiTableFlags_SizingStretchSame)) {
+        ImGui::TableNextColumn();
+        ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(KindColor(tr.Kind)), "%s track", SeqTrackKindName(tr.Kind));
+        changed |= InputString("Label", tr.Name);
+        if (SeqTrackHasTarget(tr.Kind)) {
+            changed |= EntityCombo("Target", tr.Target, ctx);
+            if (!tr.Target.empty() && SeqResolveByName(*ctx.Scene)(tr.Target) == entt::null)
+                ImGui::TextColored(ImVec4(1, 0.7f, 0.3f, 1), "No entity named %s here (a script may bind it)", tr.Target.c_str());
+        }
+        if (tr.Kind == SeqTrackKind::Transform) {
+            changed |= ImGui::Checkbox("Curved path", &tr.Spline);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Positions follow a smooth curve through the keys (off: straight lines)");
+        }
+        bool on = !tr.Muted;
+        if (ImGui::Checkbox("Enabled", &on)) { tr.Muted = !on; changed = true; }
+
+        ImGui::TableNextColumn();
+        if (m_SelKey >= 0 && m_SelKey < (int)tr.Keys.size()) {
+            SeqKey& k = tr.Keys[m_SelKey];
+            ImGui::Text("Key %d of %d", m_SelKey + 1, (int)tr.Keys.size());
+            if (ImGui::DragFloat("Time", &k.Time, 0.01f, 0.0f, 3600.0f, "%.2f s")) { k.Time = std::max(k.Time, 0.0f); changed = true; }
+            switch (tr.Kind) {
+            case SeqTrackKind::Transform: {
+                changed |= ImGui::DragFloat3("Position", &k.Position.x, 0.05f);
+                changed |= ImGui::DragFloat3("Rotation", &k.Rotation.x, 0.5f);
+                changed |= ImGui::DragFloat3("Scale", &k.Scale.x, 0.01f);
+                changed |= ImGui::DragFloat("Field of view", &k.Fov, 0.2f, 0.0f, 170.0f, k.Fov > 0.0f ? "%.1f" : "unchanged");
+                int e = (int)k.Ease;
+                if (ImGui::Combo("Ease to next", &e, "Linear\0Smooth\0Step\0")) { k.Ease = (SeqEase)e; changed = true; }
+                if (ImGui::Button("Set from target")) { FillKey(tr, k, ctx, false); changed = true; }
+                break;
+            }
+            case SeqTrackKind::Camera:
+                changed |= EntityCombo("Camera", k.Text, ctx, true);
+                break;
+            case SeqTrackKind::Animation: {
+                const entt::entity t = SeqResolveByName(*ctx.Scene)(tr.Target);
+                const auto clips = t != entt::null && ctx.ClipsOf ? ctx.ClipsOf(t) : std::vector<std::string>{};
+                if (!clips.empty()) {
+                    if (ImGui::BeginCombo("Clip", k.Text.c_str())) {
+                        for (const auto& c : clips) if (ImGui::Selectable(c.c_str(), c == k.Text)) { k.Text = c; changed = true; }
+                        ImGui::EndCombo();
+                    }
+                }
+                else changed |= InputString("Clip / state", k.Text);
+                changed |= ImGui::DragFloat("Blend", &k.Blend, 0.01f, 0.0f, 5.0f, "%.2f s");
+                changed |= ImGui::DragFloat("Speed", &k.Value, 0.01f, 0.0f, 10.0f);
+                changed |= ImGui::Checkbox("Loop", &k.Flag);
+                break;
+            }
+            case SeqTrackKind::Audio:
+                changed |= InputString("Sound", k.Text);
+                if (ImGui::BeginDragDropTarget()) {
+                    if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload("MDB_ASSET")) { k.Text = std::string((const char*)p->Data); changed = true; }
+                    ImGui::EndDragDropTarget();
+                }
+                changed |= ImGui::DragFloat("Volume", &k.Value, 0.01f, 0.0f, 4.0f);
+                if (ImGui::BeginCombo("Bus", k.Bus.c_str())) {
+                    for (const char* b : { "sfx", "music", "voice", "ui", "ambience" })
+                        if (ImGui::Selectable(b, k.Bus == b)) { k.Bus = b; changed = true; }
+                    ImGui::EndCombo();
+                }
+                changed |= EntityCombo("Play at", k.At, ctx);
+                break;
+            case SeqTrackKind::Event: {
+                changed |= InputString("Event", k.Text);
+                std::string data = k.Data.is_object() && !k.Data.empty() ? k.Data.dump() : "";
+                if (InputString("Data (JSON)", data)) {
+                    try { k.Data = data.empty() ? json::object() : json::parse(data); if (!k.Data.is_object()) k.Data = json::object(); changed = true; }
+                    catch (...) {}
+                }
+                break;
+            }
+            case SeqTrackKind::Visibility:
+                changed |= ImGui::Checkbox("Visible", &k.Flag);
+                break;
+            }
+            if (ImGui::Button("Delete key")) DeleteSelectedKey();
+        }
+        else ImGui::TextDisabled("No key selected (%d keys)", (int)tr.Keys.size());
+        ImGui::EndTable();
+    }
+    ImGui::PopItemWidth();
+    if (changed) { m_Revision++; m_WantCommit = true; }
+}
+
+void SequenceEditor::DrawPopups() {
+    if (m_AskUnsaved) { ImGui::OpenPopup("Unsaved sequence"); m_AskUnsaved = false; }
+    if (ImGui::BeginPopupModal("Unsaved sequence", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::Text("%s has unsaved changes.", m_Path.empty() ? "This sequence" : m_Path.c_str());
+        auto proceed = [&]() {
+            m_SavedText = Text();   // treated as handled
+            if (m_PendingNew) New(); else Load(m_PendingOpen);
+            m_PendingOpen.clear();
+            m_PendingNew = false;
+            ImGui::CloseCurrentPopup();
+        };
+        if (!m_Path.empty() && ImGui::Button("Save", ImVec2(100, 0)) && SaveTo(m_Path)) proceed();
+        ImGui::SameLine();
+        if (ImGui::Button("Discard", ImVec2(100, 0))) proceed();
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel", ImVec2(100, 0))) { m_PendingOpen.clear(); m_PendingNew = false; ImGui::CloseCurrentPopup(); }
+        ImGui::EndPopup();
+    }
+    if (m_AskSaveAs) {
+        ImGui::OpenPopup("Save sequence as");
+        m_AskSaveAs = false;
+        std::snprintf(m_SaveAsName, sizeof(m_SaveAsName), "%s", m_Path.empty() ? "sequence" : fs::path(m_Path).stem().string().c_str());
+    }
+    if (ImGui::BeginPopupModal("Save sequence as", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::TextUnformatted("Assets/Sequences/");
+        ImGui::SameLine(0, 0);
+        ImGui::SetNextItemWidth(180);
+        if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+        const bool enter = ImGui::InputText("##name", m_SaveAsName, sizeof(m_SaveAsName), ImGuiInputTextFlags_EnterReturnsTrue);
+        ImGui::SameLine(0, 0);
+        ImGui::TextUnformatted(".json");
+        const std::string path = std::string("Sequences/") + m_SaveAsName + ".json";
+        if (fs::exists(m_AssetDir + path) && path != m_Path) ImGui::TextColored(ImVec4(1, 0.7f, 0.2f, 1), "A sequence with this name exists: it will be replaced");
+        ImGui::BeginDisabled(m_SaveAsName[0] == '\0');
+        if ((ImGui::Button("Save", ImVec2(100, 0)) || enter) && m_SaveAsName[0] && SaveTo(path)) ImGui::CloseCurrentPopup();
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel", ImVec2(100, 0))) ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
+}
