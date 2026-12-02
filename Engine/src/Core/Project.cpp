@@ -3,6 +3,7 @@
 
 #include <nlohmann/json.hpp>
 #include <filesystem>
+#include <algorithm>
 #include <fstream>
 
 namespace fs = std::filesystem;
@@ -48,6 +49,19 @@ namespace Engine {
                 p.FontRegular = j["fonts"].value("regular", std::string());
                 p.FontBold = j["fonts"].value("bold", std::string());
             }
+            if (j.contains("loadingScreen") && j["loadingScreen"].is_object()) {
+                const auto& l = j["loadingScreen"];
+                LoadingScreen& ls = p.Loading;
+                ls.Enabled = l.value("enabled", ls.Enabled);
+                ls.Image = l.value("image", ls.Image);
+                if (l.contains("color") && l["color"].is_array() && l["color"].size() == 3)
+                    for (int i = 0; i < 3; i++) ls.Color[i] = l["color"][i].get<float>();
+                ls.Text = l.value("text", ls.Text);
+                ls.Bar = l.value("bar", ls.Bar);
+                ls.Delay = std::max(l.value("delay", ls.Delay), 0.0f);
+                ls.MinTime = std::max(l.value("minTime", ls.MinTime), 0.0f);
+                ls.Fade = std::max(l.value("fade", ls.Fade), 0.0f);
+            }
         }
         catch (const std::exception& ex) {
             if (error) *error = p.File() + " is malformed: " + ex.what();
@@ -71,6 +85,20 @@ namespace Engine {
         if (!WebTextures) j["webTextures"] = false;
         if (!Language.empty()) j["language"] = Language;
         if (!FontRegular.empty() || !FontBold.empty()) j["fonts"] = { { "regular", FontRegular }, { "bold", FontBold } };
+        {   // only what differs from the defaults
+            const LoadingScreen d;
+            nlohmann::ordered_json l = nlohmann::ordered_json::object();
+            if (Loading.Enabled != d.Enabled) l["enabled"] = Loading.Enabled;
+            if (!Loading.Image.empty()) l["image"] = Loading.Image;
+            if (Loading.Color[0] != d.Color[0] || Loading.Color[1] != d.Color[1] || Loading.Color[2] != d.Color[2])
+                l["color"] = { Loading.Color[0], Loading.Color[1], Loading.Color[2] };
+            if (Loading.Text != d.Text) l["text"] = Loading.Text;
+            if (Loading.Bar != d.Bar) l["bar"] = Loading.Bar;
+            if (Loading.Delay != d.Delay) l["delay"] = Loading.Delay;
+            if (Loading.MinTime != d.MinTime) l["minTime"] = Loading.MinTime;
+            if (Loading.Fade != d.Fade) l["fade"] = Loading.Fade;
+            if (!l.empty()) j["loadingScreen"] = l;
+        }
         std::ofstream out(fs::u8path(File()));
         if (!out) { if (error) *error = "can't write " + File(); return false; }
         out << j.dump(2) << "\n";

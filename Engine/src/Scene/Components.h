@@ -382,6 +382,23 @@ namespace Engine {
         bool Enabled = true;
     };
 
+    // Level streaming (Runtime/LevelStreaming): during Play, the scene file `Scene` (Assets-relative) is brought in
+    // under this entity when the viewer (the primary camera, or stream.set_viewer) comes within LoadDistance of the box
+    // (Size, local axes, centred on the entity) and taken out past UnloadDistance (kept in memory as it was left).
+    // Auto off = only scripts load / unload it (stream.load / unload). JSON "levelStream": { scene, size, load, unload,
+    // auto (only when false) }.
+    struct LevelStreamComponent {
+        std::string Scene;           // "Scenes/village_north.json"
+        glm::vec3 Size{ 40.0f, 20.0f, 40.0f };
+        float LoadDistance = 30.0f;
+        float UnloadDistance = 45.0f;
+        bool Auto = true;
+    };
+    // Runtime only: an entity brought in by a stream (never saved in scene files or level differences: the stream keeps it)
+    struct StreamedComponent {
+        uint64_t Stream = 0;         // the stream entity's IDComponent
+    };
+
     struct ReflectionProbeComponent {
         glm::vec3 Size{ 10.0f, 4.0f, 10.0f };
         float BlendDistance = 1.0f;

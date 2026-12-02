@@ -309,6 +309,21 @@ namespace Engine::AssetPrefetch {
 #endif
     }
 
+    void StartStream(const std::string& sceneFile, const Sources& sources) {
+        if (!Enabled()) return;
+        const std::string key = Key(sceneFile);
+        {
+            std::lock_guard<std::mutex> lock(g_Mutex);
+            if (Find(key)) return;
+        }
+        Job* job = Make(key, sources, false);           // not Background: Start keeps it
+#ifdef __EMSCRIPTEN__
+        Run(*job);
+#else
+        job->Thread = std::thread([job] { Run(*job); });
+#endif
+    }
+
     void LoadNow(const std::string& sceneFile) {
         if (!Enabled()) return;
         const std::string key = Key(sceneFile);

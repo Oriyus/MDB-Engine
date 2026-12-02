@@ -15,6 +15,8 @@ namespace Engine {
     class PrefabLibrary;
     class NavGrid;
     class FogOfWar;
+    class LevelStreamer;
+    struct LoadingScreen;
     struct ResourceRegistry;
     struct SceneSettings;
 
@@ -81,6 +83,7 @@ namespace Engine {
         float PlayTime() const override;
         bool PreloadLevel(const std::string& scene) override;
         float LevelLoading() const override;
+        float LoadingScreenAlpha() const override { return m_LoadAlpha; }
 
         // Point `camera` at the scene's primary CameraComponent (or the first one), with the given
         // aspect ratio. False if the scene has no camera entity.
@@ -92,6 +95,15 @@ namespace Engine {
         ScriptEngine& Scripts();
         PrefabLibrary& Prefabs();
         NavGrid& Navigation();             // baked on first use by a script (nav.*), cleared on Start and Stop
+        LevelStreamer& Streams();          // level streaming (Runtime/LevelStreaming): stream.* in Lua
+
+        // ---- the loading screen (project.json "loadingScreen"; drawn by the app with Runtime/GameUI DrawLoadingScreen)
+        void SetLoadingScreen(const LoadingScreen& screen);
+        const LoadingScreen& GetLoadingScreen() const;
+        // Call once a frame after ApplyPending: how much of the screen shows (0 = none) and the progress for its bar.
+        // It comes up when a level change has waited Delay seconds for its files, and at once after a save loads (the
+        // load itself stalls the frame it happens in), stays MinTime and fades over Fade.
+        float UpdateLoadingScreen(float dt, float& progress);
 
     private:
         struct Campaign;
@@ -108,6 +120,10 @@ namespace Engine {
         std::unique_ptr<PrefabLibrary> m_Prefabs;
         std::unique_ptr<ScriptEngine> m_Scripts;
         std::unique_ptr<Campaign> m_Campaign;
+        std::unique_ptr<LevelStreamer> m_Streams;
+        std::unique_ptr<LoadingScreen> m_LoadScreen;
+        float m_LoadWait = 0.0f, m_LoadUp = 0.0f, m_LoadAlpha = 0.0f;
+        int m_LoadEntered = 0;                         // ApplyPending entered a level: 1 a change or restart, 2 a save
         std::vector<std::pair<glm::vec3, glm::vec3>> m_NavPending;   // changed boxes not re-baked yet
         float m_NavTimer = 1.0e9f;                                  // seconds since the last automatic re-bake
         bool m_Running = false;

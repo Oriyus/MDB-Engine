@@ -282,7 +282,7 @@ namespace Engine {
         std::unordered_set<entt::entity> absent;
         for (auto h : reg.view<TagComponent>()) {
             if (absent.contains(h)) continue;
-            if (reg.all_of<TransientComponent>(h) || exclude.contains(scene.GetID(h)))
+            if (reg.any_of<TransientComponent, StreamedComponent>(h) || exclude.contains(scene.GetID(h)))   // streams keep their own
                 for (entt::entity x : Subtree(scene, h)) absent.insert(x);
         }
 

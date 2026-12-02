@@ -2,6 +2,8 @@
 #include "Core/Profiler.h"
 #include "Runtime/LevelState.h"
 #include "Runtime/AssetPrefetch.h"
+#include "Runtime/LevelStreaming.h"
+#include "Core/Project.h"
 #include "Scene/Scene.h"
 #include "Scene/Entity.h"
 #include "Scene/Components.h"
@@ -119,6 +121,11 @@ namespace Engine {
         m_Campaign = std::make_unique<Campaign>();
         m_Campaign->AssetDir = assetDir;
         m_Campaign->Resources = resources;
+        m_Streams = std::make_unique<LevelStreamer>(m_Scene, assetDir, m_Campaign->Resources, m_Prefabs.get());
+        m_Streams->SetScripts(m_Scripts.get());
+        m_Streams->OnEvent = [this](const std::string& name, const json& data) { m_Scripts->EmitEvent(name, data); };
+        m_Scripts->SetStreams(m_Streams.get());
+        m_LoadScreen = std::make_unique<LoadingScreen>();
     }
 
     GameSession::~GameSession() {
@@ -167,6 +174,7 @@ namespace Engine {
         *m_Fog = FogOfWar{};
         m_Scene.Fog = FogOfWarState{};
         m_Physics->Reset();
+        m_Streams->Reset();              // what is streamed in stays in the scene (the caller restores or replaces it)
         m_Scene.GroundRay = nullptr;
         m_Scene.Grounded = nullptr;
         m_Running = false;
@@ -183,6 +191,7 @@ namespace Engine {
         const float stepDt = singleStep ? realDt : dt * scale;
         { PROFILE_SCOPE("Scene update"); m_Scene.OnUpdate(stepDt); }   // Spin / Orbit / animation
         m_Scripts->DispatchAnimationEvents(m_Scene);       // on_anim_event, "sound:" events
+        { PROFILE_SCOPE("Level streaming"); m_Streams->Update(); }   // before the scripts: what streams in starts this frame
         { PROFILE_SCOPE("Scripts"); m_Scripts->Update(m_Scene, stepDt); }   // Lua on_update
         { PROFILE_SCOPE("Physics"); m_Physics->Step(m_Scene, stepDt, singleStep); }   // physics overrides dynamic transforms
         { PROFILE_SCOPE("Navigation"); UpdateNavigation(realDt); }
@@ -345,7 +354,7 @@ namespace Engine {
         json scripts = m_Scripts->CaptureState([&](uint64_t uid) { return !all.contains(uid); });
         if (game) *game = scripts["game"];
         return { { "diff", DiffLevel(m_Scene, c.Base(c.Level, m_Prefabs.get()), c.Resources, roots) },
-                 { "shared", scripts["shared"] }, { "scripts", scripts["scripts"] } };
+                 { "shared", scripts["shared"] }, { "scripts", scripts["scripts"] }, { "streams", m_Streams->Capture() } };
     }
 
     bool GameSession::SaveGame(const std::string& slot, const std::string& name, const json& meta, std::string& error) {
@@ -482,6 +491,7 @@ namespace Engine {
             restore["scripts"].update(carriedScripts);
             enter = { { "level", c.PendingLevel }, { "entry", c.PendingEntry },
                       { "diff", seen ? (*visited)["diff"] : json(nullptr) }, { "carried", carried },
+                      { "streams", seen ? visited->value("streams", json::object()) : json::object() },
                       { "restore", restore }, { "loading", seen }, { "arrived", true } };
         }
         else {   // Load
@@ -506,6 +516,7 @@ namespace Engine {
             c.PlayTime = save.value("playTime", 0.0f);
             enter = { { "level", save.value("level", std::string()) }, { "entry", save.value("entry", std::string()) },
                       { "diff", cur.value("diff", json(nullptr)) }, { "carried", json::array() },
+                      { "streams", cur.value("streams", json::object()) },
                       { "restore", { { "game", save.value("game", json::object()) },
                                      { "shared", cur.value("shared", json::object()) },
                                      { "scripts", cur.value("scripts", json::object()) } } },
@@ -513,6 +524,7 @@ namespace Engine {
             ENGINE_INFO("Loading save {} ({})", c.PendingSlot, save.value("name", std::string()));
         }
         const bool entered = EnterLevel(enter, settings);
+        if (entered) m_LoadEntered = what == PendingKind::Load ? 2 : 1;
         if (entered && !pendingOutdated.is_null()) m_Scripts->EmitEvent("save_outdated", pendingOutdated);   // after Start: the new scripts get it
         return entered;
     }
@@ -532,6 +544,7 @@ namespace Engine {
             try {
                 if (enter.contains("diff") && !enter["diff"].is_null()) ApplyLevelDiff(m_Scene, enter["diff"], c.Resources);
                 for (const json& e : enter.value("carried", json::array())) ApplyEntityState(m_Scene, e, c.Resources);
+                m_Streams->Restore(enter.value("streams", json::object()));   // streams loaded when it was left come back
             }
             catch (const std::exception& ex) {
                 ENGINE_ERROR("Save games: a saved entity is malformed ({}); the level may be incomplete", ex.what());
@@ -584,5 +597,39 @@ namespace Engine {
     ScriptEngine& GameSession::Scripts() { return *m_Scripts; }
     PrefabLibrary& GameSession::Prefabs() { return *m_Prefabs; }
     NavGrid& GameSession::Navigation() { return *m_Nav; }
+    LevelStreamer& GameSession::Streams() { return *m_Streams; }
+
+    void GameSession::SetLoadingScreen(const LoadingScreen& screen) { *m_LoadScreen = screen; }
+    const LoadingScreen& GameSession::GetLoadingScreen() const { return *m_LoadScreen; }
+
+    float GameSession::UpdateLoadingScreen(float dt, float& progress) {
+        const LoadingScreen& s = *m_LoadScreen;
+        dt = std::clamp(dt, 0.0f, 1.0f / 30.0f);        // the frame after a load is long: don't let it eat the fade
+        progress = 1.0f;
+        const int entered = m_LoadEntered;
+        m_LoadEntered = 0;
+        if (!s.Enabled || !m_Running) { m_LoadAlpha = 0.0f; m_LoadWait = 0.0f; return 0.0f; }
+        if (entered == 2 || (entered == 1 && m_LoadAlpha > 0.0f)) {   // just entered: cover the new level, then fade
+            if (m_LoadAlpha <= 0.0f) m_LoadUp = 0.0f;
+            m_LoadAlpha = 1.0f;
+        }
+        const float loading = LevelLoading();
+        if (loading >= 0.0f) {                           // waiting for a level's files
+            m_LoadWait += dt;
+            progress = loading;
+            if (m_LoadWait >= s.Delay) {
+                if (m_LoadAlpha <= 0.0f) m_LoadUp = 0.0f;
+                m_LoadAlpha = 1.0f;
+            }
+            if (m_LoadAlpha > 0.0f) m_LoadUp += dt;
+            return m_LoadAlpha;
+        }
+        m_LoadWait = 0.0f;
+        if (m_LoadAlpha > 0.0f) {
+            m_LoadUp += dt;
+            if (m_LoadUp >= s.MinTime) m_LoadAlpha = s.Fade > 0.0f ? std::max(m_LoadAlpha - dt / s.Fade, 0.0f) : 0.0f;
+        }
+        return m_LoadAlpha;
+    }
 
 } // namespace Engine

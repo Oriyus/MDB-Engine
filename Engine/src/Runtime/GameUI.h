@@ -55,6 +55,11 @@ namespace Engine {
         DrawScriptUI(drawList, UIFonts{ font, font }, items, origin, size, nullptr);
     }
 
+    // The loading screen (project.json "loadingScreen", Core/Project.h) over a rectangle: its colour, the image fitted to
+    // cover, the text ({@key} expanded) and a progress bar along the bottom (progress < 0: no bar), all at `alpha`.
+    void DrawLoadingScreen(ImDrawList* drawList, const UIFonts& fonts, const struct LoadingScreen& screen, float alpha,
+        float progress, const ImVec2& origin, const ImVec2& size, UITextureCache* textures);
+
     // Hit test for a button laid out like ui.button (x, y, w, h in 0..1 of the rectangle)
     bool UIButtonHovered(const ScriptUIItem& button, const ImVec2& origin, const ImVec2& size, const ImVec2& mouse);
 

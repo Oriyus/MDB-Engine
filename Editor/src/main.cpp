@@ -34,6 +34,7 @@
 #include "Renderer/SceneRenderer.h"
 #include "Runtime/ResourceLibrary.h"
 #include "Runtime/GameSession.h"
+#include "Runtime/LevelStreaming.h"
 #include "Runtime/GameUI.h"
 #include "Runtime/Localization.h"
 #include "Navigation/NavGrid.h"
@@ -109,6 +110,7 @@ public:
         m_Renderer = std::make_unique<SceneRenderer>(Projects::EngineDir(), Projects::Current().AssetDir());
         Splash::Report(0.10f, "Starting physics, audio and scripting");
         m_Session = std::make_unique<GameSession>(m_Scene, Projects::Current().AssetDir(), Projects::EngineDir(), m_Resources->Registry());
+        m_Session->SetLoadingScreen(Projects::Current().Loading);
         // String tables (Play > Language picks one; MDB_LANGUAGE=<code> for tests)
         Localization::Get().Load(Projects::Current().AssetDir());
         if (const char* lang = std::getenv("MDB_LANGUAGE"); lang && !Localization::Get().SetLanguage(lang))
@@ -657,6 +659,7 @@ public:
                     ClearSelection();             // the old handles are gone
                     m_Spawned.clear();
                 }
+                m_LoadAlpha = m_Session->UpdateLoadingScreen(dt, m_LoadProgress);
             }
             // ui.button / ui.mouse: the pointer over the viewport (last frame's layout), only while
             // looking through the game camera (otherwise clicks belong to the editor)
@@ -2041,6 +2044,39 @@ public:
     // Reflection probes: their box (the blend distance's outer box fainter when selected) and a small mirror ball at the
     // capture point (clicks on it select the probe; Viewport > View > Light Gizmos)
     static constexpr float kProbeIconRadius = 8.0f;   // pixels
+    // Level streams: the box (orange; brighter when selected), the stream's file and, during Play, its state
+    void DrawLevelStreams(const ImVec2& origin, const ImVec2& size) {
+        using namespace Engine;
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        for (auto [e, ls] : m_Scene.Registry().view<LevelStreamComponent>().each()) {
+            if (m_Scene.IsEditorHidden(e)) continue;
+            const bool selected = IsSelected(e);
+            const glm::mat4 M = m_Scene.GetWorldMatrix(e);
+            const glm::vec3 half = ls.Size * 0.5f;
+            std::string label = ls.Scene.empty() ? std::string("(no scene)") : ls.Scene;
+            ImU32 col = selected ? IM_COL32(255, 190, 90, 255) : IM_COL32(230, 150, 60, 140);
+            if (m_PlayState != PlayState::Edit) {
+                const uint64_t id = m_Scene.GetID(e);
+                const StreamState st = m_Session->Streams().State(id);
+                if (st == StreamState::Loaded) { label += "  (in)"; col = selected ? IM_COL32(140, 255, 140, 255) : IM_COL32(110, 220, 110, 150); }
+                else if (st == StreamState::Loading) label += "  (loading " + std::to_string((int)(m_Session->Streams().Progress(id) * 100.0f)) + "%)";
+                else label += "  (out)";
+            }
+            glm::vec3 w[8];
+            for (int k = 0; k < 8; k++)
+                w[k] = glm::vec3(M * glm::vec4(k & 1 ? half.x : -half.x, k & 2 ? half.y : -half.y, k & 4 ? half.z : -half.z, 1.0f));
+            static const int edges[12][2] = { {0,1},{2,3},{4,5},{6,7},{0,2},{1,3},{4,6},{5,7},{0,4},{1,5},{2,6},{3,7} };
+            for (const auto& ed : edges) {
+                ImVec2 a, b;
+                if (ProjectToViewport(w[ed[0]], origin, size, a) && ProjectToViewport(w[ed[1]], origin, size, b))
+                    dl->AddLine(a, b, col, selected ? 2.0f : 1.0f);
+            }
+            ImVec2 c;
+            if ((selected || m_PlayState != PlayState::Edit) && ProjectToViewport(glm::vec3(M * glm::vec4(0, half.y, 0, 1)), origin, size, c))
+                dl->AddText(ImVec2(c.x + 4.0f, c.y - 16.0f), col, label.c_str());
+        }
+    }
+
     void DrawReflectionProbes(const ImVec2& origin, const ImVec2& size) {
         using namespace Engine;
         ImDrawList* dl = ImGui::GetWindowDrawList();
@@ -5446,9 +5482,13 @@ private:
         if (!m_ViewingGame && m_ShowFrustums) DrawCameraFrustums(origin, size);
         if (!m_ViewingGame && m_ShowLightGizmos) { DrawReflectionProbes(origin, size); DrawSunGizmos(origin, size); DrawPointLightGizmos(origin, size); }
         if (!m_ViewingGame && m_ShowGrassBlockers) DrawGrassBlockers(origin, size);
+        if (!m_ViewingGame) DrawLevelStreams(origin, size);
         if (!m_ViewingGame && m_ShowNavGrid && m_PlayState != PlayState::Edit) DrawNavGrid(origin, size);
         if (m_PlayState != PlayState::Edit)   // kept while paused: the scripts did not run again
             DrawScriptUI(ImGui::GetWindowDrawList(), m_GameFonts, m_Session->Scripts().UIItems(), origin, size, &m_UITextures);
+        if (m_PlayState != PlayState::Edit && m_LoadAlpha > 0.0f)
+            DrawLoadingScreen(ImGui::GetWindowDrawList(), m_GameFonts, m_Session->GetLoadingScreen(), m_LoadAlpha, m_LoadProgress,
+                origin, size, &m_UITextures);
         if (m_ShowStatsOverlay && !m_ViewingGame) DrawStatsOverlay(origin, size);
         if (m_ShowShadowAtlas) DrawShadowAtlas(origin, size);
         if (m_ViewingGame) {
@@ -6466,6 +6506,45 @@ private:
             ImGui::PopID();
         }
 
+        if (e.Has<LevelStreamComponent>() && ImGui::CollapsingHeader("Level Stream", ImGuiTreeNodeFlags_DefaultOpen)) {
+            auto& ls = e.Get<LevelStreamComponent>();
+            ImGui::PushID("levelstream");
+            if (ImGui::BeginCombo("Scene", ls.Scene.empty() ? "(none)" : ls.Scene.c_str())) {
+                if (ImGui::Selectable("(none)", ls.Scene.empty())) ls.Scene.clear();
+                std::error_code ec;
+                const std::string root = Projects::Current().AssetDir();
+                for (const auto& f : std::filesystem::recursive_directory_iterator(std::filesystem::u8path(root + "Scenes"), ec))
+                    if (f.path().extension() == ".json") {
+                        const std::string rel = std::filesystem::relative(f.path(), std::filesystem::u8path(root), ec).generic_string();
+                        if (rel == "Scenes/" + m_SceneFile) continue;      // not itself
+                        if (ImGui::Selectable(rel.c_str(), rel == ls.Scene)) ls.Scene = rel;
+                    }
+                ImGui::EndCombo();
+            }
+            if (auto drop = AssetBrowser::AcceptDrop({ AssetBrowser::Kind::Scene }); !drop.empty()) ls.Scene = drop;
+            ImGui::SetItemTooltip("Brought in under this entity during Play (its roots become this entity's children)");
+            ImGui::DragFloat3("Box", &ls.Size.x, 0.25f, 0.0f, 10000.0f, "%.1f m");
+            ImGui::DragFloat("Load within", &ls.LoadDistance, 0.5f, 0.0f, 100000.0f, "%.1f m");
+            ImGui::SetItemTooltip("Loads when the viewer (the primary camera, or stream.set_viewer) is this close to the box");
+            ImGui::DragFloat("Unload past", &ls.UnloadDistance, 0.5f, 0.0f, 100000.0f, "%.1f m");
+            ImGui::SetItemTooltip("Unloads (kept in memory as it was left) past this distance; at least Load within");
+            ImGui::Checkbox("Automatic", &ls.Auto);
+            ImGui::SetItemTooltip("Off: only scripts load and unload it (stream.load / stream.unload)");
+            if (m_PlayState != PlayState::Edit) {
+                const uint64_t id = m_Scene.GetID(e.GetHandle());
+                auto& streams = m_Session->Streams();
+                const StreamState st = streams.State(id);
+                const float d = streams.Distance(id);
+                ImGui::TextDisabled("%s, %d entities, viewer %.1f m away", st == StreamState::Loaded ? "In" : st == StreamState::Loading ? "Loading" : "Out",
+                    streams.EntityCount(id), d);
+                if (st == StreamState::Unloaded) { if (ImGui::Button("Load now")) streams.Load(id, true); }
+                else if (ImGui::Button("Unload")) streams.Unload(id);
+                ImGui::SameLine();
+            }
+            if (ImGui::Button("Remove##ls")) e.Remove<LevelStreamComponent>();
+            ImGui::PopID();
+        }
+
         if (e.Has<ReflectionProbeComponent>() && ImGui::CollapsingHeader("Reflection Probe", ImGuiTreeNodeFlags_DefaultOpen)) {
             auto& p = e.Get<ReflectionProbeComponent>();
             ImGui::PushID("reflectionprobe");
@@ -6969,6 +7048,7 @@ private:
             if (!e.Has<GrassBlockerComponent>() && ImGui::MenuItem("Grass Blocker")) e.Add<GrassBlockerComponent>();
             if (!e.Has<ReflectionProbeComponent>() && ImGui::MenuItem("Reflection Probe")) e.Add<ReflectionProbeComponent>();
             if (!e.Has<BehaviorTreeComponent>() && ImGui::MenuItem("Behavior Tree")) e.Add<BehaviorTreeComponent>();
+            if (!e.Has<LevelStreamComponent>() && ImGui::MenuItem("Level Stream")) e.Add<LevelStreamComponent>();
             if (!e.Has<JointComponent>() && ImGui::MenuItem("Joint")) e.Add<JointComponent>();
             if (!e.Has<VehicleComponent>() && ImGui::MenuItem("Vehicle")) e.Add<VehicleComponent>();
             {
@@ -7152,6 +7232,7 @@ private:
     bool m_ViewingGame = false;                        // this frame renders through m_GameCamera
     uint32_t m_CameraCuts = 0;                         // Scene::CameraCuts seen
     Engine::UIFonts m_GameFonts;                       // large fonts for script UI (null: the default font)
+    float m_LoadAlpha = 0.0f, m_LoadProgress = 0.0f;   // the loading screen while playing (project.json "loadingScreen")
     std::shared_ptr<Engine::Mesh> m_Cube;              // shortcuts into m_Resources
     std::shared_ptr<Engine::Mesh> m_Sphere;
     std::shared_ptr<Engine::Texture2D> m_Checker;

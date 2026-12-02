@@ -251,6 +251,12 @@ namespace Engine {
             if (!b.Enabled) jb["enabled"] = false;
             j["behavior"] = jb;
         }
+        if (e.Has<LevelStreamComponent>()) {
+            auto& l = e.Get<LevelStreamComponent>();
+            json jl = { { "scene", l.Scene }, { "size", l.Size }, { "load", l.LoadDistance }, { "unload", l.UnloadDistance } };
+            if (!l.Auto) jl["auto"] = false;
+            j["levelStream"] = jl;
+        }
         if (e.Has<NpcComponent>()) {
             auto& n = e.Get<NpcComponent>();
             json jn = { { "id", n.Id } };
@@ -727,6 +733,16 @@ namespace Engine {
             b.Enabled = j["behavior"].value("enabled", true);
             e.Add<BehaviorTreeComponent>(b);
         }
+        if (j.contains("levelStream") && j["levelStream"].is_object()) {
+            const auto& jl = j["levelStream"];
+            LevelStreamComponent l;
+            l.Scene = jl.value("scene", std::string());
+            if (jl.contains("size")) l.Size = jl["size"].get<glm::vec3>();
+            l.LoadDistance = jl.value("load", l.LoadDistance);
+            l.UnloadDistance = jl.value("unload", l.UnloadDistance);
+            l.Auto = jl.value("auto", true);
+            e.Add<LevelStreamComponent>(l);
+        }
         if (j.contains("npc")) {
             const auto& jn = j["npc"];
             NpcComponent n;
@@ -892,6 +908,7 @@ namespace Engine {
         if (e.Has<GrassBlockerComponent>())     e.Remove<GrassBlockerComponent>();
         if (e.Has<ReflectionProbeComponent>())  e.Remove<ReflectionProbeComponent>();
         if (e.Has<BehaviorTreeComponent>())     e.Remove<BehaviorTreeComponent>();
+        if (e.Has<LevelStreamComponent>())      e.Remove<LevelStreamComponent>();
         if (e.Has<VehicleComponent>())          e.Remove<VehicleComponent>();
         if (e.Has<JointComponent>())            e.Remove<JointComponent>();
         if (e.Has<RagdollComponent>())          e.Remove<RagdollComponent>();

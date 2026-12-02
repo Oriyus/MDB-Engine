@@ -24,6 +24,20 @@ namespace Engine {
     // "webTextures": false leaves the compressed textures (BC7, Library/TextureCache) out of web builds: a smaller
     // download (they add about 1.3 bytes a pixel, roughly half that once a host gzips them) for four times the GPU
     // memory and slower loading in browsers that have BC7.
+    // "loadingScreen": what covers the game while a level change waits for its files or a save loads (GameSession
+    // LoadingScreenAlpha, drawn by Runtime/GameUI DrawLoadingScreen in both apps):
+    //   { "enabled": true, "image": "Textures/x.png" (cover-fitted; "" = the colour), "color": [r, g, b] (sRGB 0..1),
+    //     "text": "Loading" ({@key} localized), "bar": true, "delay": 0.25 (s a level change waits before it shows;
+    //     a load shows it at once), "minTime": 0 (s it stays up at least), "fade": 0.3 (s to fade out) }
+    struct LoadingScreen {
+        bool Enabled = true;
+        std::string Image;
+        float Color[3] = { 0.04f, 0.045f, 0.055f };
+        std::string Text = "Loading";
+        bool Bar = true;
+        float Delay = 0.25f, MinTime = 0.0f, Fade = 0.3f;
+    };
+
     struct Project {
         std::string Root;                      // absolute, '/' separators, ending in '/'
         std::string Title = "MDB Game";
@@ -36,6 +50,7 @@ namespace Engine {
         bool WebTextures = true;               // web builds pack the BC7 texture cache
         std::string FontRegular, FontBold;     // under Assets ("" = the engine's fonts)
         std::string Language;                  // the default language of the string tables ("" = "en"; Runtime/Localization)
+        LoadingScreen Loading;
 
         std::string AssetDir() const { return Root + "Assets/"; }
         std::string File() const { return Root + "project.json"; }

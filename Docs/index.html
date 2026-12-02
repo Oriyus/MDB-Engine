@@ -922,6 +922,28 @@ audio.occlusion(entity)                               -- how muffled it is now, 
   <li>On the web there are no threads: the reading happens at once.</li>
   <li><code>MDB_PREFETCH=0</code> turns it off (each load reads its own files, as before). The log line "Loaded scene from ..." says how long it took and how much of what was read ahead was used.</li>
 </ul>
+<h3>Loading screen</h3>
+<p>While a level change waits for its files, and right after a save loads (the load itself holds up the frame it happens in), the Game and the editor's Play cover the game with a loading screen: a colour, an optional image (cut to fill the view), a text (<code>{@key}</code> is translated) and a progress bar. A level change shows it only once it has waited <b>delay</b> seconds, so quick changes don't flash; it stays at least <b>minTime</b> and fades out over <b>fade</b>. Set it in <code>project.json</code> (every key optional; <code>"enabled": false</code> turns it off):</p>
+<pre><code>"loadingScreen": { "image": "Textures/loading.png", "color": [0.04, 0.045, 0.055], "text": "{@menu.loading}",
+                   "bar": true, "delay": 0.25, "minTime": 0, "fade": 0.3 }</code></pre>
+<p><code>level.loading_screen()</code> says how much of it shows this frame (0..1), e.g. to hide a HUD under it.</p>
+<h3>Level streaming</h3>
+<p>A <b>Level Stream</b> (Add Component &gt; Level Stream) brings another scene file, a sub-level, into the running level when the viewer comes near and takes it out again once it has gone away, so a big world doesn't have to be in memory all at once. The sub-level's entities come in as children of the stream entity (so it sits wherever that entity is, turned with it), its files read on worker threads first and the entities built on the frame they are ready (about what loading that file as a level costs). The viewer is the primary camera unless a script names another entity.</p>
+<ul>
+  <li><b>Box</b> (metres, the entity's axes) is the sub-level's extent; it loads when the viewer is within <b>Load within</b> of the box and unloads past <b>Unload past</b> (keep it larger, so standing at the edge doesn't load and unload in turn). <b>Automatic</b> off leaves it to scripts.</li>
+  <li><b>Unloading remembers</b>: the entities are kept as they were (and their scripts' <code>on_save</code> data), so a crate pushed in a ruin is where it was left when the ruin comes back, and its scripts get <code>on_load</code>. Save games and level changes keep that memory, and a stream loaded when the game was saved comes back loaded.</li>
+  <li>A streamed entity gets the same ID every time it comes in (made from the stream's and its own), so joints between its parts, saves and scripts that remember it by <code>uid</code> keep working.</li>
+  <li>The Viewport draws each stream's box (orange; green while loaded during Play) and its file; during Play the Inspector shows its state with Load now / Unload buttons. Scripts get the events <code>stream_loaded</code> and <code>stream_unloaded</code> { stream, scene, entities }.</li>
+</ul>
+<pre><code class="lua">stream.add(e, { scene = "Scenes/Streams/ruin_a.json", size = vec3(14, 6, 14), load = 25, unload = 35, auto = true })
+stream.load("Stream A")                 -- in the background; { now = true } builds it at once
+stream.unload(e)
+log(stream.state(e), stream.progress(e), stream.count(e), stream.distance(e))   -- "unloaded" / "loading" / "loaded"
+stream.set_viewer(player)               -- nil = the primary camera again
+for _, s in ipairs(stream.list()) do log(s.name, stream.settings(s).scene) end
+local s = stream.of(crate)              -- the stream an entity came in with, or nil
+function on_event(self, name, data) if name == "stream_loaded" then log(data.scene, data.entities) end end</code></pre>
+<p>Example: <code>Scenes/streaming.json</code> (a camera gliding along a valley past three ruins, <code>Scenes/Streams/ruin_a/b/c.json</code>; W / S drive it; <code>Scripts/stream_keeper.lua</code> counts how often its ruin came in, through unloads). Not yet: previewing a stream's contents in the editor (they show only during Play), streaming parts of terrains or a single big file, a stream's settings (lights, sky) from its file (only its entities come in).</p>
 <p>Animators are saved where they are: an animation graph's states and parameters, or a clip and its time. Not saved: physics velocities, live particles, the nav grid, Lua locals without <code>on_save</code>. See <a href="#script-saves">Scripting › Save games</a>.</p>
 </section>
 
@@ -1125,6 +1147,7 @@ audio.occlusion(entity)                               -- how muffled it is now, 
 <tr><td><code>ssr_test.lua</code></td><td>Screen-space reflections: settings (defaults, set, clamped, wrong keys) and the lit pass tracing them while on and only then (7; <code>MDB_SCENE=demo.json</code>)</td></tr>
 <tr><td><code>audio_fx_test.lua</code></td><td>Sound occlusion (open, behind a wall, strength 0, partly covered, cleared) and bus effects (round trip, clamping, errors, the meter moving through every effect) (15; <code>MDB_SCENE=demo.json</code>)</td></tr>
 <tr><td><code>loc_plural_test.lua</code></td><td>Plural forms (en, de, sr; other languages' categories; fractions), <code>loc.get</code> with <code>n</code>, a German copy of a data file used by <code>data.load</code> and named by <code>loc.asset</code> (19; <code>MDB_SCENE=demo.json</code>)</td></tr>
+<tr><td><code>stream_test.lua</code></td><td>Level streaming: a stream loaded at once (placement under the stream, nested parts, <code>stream.of</code>, the event), a crate moved, unloaded (entities gone, the event), loaded in the background and back where it was with the same id and its script's on_save data; automatic loading by the viewer's distance; errors; a save with one stream loaded and one unloaded with memory, loaded back (33; <code>MDB_SCENE=demo.json</code>, <code>MDB_SAVE_DIR</code>)</td></tr>
 <tr><td><code>level_load_test.lua</code></td><td>Level changes read in the background: the old level keeps running while <code>level.loading()</code> rises, the new one is entered, <code>level.preload</code>, a missing level refused (11; <code>MDB_SCENE=demo.json</code>)</td></tr>
 <tr><td><code>anim_save_test.lua</code></td><td>Animators in save games: graph state, phase and parameters, a cross-fade in progress, a clip's time (12; <code>MDB_SCENE=demo.json</code>)</td></tr>
 <tr><td><code>ui_test.lua</code></td><td>Laid-out UI with a simulated pointer (21)</td></tr>

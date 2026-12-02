@@ -41,6 +41,8 @@ namespace Engine {
         virtual bool PreloadLevel(const std::string& scene) { (void)scene; return false; }
         // A level change or load waiting for its files: 0..1; -1 = none (level.loading)
         virtual float LevelLoading() const { return -1.0f; }
+        // How much of the loading screen covers the game this frame, 0..1 (level.loading_screen)
+        virtual float LoadingScreenAlpha() const { return 0.0f; }
     };
 
     // What video.* reaches: the Game app implements it (window and renderer; saved in the player's settings file).
@@ -504,6 +506,11 @@ namespace Engine {
         void SetPrefabs(PrefabLibrary* prefabs);   // for scene.spawn_prefab
         void SetNavigation(NavGrid* nav);          // for nav.*
         void SetFog(FogOfWar* fog);                // for fog.*
+        void SetStreams(class LevelStreamer* streams);   // for stream.*
+        // on_load data for scripts that start later (a stream brought back from memory): uid -> data, used once each
+        void AddScriptRestore(const nlohmann::json& scripts);
+        // Destroy an entity (and its subtree) when nothing iterates, calling on_destroy, like e:destroy()
+        void DestroyLater(entt::entity e);
         void SetViewAspect(float aspect);          // width / height of the game view, for scene.screen_ray
         void SetHost(ScriptHost* host);            // for saves.* and level.*
         void SetVideo(VideoHost* video);           // for video.* (null: video.available() is false)
@@ -511,7 +518,7 @@ namespace Engine {
 
         // Script state for a save game: { "game": {...}, "shared": {...}, "scripts": { "<uid>": on_save(self) } }.
         // include: which entities' scripts to ask (by uid; null = all). Errors in on_save are reported and skipped.
-        nlohmann::json CaptureState(const std::function<bool(uint64_t)>& include = nullptr);
+        nlohmann::json CaptureState(const std::function<bool(uint64_t)>& include = nullptr, bool scriptsOnly = false);   // scriptsOnly: leave game / shared out
         // The next Start restores this: `game` and `shared` before any on_create, and each entity's
         // on_load(self, data) right after its on_create. loading: scene.is_loading() is true meanwhile.
         void SetRestore(nlohmann::json state, bool loading);

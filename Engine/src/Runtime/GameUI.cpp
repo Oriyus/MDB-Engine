@@ -2,6 +2,7 @@
 #include "Renderer/Texture.h"
 #include "Core/Log.h"
 #include "Runtime/Localization.h"
+#include "Core/Project.h"
 
 #include <algorithm>
 #include <cfloat>
@@ -187,6 +188,46 @@ namespace Engine {
             }
         }
         while (clips-- > 0) dl->PopClipRect();     // a script that left a clip open
+    }
+
+} // namespace Engine
+
+namespace Engine {
+
+    void DrawLoadingScreen(ImDrawList* dl, const UIFonts& fonts, const LoadingScreen& screen, float alpha, float progress,
+        const ImVec2& origin, const ImVec2& size, UITextureCache* textures) {
+        if (alpha <= 0.0f || size.x <= 0.0f || size.y <= 0.0f) return;
+        const ImVec2 end(origin.x + size.x, origin.y + size.y);
+        const auto col = [&](float r, float g, float b, float a) {
+            return ImGui::ColorConvertFloat4ToU32(ImVec4(r, g, b, a * std::clamp(alpha, 0.0f, 1.0f)));
+        };
+        dl->AddRectFilled(origin, end, col(screen.Color[0], screen.Color[1], screen.Color[2], 1.0f));
+        if (textures && !screen.Image.empty())
+            if (const Texture2D* tex = textures->Get(screen.Image); tex && tex->GetWidth() > 0 && tex->GetHeight() > 0) {
+                // cover: fill the rectangle, cutting the image's longer side
+                const float ia = (float)tex->GetWidth() / (float)tex->GetHeight(), ra = size.x / size.y;
+                float u0 = 0.0f, u1 = 1.0f, v0 = 0.0f, v1 = 1.0f;
+                if (ia > ra) { const float k = ra / ia; u0 = 0.5f - k * 0.5f; u1 = 0.5f + k * 0.5f; }
+                else         { const float k = ia / ra; v0 = 0.5f - k * 0.5f; v1 = 0.5f + k * 0.5f; }
+                // GL textures are stored bottom-up: flip V
+                dl->AddImage((ImTextureID)(intptr_t)tex->GetID(), origin, end, ImVec2(u0, 1.0f - v0), ImVec2(u1, 1.0f - v1), col(1, 1, 1, 1));
+            }
+        const float scale = size.y / 720.0f;
+        if (!screen.Text.empty()) {
+            ImFont* font = fonts.Bold ? fonts.Bold : (fonts.Regular ? fonts.Regular : ImGui::GetFont());
+            const std::string text = Localization::Get().Expand(screen.Text);
+            const float px = 30.0f * scale;
+            const ImVec2 ts = font->CalcTextSizeA(px, FLT_MAX, 0.0f, text.c_str());
+            const ImVec2 at(end.x - ts.x - 48.0f * scale, end.y - ts.y - 52.0f * scale);
+            dl->AddText(font, px, ImVec2(at.x + 2.0f * scale, at.y + 2.0f * scale), col(0, 0, 0, 0.6f), text.c_str());
+            dl->AddText(font, px, at, col(0.92f, 0.92f, 0.94f, 1.0f), text.c_str());
+        }
+        if (screen.Bar && progress >= 0.0f) {
+            const float h = std::max(4.0f * scale, 2.0f), pad = 48.0f * scale, y = end.y - 30.0f * scale;
+            const ImVec2 b0(origin.x + pad, y), b1(end.x - pad, y + h);
+            dl->AddRectFilled(b0, b1, col(1, 1, 1, 0.15f), h * 0.5f);
+            dl->AddRectFilled(b0, ImVec2(b0.x + (b1.x - b0.x) * std::clamp(progress, 0.0f, 1.0f), b1.y), col(0.95f, 0.8f, 0.4f, 1.0f), h * 0.5f);
+        }
     }
 
 } // namespace Engine

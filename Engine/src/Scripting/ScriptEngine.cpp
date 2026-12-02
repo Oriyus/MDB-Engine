@@ -18,6 +18,7 @@
 #include "Scene/Particles.h"
 #include "Navigation/NavGrid.h"
 #include "Navigation/FogOfWar.h"
+#include "Runtime/LevelStreaming.h"
 #include "Scene/EntityJson.h"          // glm <-> json
 #include "Renderer/MaterialAsset.h"
 #include "Runtime/UILayout.h"
@@ -195,6 +196,8 @@ namespace Engine {
         PrefabLibrary* Prefabs = nullptr;
         NavGrid* Nav = nullptr;
         FogOfWar* Fog = nullptr;
+        LevelStreamer* Streams = nullptr;
+        nlohmann::json LaterRestore = nlohmann::json::object();     // AddScriptRestore: uid -> on_load data, until used
         ScriptHost* Host = nullptr;
         VideoHost* Video = nullptr;                       // video.* (the Game app; none in the editor)
         std::string SettingsFile;                         // prefs.* are kept in its "prefs" key ("" = in memory only)
@@ -3278,6 +3281,81 @@ namespace Engine {
         fog.set_function("save", [this]() { return Fog && Fog->IsEnabled() ? Fog->Save() : std::string(); });
         fog.set_function("load", [this](const std::string& data) { return Fog && Fog->IsEnabled() && Fog->Load(data); });
 
+        // ---- level streaming (Runtime/LevelStreaming): a stream is an entity with a Level Stream, or its name
+        sol::table stream = lua.create_named_table("stream");
+        auto streamId = [this](const sol::object& s) -> uint64_t {
+            entt::entity h = entt::null;
+            if (s.is<ScriptEntity>()) h = s.as<ScriptEntity>().Handle;
+            else if (s.is<std::string>()) {
+                const std::string name = s.as<std::string>();
+                for (auto [e, ls, tag] : ActiveScene->Registry().view<LevelStreamComponent, TagComponent>().each())
+                    if (tag.Tag == name) { h = e; break; }
+                if (h == entt::null) throw std::runtime_error("stream: no level stream named '" + name + "'");
+            }
+            else throw std::runtime_error("stream: expected an entity or a name");
+            if (!ActiveScene->Registry().valid(h) || !ActiveScene->Registry().all_of<LevelStreamComponent>(h))
+                throw std::runtime_error("stream: the entity has no Level Stream");
+            return ActiveScene->GetID(h);
+        };
+        // stream.add(e, { scene, size, load, unload, auto }): give an entity a Level Stream (or change its settings)
+        stream.set_function("add", [this](const ScriptEntity& e, sol::table o) {
+            if (!e.Valid()) throw std::runtime_error("stream.add: the entity no longer exists");
+            static const std::set<std::string> known = { "scene", "size", "load", "unload", "auto" };
+            for (auto& [key, value] : o)
+                if (!key.is<std::string>() || !known.contains(key.as<std::string>()))
+                    throw std::runtime_error("stream.add: unknown key '" + (key.is<std::string>() ? key.as<std::string>() : std::string("?")) + "'");
+            auto& reg = ActiveScene->Registry();
+            LevelStreamComponent l = reg.all_of<LevelStreamComponent>(e.Handle) ? reg.get<LevelStreamComponent>(e.Handle) : LevelStreamComponent{};
+            l.Scene = o.get<sol::optional<std::string>>("scene").value_or(l.Scene);
+            l.Size = o.get<sol::optional<glm::vec3>>("size").value_or(l.Size);
+            l.LoadDistance = o.get<sol::optional<float>>("load").value_or(l.LoadDistance);
+            l.UnloadDistance = o.get<sol::optional<float>>("unload").value_or(l.UnloadDistance);
+            l.Auto = o.get<sol::optional<bool>>("auto").value_or(l.Auto);
+            reg.emplace_or_replace<LevelStreamComponent>(e.Handle, l);
+        });
+        stream.set_function("settings", [this, streamId](const sol::object& s) {
+            const uint64_t id = streamId(s);
+            const auto& l = ActiveScene->Registry().get<LevelStreamComponent>(ActiveScene->FindByID(id));
+            sol::table t = Lua->create_table();
+            t["scene"] = l.Scene; t["size"] = l.Size; t["load"] = l.LoadDistance; t["unload"] = l.UnloadDistance; t["auto"] = l.Auto;
+            return t;
+        });
+        stream.set_function("list", [this]() {
+            sol::table out = Lua->create_table();
+            if (Streams) for (uint64_t id : Streams->Streams()) out.add(Wrap(ActiveScene->FindByID(id)));
+            return out;
+        });
+        stream.set_function("load", [this, streamId](const sol::object& s, sol::optional<sol::table> opts) {
+            const uint64_t id = streamId(s);
+            const bool now = opts ? opts->get<sol::optional<bool>>("now").value_or(false) : false;
+            return Streams && Streams->Load(id, now);
+        });
+        stream.set_function("unload", [this, streamId](const sol::object& s) { const uint64_t id = streamId(s); return Streams && Streams->Unload(id); });
+        stream.set_function("state", [this, streamId](const sol::object& s) -> std::string {
+            const uint64_t id = streamId(s);
+            const StreamState st = Streams ? Streams->State(id) : StreamState::Unloaded;
+            return st == StreamState::Loaded ? "loaded" : st == StreamState::Loading ? "loading" : "unloaded";
+        });
+        stream.set_function("progress", [this, streamId](const sol::object& s) { const uint64_t id = streamId(s); return Streams ? Streams->Progress(id) : 0.0f; });
+        stream.set_function("count", [this, streamId](const sol::object& s) { const uint64_t id = streamId(s); return Streams ? Streams->EntityCount(id) : 0; });
+        stream.set_function("distance", [this, streamId](const sol::object& s) -> sol::object {
+            const uint64_t id = streamId(s);
+            const float d = Streams ? Streams->Distance(id) : -1.0f;
+            return d < 0.0f ? sol::make_object(*Lua, sol::lua_nil) : sol::make_object(*Lua, d);
+        });
+        stream.set_function("set_viewer", [this](sol::optional<ScriptEntity> e) {
+            if (Streams) Streams->SetViewer(e && e->Valid() ? ActiveScene->GetID(e->Handle) : 0);
+        });
+        stream.set_function("viewer", [this]() -> sol::object {
+            const entt::entity h = Streams && Streams->Viewer() ? ActiveScene->FindByID(Streams->Viewer()) : entt::null;
+            return h == entt::null ? sol::make_object(*Lua, sol::lua_nil) : MakeEntity(h);
+        });
+        stream.set_function("of", [this](const ScriptEntity& e) -> sol::object {   // the stream an entity came in with
+            const auto* s = e.Valid() ? ActiveScene->Registry().try_get<StreamedComponent>(e.Handle) : nullptr;
+            const entt::entity h = s ? ActiveScene->FindByID(s->Stream) : entt::null;
+            return h == entt::null ? sol::make_object(*Lua, sol::lua_nil) : MakeEntity(h);
+        });
+
         // ---- line of sight and cover (static level geometry)
         auto sight = [](const sol::optional<sol::table>& opts) {
             NavGrid::SightOptions o;
@@ -3537,6 +3615,7 @@ namespace Engine {
             if (!Host) throw std::runtime_error("level.preload is not available here");
             return Host->PreloadLevel(file);
         });
+        level.set_function("loading_screen", [this]() { return Host ? Host->LoadingScreenAlpha() : 0.0f; });
         level.set_function("loading", [this]() -> sol::object {
             const float p = Host ? Host->LevelLoading() : -1.0f;
             return p < 0.0f ? sol::make_object(*Lua, sol::lua_nil) : sol::make_object(*Lua, p);
@@ -4341,13 +4420,16 @@ namespace Engine {
         auto& stored = Instances.emplace(handle, std::move(inst)).first->second;
         if (onCreate.valid()) Check(onCreate(stored.Self), stored, "on_create");
 
-        // A restored level: hand the script what its on_save returned
-        if (RestoreScripts.empty()) return;
-        auto data = RestoreScripts.find(std::to_string(ActiveScene->GetID(handle)));
+        // A restored level (or a stream back from memory): hand the script what its on_save returned
+        if (RestoreScripts.empty() && LaterRestore.empty()) return;
+        const std::string uid = std::to_string(ActiveScene->GetID(handle));
+        nlohmann::json found;
+        if (auto d = RestoreScripts.find(uid); d != RestoreScripts.end()) found = *d;
+        else if (auto l = LaterRestore.find(uid); l != LaterRestore.end()) { found = std::move(*l); LaterRestore.erase(l); }
         auto it = Instances.find(handle);
-        if (data == RestoreScripts.end() || it == Instances.end() || !it->second.Enabled || !it->second.OnLoad.valid()) return;
+        if (found.is_null() || it == Instances.end() || !it->second.Enabled || !it->second.OnLoad.valid()) return;
         sol::object value;
-        try { value = FromJson(*data); }
+        try { value = FromJson(found); }
         catch (const std::exception& ex) { ReportError("[script] " + path + " (on_load data): " + ex.what()); return; }
         Check(it->second.OnLoad(it->second.Self, value), it->second, "on_load");
     }
@@ -4404,6 +4486,11 @@ namespace Engine {
     void ScriptEngine::SetPrefabs(PrefabLibrary* prefabs) { m_Impl->Prefabs = prefabs; }
     void ScriptEngine::SetNavigation(NavGrid* nav) { m_Impl->Nav = nav; }
     void ScriptEngine::SetFog(FogOfWar* fog) { m_Impl->Fog = fog; }
+    void ScriptEngine::SetStreams(LevelStreamer* streams) { m_Impl->Streams = streams; }
+    void ScriptEngine::DestroyLater(entt::entity e) { m_Impl->PendingDestroy.push_back(e); }
+    void ScriptEngine::AddScriptRestore(const nlohmann::json& scripts) {
+        if (scripts.is_object()) m_Impl->LaterRestore.update(scripts);
+    }
     void ScriptEngine::SetViewAspect(float aspect) { if (aspect > 0.0f) m_Impl->ViewAspect = aspect; }
     void ScriptEngine::SetHost(ScriptHost* host) { m_Impl->Host = host; }
     void ScriptEngine::SetVideo(VideoHost* video) { m_Impl->Video = video; }
@@ -4420,12 +4507,13 @@ namespace Engine {
         m_Impl->PendingLoading = loading;
     }
 
-    nlohmann::json ScriptEngine::CaptureState(const std::function<bool(uint64_t)>& include) {
+    nlohmann::json ScriptEngine::CaptureState(const std::function<bool(uint64_t)>& include, bool scriptsOnly) {
         Impl& m = *m_Impl;
         nlohmann::json out = { { "game", nlohmann::json::object() }, { "shared", nlohmann::json::object() },
                                { "scripts", nlohmann::json::object() } };
         if (!m.Lua || !m.ActiveScene) return out;
         for (const char* name : { "game", "shared" }) {
+            if (scriptsOnly) break;
             try { sol::object v = (*m.Lua)[name]; out[name] = m.ToJson(v); }
             catch (const std::exception& ex) { m.ReportError(std::string("[script] saving ") + name + ": " + ex.what()); }
         }
@@ -4778,6 +4866,7 @@ namespace Engine {
         Impl& m = *m_Impl;
         if (!m.Lua) return;
         m.ActiveScene = &scene;
+        m.LaterRestore = nlohmann::json::object();
         m.MouseLockWanted = false;       // Stop always gives the cursor back
         Rumble::Stop();                  // and stills the pad
         m.ApplyMouseLock();

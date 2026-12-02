@@ -32,6 +32,9 @@ namespace Engine {
 
         // Start a job for `sceneFile` (absolute) in the background. Keeps a job for the same file; drops any other background job.
         void Start(const std::string& sceneFile, const Sources& sources);
+        // Like Start, for a streamed sub-level (LevelStreamComponent): kept when Start drops the background job, and
+        // several may run at once (each its own thread). Dropped by Release (SceneSerializer::Load does it) and Cancel.
+        void StartStream(const std::string& sceneFile, const Sources& sources);
         // The job for `sceneFile`: -1 none, else 0..1 (1 = done)
         float Progress(const std::string& sceneFile);
         bool Ready(const std::string& sceneFile);

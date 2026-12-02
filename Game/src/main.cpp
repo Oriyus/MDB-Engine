@@ -69,6 +69,7 @@ namespace {
         Engine::VideoSettings Video;          // the player's video settings (settings.json "video"), window ones applied below
         bool FullscreenArg = false, VSyncArg = false;   // --fullscreen / --windowed / --no-vsync win over saved settings
         std::string FontRegular, FontBold;    // the project's UI fonts (full paths; empty: the engine's)
+        Engine::LoadingScreen Loading;        // project.json "loadingScreen"
     };
 
     GameConfig LoadConfig() {
@@ -102,6 +103,7 @@ namespace {
         c.Window.Height = project.Height;
         c.Window.Fullscreen = project.Fullscreen;
         c.Window.VSync = project.VSync;
+        c.Loading = project.Loading;
         if (!project.FontRegular.empty()) c.FontRegular = c.AssetDir + project.FontRegular;   // project.json "fonts"
         if (!project.FontBold.empty()) c.FontBold = c.AssetDir + project.FontBold;
         LOG_INFO("Project: {} ({})  Engine files: {}", project.Title, project.Root, c.EngineDir);
@@ -173,6 +175,7 @@ public:
         m_Renderer = std::make_unique<SceneRenderer>(m_Cfg.EngineDir, m_Cfg.AssetDir, GetWindow().GetWidth(), GetWindow().GetHeight());
         m_Session = std::make_unique<GameSession>(m_Scene, m_Cfg.AssetDir, m_Cfg.EngineDir, m_Resources->Registry());
         m_Session->Scripts().SetUIFonts(m_Fonts.Bold, m_Fonts.Regular);   // ui.label measures with them
+        m_Session->SetLoadingScreen(m_Cfg.Loading);
         m_Menu.SetFonts(m_Fonts.Bold, m_Fonts.Regular);
         if (LoadAudioMix(m_Cfg.SettingsFile, m_SavedMix)) m_Session->Audio().SetMix(m_SavedMix);   // the player's volumes
         else m_SavedMix = m_Session->Audio().GetMix();
@@ -324,6 +327,7 @@ public:
             m_FallbackCamera.FocusDistance = settings.CameraFocusDistance;
             m_FallbackCamera.SetOrientation(settings.CameraYaw, settings.CameraPitch);
         }
+        m_LoadAlpha = m_Session->UpdateLoadingScreen(m_Paused ? 0.0f : dt, m_LoadProgress);
 
         m_Session->SetPaused(m_Paused);
         Engine::Rumble::SetPaused(m_Paused);                 // the pad is still while the menu is open
@@ -383,6 +387,8 @@ public:
         // The rendered frame fills the window (GL textures are bottom-up, so flip V)
         dl->AddImage((ImTextureID)(intptr_t)m_Renderer->GetOutput(), ImVec2(0, 0), size, ImVec2(0, 1), ImVec2(1, 0));
         DrawScriptUI(dl, m_Fonts, m_Session->Scripts().UIItems(), ImVec2(0, 0), size, &m_UITextures);
+        if (m_LoadAlpha > 0.0f)       // a level change waiting for its files, or just entered (project.json "loadingScreen")
+            DrawLoadingScreen(dl, m_Fonts, m_Session->GetLoadingScreen(), m_LoadAlpha, m_LoadProgress, ImVec2(0, 0), size, &m_UITextures);
 
         if (m_Paused) {
             dl->AddRectFilled(ImVec2(0, 0), size, IM_COL32(0, 0, 0, 150));
@@ -779,6 +785,7 @@ private:
     std::unique_ptr<Engine::GameSession> m_Session;
     Engine::Camera m_GameCamera, m_FallbackCamera;
     Engine::UIFonts m_Fonts;                 // script UI and the pause menu
+    float m_LoadAlpha = 0.0f, m_LoadProgress = 0.0f;   // the loading screen this frame
     Engine::UITextureCache m_UITextures{ m_Cfg.AssetDir };   // images for ui.image (declared after m_Cfg)
     std::string m_Error;
 
