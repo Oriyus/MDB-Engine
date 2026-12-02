@@ -15,8 +15,11 @@ namespace Engine {
     // decoding, no mip generation, a quarter of the GPU memory. Renaming or moving an image keeps its cache entry
     // (the name is the content); a changed image gets a new one.
     //
-    // Desktop only: the web build keeps RGBA8 (WebGL2 doesn't promise BC7). MDB_TEXTURE_COMPRESSION=0 turns it off
-    // (to compare); the cache is not read then either.
+    // The web build only reads the cache (shipped in game.pak by the web builds), and only if the browser has
+    // EXT_texture_compression_bptc (desktop Chrome / Edge / Firefox do; Safari, phones and software WebGL don't). It
+    // never encodes (one thread), so an image without an entry, or a browser without BC7, stays RGBA8.
+    // MDB_TEXTURE_COMPRESSION=0 turns it off (to compare; on the web ?MDB_TEXTURE_COMPRESSION=0); the cache is not
+    // read then either.
     namespace TextureCompress {
 
         struct Level { uint32_t Width = 0, Height = 0; std::vector<uint8_t> Data; };   // BC7 blocks, rows of 4x4 pixels
@@ -27,7 +30,8 @@ namespace Engine {
             std::vector<Level> Levels;               // level 0 first, down to 1 x 1
         };
 
-        bool Enabled();
+        bool Enabled();                              // cache entries are used (desktop; the web if it has BC7)
+        bool CanEncode();                            // new images are compressed and cached (desktop only)
         void SetCacheDir(const std::string& dir);    // trailing slash; "" = no cache (compress in memory only)
         const std::string& CacheDir();
 

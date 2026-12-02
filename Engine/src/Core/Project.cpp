@@ -42,6 +42,7 @@ namespace Engine {
             if (j.contains("include") && j["include"].is_array())
                 for (const auto& e : j["include"]) if (e.is_string()) p.Include.push_back(e.get<std::string>());
             p.AllAssets = j.value("allAssets", false);
+            p.WebTextures = j.value("webTextures", true);
             if (j.contains("fonts") && j["fonts"].is_object()) {
                 p.FontRegular = j["fonts"].value("regular", std::string());
                 p.FontBold = j["fonts"].value("bold", std::string());
@@ -66,6 +67,7 @@ namespace Engine {
         j["exclude"] = Exclude;
         if (!Include.empty()) j["include"] = Include;
         if (AllAssets) j["allAssets"] = true;
+        if (!WebTextures) j["webTextures"] = false;
         if (!FontRegular.empty() || !FontBold.empty()) j["fonts"] = { { "regular", FontRegular }, { "bold", FontBold } };
         std::ofstream out(fs::u8path(File()));
         if (!out) { if (error) *error = "can't write " + File(); return false; }

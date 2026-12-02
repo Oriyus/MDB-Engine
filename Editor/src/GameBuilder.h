@@ -66,6 +66,12 @@ public:
     static bool WritePak(const std::string& pakPath, const std::vector<std::pair<std::string, std::string>>& files,
                          uintmax_t* bytes, std::string* error);
 
+    // The texture cache entries (Library/TextureCache, names without ".mdbtex") of the shipped images and of the
+    // images inside shipped .glb files; *missing counts the images that have none
+    static std::vector<std::string> CachedTextures(const Engine::Project& project, const std::string& engineDir,
+                                                   const std::vector<std::string>& assets,
+                                                   const std::vector<std::string>& engineFiles, size_t* missing);
+
 private:
     void Run(Engine::Project project, std::string engineDir, std::string outputDir, std::vector<std::string> assets,
              std::vector<std::string> engineFiles, size_t leftOut);

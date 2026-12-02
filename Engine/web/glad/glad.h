@@ -44,6 +44,8 @@
 #define GL_TEXTURE_SWIZZLE_RGBA           0x8E46
 #define GL_TEXTURE_MAX_ANISOTROPY         0x84FE
 #define GL_MAX_TEXTURE_MAX_ANISOTROPY     0x84FF
+#define GL_COMPRESSED_RGBA_BPTC_UNORM       0x8E8C   // EXT_texture_compression_bptc (TextureCompress: only if the browser has it)
+#define GL_COMPRESSED_SRGB_ALPHA_BPTC_UNORM 0x8E8D
 
 typedef void* (*GLADloadproc)(const char* name);
 inline int gladLoadGLLoader(GLADloadproc) { return 1; }
@@ -68,6 +70,8 @@ void mdbgl_DeleteFramebuffers(GLsizei n, const GLuint* ids);
 void mdbgl_TextureStorage2D(GLuint tex, GLsizei levels, GLenum format, GLsizei w, GLsizei h);
 void mdbgl_TextureStorage3D(GLuint tex, GLsizei levels, GLenum format, GLsizei w, GLsizei h, GLsizei d);
 void mdbgl_TextureSubImage2D(GLuint tex, GLint level, GLint x, GLint y, GLsizei w, GLsizei h, GLenum format, GLenum type, const void* pixels);
+void mdbgl_CompressedTextureSubImage2D(GLuint tex, GLint level, GLint x, GLint y, GLsizei w, GLsizei h, GLenum format, GLsizei size, const void* data);
+int mdbgl_HasBPTC();   // EXT_texture_compression_bptc is there (and now enabled)
 void mdbgl_TextureSubImage3D(GLuint tex, GLint level, GLint x, GLint y, GLint z, GLsizei w, GLsizei h, GLsizei d, GLenum format, GLenum type, const void* pixels);
 void mdbgl_TextureParameteri(GLuint tex, GLenum pname, GLint v);
 void mdbgl_TextureParameterf(GLuint tex, GLenum pname, GLfloat v);
@@ -160,6 +164,7 @@ void mdbgl_GetQueryObjectui64v(GLuint id, GLenum pname, GLuint64* v);
 #define glTextureStorage2D            mdbgl_TextureStorage2D
 #define glTextureStorage3D            mdbgl_TextureStorage3D
 #define glTextureSubImage2D           mdbgl_TextureSubImage2D
+#define glCompressedTextureSubImage2D mdbgl_CompressedTextureSubImage2D
 #define glTextureSubImage3D           mdbgl_TextureSubImage3D
 #define glTextureParameteri           mdbgl_TextureParameteri
 #define glTextureParameterf           mdbgl_TextureParameterf

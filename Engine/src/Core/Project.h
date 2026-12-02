@@ -12,7 +12,7 @@ namespace Engine {
     //
     // project.json (every field optional):
     //   { "title": "My Game", "scene": "main.json", "width": 1280, "height": 720, "fullscreen": false,
-    //     "vsync": true, "exclude": ["Scripts/*_test.lua"], "include": ["Dialogues/*"], "allAssets": false,
+    //     "vsync": true, "exclude": ["Scripts/*_test.lua"], "include": ["Dialogues/*"], "allAssets": false, "webTextures": true,
     //     "fonts": { "regular": "Fonts/x-Regular.ttf", "bold": "Fonts/x-Bold.ttf" } }
     // "fonts": the game UI's two fonts (files under Assets; Runtime/GameUI LoadGameFonts), else the engine's own.
     // "scene" is the start scene (in Assets/Scenes). "exclude" lists files under Assets that Build Game
@@ -20,6 +20,9 @@ namespace Engine {
     // following references from project.json and the files every game reads: Editor/src/AssetReferences
     // FindUsedAssets); "include" lists files to ship anyway (assets a script finds by a name it builds at run time),
     // and "allAssets": true ships everything under Assets.
+    // "webTextures": false leaves the compressed textures (BC7, Library/TextureCache) out of web builds: a smaller
+    // download (they add about 1.3 bytes a pixel, roughly half that once a host gzips them) for four times the GPU
+    // memory and slower loading in browsers that have BC7.
     struct Project {
         std::string Root;                      // absolute, '/' separators, ending in '/'
         std::string Title = "MDB Game";
@@ -29,6 +32,7 @@ namespace Engine {
         std::vector<std::string> Exclude;
         std::vector<std::string> Include;      // shipped even if nothing seems to use them (same patterns)
         bool AllAssets = false;                // ship every asset, used or not
+        bool WebTextures = true;               // web builds pack the BC7 texture cache
         std::string FontRegular, FontBold;     // under Assets ("" = the engine's fonts)
 
         std::string AssetDir() const { return Root + "Assets/"; }

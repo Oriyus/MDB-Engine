@@ -1102,6 +1102,16 @@ public:
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Web: the game runs in a browser (WebGL2). Upload the folder to a web host, or play it with its Play.bat.\n"
                               "Point and spot light shadows, light cookies, contact shadows and terrain layer maps are left out on the web.");
+        if (m_BuildTarget == GameBuilder::Target::Web) {
+            if (ImGui::Checkbox("Compressed textures (BC7)", &project.WebTextures)) {
+                std::string error;
+                if (!project.Save(&error)) LOG_ERROR("{}", error);
+            }
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Packs the textures the editor compressed (Library/TextureCache) into game.pak. Browsers with BC7\n"
+                                  "(desktop Chrome, Edge, Firefox) then use a quarter of the GPU memory and load faster; others use the images.\n"
+                                  "Costs download size: about 1.3 bytes a pixel, roughly half that if the web host gzips (the village: +17 MB, +8 MB gzipped).");
+        }
 
         char outBuf[512];
         std::snprintf(outBuf, sizeof(outBuf), "%s", m_BuildOutput.c_str());

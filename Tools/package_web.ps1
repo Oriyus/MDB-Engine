@@ -46,6 +46,13 @@ function Add-Tree($root, $prefix, $useExclude) {
 $script:skipped = 0
 Add-Tree $Engine "EngineAssets/" $false
 Add-Tree (Join-Path $Project "Assets") "Assets/" $true
+# The compressed textures (BC7) the editor has made for this project, for browsers with EXT_texture_compression_bptc.
+# All of them (the editor's File > Build Game > Web packs only the used images' entries).
+# project.json "webTextures": false leaves them out.
+$cacheDir = Join-Path $Project "Library/TextureCache"
+if ((Test-Path $cacheDir) -and $settings.webTextures -ne $false) {
+    Get-ChildItem $cacheDir -Filter *.mdbtex -File | Sort-Object Name | ForEach-Object { $files.Add(@("Library/TextureCache/$($_.Name)", $_.FullName)) }
+}
 $files.Add(@("project.json", $projectFile))
 
 # game.pak: "MDBPAK01", uint32 index length, the JSON index [[path, offset, size], ...], then the bytes

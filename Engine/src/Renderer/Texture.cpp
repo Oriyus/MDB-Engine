@@ -122,7 +122,7 @@ namespace Engine {
         bool alpha = false;
         for (size_t i = 0; i < count && !alpha; i++) alpha = pixels[i * 4 + 3] < 255;
 
-        if (compress && TextureCompress::Enabled()) {
+        if (compress && TextureCompress::CanEncode()) {
             if (!alpha) {                                     // opaque: compress now, mips and all
                 CompressAndSave(TextureCompress::BuildMips(pixels, m_Width, m_Height, srgb), TextureCompress::HashName(hash));
                 if (m_ID) return;

@@ -53,14 +53,26 @@ namespace Engine::TextureCompress {
     }
 
     bool Enabled() {
-#ifdef __EMSCRIPTEN__
-        return false;
-#else
         static const bool on = [] {
             const char* e = std::getenv("MDB_TEXTURE_COMPRESSION");
-            return !(e && std::string(e) == "0");
+            if (e && std::string(e) == "0") return false;
+#ifdef __EMSCRIPTEN__
+            const bool bptc = mdbgl_HasBPTC() != 0;          // asked once a GL context exists (the first texture load)
+            ENGINE_INFO("BC7 textures: {}", bptc ? "yes (EXT_texture_compression_bptc)"
+                                                 : "no, this browser lacks EXT_texture_compression_bptc (RGBA8)");
+            return bptc;
+#else
+            return true;
+#endif
         }();
         return on;
+    }
+
+    bool CanEncode() {
+#ifdef __EMSCRIPTEN__
+        return false;      // one thread: a 4096 x 2048 image would take seconds. A miss stays RGBA8.
+#else
+        return Enabled();
 #endif
     }
 
@@ -230,10 +242,6 @@ namespace Engine::TextureCompress {
     }
 
     uint32_t CreateTexture(const Image& img) {
-#ifdef __EMSCRIPTEN__
-        (void)img;
-        return 0;
-#else
         if (img.Levels.empty()) return 0;
         const GLenum format = img.SRGB ? GL_COMPRESSED_SRGB_ALPHA_BPTC_UNORM : GL_COMPRESSED_RGBA_BPTC_UNORM;
         uint32_t id = 0;
@@ -246,7 +254,6 @@ namespace Engine::TextureCompress {
         }
         glTextureParameteri(id, GL_TEXTURE_MAX_LEVEL, (GLint)img.Levels.size() - 1);
         return id;
-#endif
     }
 
     size_t ByteSize(const Image& img) {

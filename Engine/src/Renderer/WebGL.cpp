@@ -190,6 +190,14 @@ EM_JS(void, mdbgl_js_BlendFunci, (int i, int s, int d), {
     GLctx.mdbIndexed.blendFunciOES(i, s, d);
 });
 
+// ---- EXT_texture_compression_bptc (BC7): getExtension also enables it. Desktop GPUs have it (Chrome / Edge / Firefox
+// on Windows and Linux); Safari, most phones and software WebGL don't, and then textures stay RGBA8.
+EM_JS(int, mdbgl_js_HasBPTC, (), {
+    if (GLctx.mdbBPTC === undefined) GLctx.mdbBPTC = GLctx.getExtension('EXT_texture_compression_bptc') || null;
+    return GLctx.mdbBPTC ? 1 : 0;
+});
+int mdbgl_HasBPTC() { return mdbgl_js_HasBPTC(); }
+
 int mdbgl_StorageUnit(GLuint binding) {
     // Units the web renderer leaves free (contact depth 1, terrain surface maps 14..17, the shadow atlas 18 / 19,
     // cookies 20, ambient occlusion in lighting 21 are desktop-only)
@@ -291,6 +299,10 @@ void mdbgl_TextureStorage3D(GLuint tex, GLsizei levels, GLenum format, GLsizei w
 void mdbgl_TextureSubImage2D(GLuint tex, GLint level, GLint x, GLint y, GLsizei w, GLsizei h, GLenum format, GLenum type, const void* pixels) {
     ScratchBind b(tex);
     glTexSubImage2D(b.Target, level, x, y, w, h, format, type, pixels);
+}
+void mdbgl_CompressedTextureSubImage2D(GLuint tex, GLint level, GLint x, GLint y, GLsizei w, GLsizei h, GLenum format, GLsizei size, const void* data) {
+    ScratchBind b(tex);
+    glCompressedTexSubImage2D(b.Target, level, x, y, w, h, format, size, data);
 }
 void mdbgl_TextureSubImage3D(GLuint tex, GLint level, GLint x, GLint y, GLint z, GLsizei w, GLsizei h, GLsizei d, GLenum format, GLenum type, const void* pixels) {
     ScratchBind b(tex);
