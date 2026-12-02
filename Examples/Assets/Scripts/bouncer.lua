@@ -11,6 +11,7 @@ function on_trigger_enter(self, other)
         body.velocity = v
         flash = 1
         audio.play_at("Sounds/bounce.wav", self.position)
+        input.rumble{ low = 0.2, high = 0.7, seconds = 0.15 }   -- a quick buzz on the gamepad
     end
 end
 

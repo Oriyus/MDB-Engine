@@ -1,5 +1,6 @@
 #include "Core/Application.h"
 #include "Core/Input.h"
+#include "Core/Rumble.h"
 #include "Core/Log.h"
 #include "Core/SplashScreen.h"
 #include "Core/EntryPoint.h"
@@ -462,6 +463,7 @@ public:
         const bool interacting = ImGui::IsAnyItemActive() || m_GizmoBusy
             || ImGui::IsMouseDown(ImGuiMouseButton_Left) || ImGui::IsMouseDown(ImGuiMouseButton_Right)
             || ImGui::IsMouseDown(ImGuiMouseButton_Middle);
+        Engine::Rumble::SetPaused(m_PlayState == PlayState::Paused);   // Pause stills the pad
         if (m_PlayState == PlayState::Edit && m_MaybeChanged && !interacting && !m_Sequencer.Previewing()) {   // (a sequence preview: later)
             PROFILE_SCOPE("Undo history check");
             m_History.Track(m_Scene, m_Selected, m_Resources->Registry());

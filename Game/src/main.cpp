@@ -19,6 +19,7 @@
 #include "Core/Application.h"
 #include "Core/EntryPoint.h"
 #include "Core/Input.h"
+#include "Core/Rumble.h"
 #include "Core/InputMap.h"
 #include "Core/Log.h"
 #include "Core/Project.h"
@@ -176,6 +177,11 @@ public:
         else m_SavedMix = m_Session->Audio().GetMix();
         nlohmann::json bindings;                 // ... and controls (applied when the scripts start)
         if (LoadInputBindings(m_Cfg.SettingsFile, bindings)) m_Session->Scripts().SetInputOverrides(bindings);
+        {   // the player's vibration setting (settings.json "rumble")
+            nlohmann::json r;
+            if (Engine::ReadSettingsSection(m_Cfg.SettingsFile, "rumble", r) && r.is_boolean()) Engine::Rumble::SetEnabled(r.get<bool>());
+            m_SavedRumble = Engine::Rumble::Enabled();
+        }
         m_Video = m_SavedVideo = m_Cfg.Video;   // ... and video (the window already opened with it)
         // ... and the language (before any script starts): the player's choice, else the system's if the game has it,
         // else the project's default (Runtime/Localization). MDB_LANGUAGE=<code> overrides (tests, screen captures).
@@ -316,6 +322,7 @@ public:
         }
 
         m_Session->SetPaused(m_Paused);
+        Engine::Rumble::SetPaused(m_Paused);                 // the pad is still while the menu is open
         m_Session->Scripts().SetMouseLookAllowed(!m_Paused);   // input.lock_mouse: the pause menu gets the cursor back
         if (!m_Paused) {
             // ui.button / ui.mouse: the pointer over the window (ImGui puts it far outside when it's gone)
@@ -386,6 +393,7 @@ public:
         SaveInput();
         SaveLanguage();
         SaveVideo();
+        SaveRumble();
 #ifdef __EMSCRIPTEN__
         EM_ASM({ if (Module.gameEnded) Module.gameEnded(); });   // the page writes the saves back and says so
 #endif
@@ -640,6 +648,18 @@ public:
         nt.Shadow = false;
         m_Menu.Label(note.empty() ? " " : note, nt);
         m_Menu.Space(2.0f);
+        {   // vibration on / off (the game's rumble; saved with the other settings)
+            UIButtonOptions vb;
+            vb.Fill = true;
+            vb.H = 40.0f;
+            vb.Size = 20.0f;
+            vb.Id = "vibration";
+            vb.Disabled = m_Capture.Active();
+            const std::string text = Tr("menu.vibration", "Vibration") + ": " +
+                (Rumble::Enabled() ? Tr("menu.on", "On") : Tr("menu.off", "Off"));
+            if (m_Menu.Button(text, vb)) Rumble::SetEnabled(!Rumble::Enabled());
+            m_Menu.Space(2.0f);
+        }
         UIButtonOptions reset;
         reset.Fill = true;
         reset.H = 40.0f;
@@ -702,6 +722,12 @@ public:
         SaveMix();
         SaveInput();
         SaveLanguage();
+        SaveRumble();
+    }
+
+    void SaveRumble() {
+        if (Engine::Rumble::Enabled() != m_SavedRumble && Engine::WriteSettingsSection(m_Cfg.SettingsFile, "rumble", Engine::Rumble::Enabled()))
+            m_SavedRumble = Engine::Rumble::Enabled();
     }
 
     void SaveInput() {
@@ -757,6 +783,7 @@ private:
     float m_VideoSaveIn = 0.0f;              // seconds until a changed video setting is written (0 = nothing pending)
     struct LevelLook { bool AO = true, Bloom = true, Shadows = true, Fog = false; float Exposure = 1.0f; };
     LevelLook m_LevelLook;                   // the level's own render switches, before the player's video settings
+    bool m_SavedRumble = true;                                // the vibration setting as in the file
     nlohmann::json m_SavedInput = nlohmann::json::object();   // the same for the binding overrides
     int m_SettingsTab = 0;                   // Audio, Controls, Language (when the game has more than one)
     std::string m_SavedLanguage, m_ChosenLanguage;   // the settings file's "language" ("" = none: the system's), and the menu's choice

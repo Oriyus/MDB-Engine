@@ -1064,6 +1064,7 @@ audio.occlusion(entity)                               -- how muffled it is now, 
 <tr><td><code>nav_rebake_test.lua</code></td><td>Partial re-bakes: static walls added, moved and removed, a nav-obstacle door raised, a plain kinematic body ignored, blocked marks and far cells kept (17; <code>MDB_SCENE=demo.json</code>)</td></tr>
 <tr><td><code>save_test.lua</code></td><td>Saves, loads, level changes, restart (46)</td></tr>
 <tr><td><code>prefab_nest_test.lua</code></td><td>Nested prefabs: a house nesting two doors, overrides inside nested parts, door edits reaching every house, apply from a nested part, loops refused, three levels (21; <code>MDB_SCENE=demo.json</code>; writes <code>Prefabs/_test</code>)</td></tr>
+<tr><td><code>rumble_test.lua</code></td><td>Gamepad rumble: the strongest effect per motor, effects ending on time, stopping one or all, the setting off, wrong arguments (13; <code>MDB_SCENE=demo.json</code>)</td></tr>
 <tr><td><code>ssr_test.lua</code></td><td>Screen-space reflections: settings (defaults, set, clamped, wrong keys) and the lit pass tracing them while on and only then (7; <code>MDB_SCENE=demo.json</code>)</td></tr>
 <tr><td><code>audio_fx_test.lua</code></td><td>Sound occlusion (open, behind a wall, strength 0, partly covered, cleared) and bus effects (round trip, clamping, errors, the meter moving through every effect) (15; <code>MDB_SCENE=demo.json</code>)</td></tr>
 <tr><td><code>level_load_test.lua</code></td><td>Level changes read in the background: the old level keeps running while <code>level.loading()</code> rises, the new one is entered, <code>level.preload</code>, a missing level refused (11; <code>MDB_SCENE=demo.json</code>)</td></tr>
@@ -1948,6 +1949,15 @@ input.reset_bindings("jump")                                 -- or input.reset_b
 local d = input.default_bindings("jump")                     -- as input.json has them
 local name, ok = input.label("jump"), input.rebindable("jump")</code></pre>
 <p>A game can build its own controls screen with these. In the Game they last for the run and are saved with the settings; in the editor every Play starts from <code>input.json</code>. <code>Scripts/input_rebind_test.lua</code> checks them (18 checks).</p>
+<h3>Rumble</h3>
+<p>Gamepad vibration on the active pad: <code>low</code> is the heavy, slow motor (left), <code>high</code> the light, quick one (right), 0..1, for a number of seconds. Effects overlap: each motor runs at the strongest effect still going, and they end by themselves (in real time). It works on XInput pads on Windows (Xbox controllers and pads that act like them) and in browsers that support the Gamepad API's vibration (Chrome, Edge); other pads stay still. The game's pause menu stills the pad (and holds the effects' time), Stop ends every effect, and the player can turn vibration off in <b>Settings › Controls</b> (saved as <code>"rumble"</code> in the settings file).</p>
+<pre><code class="lua">input.rumble(0.6, 0.25)                                  -- both motors at 0.6 for a quarter second
+local id = input.rumble{ low = 0.9, high = 0.3, seconds = 0.4 }   -- a heavy jolt
+input.stop_rumble(id)                                    -- or input.stop_rumble() for all
+local low, high = input.rumbling()                       -- the motors now (0 while off or paused)
+input.rumble_enabled(false)                              -- the player's setting; input.rumble_enabled() reads it
+if input.can_rumble() then ... end                       -- the active pad can feel it</code></pre>
+<p>Coin Rush buzzes on the bounce pad and jolts on lava. <code>Scripts/rumble_test.lua</code> checks it (no pad needed: the state is kept without one).</p>
 <h3>Raw keys and mouse</h3>
 <pre><code class="lua">if input.key_down(Key.W) then ... end            -- held
 if input.key_pressed(Key.Space) then ... end     -- this frame only

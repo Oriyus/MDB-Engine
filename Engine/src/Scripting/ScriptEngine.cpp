@@ -25,6 +25,7 @@
 #include "Runtime/GameDatabase.h"
 #include "Runtime/Characters.h"
 #include "Core/Input.h"
+#include "Core/Rumble.h"
 #include "Core/InputMap.h"
 #include "Core/SettingsFile.h"
 #include "Core/Log.h"
@@ -2656,6 +2657,27 @@ namespace Engine {
         // takes button names = true and axis names = values before dead zones (stick Y up, triggers 0..1); nil
         // gives the real pad back
         input.set_function("simulate_key", [this, keyIndex](int k, bool down) { SimKeys[keyIndex(k)] = down; });
+        // Rumble on the active gamepad (Core/Rumble): input.rumble(strength, seconds) both motors, or
+        // input.rumble{ low, high, seconds }; returns an id for stop_rumble (nil = all). Stopped when Play stops.
+        input.set_function("rumble", [](sol::object a, sol::optional<float> secs) -> int {
+            if (a.is<sol::table>()) {
+                const sol::table t = a.as<sol::table>();
+                for (const auto& [k, v] : t) {
+                    const std::string key = k.as<std::string>();
+                    if (key != "low" && key != "high" && key != "seconds")
+                        throw std::runtime_error("input.rumble: unknown key '" + key + "' (low, high, seconds)");
+                }
+                return Rumble::Play(t.get<sol::optional<float>>("low").value_or(0.0f), t.get<sol::optional<float>>("high").value_or(0.0f),
+                                    t.get<sol::optional<float>>("seconds").value_or(0.2f));
+            }
+            if (!a.is<float>()) throw std::runtime_error("input.rumble(strength, seconds) or input.rumble{ low, high, seconds }");
+            const float s = a.as<float>();
+            return Rumble::Play(s, s, secs.value_or(0.2f));
+        });
+        input.set_function("stop_rumble", [](sol::optional<int> id) { Rumble::Stop(id.value_or(0)); });
+        input.set_function("rumbling", []() { float l, h; Rumble::Current(l, h); return std::make_tuple(l, h); });   // the motors now
+        input.set_function("rumble_enabled", [](sol::optional<bool> on) { if (on) Rumble::SetEnabled(*on); return Rumble::Enabled(); });
+        input.set_function("can_rumble", []() { return Rumble::Supported(); });
         input.set_function("simulate_gamepad", [this](sol::optional<sol::table> t) {
             if (!t) { SimPad = false; return; }
             GamepadState p;
@@ -4529,6 +4551,7 @@ namespace Engine {
         if (!m.Lua) return;
         m.ActiveScene = &scene;
         m.MouseLockWanted = false;       // Stop always gives the cursor back
+        Rumble::Stop();                  // and stills the pad
         m.ApplyMouseLock();
         m.DragPayload = sol::object();   // before the Lua state goes
         scene.Decals.clear();

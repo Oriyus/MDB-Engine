@@ -2,6 +2,7 @@
 #include "Core/Profiler.h"
 #include "Core/Log.h"
 #include "Core/Input.h"
+#include "Core/Rumble.h"
 #include "Core/SplashScreen.h"
 #include "Renderer/RenderStats.h"
 #include "Renderer/Texture.h"
@@ -96,6 +97,7 @@ namespace Engine {
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
         Input::PollGamepads();         // one gamepad snapshot per frame for the app and its scripts
+        Rumble::Update(dt);            // effects count down, the active pad's motors follow
         Input::BeginTextFrame();       // this frame's typing (text fields)
         { PROFILE_SCOPE("Update"); OnUpdate(dt); }
 

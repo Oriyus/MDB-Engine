@@ -4,6 +4,7 @@ function on_trigger_enter(self, other)
     if other.name ~= "Player" or not shared.respawn then return end
     if shared.state and shared.state ~= "playing" then return end
     audio.play_at("Sounds/lava_hit.wav", other.position)
+    input.rumble{ low = 0.9, high = 0.4, seconds = 0.4 }        -- a heavy jolt on the gamepad
     shared.respawn()
     if shared.say then shared.say("Ouch! Lava.", 1.5) end
     log("Player hit", self.name)
