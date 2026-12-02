@@ -1,5 +1,7 @@
 #pragma once
 #include "Scripting/ScriptEngine.h"      // ScriptHost
+#include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -54,6 +56,10 @@ namespace Engine {
         // "" for an unsaved scene). Call before Start when play begins: forgets visited levels and `game`.
         void NewGame(const std::string& levelFile);
         void SetSaveDirectory(const std::string& dir);   // created on the first save
+        // Save-game thumbnails: the app hands over the last frame (RGBA8, rows bottom-up, small: ReadTextureScaled in
+        // Renderer/Thumbnail.h); written as <slot>.bmp beside the save. No source (or false) = no thumbnail.
+        using ThumbnailSource = std::function<bool(std::vector<uint8_t>& rgba, int& width, int& height)>;
+        void SetThumbnailSource(ThumbnailSource source);
         const std::string& SaveDirectory() const;
         // Carry out a load, level change or restart asked for since the last call. Call at the start of
         // a frame, before Update. True if the scene was replaced: `settings` (pass the current ones in;
@@ -64,7 +70,7 @@ namespace Engine {
         bool SceneReplaced() const;            // ApplyPending loaded a scene since NewGame (the editor's settings changed)
 
         // ScriptHost (saves.* and level.* in Lua)
-        bool SaveGame(const std::string& slot, const std::string& name, std::string& error) override;
+        bool SaveGame(const std::string& slot, const std::string& name, const nlohmann::json& meta, std::string& error) override;
         bool RequestLoad(const std::string& slot) override;
         bool DeleteSave(const std::string& slot) override;
         nlohmann::json ListSaves() const override;
@@ -89,6 +95,7 @@ namespace Engine {
 
     private:
         struct Campaign;
+        ThumbnailSource m_Thumbnail;
         nlohmann::json CaptureLevel(const std::vector<uint64_t>& exclude, nlohmann::json* game);
         bool EnterLevel(const nlohmann::json& enter, SceneSettings& settings);
         void UpdateNavigation(float dt);   // re-bakes the grid where level geometry changed (NavSettings::AutoRebake)

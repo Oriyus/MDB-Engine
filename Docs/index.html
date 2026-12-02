@@ -1062,6 +1062,7 @@ audio.occlusion(entity)                               -- how muffled it is now, 
 <tr><th>Script</th><th>Checks</th></tr>
 <tr><td><code>nav_test.lua</code></td><td>Navigation grid (22 checks)</td></tr>
 <tr><td><code>nav_rebake_test.lua</code></td><td>Partial re-bakes: static walls added, moved and removed, a nav-obstacle door raised, a plain kinematic body ignored, blocked marks and far cells kept (17; <code>MDB_SCENE=demo.json</code>)</td></tr>
+<tr><td><code>save_polish_test.lua</code></td><td>Save meta, thumbnails (a <code>file:</code> path, renewed by each save, deleted with it), format version, not outdated, <code>saves.info</code> (12; <code>MDB_SCENE=demo.json</code>, <code>MDB_SAVE_DIR</code>)</td></tr>
 <tr><td><code>save_test.lua</code></td><td>Saves, loads, level changes, restart (46)</td></tr>
 <tr><td><code>prefab_nest_test.lua</code></td><td>Nested prefabs: a house nesting two doors, overrides inside nested parts, door edits reaching every house, apply from a nested part, loops refused, three levels (21; <code>MDB_SCENE=demo.json</code>; writes <code>Prefabs/_test</code>)</td></tr>
 <tr><td><code>rumble_test.lua</code></td><td>Gamepad rumble: the strongest effect per motor, effects ending on time, stopping one or all, the setting off, wrong arguments (13; <code>MDB_SCENE=demo.json</code>)</td></tr>
@@ -2175,6 +2176,17 @@ function on_create(self)
     if not scene.is_loading() then spawn_enemies() end
 end</code></pre>
 <p>Saved tables may hold nil, booleans, numbers, strings, <code>vec3</code>, entities (restored by uid) and nested tables.</p>
+<h3>Save lists: meta, thumbnails, older saves</h3>
+<pre><code class="lua">saves.save("slot1", "The cellar", { chapter = 2, gold = game.gold })   -- meta: any table, shown without loading
+local s = saves.info("slot1")                            -- one entry of saves.list(), nil if there is none
+log(s.meta.chapter, s.version)
+if s.thumbnail then ui.image(s.thumbnail, { w = 85, h = 48 }) end   -- the picture taken when it was saved
+if s.outdated then log("made before", table.concat(s.outdated_levels, ", "), "changed") end
+
+function on_event(self, name, data)                      -- after loading such a save
+    if name == "save_outdated" then log(data.slot, "was saved with older", data.levels[1]) end
+end</code></pre>
+<p>Every save keeps a <b>thumbnail</b>: the last frame drawn (without the UI), 320 pixels wide, written as <code>&lt;slot&gt;.bmp</code> beside the save; its entry's <code>thumbnail</code> is a <code>file:</code> path that <code>ui.image</code> shows (each save gives it a new name, so the new picture is shown), with <code>thumbnail_width</code> / <code>thumbnail_height</code>. Deleting the save deletes it. A save also notes a hash of every level's scene file it holds: when the game's files changed since (a patch), the entry is <code>outdated</code> with the levels in <code>outdated_levels</code>; such a save still loads (changed entities from the save win, new ones appear) and scripts get the <code>save_outdated</code> event { slot, levels } so they can fix things up. The save format has a <code>version</code> (2 now); a save made by a newer version of the game says <code>newer</code> and refuses to load. The tactics example's Save Slots panel shows the thumbnails. <code>Scripts/save_polish_test.lua</code> checks it (12 checks).</p>
 </section>
 
 <section class="doc" data-group="Scripting" id="script-levels">

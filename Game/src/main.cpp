@@ -26,6 +26,7 @@
 #include "Renderer/Camera.h"
 #include "Renderer/SceneRenderer.h"
 #include "Renderer/FlickerMeter.h"
+#include "Renderer/Thumbnail.h"
 #include "Scene/Scene.h"
 #include "Scene/SceneSerializer.h"
 #include "Physics/PhysicsWorld.h"
@@ -215,6 +216,9 @@ public:
         m_FallbackCamera.SetOrientation(settings.CameraYaw, settings.CameraPitch);
 
         m_Session->SetSaveDirectory(m_Cfg.SaveDir);
+        m_Session->SetThumbnailSource([this](std::vector<uint8_t>& px, int& tw, int& th) {   // save-game thumbnails: the last frame, 320 wide
+            return m_Renderer && Engine::ReadTextureScaled(m_Renderer->GetOutput(), m_Renderer->GetWidth(), m_Renderer->GetHeight(), 320, px, tw, th);
+        });
         m_Session->NewGame(m_Cfg.Scene);       // a restart goes back to this level as it loaded
         m_Session->Start();
         m_SavedInput = m_Session->Scripts().InputOverrides();   // what applied of the file (stale entries dropped)

@@ -25,7 +25,8 @@ namespace Engine {
     class ScriptHost {
     public:
         virtual ~ScriptHost() = default;
-        virtual bool SaveGame(const std::string& slot, const std::string& name, std::string& error) = 0;
+        // meta: anything the game wants shown in a save list without loading (chapter, gold); null = none
+        virtual bool SaveGame(const std::string& slot, const std::string& name, const nlohmann::json& meta, std::string& error) = 0;
         virtual bool RequestLoad(const std::string& slot) = 0;       // false: no such save
         virtual bool DeleteSave(const std::string& slot) = 0;
         virtual nlohmann::json ListSaves() const = 0;               // newest first

@@ -361,7 +361,7 @@ local function save_to(slot)
     if mode == "combat" then say("You can't save during combat") return end
     local name = string.format("%s, %d gold", level.current(), game.gold or 0)
     if slot ~= "quick" and save_name:match("%S") then name = save_name; save_name = "" end
-    local ok, err = saves.save(slot, name)
+    local ok, err = saves.save(slot, name, { level = level.current(), gold = game.gold or 0 })
     say(ok and ("Saved: " .. slot) or ("Save failed: " .. tostring(err)))
     refresh_slots()
 end
@@ -383,10 +383,11 @@ local function draw_save_menu()
         local slot = "slot" .. i
         local s = slot_info[slot]
         ui.begin_row(10)
-        ui.slot("icon" .. i, { icon = s and "Textures/Icons/scroll.png" or nil, size = 48, accept = false })
+        if s and s.thumbnail then ui.image(s.thumbnail, { w = 85, h = 48 })   -- the picture taken when it was saved
+        else ui.slot("icon" .. i, { icon = s and "Textures/Icons/scroll.png" or nil, size = 48, accept = false }) end
         ui.begin_column(220)
         ui.label(s and s.name or "{#a0a8b8}(empty){/}", { bold = s ~= nil, size = 17 })
-        if s then ui.label(s.time .. "   played " .. clock(s.play_time), { muted = true, size = 14 }) end
+        if s then ui.label(s.time .. "   played " .. clock(s.play_time) .. (s.outdated and "   {#e0a040}(older level){/}" or ""), { muted = true, size = 14 }) end
         ui.end_column()
         if ui.button("Save", { id = "save" .. i, w = 70, disabled = mode == "combat",
                                tooltip = mode == "combat" and "Not during combat" or nil }) then save_to(slot) end

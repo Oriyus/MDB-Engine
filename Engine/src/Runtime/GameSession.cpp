@@ -14,6 +14,7 @@
 #include "Navigation/NavGrid.h"
 #include "Navigation/FogOfWar.h"
 #include "Core/Log.h"
+#include "Renderer/Thumbnail.h"
 
 #include <algorithm>
 #include <ctime>
@@ -80,6 +81,7 @@ namespace Engine {
         std::vector<uint64_t> PendingCarry;
 
         fs::path SlotPath(const std::string& slot) const { return fs::path(SaveDir) / (slot + ".json"); }
+        fs::path ThumbPath(const std::string& slot) const { return fs::path(SaveDir) / (slot + ".bmp"); }
 
         const LevelBase& Base(const std::string& level, PrefabLibrary* prefabs) {
             static const LevelBase empty;
@@ -243,6 +245,42 @@ namespace Engine {
     }
 
     void GameSession::SetSaveDirectory(const std::string& dir) { m_Campaign->SaveDir = dir; }
+    void GameSession::SetThumbnailSource(ThumbnailSource source) { m_Thumbnail = std::move(source); }
+
+    namespace {
+        std::string Utf8(const std::u8string& s) { return std::string(s.begin(), s.end()); }
+        constexpr int kSaveVersion = 2;   // 2: levels (file hashes), meta, thumbnails beside the save
+
+        // A scene file's contents as 16 hex digits (FNV-1a 64), cached by path and write time; "" if it can't be read
+        std::string SceneFileHash(const std::string& path) {
+            static std::unordered_map<std::string, std::pair<int64_t, std::string>> cache;
+            std::error_code ec;
+            const auto stamp = fs::last_write_time(fs::u8path(path), ec);
+            if (ec) return std::string();
+            const int64_t t = (int64_t)stamp.time_since_epoch().count();
+            if (auto it = cache.find(path); it != cache.end() && it->second.first == t) return it->second.second;
+            std::ifstream in(fs::u8path(path), std::ios::binary);
+            if (!in) return std::string();
+            uint64_t h = 1469598103934665603ull;
+            char buf[16384];
+            while (in.read(buf, sizeof buf) || in.gcount() > 0) {
+                for (std::streamsize i = 0; i < in.gcount(); i++) { h ^= (uint8_t)buf[i]; h *= 1099511628211ull; }
+                if (!in) break;
+            }
+            char hex[17];
+            std::snprintf(hex, sizeof hex, "%016llx", (unsigned long long)h);
+            return (cache[path] = { t, hex }).second;
+        }
+
+        // The levels of a save whose scene file changed since (or is gone)
+        json ChangedLevels(const json& save, const std::string& assetDir) {
+            json out = json::array();
+            if (!save.contains("levels") || !save["levels"].is_object()) return out;   // version 1: unknown
+            for (auto& [level, hash] : save["levels"].items())
+                if (!hash.is_string() || SceneFileHash(assetDir + "Scenes/" + level) != hash.get<std::string>()) out.push_back(level);
+            return out;
+        }
+    }
     const std::string& GameSession::SaveDirectory() const { return m_Campaign->SaveDir; }
     bool GameSession::SceneReplaced() const { return m_Campaign->Replaced; }
     std::string GameSession::CurrentLevel() const { return m_Campaign->Level; }
@@ -310,7 +348,7 @@ namespace Engine {
                  { "shared", scripts["shared"] }, { "scripts", scripts["scripts"] } };
     }
 
-    bool GameSession::SaveGame(const std::string& slot, const std::string& name, std::string& error) {
+    bool GameSession::SaveGame(const std::string& slot, const std::string& name, const json& meta, std::string& error) {
         Campaign& c = *m_Campaign;
         if (!ValidSlot(slot)) { error = "a slot name is 1 to 40 letters, digits, _ or -"; return false; }
         if (c.SaveDir.empty()) { error = "no save directory"; return false; }
@@ -318,9 +356,21 @@ namespace Engine {
 
         json game;
         json current = CaptureLevel({}, &game);
-        json root = { { "version", 1 }, { "name", name }, { "time", NowString() }, { "playTime", c.PlayTime },
+        json root = { { "version", kSaveVersion }, { "name", name }, { "time", NowString() }, { "playTime", c.PlayTime },
                       { "level", c.Level }, { "entry", c.Entry }, { "game", game },
                       { "current", std::move(current) }, { "visited", c.Visited } };
+        if (!meta.is_null()) root["meta"] = meta;
+        {   // each level's scene file as it was, so a load can tell when the game was changed since
+            json levels = json::object();
+            auto note = [&](const std::string& level) {
+                if (level.empty() || levels.contains(level)) return;
+                const std::string h = SceneFileHash(c.AssetDir + "Scenes/" + level);
+                if (!h.empty()) levels[level] = h;
+            };
+            note(c.Level);
+            for (auto& [level, state] : c.Visited.items()) note(level);
+            root["levels"] = std::move(levels);
+        }
 
         std::error_code ec;
         fs::create_directories(c.SaveDir, ec);
@@ -333,6 +383,14 @@ namespace Engine {
         }
         fs::rename(temp, path, ec);      // whole or not at all: a crash mid-write leaves the old save
         if (ec) { error = "could not replace " + path.string() + ": " + ec.message(); return false; }
+        {   // the thumbnail: the last frame drawn (a failure only loses the picture)
+            std::vector<uint8_t> px;
+            int tw = 0, th = 0;
+            const fs::path thumb = c.ThumbPath(slot);
+            if (!(m_Thumbnail && m_Thumbnail(px, tw, th) && tw > 0 && th > 0 &&
+                  WriteBmp(Utf8(thumb.u8string()), px.data(), (uint32_t)tw, (uint32_t)th)))
+                fs::remove(thumb, ec);                   // never keep an older save's picture
+        }
         ENGINE_INFO("Saved the game to {} ({})", path.string(), name);
         return true;
     }
@@ -340,6 +398,7 @@ namespace Engine {
     bool GameSession::DeleteSave(const std::string& slot) {
         if (!ValidSlot(slot) || m_Campaign->SaveDir.empty()) return false;
         std::error_code ec;
+        fs::remove(m_Campaign->ThumbPath(slot), ec);
         return fs::remove(m_Campaign->SlotPath(slot), ec);
     }
 
@@ -352,9 +411,25 @@ namespace Engine {
             if (f.path().extension() != ".json") continue;
             json j;
             if (!ReadJson(f.path(), j)) continue;
-            found.emplace_back(f.last_write_time(ec), json{ { "slot", f.path().stem().string() },
-                { "name", j.value("name", std::string()) }, { "level", j.value("level", std::string()) },
-                { "time", j.value("time", std::string()) }, { "play_time", j.value("playTime", 0.0) } });
+            const std::string slot = f.path().stem().string();
+            json e = { { "slot", slot }, { "name", j.value("name", std::string()) }, { "level", j.value("level", std::string()) },
+                       { "time", j.value("time", std::string()) }, { "play_time", j.value("playTime", 0.0) },
+                       { "version", j.value("version", 1) } };
+            if (j.contains("meta")) e["meta"] = j["meta"];
+            const json changed = ChangedLevels(j, c.AssetDir);
+            e["outdated"] = !changed.empty();            // a level's scene file changed since (the save still loads)
+            if (!changed.empty()) e["outdated_levels"] = changed;
+            e["newer"] = j.value("version", 1) > kSaveVersion;   // made by a newer version: won't load
+            const fs::path thumb = c.ThumbPath(slot);
+            int tw = 0, th = 0;
+            if (BmpSize(Utf8(thumb.u8string()), tw, th)) {     // "file:<path>?<time>": ui.image shows it; the time renews it
+                std::error_code tec;
+                const auto stamp = fs::last_write_time(thumb, tec);
+                e["thumbnail"] = "file:" + Utf8(fs::absolute(thumb, tec).generic_u8string()) + "?" + std::to_string((int64_t)stamp.time_since_epoch().count());
+                e["thumbnail_width"] = tw;
+                e["thumbnail_height"] = th;
+            }
+            found.emplace_back(f.last_write_time(ec), std::move(e));
         }
         std::sort(found.begin(), found.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
         json out = json::array();
@@ -374,7 +449,7 @@ namespace Engine {
         c.PendingFile.clear();
         if (what == PendingKind::None || !m_Running) return false;
 
-        json enter;
+        json enter, pendingOutdated;          // pendingOutdated: a loaded save whose levels changed since
         if (what == PendingKind::Restart) {
             enter = c.EntryState;
         }
@@ -415,6 +490,17 @@ namespace Engine {
                 ENGINE_ERROR("Could not read save {}", c.SlotPath(c.PendingSlot).string());
                 return false;
             }
+            if (save.value("version", 1) > kSaveVersion) {
+                ENGINE_ERROR("Save {} was made by a newer version of the game (save format {}, this one reads up to {})",
+                             c.PendingSlot, save.value("version", 1), kSaveVersion);
+                return false;
+            }
+            const json changed = ChangedLevels(save, c.AssetDir);
+            if (!changed.empty()) {
+                ENGINE_WARN("Save {}: {} changed since it was saved; changed entities from the save win, new ones appear",
+                            c.PendingSlot, changed.dump());
+                pendingOutdated = { { "slot", c.PendingSlot }, { "levels", changed } };
+            }
             const json& cur = save["current"];
             c.Visited = save.value("visited", json::object());
             c.PlayTime = save.value("playTime", 0.0f);
@@ -426,7 +512,9 @@ namespace Engine {
                       { "loading", true } };
             ENGINE_INFO("Loading save {} ({})", c.PendingSlot, save.value("name", std::string()));
         }
-        return EnterLevel(enter, settings);
+        const bool entered = EnterLevel(enter, settings);
+        if (entered && !pendingOutdated.is_null()) m_Scripts->EmitEvent("save_outdated", pendingOutdated);   // after Start: the new scripts get it
+        return entered;
     }
 
     // Replace the scene: the level's file, then its saved differences and the carried entities, then

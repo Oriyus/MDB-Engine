@@ -3288,15 +3288,21 @@ namespace Engine {
         });
 
         sol::table saves = lua.create_named_table("saves");
-        saves.set_function("save", [this](const std::string& slot, sol::optional<std::string> name) {
+        // saves.save(slot [, name] [, meta]): meta = any table shown by saves.list / saves.info without loading
+        saves.set_function("save", [this](const std::string& slot, sol::optional<std::string> name, sol::optional<sol::table> meta) {
             std::string error = "saving is not available here";
-            const bool ok = Host && Host->SaveGame(slot, name.value_or(slot), error);
+            const nlohmann::json m = meta ? ToJson(sol::object(*meta)) : nlohmann::json();
+            const bool ok = Host && Host->SaveGame(slot, name.value_or(slot), m, error);
             return std::make_tuple(ok, ok ? sol::make_object(*Lua, sol::lua_nil) : sol::make_object(*Lua, error));
         });
         saves.set_function("load", [this](const std::string& slot) { return Host && Host->RequestLoad(slot); });
         saves.set_function("delete", [this](const std::string& slot) { return Host && Host->DeleteSave(slot); });
         saves.set_function("list", [this]() {
             return Host ? FromJson(Host->ListSaves()) : sol::make_object(*Lua, Lua->create_table());
+        });
+        saves.set_function("info", [this](const std::string& slot) -> sol::object {   // one entry of saves.list, nil if none
+            if (Host) for (const auto& s : Host->ListSaves()) if (s.value("slot", std::string()) == slot) return FromJson(s);
+            return sol::make_object(*Lua, sol::lua_nil);
         });
         saves.set_function("exists", [this](const std::string& slot) {
             if (!Host) return false;

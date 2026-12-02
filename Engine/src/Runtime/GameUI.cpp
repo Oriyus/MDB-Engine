@@ -50,10 +50,14 @@ namespace Engine {
     }
 
     const Texture2D* UITextureCache::Get(const std::string& asked) {
-        const std::string path = Localization::Get().AssetPath(asked);   // an image with words on it, per language
+        // "file:<absolute path>[?anything]" = a file outside Assets (save-game thumbnails; the ?part only renews the cache key)
+        const bool outside = asked.rfind("file:", 0) == 0;
+        const std::string path = outside ? asked : Localization::Get().AssetPath(asked);   // an image with words on it, per language
         if (auto it = m_Textures.find(path); it != m_Textures.end()) return it->second.get();
         if (m_Failed.count(path)) return nullptr;
-        auto tex = std::make_shared<Texture2D>(m_AssetDir + path, false, false);   // UI: crisp, never compressed
+        const std::string file = outside ? asked.substr(5, asked.find('?') == std::string::npos ? std::string::npos : asked.find('?') - 5)
+                                         : m_AssetDir + path;
+        auto tex = std::make_shared<Texture2D>(file, false, false);   // UI: crisp, never compressed
         if (tex->GetID() == 0 || tex->GetWidth() == 0) {
             m_Failed.insert(path);
             ENGINE_WARN("ui.image: can't load {}", path);

@@ -1,6 +1,7 @@
 #include "Core/Application.h"
 #include "Core/Input.h"
 #include "Core/Rumble.h"
+#include "Renderer/Thumbnail.h"
 #include "Core/Log.h"
 #include "Core/SplashScreen.h"
 #include "Core/EntryPoint.h"
@@ -127,6 +128,9 @@ public:
             }
             m_Session->SetSaveDirectory(dir);
         }
+        m_Session->SetThumbnailSource([this](std::vector<uint8_t>& px, int& tw, int& th) {   // save-game thumbnails: the last frame, 320 wide
+            return m_Renderer && Engine::ReadTextureScaled(m_Renderer->GetOutput(), m_Renderer->GetWidth(), m_Renderer->GetHeight(), 320, px, tw, th);
+        });
         // The editor's own listening levels (Scene Settings > Audio), kept across runs
         if (LoadAudioMix(EditorAudioFile(), m_SavedMix)) m_Session->Audio().SetMix(m_SavedMix);
         else m_SavedMix = m_Session->Audio().GetMix();
