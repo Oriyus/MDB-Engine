@@ -207,6 +207,12 @@ namespace Engine {
             j["reflectionProbe"] = { { "size", p.Size },{ "blendDistance", p.BlendDistance },{ "boxProjection", p.BoxProjection },
                                      { "intensity", p.Intensity },{ "diffuse", p.Diffuse } };
         }
+        if (e.Has<BehaviorTreeComponent>()) {
+            auto& b = e.Get<BehaviorTreeComponent>();
+            json jb = { { "tree", b.Path } };
+            if (!b.Enabled) jb["enabled"] = false;
+            j["behavior"] = jb;
+        }
         if (e.Has<NpcComponent>()) {
             auto& n = e.Get<NpcComponent>();
             json jn = { { "id", n.Id } };
@@ -638,6 +644,12 @@ namespace Engine {
             p.Diffuse = jp.value("diffuse", p.Diffuse);
             e.Add<ReflectionProbeComponent>(p);
         }
+        if (j.contains("behavior") && j["behavior"].is_object()) {
+            BehaviorTreeComponent b;
+            b.Path = j["behavior"].value("tree", std::string());
+            b.Enabled = j["behavior"].value("enabled", true);
+            e.Add<BehaviorTreeComponent>(b);
+        }
         if (j.contains("npc")) {
             const auto& jn = j["npc"];
             NpcComponent n;
@@ -802,6 +814,7 @@ namespace Engine {
         if (e.Has<TerrainComponent>())          e.Remove<TerrainComponent>();
         if (e.Has<GrassBlockerComponent>())     e.Remove<GrassBlockerComponent>();
         if (e.Has<ReflectionProbeComponent>())  e.Remove<ReflectionProbeComponent>();
+        if (e.Has<BehaviorTreeComponent>())     e.Remove<BehaviorTreeComponent>();
         if (e.Has<JointComponent>())            e.Remove<JointComponent>();
         if (e.Has<RagdollComponent>())          e.Remove<RagdollComponent>();
         if (e.Has<NpcComponent>())              e.Remove<NpcComponent>();

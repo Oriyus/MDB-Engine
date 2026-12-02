@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "root": 1,
+  "blackboard": { "post_a": [-4.0, 0.0, 3.0], "post_b": [4.0, 0.0, 3.0], "sight": 6.0, "intruder": null },
+  "nodes": [
+    { "id": 1, "kind": "selector", "name": "Guard", "reactive": true, "pos": [330, 0], "children": [2, 7] },
+    { "id": 2, "kind": "sequence", "name": "Chase", "pos": [90, 120], "children": [3, 4, 5, 6] },
+    { "id": 3, "kind": "condition", "name": "Sees an intruder", "code": "spot(self, bb)", "pos": [-230, 240] },
+    { "id": 4, "kind": "timeout", "seconds": 8.0, "pos": [0, 240], "children": [12] },
+    { "id": 12, "kind": "move_to", "name": "Run at it", "target": "intruder", "speed": 3.6, "radius": 1.2, "animParam": "speed", "pos": [0, 360] },
+    { "id": 5, "kind": "play_state", "name": "Bark", "key": "Look", "blend": 0.15, "pos": [230, 240] },
+    { "id": 6, "kind": "wait", "seconds": 1.5, "pos": [460, 240] },
+    { "id": 7, "kind": "sequence", "name": "Patrol", "pos": [570, 120], "children": [8, 9, 10, 11] },
+    { "id": 8, "kind": "move_to", "name": "To post A", "target": "post_a", "speed": 1.1, "radius": 0.4, "animParam": "speed", "pos": [460, 360] },
+    { "id": 9, "kind": "wait", "name": "Sniff", "seconds": 1.0, "random": 1.5, "pos": [690, 360] },
+    { "id": 10, "kind": "move_to", "name": "To post B", "target": "post_b", "speed": 1.1, "radius": 0.4, "animParam": "speed", "pos": [920, 360] },
+    { "id": 11, "kind": "wait", "name": "Sniff again", "seconds": 1.0, "random": 1.5, "pos": [1150, 360] }
+  ]
+}

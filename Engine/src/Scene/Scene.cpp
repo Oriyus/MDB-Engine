@@ -773,6 +773,7 @@ namespace Engine {
         if (auto* c = m_Registry.try_get<TerrainComponent>(handle))          s.Terrain = *c;
         if (auto* c = m_Registry.try_get<GrassBlockerComponent>(handle))     s.GrassBlocker = *c;
         if (auto* c = m_Registry.try_get<ReflectionProbeComponent>(handle))  s.Probe = *c;
+        if (auto* c = m_Registry.try_get<BehaviorTreeComponent>(handle))     s.Behavior = *c;
         if (auto* c = m_Registry.try_get<JointComponent>(handle))            s.Joint = *c;
         if (auto* c = m_Registry.try_get<RagdollComponent>(handle))          s.Ragdoll = *c;
         if (auto* c = m_Registry.try_get<NpcComponent>(handle))              s.Npc = *c;
@@ -808,6 +809,7 @@ namespace Engine {
         if (s.Terrain)          m_Registry.emplace<TerrainComponent>(e, *s.Terrain);
         if (s.GrassBlocker)     m_Registry.emplace<GrassBlockerComponent>(e, *s.GrassBlocker);
         if (s.Probe)            m_Registry.emplace<ReflectionProbeComponent>(e, *s.Probe);
+        if (s.Behavior)         m_Registry.emplace<BehaviorTreeComponent>(e, *s.Behavior);
         if (s.Joint)            m_Registry.emplace<JointComponent>(e, *s.Joint);
         if (s.Ragdoll)          m_Registry.emplace<RagdollComponent>(e, *s.Ragdoll);
         if (s.Npc)              m_Registry.emplace<NpcComponent>(e, *s.Npc);

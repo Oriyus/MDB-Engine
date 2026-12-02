@@ -48,6 +48,7 @@ namespace Engine {
         std::optional<TerrainComponent>             Terrain;
         std::optional<GrassBlockerComponent>        GrassBlocker;
         std::optional<ReflectionProbeComponent>     Probe;
+        std::optional<BehaviorTreeComponent>        Behavior;
         std::optional<JointComponent>               Joint;
         std::optional<RagdollComponent>             Ragdoll;
         std::optional<NpcComponent>                 Npc;

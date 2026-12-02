@@ -1,5 +1,7 @@
 #pragma once
 #include "Core/VideoSettings.h"
+#include "AI/BehaviorTree.h"
+#include <entt/entity/entity.hpp>
 #include <glm/glm.hpp>
 #include <nlohmann/json.hpp>
 #include <cstdint>
@@ -553,6 +555,18 @@ namespace Engine {
         void StopSequence(const std::string& path);
         float SequenceTime(const std::string& path) const;
         void SetSequenceOverride(const std::string& path, std::shared_ptr<const struct Sequence> seq);
+        // Behaviour trees (AI/BehaviorTree.h), for the editor's Behavior Tree Editor: its unsaved copy of a file, used
+        // instead of the file by every entity running it (they start over; null = the file again), and what an entity's
+        // tree is doing (false if it runs none): each node's state, the tick count, the blackboard as JSON
+        void SetBehaviorTreeOverride(const std::string& path, std::shared_ptr<const BehaviorTree> tree);
+        struct BehaviorLive {
+            std::string Path;
+            std::shared_ptr<const BehaviorTree> Tree;
+            std::vector<BTNodeState> States;
+            uint32_t Ticks = 0;
+            nlohmann::json Blackboard;
+        };
+        bool BehaviorState(entt::entity e, BehaviorLive& out) const;
         const nlohmann::json& InputOverrides() const;
         const InputMap& InputActions() const;
         const InputMap& DefaultInputActions() const;

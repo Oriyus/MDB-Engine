@@ -17,6 +17,7 @@ namespace Engine {
         void Visit(AudioSourceComponent& c, const AssetPathVisitor& f) { if (!c.Clip.empty()) f(c.Clip, nullptr); }
         void Visit(ScriptComponent& c, const AssetPathVisitor& f) { if (!c.Path.empty()) f(c.Path, nullptr); }
         void Visit(PrefabComponent& c, const AssetPathVisitor& f) { if (!c.Path.empty()) f(c.Path, nullptr); }
+        void Visit(BehaviorTreeComponent& c, const AssetPathVisitor& f) { if (!c.Path.empty()) f(c.Path, nullptr); }
         void Visit(AnimatorComponent& c, const AssetPathVisitor& f) {
             if (!c.Graph.empty()) f(c.Graph, nullptr);
             for (AnimEvent& e : c.Events) if (e.Name.rfind("sound:", 0) == 0) f(e.Name, nullptr);   // "sound:Sounds/x.wav"
@@ -35,6 +36,7 @@ namespace Engine {
         if (e.Script) Visit(*e.Script, f);
         if (e.Prefab) Visit(*e.Prefab, f);
         if (e.Animator) Visit(*e.Animator, f);
+        if (e.Behavior) Visit(*e.Behavior, f);
     }
 
     void ForEachAssetPath(Scene& scene, const AssetPathVisitor& f) {
@@ -44,6 +46,7 @@ namespace Engine {
         VisitAll<ScriptComponent>(scene, f);
         VisitAll<PrefabComponent>(scene, f);
         VisitAll<AnimatorComponent>(scene, f);
+        VisitAll<BehaviorTreeComponent>(scene, f);
     }
 
 } // namespace Engine

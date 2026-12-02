@@ -66,6 +66,7 @@ namespace {
         case K::AnimGraph:   return { "ANIM", IM_COL32(230, 110, 90, 255) };
         case K::UILayout:    return { "UI", IM_COL32(120, 200, 230, 255) };
         case K::Sequence:    return { "SEQ", IM_COL32(255, 190, 90, 255) };
+        case K::BehaviorTree: return { "BT", IM_COL32(120, 200, 120, 255) };
         case K::Material:    return { "MAT", IM_COL32(236, 196, 92, 255) };
         case K::ShaderGraph: return { "GRAPH", IM_COL32(120, 210, 160, 255) };
         case K::Texture:     return { upper.c_str(), IM_COL32(200, 90, 130, 255) };
@@ -101,6 +102,7 @@ AssetBrowser::Kind AssetBrowser::KindOf(const std::string& path) {
         if (folder.rfind("animgraphs", 0) == 0) return Kind::AnimGraph;
         if (folder == "ui" || folder.rfind("ui/", 0) == 0) return Kind::UILayout;
         if (folder.rfind("sequences", 0) == 0) return Kind::Sequence;
+        if (folder.rfind("behaviortrees", 0) == 0) return Kind::BehaviorTree;
     }
     return Kind::Other;
 }
@@ -115,6 +117,7 @@ const char* AssetBrowser::KindName(Kind k) {
     case Kind::AnimGraph: return "Animation graph";
     case Kind::UILayout: return "UI layout";
     case Kind::Sequence: return "Sequence";
+    case Kind::BehaviorTree: return "Behaviour tree";
     case Kind::Material: return "Material";
     case Kind::ShaderGraph: return "Shader graph";
     default: return "File";
@@ -453,6 +456,7 @@ void AssetBrowser::HandleItem(const Entry& e) {
         case Kind::AnimGraph: m_Actions.push_back({ Action::OpenAnimGraph, e.Path }); break;
         case Kind::UILayout: m_Actions.push_back({ Action::OpenUILayout, e.Path }); break;
         case Kind::Sequence: m_Actions.push_back({ Action::OpenSequence, e.Path }); break;
+        case Kind::BehaviorTree: m_Actions.push_back({ Action::OpenBehaviorTree, e.Path }); break;
         case Kind::Material: m_Actions.push_back({ Action::OpenMaterial, e.Path }); break;
         case Kind::ShaderGraph: m_Actions.push_back({ Action::OpenShaderGraph, e.Path }); break;
         default: m_Actions.push_back({ Action::OpenExternal, e.Path }); break;

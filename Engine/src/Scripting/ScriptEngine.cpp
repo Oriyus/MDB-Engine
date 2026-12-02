@@ -5,6 +5,7 @@
 #include "Scene/Components.h"
 #include "Scene/Terrain.h"
 #include "Animation/AnimGraph.h"
+#include "AI/BehaviorTree.h"
 #include "Scene/SceneSerializer.h"
 #include "Physics/PhysicsWorld.h"
 #include "Audio/AudioEngine.h"
@@ -102,6 +103,7 @@ namespace Engine {
         struct AnimatorRef { ScriptEntity E; };
         struct ParticlesRef { ScriptEntity E; };
         struct NpcRef { ScriptEntity E; };
+        struct BehaviorRef { ScriptEntity E; };
 
         constexpr int kKeyFirst = 32, kKeyCount = 349;   // GLFW_KEY_SPACE .. GLFW_KEY_LAST
         constexpr int kMouseCount = 8;
@@ -172,6 +174,33 @@ namespace Engine {
         std::shared_ptr<const Sequence> LoadSequence(const std::string& path);
         int PlaySequence(std::shared_ptr<const Sequence> seq, const std::string& name, const SequencePlayer::Options& o);
         void UpdateSequences(Scene& scene, float dt);
+        // ---- behaviour trees (AI/BehaviorTree, BehaviorTreeComponent, Lua e.behavior; BindBehaviors)
+        struct BehaviorRun {
+            std::string Path;                              // the tree this runs (a file, or "inline:<n>")
+            BTInstance Run;
+            sol::table Blackboard;
+            sol::table Env;                                // what its Lua code sees: self, bb, dt, then the entity's script
+            const void* EnvOwner = nullptr;                // the script instance Env falls back to
+            std::unordered_map<int, sol::table> Mem;       // action leaves' mem, by node index
+            struct Move {                                  // a running move_to
+                NavPath Path; size_t Next = 1; glm::vec3 Goal{ 0.0f }; float Offset = 0.0f, Repath = 0.0f;
+                float Stuck = 0.0f; glm::vec3 LastPos{ 0.0f };
+            };
+            std::unordered_map<int, Move> Moves;
+        };
+        std::unordered_map<entt::entity, BehaviorRun> Behaviors;
+        std::unordered_map<std::string, std::shared_ptr<const BehaviorTree>> BehaviorOverrides;   // the editor's copies, inline trees
+        struct CachedTree { std::shared_ptr<const BehaviorTree> Tree; std::filesystem::file_time_type Stamp; float Checked = -1.0f; };
+        std::unordered_map<std::string, CachedTree> BehaviorFiles;
+        std::unordered_set<std::string> BehaviorFailed;    // reported once (path, or path#node)
+        std::unordered_map<std::string, sol::protected_function> BehaviorCode;   // "e:" / "s:" + code
+        int InlineTrees = 0;
+        std::shared_ptr<const BehaviorTree> LoadBehaviorTree(const std::string& path, std::string* error);
+        BehaviorRun* BehaviorOf(entt::entity h);           // made (or moved to a changed tree) as needed; null if it can't run
+        sol::table BehaviorEnv(entt::entity h, BehaviorRun& run);
+        void UpdateBehaviors(Scene& scene, float dt);
+        void StopBehavior(entt::entity h, BehaviorRun& run);   // running leaves stopped (moves, animator speed)
+        void BindBehaviors();
         // ---- the game database and its NPCs (BindDatabase; Runtime/Characters)
         std::shared_ptr<const GameDatabase> Db;
         nlohmann::json DbJson;                            // Db as JSON (records handed to Lua as tables)
@@ -1002,6 +1031,7 @@ namespace Engine {
                 if (kind == "animator") return e.Has<AnimatorComponent>();
                 if (kind == "particles") return e.Has<ParticleEmitterComponent>();
                 if (kind == "probe") return e.Has<ReflectionProbeComponent>();
+                if (kind == "behavior") return e.Has<BehaviorTreeComponent>();
                 if (kind == "joint") return e.Has<JointComponent>();
                 if (kind == "ragdoll") return e.Has<RagdollComponent>();
                 throw std::runtime_error("unknown component kind '" + kind + "'");
@@ -1023,6 +1053,7 @@ namespace Engine {
                 else if (kind == "animator") reg.remove<AnimatorComponent>(e.Handle);
                 else if (kind == "particles") reg.remove<ParticleEmitterComponent>(e.Handle);
                 else if (kind == "probe") reg.remove<ReflectionProbeComponent>(e.Handle);
+                else if (kind == "behavior") reg.remove<BehaviorTreeComponent>(e.Handle);   // UpdateBehaviors stops the run
                 else if (kind == "joint") reg.remove<JointComponent>(e.Handle);
                 else if (kind == "ragdoll") reg.remove<RagdollComponent>(e.Handle);
                 else throw std::runtime_error("unknown component kind '" + kind + "'");
@@ -3482,6 +3513,7 @@ namespace Engine {
         BindDatabase();             // db.*, e.npc, e.pickup, scene.spawn_npc / spawn_pickup / pickups / npcs
         BindMaterials();            // material.get / set / exists
         BindUIDocuments();          // ui.show
+        BindBehaviors();            // e.behavior, e:add_behavior, behavior.*
     }
 
     // ---------------------------------------------------------------- game database, NPCs, pickups
@@ -4481,6 +4513,7 @@ namespace Engine {
             m.Check(it->second.OnUpdate(it->second.Self, dt), it->second, "on_update");
         }
 
+        m.UpdateBehaviors(scene, dt);   // after on_update (scripts set the blackboard), before sequences
         m.UpdateSequences(scene, dt);   // after on_update: a cutscene wins over scripts moving the same things
         m.DispatchEvents();         // events.emit from on_update (on_event may destroy things too)
         if (m.Fog) m.Fog->EndFrame(scene.Fog, dt);   // what was revealed this frame: explored, faded, drawn
@@ -4591,6 +4624,12 @@ namespace Engine {
         m.QuitRequested = false;
         m.RestartRequested = false;
         m.Events.clear();           // they hold Lua values
+        for (auto& [h, run] : m.Behaviors) if (scene.Registry().valid(h)) m.StopBehavior(h, run);
+        m.Behaviors.clear();        // so do these
+        m.BehaviorCode.clear();
+        m.BehaviorFailed.clear();
+        for (auto it = m.BehaviorOverrides.begin(); it != m.BehaviorOverrides.end();)   // inline trees last one Play
+            it = it->first.rfind("inline:", 0) == 0 ? m.BehaviorOverrides.erase(it) : std::next(it);
         m.Sequences.Clear();        // the scene is about to be restored
         m.UICode.clear();           // so do these
         for (auto& [path, original] : m.MaterialOriginals)   // material.set lasts one Play
@@ -4599,6 +4638,478 @@ namespace Engine {
         m.UIProxy = sol::protected_function();
         m.Lua.reset();
         m.ActiveScene = nullptr;
+    }
+
+    // ---------------------------------------------------------------- behaviour trees (AI/BehaviorTree)
+
+    std::shared_ptr<const BehaviorTree> ScriptEngine::Impl::LoadBehaviorTree(const std::string& path, std::string* error) {
+        if (auto it = BehaviorOverrides.find(path); it != BehaviorOverrides.end()) return it->second;
+        auto& c = BehaviorFiles[path];
+        if (c.Tree && c.Checked >= 0.0f && RealTime - c.Checked < 0.5f) return c.Tree;   // a file is looked at twice a second at most
+        c.Checked = RealTime;
+        namespace fs = std::filesystem;
+        std::error_code ec;
+        const fs::path file = fs::u8path(AssetDir + path);
+        const auto stamp = fs::last_write_time(file, ec);
+        if (ec) { if (error) *error = "no file Assets/" + path; c.Tree = nullptr; return nullptr; }
+        if (c.Tree && c.Stamp == stamp) return c.Tree;
+        std::ifstream in(file, std::ios::binary);
+        const nlohmann::json j = nlohmann::json::parse(in, nullptr, false);
+        auto t = std::make_shared<BehaviorTree>();
+        std::string err = j.is_discarded() ? "not valid JSON" : "";
+        if (err.empty() && !BehaviorTreeFromJson(j, *t, err)) {}
+        if (!err.empty()) { if (error) *error = path + ": " + err; c.Tree = nullptr; return nullptr; }
+        c.Tree = t;
+        c.Stamp = stamp;
+        return c.Tree;
+    }
+
+    void ScriptEngine::SetBehaviorTreeOverride(const std::string& path, std::shared_ptr<const BehaviorTree> tree) {
+        if (tree) m_Impl->BehaviorOverrides[path] = std::move(tree);
+        else m_Impl->BehaviorOverrides.erase(path);
+        m_Impl->BehaviorFiles.erase(path);
+    }
+
+    bool ScriptEngine::BehaviorState(entt::entity e, BehaviorLive& out) const {
+        const auto it = m_Impl->Behaviors.find(e);
+        if (it == m_Impl->Behaviors.end() || !it->second.Run.Tree()) return false;
+        const auto& run = it->second;
+        out.Path = run.Path;
+        out.Tree = run.Run.Tree();
+        out.States = run.Run.States();
+        out.Ticks = run.Run.Ticks();
+        out.Blackboard = nlohmann::json::object();
+        if (run.Blackboard.valid())
+            for (auto& [k, v] : run.Blackboard) {
+                if (!k.is<std::string>()) continue;
+                if (v.is<glm::vec3>()) { const glm::vec3 p = v.as<glm::vec3>(); out.Blackboard[k.as<std::string>()] = { p.x, p.y, p.z }; }
+                else if (v.is<ScriptEntity>()) {
+                    const ScriptEntity se = v.as<ScriptEntity>();
+                    out.Blackboard[k.as<std::string>()] = se.Valid() ? "@" + se.Owner->Registry().get<TagComponent>(se.Handle).Tag : "(gone)";
+                }
+                else if (v.is<bool>()) out.Blackboard[k.as<std::string>()] = v.as<bool>();
+                else if (v.get_type() == sol::type::number) out.Blackboard[k.as<std::string>()] = v.as<double>();
+                else if (v.is<std::string>()) out.Blackboard[k.as<std::string>()] = v.as<std::string>();
+                else out.Blackboard[k.as<std::string>()] = std::string("(") + sol::type_name(v.lua_state(), v.get_type()) + ")";
+            }
+        return true;
+    }
+
+    // Lua code of a tree sees self, bb, dt, and the entity script's globals (else the shared globals)
+    sol::table ScriptEngine::Impl::BehaviorEnv(entt::entity h, BehaviorRun& run) {
+        auto inst = Instances.find(h);
+        const void* owner = inst == Instances.end() ? nullptr : &inst->second;
+        if (!run.Env.valid() || run.EnvOwner != owner) {
+            run.Env = Lua->create_table();
+            sol::table meta = Lua->create_table();
+            meta[sol::meta_function::index] = owner ? sol::object(inst->second.Env) : sol::object(Lua->globals());
+            run.Env[sol::metatable_key] = meta;
+            run.EnvOwner = owner;
+        }
+        run.Env["self"] = MakeEntity(h);
+        run.Env["bb"] = run.Blackboard;
+        return run.Env;
+    }
+
+    ScriptEngine::Impl::BehaviorRun* ScriptEngine::Impl::BehaviorOf(entt::entity h) {
+        auto& reg = ActiveScene->Registry();
+        if (!reg.valid(h) || !reg.all_of<BehaviorTreeComponent>(h)) return nullptr;
+        const auto& bc = reg.get<BehaviorTreeComponent>(h);
+        if (bc.Path.empty()) return nullptr;
+        std::string err;
+        auto tree = LoadBehaviorTree(bc.Path, &err);
+        if (!tree) {
+            if (BehaviorFailed.insert(bc.Path).second) ReportError("[script] behaviour tree " + err);
+            return nullptr;
+        }
+        auto [it, made] = Behaviors.try_emplace(h);
+        BehaviorRun& run = it->second;
+        if (!made && run.Path == bc.Path && run.Run.Tree() == tree) return &run;
+        // New, or a changed tree (edited, or another file): start over, the blackboard keeps its values
+        if (!made) StopBehavior(h, run);
+        run.Path = bc.Path;
+        run.Run.SetTree(tree);
+        run.Mem.clear();
+        run.Moves.clear();
+        if (!run.Blackboard.valid()) run.Blackboard = Lua->create_table();
+        for (auto& [key, value] : tree->Blackboard.items()) {
+            if (run.Blackboard[key].valid() && run.Blackboard[key].get_type() != sol::type::lua_nil) continue;
+            if (value.is_array() && value.size() == 3 && value[0].is_number() && value[1].is_number() && value[2].is_number())
+                run.Blackboard[key] = glm::vec3(value[0].get<float>(), value[1].get<float>(), value[2].get<float>());
+            else run.Blackboard[key] = FromJson(value);
+        }
+        return &run;
+    }
+
+    void ScriptEngine::Impl::StopBehavior(entt::entity h, BehaviorRun& run) {
+        auto& reg = ActiveScene->Registry();
+        if (reg.valid(h)) {
+            if (!run.Moves.empty() && Physics && reg.all_of<CharacterControllerComponent>(h)) Physics->SetCharacterMove(h, glm::vec3(0.0f));
+            if (run.Run.Tree() && reg.all_of<AnimatorComponent>(h))
+                for (const auto& n : run.Run.Tree()->Nodes)
+                    if (n.Kind == BTKind::MoveTo && !n.AnimParam.empty()) {
+                        auto& an = reg.get<AnimatorComponent>(h);
+                        if (an.Params.count(n.AnimParam)) an.Params[n.AnimParam] = 0.0f;
+                    }
+        }
+        run.Run.Reset(nullptr);
+        run.Moves.clear();
+        run.Mem.clear();
+    }
+
+    namespace {
+        // Runs the leaves of one entity's tree
+        struct LuaBehaviorHost final : BTHost {
+            ScriptEngine::Impl& M;
+            entt::entity H;
+            ScriptEngine::Impl::BehaviorRun& Run;
+            float Dt = 0.0f;
+            LuaBehaviorHost(ScriptEngine::Impl& m, entt::entity h, ScriptEngine::Impl::BehaviorRun& run) : M(m), H(h), Run(run) {}
+
+            Scene& S() { return *M.ActiveScene; }
+            std::string Where(const BTNode& n) const { return "behaviour tree " + Run.Path + " (node " + std::to_string(n.Id) + (n.Name.empty() ? "" : " " + n.Name) + ")"; }
+            void Fail(const BTNode& n, const std::string& msg) {
+                if (M.BehaviorFailed.insert(Run.Path + "#" + std::to_string(n.Id)).second) M.ReportError("[script] " + Where(n) + ": " + msg);
+            }
+
+            // code: an expression (returns its value) or statements; nullopt if it failed (reported once)
+            std::optional<sol::object> Run_(const BTNode& n, const std::string& code, bool expression) {
+                const std::string key = (expression ? "e:" : "s:") + code;
+                auto it = M.BehaviorCode.find(key);
+                if (it == M.BehaviorCode.end()) {
+                    sol::load_result chunk = M.Lua->load(expression ? "return " + code : code, "=" + Run.Path, sol::load_mode::text);
+                    if (!chunk.valid()) { sol::error e = chunk; Fail(n, e.what()); M.BehaviorCode[key] = sol::protected_function(); return std::nullopt; }
+                    it = M.BehaviorCode.emplace(key, chunk.get<sol::protected_function>()).first;
+                }
+                if (!it->second.valid()) return std::nullopt;
+                sol::table env = M.BehaviorEnv(H, Run);
+                env["dt"] = Dt;
+                SetChunkEnv(it->second, env);
+                sol::protected_function_result r = it->second();
+                if (!r.valid()) { sol::error e = r; Fail(n, e.what()); return std::nullopt; }
+                return r.get_type() == sol::type::none ? sol::object(sol::lua_nil) : r.get<sol::object>();
+            }
+
+            static bool Truthy(const sol::object& o) { return o.valid() && o.get_type() != sol::type::lua_nil && !(o.is<bool>() && !o.as<bool>()); }
+
+            bool Check(const BTNode& n, int) override {
+                auto v = Run_(n, n.Code, true);
+                return v && Truthy(*v);
+            }
+            float Random01() override { return std::uniform_real_distribution<float>(0.0f, 1.0f)(M.Rng); }
+
+            // A target as a world position: a blackboard key (vec3 or entity), "@name", or "x, y, z"
+            bool Resolve(const std::string& t, glm::vec3& out, int depth = 0) {
+                if (t.empty() || depth > 2) return false;
+                auto& reg = S().Registry();
+                if (t[0] == '@') {
+                    for (auto [e, tag] : reg.view<TagComponent>().each())
+                        if (tag.Tag == t.substr(1)) { out = glm::vec3(S().GetWorldMatrix(e)[3]); return true; }
+                    return false;
+                }
+                if (t.find(',') != std::string::npos) {
+                    float x, y, z;
+                    if (std::sscanf(t.c_str(), "%f , %f , %f", &x, &y, &z) == 3) { out = { x, y, z }; return true; }
+                    return false;
+                }
+                sol::object v = Run.Blackboard[t];
+                if (v.is<glm::vec3>()) { out = v.as<glm::vec3>(); return true; }
+                if (v.is<ScriptEntity>()) {
+                    const ScriptEntity se = v.as<ScriptEntity>();
+                    if (!se.Valid()) return false;
+                    out = glm::vec3(S().GetWorldMatrix(se.Handle)[3]);
+                    return true;
+                }
+                if (v.is<std::string>()) return Resolve(v.as<std::string>(), out, depth + 1);
+                return false;
+            }
+
+            // Turn the entity about Y towards a world direction by at most maxDeg; returns the angle left (degrees)
+            float TurnTowards(const glm::vec3& dir, float maxDeg) {
+                if (glm::length(glm::vec2(dir.x, dir.z)) < 1e-4f) return 0.0f;
+                auto& t = S().Registry().get<TransformComponent>(H);
+                const float want = std::atan2(dir.x, dir.z);
+                float diff = std::remainder(want - t.Rotation.y, glm::two_pi<float>());
+                const float step = glm::radians(maxDeg);
+                if (std::abs(diff) <= step) { t.Rotation.y = want; return 0.0f; }
+                t.Rotation.y += diff > 0.0f ? step : -step;
+                return glm::degrees(std::abs(diff) - step);
+            }
+
+            void SetAnimParam(const std::string& name, float v) {
+                if (name.empty() || !S().Registry().all_of<AnimatorComponent>(H)) return;
+                auto& an = S().Registry().get<AnimatorComponent>(H);
+                if (!an.GraphData || an.GraphData->FindParam(name)) an.Params[name] = v;
+            }
+
+            void StopMove(const BTNode& n, int index) {
+                if (Run.Moves.erase(index) && M.Physics && S().Registry().all_of<CharacterControllerComponent>(H))
+                    M.Physics->SetCharacterMove(H, glm::vec3(0.0f));
+                SetAnimParam(n.AnimParam, 0.0f);
+            }
+
+            BTStatus MoveTo(const BTNode& n, int index, bool first, float dt) {
+                auto& reg = S().Registry();
+                glm::vec3 goal;
+                if (!Resolve(n.Target, goal)) { if (first) Fail(n, "can't find the target '" + n.Target + "'"); return BTStatus::Failure; }
+                const glm::vec3 pos = glm::vec3(S().GetWorldMatrix(H)[3]);
+                auto flat = [](glm::vec3 v) { v.y = 0.0f; return v; };
+                if (glm::length(flat(goal - pos)) <= std::max(n.Radius, 0.05f)) { StopMove(n, index); return BTStatus::Success; }
+                auto& mv = Run.Moves[index];
+                mv.Repath -= dt;
+                if (first || mv.Path.Points.size() < 2 || mv.Repath <= 0.0f || glm::length(flat(goal - mv.Goal)) > std::max(n.Radius, 0.5f)) {
+                    // a path over the nav grid (a straight line without one), again every second or when the goal moves
+                    mv.Path = NavPath();
+                    if (M.EnsureNav() && M.Nav) M.Nav->FindPath(pos, goal, NavPathOptions{}, mv.Path);
+                    if (mv.Path.Points.size() < 2) { mv.Path.Points = { pos, goal }; mv.Offset = 0.0f; }
+                    else mv.Offset = pos.y - mv.Path.Points.front().y;   // the origin's height above the floor
+                    mv.Next = 1;
+                    mv.Goal = goal;
+                    mv.Repath = 1.0f;
+                    if (first) { mv.LastPos = pos; mv.Stuck = 0.0f; }
+                }
+                while (mv.Next + 1 < mv.Path.Points.size() && glm::length(flat(mv.Path.Points[mv.Next] - pos)) < 0.15f) mv.Next++;
+                const glm::vec3 wp = mv.Path.Points[mv.Next] + glm::vec3(0.0f, mv.Offset, 0.0f);
+                glm::vec3 d = flat(wp - pos);
+                const float len = glm::length(d);
+                const float speed = std::max(n.Speed, 0.0f);
+                if (len > 1e-5f) d /= len;
+                TurnTowards(d, 540.0f * dt);
+                SetAnimParam(n.AnimParam, speed);
+                if (M.Physics && reg.all_of<CharacterControllerComponent>(H)) {
+                    const float v = dt > 0.0f ? std::min(speed, len / dt) : speed;
+                    M.Physics->SetCharacterMove(H, d * v);
+                }
+                else if (dt > 0.0f) {
+                    const float step = std::min(speed * dt, len);
+                    glm::vec3 next = pos + d * step;
+                    next.y = pos.y + (wp.y - pos.y) * (len > 1e-5f ? step / len : 1.0f);
+                    S().SetWorldPosition(H, next);
+                }
+                // no progress for 3 s: give up (blocked by something the grid doesn't know)
+                if (glm::length(flat(pos - mv.LastPos)) > 0.2f) { mv.LastPos = pos; mv.Stuck = 0.0f; }
+                else if ((mv.Stuck += dt) > 3.0f) { StopMove(n, index); return BTStatus::Failure; }
+                return BTStatus::Running;
+            }
+
+            BTStatus Leaf(const BTNode& n, int index, bool first, float dt) override {
+                Dt = dt;
+                auto& reg = S().Registry();
+                switch (n.Kind) {
+                case BTKind::Action: {
+                    if (n.Call.empty()) return Run_(n, n.Code, false) ? BTStatus::Success : BTStatus::Failure;
+                    sol::table env = M.BehaviorEnv(H, Run);
+                    sol::object fn = env[n.Call];
+                    if (fn.get_type() != sol::type::function) { Fail(n, "no function '" + n.Call + "' in the entity's script"); return BTStatus::Failure; }
+                    if (first || !Run.Mem[index].valid()) Run.Mem[index] = M.Lua->create_table();
+                    sol::protected_function f = fn.as<sol::protected_function>();
+                    sol::protected_function_result r = f(M.MakeEntity(H), Run.Blackboard, Run.Mem[index], dt);
+                    if (!r.valid()) { sol::error e = r; Fail(n, e.what()); return BTStatus::Failure; }
+                    if (r.get_type() == sol::type::none) return BTStatus::Success;
+                    sol::object o = r.get<sol::object>();
+                    if (o.is<std::string>()) {
+                        const std::string s = o.as<std::string>();
+                        if (s == "running") return BTStatus::Running;
+                        if (s == "failure") return BTStatus::Failure;
+                        if (s == "success") return BTStatus::Success;
+                        Fail(n, n.Call + " returned \"" + s + "\" (running, success or failure)");
+                        return BTStatus::Failure;
+                    }
+                    if (o.is<bool>()) return o.as<bool>() ? BTStatus::Success : BTStatus::Failure;
+                    return BTStatus::Success;
+                }
+                case BTKind::Set: {
+                    auto v = Run_(n, n.Code.empty() ? "nil" : n.Code, true);
+                    if (!v) return BTStatus::Failure;
+                    Run.Blackboard[n.Key] = *v;
+                    return BTStatus::Success;
+                }
+                case BTKind::SetParam: {
+                    if (!reg.all_of<AnimatorComponent>(H)) { Fail(n, "the entity has no Animator"); return BTStatus::Failure; }
+                    auto v = Run_(n, n.Code.empty() ? "0" : n.Code, true);
+                    if (!v) return BTStatus::Failure;
+                    float f = 0.0f;
+                    if (v->is<bool>()) f = v->as<bool>() ? 1.0f : 0.0f;
+                    else if (v->get_type() == sol::type::number) f = v->as<float>();
+                    else { Fail(n, "the value is not a number or a boolean"); return BTStatus::Failure; }
+                    auto& an = reg.get<AnimatorComponent>(H);
+                    if (an.GraphData && !an.GraphData->FindParam(n.Key)) { Fail(n, "the animation graph has no parameter \"" + n.Key + "\""); return BTStatus::Failure; }
+                    an.Params[n.Key] = f;
+                    return BTStatus::Success;
+                }
+                case BTKind::PlayState: {
+                    if (!reg.all_of<AnimatorComponent>(H)) { Fail(n, "the entity has no Animator"); return BTStatus::Failure; }
+                    return AnimGraphPlayState(reg.get<AnimatorComponent>(H), (size_t)n.Layer, n.Key, n.Blend) ? BTStatus::Success : BTStatus::Failure;
+                }
+                case BTKind::Log: {
+                    sol::protected_function log = (*M.Lua)["log"];
+                    if (log.valid()) log(n.Code);
+                    return BTStatus::Success;
+                }
+                case BTKind::LookAt: {
+                    glm::vec3 at;
+                    if (!Resolve(n.Target, at)) { if (first) Fail(n, "can't find the target '" + n.Target + "'"); return BTStatus::Failure; }
+                    const float left = TurnTowards(at - glm::vec3(S().GetWorldMatrix(H)[3]), std::max(n.Speed, 0.0f) * dt);
+                    return left <= 3.0f ? BTStatus::Success : BTStatus::Running;
+                }
+                case BTKind::MoveTo: return MoveTo(n, index, first, dt);
+                default: return BTStatus::Failure;
+                }
+            }
+
+            void Abort(const BTNode& n, int index) override {
+                if (n.Kind == BTKind::MoveTo) StopMove(n, index);
+                Run.Mem.erase(index);
+            }
+            void Finished(const BTNode& n, int index) override {
+                if (n.Kind == BTKind::MoveTo) StopMove(n, index);
+                Run.Mem.erase(index);
+            }
+        };
+    }
+
+    void ScriptEngine::Impl::UpdateBehaviors(Scene& scene, float dt) {
+        auto& reg = scene.Registry();
+        for (auto it = Behaviors.begin(); it != Behaviors.end();) {
+            if (!reg.valid(it->first) || !reg.all_of<BehaviorTreeComponent>(it->first)) {
+                if (reg.valid(it->first)) StopBehavior(it->first, it->second);
+                it = Behaviors.erase(it);
+            }
+            else ++it;
+        }
+        std::vector<entt::entity> handles;
+        for (auto [h, bc] : reg.view<BehaviorTreeComponent>().each()) handles.push_back(h);
+        for (auto h : handles) {
+            if (!reg.valid(h) || !reg.all_of<BehaviorTreeComponent>(h)) continue;   // an earlier tree's Lua removed it
+            if (!reg.get<BehaviorTreeComponent>(h).Enabled) {
+                if (auto it = Behaviors.find(h); it != Behaviors.end() && !it->second.Run.Active().empty()) StopBehavior(h, it->second);
+                continue;
+            }
+            // an entity script added this frame starts next frame: its functions aren't there yet
+            if (const auto* sc = reg.try_get<ScriptComponent>(h); sc && !sc->Path.empty() && !Instances.count(h) && !Failed.count(h)) continue;
+            BehaviorRun* run = BehaviorOf(h);
+            if (!run) continue;
+            LuaBehaviorHost host(*this, h, *run);
+            host.Dt = dt;
+            run->Run.Tick(host, dt);
+        }
+    }
+
+    void ScriptEngine::Impl::BindBehaviors() {
+        sol::state& lua = *Lua;
+        // A tree given to add_behavior / e.behavior.tree: a path, or a table in the file's format (kept for this Play)
+        auto treePath = [this](const sol::object& v) -> std::string {
+            if (v.is<std::string>()) return v.as<std::string>();
+            if (v.get_type() != sol::type::table) throw std::runtime_error("tree must be a path or a table");
+            auto t = std::make_shared<BehaviorTree>();
+            std::string err;
+            if (!BehaviorTreeFromJson(ToJson(v), *t, err)) throw std::runtime_error("behaviour tree: " + err);
+            const std::string path = "inline:" + std::to_string(++InlineTrees);
+            BehaviorOverrides[path] = t;
+            return path;
+        };
+        auto run = [this](const BehaviorRef& b) -> BehaviorRun& {
+            b.E.Get<BehaviorTreeComponent>();
+            BehaviorRun* r = BehaviorOf(b.E.Handle);
+            if (!r) throw std::runtime_error("the behaviour tree can't run (see the Console)");
+            return *r;
+        };
+        lua.new_usertype<BehaviorRef>("BehaviorTree", sol::no_constructor,
+            "tree", sol::property(
+                [](const BehaviorRef& b) { return b.E.Get<BehaviorTreeComponent>().Path; },
+                [treePath](const BehaviorRef& b, sol::object v) { b.E.Get<BehaviorTreeComponent>().Path = treePath(v); }),
+            "enabled", sol::property(
+                [](const BehaviorRef& b) { return b.E.Get<BehaviorTreeComponent>().Enabled; },
+                [](const BehaviorRef& b, bool v) { b.E.Get<BehaviorTreeComponent>().Enabled = v; }),
+            "bb", sol::readonly_property([run](const BehaviorRef& b) { return run(b).Blackboard; }),
+            "get", [run](const BehaviorRef& b, const std::string& key) -> sol::object { return run(b).Blackboard[key]; },
+            "set", [run](const BehaviorRef& b, const std::string& key, sol::object v) { run(b).Blackboard[key] = v; },
+            "status", sol::readonly_property([this](const BehaviorRef& b) {
+                auto it = Behaviors.find(b.E.Handle);
+                return std::string(it == Behaviors.end() ? "idle" : BTStatusName(it->second.Run.LastResult()));
+            }),
+            "ticks", sol::readonly_property([this](const BehaviorRef& b) { auto it = Behaviors.find(b.E.Handle); return it == Behaviors.end() ? 0u : it->second.Run.Ticks(); }),
+            "runs", sol::readonly_property([this](const BehaviorRef& b) { auto it = Behaviors.find(b.E.Handle); return it == Behaviors.end() ? 0u : it->second.Run.Runs(); }),
+            // the open nodes, root first: their names (or kind names when unnamed)
+            "active", [this](const BehaviorRef& b) {
+                sol::table out = Lua->create_table();
+                auto it = Behaviors.find(b.E.Handle);
+                if (it == Behaviors.end() || !it->second.Run.Tree()) return out;
+                int i = 1;
+                for (int id : it->second.Run.Active()) {
+                    const BTNode* n = it->second.Run.Tree()->Find(id);
+                    out[i++] = n->Name.empty() ? std::string(BehaviorTree::KindName(n->Kind)) : n->Name;
+                }
+                return out;
+            },
+            "running", [this](const BehaviorRef& b, const std::string& name) {
+                auto it = Behaviors.find(b.E.Handle);
+                if (it == Behaviors.end() || !it->second.Run.Tree()) return false;
+                for (int id : it->second.Run.Active()) if (it->second.Run.Tree()->Find(id)->Name == name) return true;
+                return false;
+            },
+            // the last result of the first node of that name: "idle" / "running" / "success" / "failure"
+            "node_status", [this](const BehaviorRef& b, const std::string& name) {
+                auto it = Behaviors.find(b.E.Handle);
+                if (it == Behaviors.end() || !it->second.Run.Tree()) return std::string("idle");
+                const auto& nodes = it->second.Run.Tree()->Nodes;
+                for (size_t i = 0; i < nodes.size(); i++)
+                    if (nodes[i].Name == name) return std::string(BTStatusName(it->second.Run.States()[i].Status));
+                throw std::runtime_error("the tree has no node named '" + name + "'");
+            },
+            "restart", [this](const BehaviorRef& b) {
+                if (auto it = Behaviors.find(b.E.Handle); it != Behaviors.end()) StopBehavior(b.E.Handle, it->second);
+            });
+
+        sol::usertype<ScriptEntity> ent = lua["Entity"];
+        ent["behavior"] = sol::readonly_property([](const ScriptEntity& e) -> sol::optional<BehaviorRef> {
+            if (e.Has<BehaviorTreeComponent>()) return BehaviorRef{ e };
+            return sol::nullopt;
+        });
+        // e:add_behavior{ tree = path | table, enabled, blackboard = { key = value } }
+        ent["add_behavior"] = [this, treePath](const ScriptEntity& e, sol::table opts) {
+            if (!e.Valid()) throw std::runtime_error("entity no longer exists");
+            for (auto& [k, v] : opts) {
+                const std::string key = k.is<std::string>() ? k.as<std::string>() : "?";
+                if (key != "tree" && key != "enabled" && key != "blackboard") throw std::runtime_error("add_behavior: unknown key '" + key + "'");
+            }
+            BehaviorTreeComponent bc;
+            bc.Path = treePath(opts["tree"]);
+            bc.Enabled = opts.get<sol::optional<bool>>("enabled").value_or(true);
+            if (auto it = Behaviors.find(e.Handle); it != Behaviors.end()) { StopBehavior(e.Handle, it->second); Behaviors.erase(it); }
+            e.Owner->Registry().emplace_or_replace<BehaviorTreeComponent>(e.Handle, bc);
+            BehaviorRun* r = BehaviorOf(e.Handle);
+            if (!r) throw std::runtime_error("add_behavior: the tree can't be read (see the Console)");
+            if (auto bb = opts.get<sol::optional<sol::table>>("blackboard"))
+                for (auto& [k, v] : *bb) r->Blackboard[k] = v;
+            return BehaviorRef{ e };
+        };
+
+        sol::table behavior = lua.create_named_table("behavior");
+        // behavior.issues(path | table): the problems the editor lists (empty = none)
+        behavior.set_function("issues", [this](sol::object v) {
+            sol::table out = Lua->create_table();
+            std::shared_ptr<const BehaviorTree> t;
+            if (v.is<std::string>()) {
+                std::string err;
+                t = LoadBehaviorTree(v.as<std::string>(), &err);
+                if (!t) { out[1] = err; return out; }
+            }
+            else {
+                auto bt = std::make_shared<BehaviorTree>();
+                std::string err;
+                if (!BehaviorTreeFromJson(ToJson(v), *bt, err)) { out[1] = err; return out; }
+                t = bt;
+            }
+            int i = 1;
+            for (const auto& s : t->Issues()) out[i++] = s;
+            return out;
+        });
+        behavior.set_function("kinds", [this]() {
+            sol::table out = Lua->create_table();
+            for (int i = 0; i < (int)BTKind::Count; i++) out[i + 1] = std::string(BehaviorTree::KindName((BTKind)i));
+            return out;
+        });
     }
 
     void ScriptEngine::Reload(Scene& scene) {

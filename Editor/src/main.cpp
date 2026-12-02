@@ -50,6 +50,7 @@
 #include "GameBuilder.h"
 #include "TerrainEditor.h"
 #include "AnimGraphEditor.h"
+#include "BehaviorTreeEditor.h"
 #include "DatabaseEditor.h"
 #include "UIEditor.h"
 #include "SequenceEditor.h"
@@ -327,6 +328,10 @@ public:
                 if (!an.Graph.empty())
                     if (auto g = m_Resources->LoadAnimGraph(an.Graph); g && g != an.GraphData) an.GraphData = g;
         };
+        // Every edit in the Behavior Tree Editor goes live: entities running that file start the new tree (until saved or discarded)
+        m_BehaviorTree.OnChanged = [this](const std::string& path, std::shared_ptr<const Engine::BehaviorTree> tree) {
+            m_Session->Scripts().SetBehaviorTreeOverride(path, std::move(tree));
+        };
         // The Database window: every edit goes live (a running game reads the new values), and in Edit mode the
         // NPCs placed in the scene take a changed model, height, graph, script or body at once
         m_Database.OnChanged = [this](std::shared_ptr<const Engine::GameDatabase> db) {
@@ -394,6 +399,13 @@ public:
             if (hash != std::string::npos) m_AnimGraph.SelectState(ag.substr(hash + 1));
             if (EnvVar("MDB_SAVE_ANIMGRAPH") == "1") m_AnimGraph.SaveIfNamed();   // re-save it through the editor
             m_ShowAnimGraph = true;
+        }
+        if (auto bt = EnvVar("MDB_OPEN_BEHAVIOR"); !bt.empty()) {   // test hook: "BehaviorTrees/x.json" or "...json#Node name"
+            const size_t hash = bt.find('#');
+            m_BehaviorTree.Open(bt.substr(0, hash));
+            if (hash != std::string::npos) m_BehaviorTree.SelectNamed(bt.substr(hash + 1));
+            if (EnvVar("MDB_SAVE_BEHAVIOR") == "1") m_BehaviorTree.SaveIfNamed();   // re-save it through the editor
+            m_ShowBehaviorTree = true;
         }
         if (EnvVar("MDB_TEST_PICK_FOLDER") == "1")                // test hook: the folder picker must show (it once hung)
             LOG_INFO("Picked: '{}'", Platform::PickFolder("Test: pick a folder", Projects::Current().Root));
@@ -525,7 +537,7 @@ public:
 
         bool kesc = EdgePressed(Key::Escape, m_EscDown);
         bool kp = EdgePressed(Key::P, m_PDown);
-        const bool dialogueKeys = (m_ShowDialogue && m_Dialogue.IsFocused()) || (m_ShowAnimGraph && m_AnimGraph.IsFocused()) ||
+        const bool dialogueKeys = (m_ShowDialogue && m_Dialogue.IsFocused()) || (m_ShowAnimGraph && m_AnimGraph.IsFocused()) || (m_ShowBehaviorTree && m_BehaviorTree.IsFocused()) ||
                                   (m_ShowDatabase && m_Database.IsFocused()) || (m_ShowUIEditor && m_UIEditor.IsFocused()) || (m_ShowSequencer && m_Sequencer.IsFocused()) ||
                                   (m_ShowMaterialEditor && m_MaterialEditor.IsFocused()) || (m_ShowShaderGraph && m_ShaderGraph.IsFocused());   // those editors have their own shortcuts
         // A closable game panel is up (inventory, a menu): Escape is its Back, not Stop
@@ -789,6 +801,12 @@ public:
             LinkAnimGraphEditor();
             m_AnimGraph.Draw(&m_ShowAnimGraph);
         }
+        if (m_ShowBehaviorTree) {
+            if (ImGuiWindow* vp = ImGui::FindWindowByName("Viewport"); vp && vp->DockId)
+                ImGui::SetNextWindowDockID(vp->DockId, ImGuiCond_FirstUseEver);
+            LinkBehaviorTreeEditor();
+            m_BehaviorTree.Draw(&m_ShowBehaviorTree);
+        }
         if (m_ShowDatabase) {
             if (ImGuiWindow* vp = ImGui::FindWindowByName("Viewport"); vp && vp->DockId)
                 ImGui::SetNextWindowDockID(vp->DockId, ImGuiCond_FirstUseEver);
@@ -973,6 +991,7 @@ public:
         };
         unsaved(m_Dialogue.IsDirty(), "the Dialogue Editor");
         unsaved(m_AnimGraph.IsDirty(), "the AnimGraph Editor");
+        unsaved(m_BehaviorTree.IsDirty(), "the Behavior Tree Editor");
         unsaved(m_ShaderGraph.IsDirty(), "the Shader Graph Editor");
         unsaved(m_MaterialEditor.IsDirty(), "the Material Editor");
         unsaved(m_UIEditor.IsDirty(), "the UI Editor");
@@ -1425,6 +1444,32 @@ public:
 
     // The AnimGraph Editor's live link: the Animator it shows (the selected entity's if it uses the open graph, else
     // the first one that does) and the clips and bones of a model for its pickers (that entity's, else the selection's)
+    // The Behavior Tree Editor watches the selected entity if it runs the open file, else the first that does
+    void LinkBehaviorTreeEditor() {
+        using namespace Engine;
+        BehaviorTreeEditor::LiveView v;
+        const std::string& path = m_BehaviorTree.Path();
+        if (m_PlayState != PlayState::Edit && !path.empty()) {
+            auto& reg = m_Scene.Registry();
+            auto& scripts = m_Session->Scripts();
+            ScriptEngine::BehaviorLive live;
+            auto tryOne = [&](entt::entity e) {
+                if (!reg.valid(e) || !reg.all_of<BehaviorTreeComponent>(e) || reg.get<BehaviorTreeComponent>(e).Path != path) return false;
+                if (!scripts.BehaviorState(e, live)) return false;
+                v.Live = true;
+                v.Entity = reg.get<TagComponent>(e).Tag;
+                v.Tree = live.Tree;
+                v.States = std::move(live.States);
+                v.Ticks = live.Ticks;
+                v.Blackboard = std::move(live.Blackboard);
+                return true;
+            };
+            if (!tryOne(m_Selected))
+                for (auto [e, bc] : reg.view<BehaviorTreeComponent>().each()) if (tryOne(e)) break;
+        }
+        m_BehaviorTree.SetLive(std::move(v));
+    }
+
     void LinkAnimGraphEditor() {
         using namespace Engine;
         auto& reg = m_Scene.Registry();
@@ -2812,6 +2857,7 @@ private:
             ImGui::MenuItem("Assets", nullptr, &m_ShowAssets);
             ImGui::MenuItem("Dialogue Editor", nullptr, &m_ShowDialogue);
             ImGui::MenuItem("AnimGraph Editor", nullptr, &m_ShowAnimGraph);
+            ImGui::MenuItem("Behavior Tree Editor", nullptr, &m_ShowBehaviorTree);
             ImGui::MenuItem("Database", nullptr, &m_ShowDatabase);
             ImGui::MenuItem("UI Editor", nullptr, &m_ShowUIEditor);
             ImGui::MenuItem("Sequencer", nullptr, &m_ShowSequencer);
@@ -3954,6 +4000,7 @@ private:
             { "Shader Graph Editor", m_ShaderGraph.Path(), m_ShaderGraph.IsDirty() },
             { "Dialogue Editor", m_Dialogue.Path(), m_Dialogue.IsDirty() },
             { "AnimGraph Editor", m_AnimGraph.Path(), m_AnimGraph.IsDirty() },
+            { "Behavior Tree Editor", m_BehaviorTree.Path(), m_BehaviorTree.IsDirty() },
             { "UI Editor", m_UIEditor.Path(), m_UIEditor.IsDirty() },
             { "Sequencer", m_Sequencer.Path(), m_Sequencer.IsDirty() },
             { "Database window", Engine::GameDatabase::kPath, m_Database.IsDirty() },
@@ -4002,6 +4049,7 @@ private:
         reopen(m_ShaderGraph);
         reopen(m_Dialogue);
         reopen(m_AnimGraph);
+        reopen(m_BehaviorTree);
         reopen(m_UIEditor);
         reopen(m_Sequencer);
         if (changed(Engine::GameDatabase::kPath) && !m_Database.IsDirty()) m_Database.Reload();
@@ -4066,6 +4114,11 @@ private:
             case AssetBrowser::Action::OpenAnimGraph:
                 m_AnimGraph.Open(a.Path);
                 m_ShowAnimGraph = true;
+                break;
+            case AssetBrowser::Action::OpenBehaviorTree:
+                m_BehaviorTree.Open(a.Path);
+                m_ShowBehaviorTree = true;
+                ImGui::SetWindowFocus("###BehaviorTreeEditor");
                 break;
             case AssetBrowser::Action::OpenDialogue:
                 m_Dialogue.Open(a.Path);
@@ -6216,6 +6269,41 @@ private:
             ImGui::PopID();
         }
 
+        if (e.Has<BehaviorTreeComponent>() && ImGui::CollapsingHeader("Behavior Tree", ImGuiTreeNodeFlags_DefaultOpen)) {
+            auto& bc = e.Get<BehaviorTreeComponent>();
+            ImGui::PushID("behaviortree");
+            if (ImGui::BeginCombo("Tree", bc.Path.empty() ? "(none)" : bc.Path.c_str())) {
+                if (ImGui::Selectable("(none)", bc.Path.empty())) bc.Path.clear();
+                std::error_code ec;
+                const std::string root = Projects::Current().AssetDir();
+                for (const auto& f : std::filesystem::recursive_directory_iterator(std::filesystem::u8path(root + "BehaviorTrees"), ec))
+                    if (f.path().extension() == ".json") {
+                        const std::string rel = std::filesystem::relative(f.path(), std::filesystem::u8path(root), ec).generic_string();
+                        if (ImGui::Selectable(rel.c_str(), rel == bc.Path)) bc.Path = rel;
+                    }
+                ImGui::EndCombo();
+            }
+            if (auto drop = AssetBrowser::AcceptDrop({ AssetBrowser::Kind::BehaviorTree }); !drop.empty()) bc.Path = drop;
+            ImGui::Checkbox("Enabled", &bc.Enabled);
+            ImGui::SetItemTooltip("Ticked every frame during Play, after the scripts' on_update. Lua: e.behavior");
+            if (!bc.Path.empty()) { ImGui::SameLine(); if (ImGui::Button("Edit tree")) { m_BehaviorTree.Open(bc.Path); m_ShowBehaviorTree = true; } }
+            if (m_PlayState != PlayState::Edit) {
+                Engine::ScriptEngine::BehaviorLive live;
+                if (m_Session->Scripts().BehaviorState(e.GetHandle(), live)) {
+                    std::string open;
+                    for (size_t i = 0; i < live.States.size(); i++)
+                        if (live.States[i].Open) {
+                            const auto& n = live.Tree->Nodes[i];
+                            if (BehaviorTree::MaxChildren(n.Kind) == 0) open += (open.empty() ? "" : ", ") + (n.Name.empty() ? std::string(BehaviorTree::KindLabel(n.Kind)) : n.Name);
+                        }
+                    ImGui::TextDisabled("Running: %s (tick %u)", open.empty() ? "-" : open.c_str(), live.Ticks);
+                }
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Remove##bt")) e.Remove<BehaviorTreeComponent>();
+            ImGui::PopID();
+        }
+
         if (e.Has<ReflectionProbeComponent>() && ImGui::CollapsingHeader("Reflection Probe", ImGuiTreeNodeFlags_DefaultOpen)) {
             auto& p = e.Get<ReflectionProbeComponent>();
             ImGui::PushID("reflectionprobe");
@@ -6718,6 +6806,7 @@ private:
             if (!e.Has<FoliageComponent>() && ImGui::MenuItem("Foliage")) e.Add<FoliageComponent>();
             if (!e.Has<GrassBlockerComponent>() && ImGui::MenuItem("Grass Blocker")) e.Add<GrassBlockerComponent>();
             if (!e.Has<ReflectionProbeComponent>() && ImGui::MenuItem("Reflection Probe")) e.Add<ReflectionProbeComponent>();
+            if (!e.Has<BehaviorTreeComponent>() && ImGui::MenuItem("Behavior Tree")) e.Add<BehaviorTreeComponent>();
             if (!e.Has<JointComponent>() && ImGui::MenuItem("Joint")) e.Add<JointComponent>();
             {
                 const auto* mr = e.Has<MeshRendererComponent>() ? &e.Get<MeshRendererComponent>() : nullptr;
@@ -6963,6 +7052,8 @@ private:
     TerrainEditor m_TerrainEditor;        // the terrain brushes (Inspector > Terrain, used in the Viewport)
     AnimGraphEditor m_AnimGraph{ Projects::Current().AssetDir() };   // the AnimGraph Editor window (Window menu, or a graph in Assets)
     bool  m_ShowAnimGraph = false;
+    BehaviorTreeEditor m_BehaviorTree{ Projects::Current().AssetDir() };   // the Behavior Tree Editor (Window menu, or a tree in Assets)
+    bool  m_ShowBehaviorTree = false;
     DatabaseEditor m_Database{ Projects::Current().AssetDir() };   // the Database window (items, NPCs, stats)
     bool  m_ShowDatabase = false;
     bool  m_AskDbQuit = false, m_DbDiscarded = false;

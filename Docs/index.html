@@ -962,6 +962,39 @@ audio.occlusion(entity)                               -- how muffled it is now, 
 <p>Example: <code>Sequences/coin_rush_intro.json</code>, the camera circling the Coin Rush arena behind its title screen (<code>game.lua</code> plays it looping and stops it on Play).</p>
 </section>
 
+<section class="doc" data-group="Engine" id="engine-behavior">
+<h2>Behaviour trees</h2>
+<p>A behaviour tree decides what an AI does, one tick a frame. It is a file in <code>Assets/BehaviorTrees/&lt;name&gt;.json</code>, made in the editor's <a href="#editor-behavior">Behavior Tree Editor</a>, and an entity runs it with a <b>Behavior Tree</b> component (Inspector &gt; Add Component, or <a href="#script-behavior"><code>e:add_behavior</code></a>). Trees tick during Play, after every script's <code>on_update</code> (so scripts can set the blackboard first) and before sequences. Each node ends a tick <i>running</i>, or finishes with <i>success</i> or <i>failure</i>; a finished root starts again next tick.</p>
+<table>
+<tr><th>Node</th><th>What it does</th></tr>
+<tr><td>Sequence</td><td>Runs its children left to right until one fails (then it fails); succeeds when they all have.</td></tr>
+<tr><td>Selector</td><td>Runs its children left to right until one succeeds; fails when they all have.</td></tr>
+<tr><td><i>Reactive</i> (either)</td><td>Checks the earlier children again every tick, and an earlier one that now runs or finishes takes over from a later running one (which is stopped): "chase the player as soon as I see it, else patrol".</td></tr>
+<tr><td>Parallel</td><td>Every child each tick. <i>All must succeed</i>: fails when one fails; else succeeds when one succeeds.</td></tr>
+<tr><td>Inverter / Succeeder / Failer</td><td>Swap the child's result / always succeed / always fail.</td></tr>
+<tr><td>Repeat</td><td>Runs the child again (a run a tick), <i>count</i> times or forever; <i>until it fails</i> turns a failure into success.</td></tr>
+<tr><td>Cooldown</td><td>After its child finished, fails at once for that many seconds.</td></tr>
+<tr><td>Timeout</td><td>Stops its child and fails after that many seconds.</td></tr>
+<tr><td>If</td><td>A Lua condition checked every tick: while true the child runs; false stops it and fails.</td></tr>
+<tr><td>Condition</td><td>A Lua expression: success if true.</td></tr>
+<tr><td>Action</td><td><i>call</i> = a function of the entity's script, <code>fn(self, bb, mem, dt)</code>, returning <code>"running"</code>, <code>"success"</code>, <code>"failure"</code>, true / false (nil = success); <code>mem</code> is a table kept while the node runs. Or <i>code</i>: Lua statements (success).</td></tr>
+<tr><td>Wait</td><td>That many seconds, plus up to <i>random</i> more.</td></tr>
+<tr><td>Move to</td><td>Walks to a target over the <a href="#engine-navigation">navigation grid</a> (a straight line without one), turning the entity's +Z (models face +Z) along the way: a Character Controller is moved with its <code>move</code>, anything else by its transform. Speed, arrival radius, and an animator parameter given the speed (0 when it stops). Fails if the target can't be found or it makes no progress for 3 s. Paths are found again every second or when the target moves.</td></tr>
+<tr><td>Look at</td><td>Turns about Y to face a target at so many degrees a second.</td></tr>
+<tr><td>Play state / Set param</td><td>An animation graph state (a path like <code>Move/Run</code>) / an animator parameter from a Lua value.</td></tr>
+<tr><td>Set / Log</td><td>A blackboard key from a Lua value / a line in the log.</td></tr>
+</table>
+<p>A <b>target</b> is a blackboard key holding a position or an entity, <code>@Entity name</code>, or <code>x, y, z</code>. Lua code sees <code>self</code>, <code>bb</code> (the blackboard), <code>dt</code> and the entity script's own variables and functions (else the shared globals). The <b>blackboard</b> is a table per entity: the file's defaults (numbers, booleans, strings, <code>[x, y, z]</code> = a vector) filled in where the entity has nothing yet, so an edited tree keeps its values. A broken condition or a function that errors is reported once in the Console and counts as a failure; the game goes on.</p>
+<pre><code class="json">{ "version": 1, "root": 1, "blackboard": { "post_a": [-4, 0, 3], "sight": 6 },
+  "nodes": [
+    { "id": 1, "kind": "selector", "reactive": true, "children": [2, 5], "pos": [300, 0] },
+    { "id": 2, "kind": "sequence", "name": "Chase", "children": [3, 4] },
+    { "id": 3, "kind": "condition", "code": "spot(self, bb)" },
+    { "id": 4, "kind": "move_to", "target": "intruder", "speed": 3.6, "radius": 1.2, "animParam": "speed" },
+    { "id": 5, "kind": "move_to", "name": "Patrol", "target": "post_a", "speed": 1.1 } ] }</code></pre>
+<p>Example: <code>BehaviorTrees/fox_guard.json</code> with <code>Scripts/fox_guard.lua</code> (its <code>spot</code> function): a fox walks between two posts, sniffing at each; an entity named Player (or <code>bb.intruder_name</code>) coming within <code>bb.sight</code> metres makes it run up, bark (the graph's Look state) and go back to patrolling once it has left.</p>
+</section>
+
 <section class="doc" data-group="Engine" id="engine-projects">
 <h2>Projects</h2>
 <p>A game is a <b>project</b>: a folder of its own (its own git repo too) with <code>project.json</code> and <code>Assets/</code>. The engine repo stays separate; its shaders and Lua libraries (<code>EngineAssets/</code>) are shared by every project.</p>
@@ -1064,6 +1097,7 @@ audio.occlusion(entity)                               -- how muffled it is now, 
 <tr><td><code>nav_rebake_test.lua</code></td><td>Partial re-bakes: static walls added, moved and removed, a nav-obstacle door raised, a plain kinematic body ignored, blocked marks and far cells kept (17; <code>MDB_SCENE=demo.json</code>)</td></tr>
 <tr><td><code>save_polish_test.lua</code></td><td>Save meta, thumbnails (a <code>file:</code> path, renewed by each save, deleted with it), format version, not outdated, <code>saves.info</code> (12; <code>MDB_SCENE=demo.json</code>, <code>MDB_SAVE_DIR</code>)</td></tr>
 <tr><td><code>save_test.lua</code></td><td>Saves, loads, level changes, restart (46)</td></tr>
+<tr><td><code>bt_test.lua</code></td><td>Behaviour trees: sequence, selector, reactive selector, parallel, inverter, repeat, timeout, cooldown, if, set, action code and script functions with <code>mem</code>, wait, move to (plain and with a character), look at, set param, play state, enabled, remove, a broken condition, issues, and the <code>fox_guard.json</code> example patrolling, chasing and going back (32; <code>MDB_SCENE=demo.json</code>)</td></tr>
 <tr><td><code>prefab_stage_test.lua</code></td><td>The editor's prefab mode: a post prefab and its nested lamp edited on their own, saved, instances brought up to date with their overrides, the scene's history / selection / unsaved state kept, a given-up edit dropped (14 in Play + 26 from the editor; <code>MDB_SCENE=demo.json MDB_PREFAB_STAGE_TEST=1</code>; writes <code>Prefabs/_test</code>)</td></tr>
 <tr><td><code>prefab_nest_test.lua</code></td><td>Nested prefabs: a house nesting two doors, overrides inside nested parts, door edits reaching every house, apply from a nested part, loops refused, three levels (21; <code>MDB_SCENE=demo.json</code>; writes <code>Prefabs/_test</code>)</td></tr>
 <tr><td><code>rumble_test.lua</code></td><td>Gamepad rumble: the strongest effect per motor, effects ending on time, stopping one or all, the setting off, wrong arguments (13; <code>MDB_SCENE=demo.json</code>)</td></tr>
@@ -1471,6 +1505,16 @@ MDBEditor.exe &gt; log.txt</code></pre>
   <li><b>Keying:</b> select a transform track, move its object (or the camera) with the gizmo, set the playhead and press <b>K</b> (or <i>Key</i>): the key is added there, or updated if one is already at that time.</li>
   <li>The panel below edits the selected track (label, target, curved path) and key (time, values, ease; drop a sound from Assets onto Sound).</li>
   <li>While the game runs, <b>Play in game</b> plays it through the script engine (with your unsaved edits) and the playhead follows it.</li>
+</ul>
+</section>
+
+<section class="doc" data-group="Editor" id="editor-behavior">
+<h2>Behavior Tree Editor</h2>
+<p><b>Window &gt; Behavior Tree Editor</b>, or double-click a file in <code>Assets/BehaviorTrees</code> (badge "BT"), or <i>Edit tree</i> on a Behavior Tree component. It docks beside the Viewport. File &gt; New / Open / Save / Save As; Ctrl+S, Ctrl+Z / Ctrl+Y, Delete and Ctrl+D work while it has focus.</p>
+<ul>
+  <li><b>Canvas:</b> the tree top down. Drag a node's output (the dot at its bottom) onto another node to make it a child, or onto empty space to pick a new child. Children run <b>left to right</b>, and their order number shows above them: drag a node sideways to change it. Dragging a node moves its whole branch (Alt: the node alone). Right-click a node: Make root, Disconnect from parent, Remove children links, Delete; right-click empty space: add a node. Wheel zooms, right or middle drag pans, F frames everything, Edit &gt; Tidy lays the tree out.</li>
+  <li><b>Node</b> tab: the selected node's kind, name and settings. <b>Blackboard</b> tab: the defaults as JSON. <b>Problems</b> tab: nodes without children, decorators without one, leaves without a target or code, nodes not under the root, loops; click one to select its node.</li>
+  <li><b>While playing</b>, the selected entity's tree (or the first entity running the file) is shown live: running nodes and links in yellow, those that just succeeded in green, failed in red, with its blackboard's values in the Blackboard tab. Every edit goes live at once: entities running the file start the edited tree (their blackboard stays).</li>
 </ul>
 </section>
 
@@ -2256,6 +2300,30 @@ function util.clamp(x, a, b) return math.max(a, math.min(b, x)) end</code></pre>
 <pre><code class="lua">local cut = sequence.play("ambush", { bindings = { Hero = scene.find("Player") } })
 function on_event(self, name, data)
     if name == "sequence_ended" and data.id == cut then shared.state = "fight" end
+end</code></pre>
+</section>
+
+<section class="doc" data-group="Scripting" id="script-behavior">
+<h2>Behaviour trees</h2>
+<p>Run a <a href="#engine-behavior">behaviour tree</a> on an entity, read and write its blackboard, see what it is doing.</p>
+<table>
+<tr><th>Call</th><th>What it does</th></tr>
+<tr><td><code>e:add_behavior{ tree, enabled, blackboard }</code></td><td>Adds (or replaces) the Behavior Tree component. <code>tree</code> = a path (<code>"BehaviorTrees/x.json"</code>) or a table in the file's format (kept for this Play); <code>blackboard</code> = starting values. A missing file or an unknown key is an error.</td></tr>
+<tr><td><code>e.behavior</code></td><td>The component, or nil: <code>tree</code> (path; set a path or a table to switch), <code>enabled</code>, <code>bb</code> (the blackboard table), <code>get(key)</code> / <code>set(key, value)</code>, <code>status</code> (the root's last result: "idle", "running", "success", "failure"), <code>ticks</code>, <code>runs</code> (root finished so often), <code>active()</code> (the open nodes' names, root first), <code>running(name)</code>, <code>node_status(name)</code>, <code>restart()</code> (stops every running node; next tick starts from the root).</td></tr>
+<tr><td><code>e:has("behavior")</code>, <code>e:remove("behavior")</code></td><td>Removing stops what it ran (moves, the animator parameter).</td></tr>
+<tr><td><code>behavior.issues(path | table)</code></td><td>The problems the editor lists (empty = none).</td></tr>
+<tr><td><code>behavior.kinds()</code></td><td>Every node kind's name.</td></tr>
+</table>
+<pre><code class="lua">-- the functions a tree's action nodes call live in the entity's own script
+function attack(self, bb, mem, dt)
+    mem.t = (mem.t or 0) + dt
+    if mem.t < 0.6 then return "running" end      -- the swing
+    events.emit("hit", { target = bb.target })
+    return "success"
+end
+
+function on_create(self)
+    self:add_behavior{ tree = "BehaviorTrees/goblin.json", blackboard = { home = self.position } }
 end</code></pre>
 </section>
 

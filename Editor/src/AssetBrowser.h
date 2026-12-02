@@ -15,10 +15,10 @@
 // AssetBrowser::Payload (see PayloadPath).
 class AssetBrowser {
 public:
-    enum class Kind { Folder, Model, Texture, Prefab, Script, Sound, Scene, Environment, Shader, Dialogue, AnimGraph, UILayout, Material, ShaderGraph, Sequence, Other };
+    enum class Kind { Folder, Model, Texture, Prefab, Script, Sound, Scene, Environment, Shader, Dialogue, AnimGraph, UILayout, Material, ShaderGraph, Sequence, BehaviorTree, Other };
 
     struct Action {
-        enum Type { OpenScene, Place, PlaySound, SetSky, OpenExternal, OpenDialogue, OpenAnimGraph, OpenUILayout, OpenSequence, OpenMaterial, OpenShaderGraph, NewShaderGraph, NewGraphMaterial, OpenPrefab } What;
+        enum Type { OpenScene, Place, PlaySound, SetSky, OpenExternal, OpenDialogue, OpenAnimGraph, OpenUILayout, OpenSequence, OpenMaterial, OpenShaderGraph, NewShaderGraph, NewGraphMaterial, OpenPrefab, OpenBehaviorTree } What;
         std::string Path;              // relative to the asset folder
     };
 

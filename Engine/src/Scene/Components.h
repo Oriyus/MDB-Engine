@@ -334,6 +334,13 @@ namespace Engine {
     //   Diffuse        it also replaces the sky's diffuse light (dark interiors stay dark); off = reflections only
     // Baked when it first appears, when its transform or settings change, when the sky changes, and on request
     // (Inspector > Bake, Lua scene.bake_probes / e.probe:bake()); the scene is captured as it is then.
+    // A behaviour tree (AI/BehaviorTree.h) run by the script engine during Play; its run state, blackboard and moves
+    // live there (not saved). JSON "behavior": { "tree", "enabled" (only when false) }.
+    struct BehaviorTreeComponent {
+        std::string Path;            // "BehaviorTrees/guard.json"
+        bool Enabled = true;
+    };
+
     struct ReflectionProbeComponent {
         glm::vec3 Size{ 10.0f, 4.0f, 10.0f };
         float BlendDistance = 1.0f;
