@@ -14,6 +14,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <map>
 #include <utility>
 
@@ -21,7 +22,7 @@ namespace Engine {
 
     namespace {
         constexpr char kMagic[4] = { 'M', 'D', 'B', 'T' };
-        constexpr uint32_t kVersion = 1;
+        constexpr uint32_t kVersion = 2;                  // 2 = 1 + holes (one byte per sample); written as 1 without holes
 
         // 0..1 weight of a brush at t = distance / radius
         float BrushWeight(float t, float falloff) {
@@ -95,7 +96,7 @@ namespace Engine {
     }
 
     TerrainData::TerrainData(const TerrainData& o)
-        : Material(o.Material), m_Res(o.m_Res), m_SplatRes(o.m_SplatRes), m_Heights(o.m_Heights), m_Splat(o.m_Splat),
+        : Material(o.Material), m_Res(o.m_Res), m_SplatRes(o.m_SplatRes), m_Heights(o.m_Heights), m_Splat(o.m_Splat), m_Holes(o.m_Holes), m_EditRect(o.m_EditRect), m_EditPending(o.m_EditPending),
           m_Revision(o.m_Revision), m_HashRevision(o.m_HashRevision), m_Hash(o.m_Hash),
           m_RangeRevision(o.m_RangeRevision), m_Min(o.m_Min), m_Max(o.m_Max),
           m_Chunks(o.m_Chunks), m_ChunksPerSide(o.m_ChunksPerSide), m_ChunkDirty(o.m_ChunkDirty), m_BuiltSize(o.m_BuiltSize),
@@ -132,6 +133,11 @@ namespace Engine {
         const float gx = (x / size.x + 0.5f) * (m_Res - 1), gz = (z / size.y + 0.5f) * (m_Res - 1);
         const float maxG = (float)(m_Res - 1);
         if (!(gx >= 0.0f && gz >= 0.0f && gx <= maxG && gz <= maxG)) return false;
+        if (m_Holes) {                                    // the triangle under the point (SampleHeight's split)
+            const int x = std::min((int)gx, (int)m_Res - 2), z = std::min((int)gz, (int)m_Res - 2);
+            const bool upper = gx - x > gz - z;           // a, b (x+1, z), d   else   a, c (x, z+1), d
+            if (HoleAt(x, z) || HoleAt(x + 1, z + 1) || (upper ? HoleAt(x + 1, z) : HoleAt(x, z + 1))) return false;
+        }
         h = SampleHeight(gx, gz);
         return true;
     }
@@ -169,9 +175,52 @@ namespace Engine {
         return sum > 0.0f ? w / sum : glm::vec4(1, 0, 0, 0);
     }
 
+    // ---------------------------------------------------------------- holes
+    bool TerrainData::HoleAt(int x, int z) const {
+        if (!m_Holes || x < 0 || z < 0 || x >= (int)m_Res || z >= (int)m_Res) return false;
+        return (*m_Holes)[size_t(z) * m_Res + x] != 0;
+    }
+
+    void TerrainData::OwnHoles() {
+        if (!m_Holes) m_Holes = std::make_shared<std::vector<uint8_t>>(size_t(m_Res) * m_Res, 0);
+        else if (m_Holes.use_count() > 1) m_Holes = std::make_shared<std::vector<uint8_t>>(*m_Holes);
+    }
+
+    void TerrainData::SetHole(int x, int z, bool hole) {
+        if (x < 0 || z < 0 || x >= (int)m_Res || z >= (int)m_Res || HoleAt(x, z) == hole) return;
+        OwnHoles();
+        (*m_Holes)[size_t(z) * m_Res + x] = hole ? 1 : 0;
+        if (!hole && std::find(m_Holes->begin(), m_Holes->end(), 1) == m_Holes->end()) m_Holes.reset();
+        MarkHeights(x, z, x, z);
+    }
+
+    void TerrainData::ClearHoles() {
+        if (!m_Holes) return;
+        m_Holes.reset();
+        MarkHeights(0, 0, (int)m_Res - 1, (int)m_Res - 1);
+    }
+
+    bool TerrainData::ChunkHasHoles(int sx, int sz, int qx, int qz) const {
+        if (!m_Holes) return false;
+        for (int z = sz; z <= sz + qz; z++)
+            for (int x = sx; x <= sx + qx; x++)
+                if ((*m_Holes)[size_t(z) * m_Res + x]) return true;
+        return false;
+    }
+
+    bool TerrainData::TakeEditRect(glm::ivec4& rect) const {
+        if (!m_EditPending) return false;
+        rect = m_EditRect;
+        m_EditPending = false;
+        return true;
+    }
+
     // ---------------------------------------------------------------- change tracking
     void TerrainData::MarkHeights(int x0, int z0, int x1, int z1) {
         m_Revision++;
+        if (!m_EditPending) m_EditRect = glm::ivec4(x0, z0, x1, z1);
+        else m_EditRect = glm::ivec4(std::min(m_EditRect.x, x0), std::min(m_EditRect.y, z0), std::max(m_EditRect.z, x1), std::max(m_EditRect.w, z1));
+        m_EditPending = true;
         // Normals read the neighbours, so the chunks one sample around the change are rebuilt too
         const int n = (int)((m_Res - 1 + ChunkQuads - 1) / ChunkQuads);
         auto first = [](int s) { return s <= (int)ChunkQuads ? 0 : (s - 1) / (int)ChunkQuads; };
@@ -201,6 +250,7 @@ namespace Engine {
             h = Fnv(h, &m_Res, sizeof(m_Res));
             h = Fnv(h, m_Heights->data(), m_Heights->size() * sizeof(float));
             h = Fnv(h, m_Splat->data(), m_Splat->size());
+            if (m_Holes) h = Fnv(h, m_Holes->data(), m_Holes->size());
             m_Hash = h ? h : 1;
             m_HashRevision = m_Revision;
         }
@@ -266,6 +316,23 @@ namespace Engine {
             for (int z = z0 - 1; z <= z1 + 1; z++) for (int x = x0 - 1; x <= x1 + 1; x++) before.push_back(At(x, z));
         }
         const int bw = x1 - x0 + 3;
+        if (b.Mode == TerrainBrushMode::Hole || b.Mode == TerrainBrushMode::Fill) {
+            const bool hole = b.Mode == TerrainBrushMode::Hole;
+            if (!hole && !m_Holes) return;
+            bool changed = false;
+            for (int z = z0; z <= z1; z++)
+                for (int x = x0; x <= x1; x++) {
+                    const glm::vec2 p(x * dx - size.x * 0.5f, z * dz - size.y * 0.5f);
+                    if (BrushWeight(glm::length(p - c) / radius, b.Falloff) <= 0.5f || HoleAt(x, z) == hole) continue;
+                    OwnHoles();
+                    (*m_Holes)[size_t(z) * m_Res + x] = hole ? 1 : 0;
+                    changed = true;
+                }
+            if (!changed) return;
+            if (!hole && std::find(m_Holes->begin(), m_Holes->end(), 1) == m_Holes->end()) m_Holes.reset();
+            MarkHeights(x0, z0, x1, z1);
+            return;
+        }
         auto old = [&](int x, int z) { return before[size_t(z - z0 + 1) * bw + (x - x0 + 1)]; };
 
         for (int z = z0; z <= z1; z++) {
@@ -277,6 +344,7 @@ namespace Engine {
                 switch (b.Mode) {
                 case TerrainBrushMode::Raise: h += rate * w * dt; break;
                 case TerrainBrushMode::Lower: h -= rate * w * dt; break;
+                case TerrainBrushMode::Add: h += b.Amount * w; break;
                 case TerrainBrushMode::Smooth: {
                     float sum = 0.0f;
                     for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) sum += old(x + i, z + j);
@@ -420,12 +488,18 @@ namespace Engine {
                 for (int i = 0; i < 4; i++) p[i] = (uint8_t)q[i];
             }
         }
+        if (m_Holes) {
+            out->OwnHoles();
+            for (uint32_t z = 0; z < r; z++)
+                for (uint32_t x = 0; x < r; x++)
+                    (*out->m_Holes)[size_t(z) * r + x] = HoleAt((int)std::lround((float)x / (r - 1) * (m_Res - 1)), (int)std::lround((float)z / (r - 1) * (m_Res - 1))) ? 1 : 0;
+        }
         out->MarkAll();
         return out;
     }
 
     // ---------------------------------------------------------------- ray test
-    bool TerrainData::Raycast(const glm::vec2& size, const glm::vec3& o, const glm::vec3& d, float maxT, float& tHit) const {
+    bool TerrainData::Raycast(const glm::vec2& size, const glm::vec3& o, const glm::vec3& d, float maxT, float& tHit, bool throughHoles) const {
         // Clip to the terrain's box first
         const glm::vec3 bmin(-size.x * 0.5f, MinHeight() - 0.01f, -size.y * 0.5f);
         const glm::vec3 bmax(size.x * 0.5f, MaxHeight() + 0.01f, size.y * 0.5f);
@@ -447,7 +521,11 @@ namespace Engine {
         auto above = [&](float t, float& f) {
             const glm::vec3 p = o + d * t;
             float h;
-            if (!HeightAt(size, p.x, p.z, h)) { f = 1.0f; return true; }   // off the edge: counts as above
+            const float gx = (p.x / size.x + 0.5f) * (m_Res - 1), gz = (p.z / size.y + 0.5f) * (m_Res - 1);
+            const float maxG = (float)(m_Res - 1);
+            if (!(gx >= 0.0f && gz >= 0.0f && gx <= maxG && gz <= maxG)) { f = 1.0f; return true; }   // off the edge: counts as above
+            if (throughHoles && !HeightAt(size, p.x, p.z, h)) { f = 1.0f; return true; }            // a hole: so does that
+            h = SampleHeight(gx, gz);
             f = p.y - h;
             return f >= 0.0f;
         };
@@ -480,6 +558,7 @@ namespace Engine {
             std::shared_ptr<IndexBuffer> Buffer;
             int Levels = 1;
             std::vector<uint32_t> First, Count;       // per variant: level * 16 + mask
+            std::vector<uint32_t> Indices;            // a CPU copy (chunks with holes filter level 0 from it)
         };
 
         int LevelsFor(int qx, int qz) {
@@ -534,7 +613,30 @@ namespace Engine {
                 }
             }
             set->Buffer = std::make_shared<IndexBuffer>(idx.data(), (uint32_t)idx.size());
+            set->Indices = std::move(idx);
             slot = set;
+            return set;
+        }
+
+        // A chunk with holes: level 0 only (its 16 stitch variants), leaving out every triangle with a hole sample at a
+        // corner (Jolt's rule). Its own set, not shared.
+        std::shared_ptr<ChunkIndexSet> HoleIndexSet(const ChunkIndexSet& shared, int qx, const std::function<bool(int, int)>& hole) {
+            auto set = std::make_shared<ChunkIndexSet>();
+            set->Levels = 1;
+            std::vector<uint32_t> idx;
+            const uint32_t row = (uint32_t)qx + 1;
+            for (int v = 0; v < 16; v++) {
+                set->First.push_back((uint32_t)idx.size());
+                const uint32_t first = shared.First[v], end = first + shared.Count[v];
+                for (uint32_t i = first; i + 2 < end; i += 3) {
+                    const uint32_t a = shared.Indices[i], b = shared.Indices[i + 1], c = shared.Indices[i + 2];
+                    if (hole(a % row, a / row) || hole(b % row, b / row) || hole(c % row, c / row)) continue;
+                    idx.push_back(a); idx.push_back(b); idx.push_back(c);
+                }
+                set->Count.push_back((uint32_t)idx.size() - set->First.back());
+            }
+            if (idx.empty()) idx = { 0, 0, 0 };          // an all-hole chunk: one degenerate triangle keeps the buffer valid
+            set->Buffer = std::make_shared<IndexBuffer>(idx.data(), (uint32_t)idx.size());
             return set;
         }
 
@@ -670,6 +772,8 @@ namespace Engine {
                 // Triangles a (x,z) c (x,z+1) d (x+1,z+1) and a d b (x+1,z): counter-clockwise from above, split a-d like
                 // Jolt; the index lists of every level are shared by the chunks of this shape (IndexSetFor)
                 auto set = IndexSetFor(qx, qz);
+                if (ChunkHasHoles(sx, sz, qx, qz))
+                    set = HoleIndexSet(*set, qx, [&](int x, int z) { return HoleAt(sx + x, sz + z); });
                 Chunk& ch = m_Chunks[ci];
                 ch.Geometry = std::make_shared<TerrainChunkMesh>(verts, set, mn, mx);   // a new one: copies keep the old
                 ch.Min = mn;
@@ -738,11 +842,13 @@ namespace Engine {
             std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
             if (!f) { ENGINE_ERROR("Terrain: can't write {}", tmp); return false; }
             f.write(kMagic, 4);
-            f.write(reinterpret_cast<const char*>(&kVersion), 4);
+            const uint32_t version = m_Holes ? kVersion : 1u;
+            f.write(reinterpret_cast<const char*>(&version), 4);
             f.write(reinterpret_cast<const char*>(&m_Res), 4);
             f.write(reinterpret_cast<const char*>(&m_SplatRes), 4);
             f.write(reinterpret_cast<const char*>(m_Heights->data()), (std::streamsize)(m_Heights->size() * sizeof(float)));
             f.write(reinterpret_cast<const char*>(m_Splat->data()), (std::streamsize)m_Splat->size());
+            if (m_Holes) f.write(reinterpret_cast<const char*>(m_Holes->data()), (std::streamsize)m_Holes->size());
             if (!f) { ENGINE_ERROR("Terrain: writing {} failed", tmp); return false; }
         }
         fs::rename(tmp, path, ec);
@@ -765,7 +871,7 @@ namespace Engine {
         f.read(reinterpret_cast<char*>(&res), 4);
         f.read(reinterpret_cast<char*>(&splatRes), 4);
         if (!f || std::memcmp(magic, kMagic, 4) != 0) return fail("not a terrain file");
-        if (version != kVersion) return fail("unknown version " + std::to_string(version));
+        if (version < 1 || version > kVersion) return fail("unknown version " + std::to_string(version));
         if (res < MinResolution || res > MaxResolution || splatRes < 1 || splatRes > 4096) return fail("bad size");
         auto d = std::make_shared<TerrainData>(res);
         d->m_SplatRes = splatRes;
@@ -773,6 +879,12 @@ namespace Engine {
         f.read(reinterpret_cast<char*>(d->m_Heights->data()), (std::streamsize)(d->m_Heights->size() * sizeof(float)));
         f.read(reinterpret_cast<char*>(d->m_Splat->data()), (std::streamsize)d->m_Splat->size());
         if (!f) return fail("the file is cut short");
+        if (version >= 2) {
+            auto holes = std::make_shared<std::vector<uint8_t>>(d->m_Heights->size(), 0);
+            f.read(reinterpret_cast<char*>(holes->data()), (std::streamsize)holes->size());
+            if (!f) return fail("the file is cut short");
+            if (std::find(holes->begin(), holes->end(), 1) != holes->end()) d->m_Holes = holes;
+        }
         d->MarkAll();
         return d;
     }

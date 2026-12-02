@@ -146,6 +146,7 @@ namespace Engine {
         ResourceRegistry Resources;
         Scene* ActiveScene = nullptr;
         float Time = 0.0f;                                // game time (scaled)
+        float FrameDt = 0.0f;                             // this frame's (scaled) dt
         float RealTime = 0.0f, RealDt = 0.0f;             // unscaled: since Play, and this frame
         float TimeScale = 1.0f;                           // scene.time_scale
         float HitStopLeft = 0.0f, HitStopScale = 1.0f;    // scene.hitstop: real seconds left, and its speed
@@ -2684,6 +2685,90 @@ namespace Engine {
             if (!TerrainSurfaceAt(*ActiveScene, x, z, y, &n)) return sol::make_object(*Lua, sol::lua_nil);
             return sol::make_object(*Lua, n);
         });
+        // Changing terrains at run time: the terrain given, else the first whose area holds the point. Data shared with
+        // a snapshot (Play, undo) is copied first, so Stop puts the level back as it was.
+        struct TerrainPick { entt::entity E = entt::null; TerrainComponent* T = nullptr; glm::mat4 M{ 1.0f }; glm::vec3 Local{ 0.0f }; };
+        auto pickTerrain = [this](const glm::vec3& p, sol::object which, TerrainPick& out) -> bool {
+            auto& reg = ActiveScene->Registry();
+            const bool given = which.valid() && which.is<ScriptEntity>();
+            auto test = [&](entt::entity e) {
+                auto* t = reg.try_get<TerrainComponent>(e);
+                if (!t || !t->Data) return false;
+                const glm::mat4 M = ActiveScene->GetWorldMatrix(e);
+                const glm::vec3 l = glm::vec3(glm::inverse(M) * glm::vec4(p, 1.0f));
+                if (!given && (std::abs(l.x) > t->Size.x * 0.5f || std::abs(l.z) > t->Size.y * 0.5f)) return false;
+                out = { e, t, M, l };
+                return true;
+            };
+            if (given) { const entt::entity e = which.as<ScriptEntity>().Handle; return reg.valid(e) && test(e); }
+            for (auto e : reg.view<TerrainComponent>()) if (test(e)) return true;
+            return false;
+        };
+        auto ownTerrain = [](TerrainComponent& t) {
+            if (t.Data.use_count() > 1) t.Data = std::make_shared<TerrainData>(*t.Data);
+            return t.Data.get();
+        };
+        terrain.set_function("sculpt", [this, pickTerrain, ownTerrain](const glm::vec3& pos, sol::optional<sol::table> opts) -> bool {
+            TerrainBrush b;
+            std::string mode = "raise";
+            float dt = FrameDt;
+            float target = pos.y;
+            sol::object which;
+            if (opts) {
+                mode = opts->get<sol::optional<std::string>>("mode").value_or(mode);
+                b.Radius = opts->get<sol::optional<float>>("radius").value_or(b.Radius);
+                b.Strength = opts->get<sol::optional<float>>("strength").value_or(b.Strength);
+                b.Falloff = opts->get<sol::optional<float>>("falloff").value_or(b.Falloff);
+                b.Amount = opts->get<sol::optional<float>>("amount").value_or(0.0f);
+                b.Layer = std::clamp(opts->get<sol::optional<int>>("layer").value_or(1), 1, 4) - 1;
+                b.NoiseScale = opts->get<sol::optional<float>>("noise_scale").value_or(b.NoiseScale);
+                b.Seed = (uint32_t)opts->get<sol::optional<int>>("seed").value_or(1);
+                dt = std::max(0.0f, opts->get<sol::optional<float>>("dt").value_or(dt));
+                target = opts->get<sol::optional<float>>("target").value_or(target);
+                which = opts->get<sol::object>("terrain");
+            }
+            static const std::pair<const char*, TerrainBrushMode> kModes[] = {
+                { "raise", TerrainBrushMode::Raise }, { "lower", TerrainBrushMode::Lower }, { "smooth", TerrainBrushMode::Smooth },
+                { "flatten", TerrainBrushMode::Flatten }, { "noise", TerrainBrushMode::Noise }, { "paint", TerrainBrushMode::Paint },
+                { "add", TerrainBrushMode::Add }, { "hole", TerrainBrushMode::Hole }, { "fill", TerrainBrushMode::Fill } };
+            bool known = false;
+            for (const auto& [name, m] : kModes) if (mode == name) { b.Mode = m; known = true; }
+            if (!known) throw std::runtime_error("terrain.sculpt: unknown mode '" + mode + "' (raise, lower, smooth, flatten, noise, paint, add, hole, fill)");
+            TerrainPick tp;
+            if (!pickTerrain(pos, which, tp)) return false;
+            // World metres into the terrain's own (its X scale for the radius, Y for heights)
+            const float sx = std::max(glm::length(glm::vec3(tp.M[0])), 1e-6f), sy = std::max(glm::length(glm::vec3(tp.M[1])), 1e-6f);
+            b.Radius = std::max(b.Radius, 0.01f) / sx;
+            b.Amount /= sy;
+            b.Target = (glm::inverse(tp.M) * glm::vec4(pos.x, target, pos.z, 1.0f)).y;
+            const uint64_t before = tp.T->Data->Revision();
+            TerrainData* d = ownTerrain(*tp.T);
+            d->ApplyBrush(b, tp.T->Size, glm::vec2(tp.Local.x, tp.Local.z), dt);
+            return d->Revision() != before;
+        });
+        terrain.set_function("set_hole", [this, pickTerrain, ownTerrain](const glm::vec3& pos, sol::optional<float> radius, sol::optional<bool> on, sol::object which) -> bool {
+            TerrainPick tp;
+            if (!pickTerrain(pos, which, tp)) return false;
+            TerrainBrush b;
+            b.Mode = on.value_or(true) ? TerrainBrushMode::Hole : TerrainBrushMode::Fill;
+            b.Radius = std::max(radius.value_or(1.0f), 0.01f) / std::max(glm::length(glm::vec3(tp.M[0])), 1e-6f);
+            b.Falloff = 0.0f;
+            const uint64_t before = tp.T->Data->Revision();
+            TerrainData* d = ownTerrain(*tp.T);
+            d->ApplyBrush(b, tp.T->Size, glm::vec2(tp.Local.x, tp.Local.z), 0.0f);
+            return d->Revision() != before;
+        });
+        terrain.set_function("hole", [this, pickTerrain](const glm::vec3& pos) -> bool {
+            TerrainPick tp;
+            if (!pickTerrain(pos, sol::object(), tp) || !tp.T->Data->HasHoles()) return false;
+            float h;
+            return !tp.T->Data->HeightAt(tp.T->Size, tp.Local.x, tp.Local.z, h);
+        });
+        terrain.set_function("revision", [this, pickTerrain](const glm::vec3& pos) -> sol::object {
+            TerrainPick tp;
+            if (!pickTerrain(pos, sol::object(), tp)) return sol::make_object(*Lua, sol::lua_nil);
+            return sol::make_object(*Lua, (double)tp.T->Data->Revision());
+        });
 
         scene.set_function("pick", [this](float x, float y, sol::optional<float> maxDist) -> sol::object {
             glm::vec3 o, d;
@@ -3984,6 +4069,7 @@ namespace Engine {
         if (!m.Lua) return;
         m.ActiveScene = &scene;
         m.Time += dt;
+        m.FrameDt = dt;
         // Mouse look: how far the held cursor moved since the last frame (nothing while it is free)
         m.MouseDX = m.MouseDY = 0.0f;
         if (m.SimMouse) { m.MouseDX = m.SimMouseDX; m.MouseDY = m.SimMouseDY; }

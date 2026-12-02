@@ -16,7 +16,7 @@ namespace Engine { class Scene; class Camera; class ResourceLibrary; struct Terr
 // history's snapshots keep the old one; the change is recorded as one undo step when the mouse is let go.
 class TerrainEditor {
 public:
-    enum class Tool { None, Raise, Smooth, Flatten, Noise, Paint, Scatter };
+    enum class Tool { None, Raise, Smooth, Flatten, Noise, Paint, Hole, Scatter };
 
     // Scatter: what to place. Path is a model or prefab under Assets; Weight is how often it is picked against the
     // others; Scale multiplies the instance's random scale (models are placed 2 m tall unless they are kit pieces).

@@ -379,6 +379,11 @@ namespace Engine {
         // Level geometry for navigation (static, or NavObstacle; not a trigger): its world box when last reported
         bool Nav = false;
         glm::vec3 NavMin{ 0.0f }, NavMax{ 0.0f };
+        // A Terrain collider: the data and revision its shape was built from (rebuilt when they change, during Play:
+        // scripts sculpting, holes), and how long since the last rebuild
+        const TerrainData* TerrainBuilt = nullptr;
+        uint64_t TerrainRevision = 0;
+        float TerrainWait = 0.0f;
     };
 
     // CharacterVirtual whose supporting volume (where ground contacts start) can follow a changed capsule
@@ -1107,7 +1112,13 @@ namespace Engine {
             const TerrainData& d = *t->Data;
             const uint32_t n = d.Resolution();
             const glm::vec3 s = glm::abs(worldScale);
-            JPH::HeightFieldShapeSettings hs(d.Heights().data(),
+            // Holes: Jolt drops every triangle with a no-collision sample at a corner, the rule TerrainData draws by
+            std::vector<float> withHoles;
+            if (const auto* holes = d.Holes()) {
+                withHoles = d.Heights();
+                for (size_t i = 0; i < withHoles.size(); i++) if ((*holes)[i]) withHoles[i] = JPH::HeightFieldShapeConstants::cNoCollisionValue;
+            }
+            JPH::HeightFieldShapeSettings hs(withHoles.empty() ? d.Heights().data() : withHoles.data(),
                 JPH::Vec3(-0.5f * t->Size.x * s.x, 0.0f, -0.5f * t->Size.y * s.z),
                 JPH::Vec3(t->Size.x / (n - 1) * s.x, s.y, t->Size.y / (n - 1) * s.z), n);
             hs.mBlockSize = 4;
@@ -1260,6 +1271,13 @@ namespace Engine {
             b.WrittenRot = t.Rotation;
             BodyToEntity[id.GetIndexAndSequenceNumber()] = e;
             b.Nav = !rb.IsTrigger && (type == BodyType::Static || rb.NavObstacle);
+            if (rb.Shape == ColliderShape::Terrain)
+                if (const auto* tc = Reg->try_get<TerrainComponent>(e); tc && tc->Data) {
+                    glm::ivec4 r;
+                    tc->Data->TakeEditRect(r);           // built from what is there now
+                    b.TerrainBuilt = tc->Data.get();
+                    b.TerrainRevision = tc->Data->Revision();
+                }
             if (b.Nav) { NavBox(b); NavChanges.emplace_back(b.NavMin, b.NavMax); }
             return &(Bindings[e] = b);
         }
@@ -2063,6 +2081,43 @@ namespace Engine {
                 b.WrittenRot = t.Rotation;
                 if (b.Nav && b.Type == BodyType::Static) I.NavMoved(b);
             }
+        }
+
+        // Terrains whose data changed (scripts sculpting or cutting holes during Play): a new height field, at most
+        // every 0.1 s while it keeps changing; bodies over the changed part are woken and navigation re-bakes it
+        for (auto& [e, b] : I.Bindings) {
+            if (!b.TerrainBuilt) continue;
+            b.TerrainWait += dt;
+            const auto* tc = reg.try_get<TerrainComponent>(e);
+            if (!tc || !tc->Data || (tc->Data.get() == b.TerrainBuilt && tc->Data->Revision() == b.TerrainRevision)) continue;
+            if (b.TerrainWait < 0.1f) continue;
+            const auto* rbc = reg.try_get<RigidBodyComponent>(e);
+            if (!rbc || rbc->Shape != ColliderShape::Terrain) continue;
+            glm::vec3 pos, scale;
+            glm::quat q;
+            I.WorldPose(e, pos, q, scale);
+            JPH::ShapeRefC shape = I.TerrainShape(e, scale);
+            b.TerrainBuilt = tc->Data.get();
+            b.TerrainRevision = tc->Data->Revision();
+            b.TerrainWait = 0.0f;
+            if (!shape) continue;
+            bi.SetShape(b.Id, shape, false, JPH::EActivation::DontActivate);
+            // The changed samples as a world box (heights over the whole range: a dug pit lies below the old surface)
+            const TerrainData& d = *tc->Data;
+            glm::ivec4 r(0, 0, (int)d.Resolution() - 1, (int)d.Resolution() - 1);
+            d.TakeEditRect(r);
+            const float g = (float)(d.Resolution() - 1);
+            const glm::vec3 lmin((r.x - 1) / g * tc->Size.x - tc->Size.x * 0.5f, d.MinHeight() - 1.0f, (r.y - 1) / g * tc->Size.y - tc->Size.y * 0.5f);
+            const glm::vec3 lmax((r.z + 1) / g * tc->Size.x - tc->Size.x * 0.5f, d.MaxHeight() + 1.0f, (r.w + 1) / g * tc->Size.y - tc->Size.y * 0.5f);
+            const glm::mat4 M = scene.GetWorldMatrix(e);
+            glm::vec3 wmin(1e30f), wmax(-1e30f);
+            for (int i = 0; i < 8; i++) {
+                const glm::vec3 c((i & 1) ? lmax.x : lmin.x, (i & 2) ? lmax.y : lmin.y, (i & 4) ? lmax.z : lmin.z);
+                const glm::vec3 w = glm::vec3(M * glm::vec4(c, 1.0f));
+                wmin = glm::min(wmin, w); wmax = glm::max(wmax, w);
+            }
+            bi.ActivateBodiesInAABox(JPH::AABox(ToJolt(wmin), ToJolt(wmax)), {}, {});
+            if (b.Nav) { I.NavChanges.emplace_back(wmin, wmax); I.NavBox(b); }
         }
 
         // Characters: a transform moved from outside teleports it; a changed capsule (Inspector, scale) is tried

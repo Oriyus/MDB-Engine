@@ -420,6 +420,16 @@ namespace Engine {
     //   ---- terrain: heightmap terrains (TerrainComponent). No physics needed: works in on_create too.
     //   terrain.height(x, z) / terrain.height(pos) -> world y of the ground there, or nil off every terrain
     //   terrain.normal(x, z) / terrain.normal(pos) -> unit vec3 (world), or nil
+    //   terrain.sculpt(pos, { mode = "raise", radius = 4, strength = 0.5, falloff = 0.6, dt = this frame's, amount,
+    //                  target, layer = 1..4, noise_scale, seed, terrain = entity }) -> true if it changed something.
+    //     One brush step at a world point (metres): raise / lower / smooth / flatten (to `target`, world y; default
+    //     pos.y) / noise / paint (`layer`) work like the editor's brushes, per second of `dt` (call it every frame);
+    //     add = `amount` metres at the centre at once (negative digs: craters); hole / fill = cut / close holes where the
+    //     brush weight is over a half. Bodies resting there wake, the nav grid re-bakes that part (physics rebuilds the
+    //     height field at most every 0.1 s). Changes last until Stop (not kept in save games).
+    //   terrain.set_hole(pos, radius = 1 [, on = true [, terrain]]) -> true if it changed: a round hole, hard edged
+    //   terrain.hole(pos) -> true over a hole of a terrain (nothing to stand on; terrain.height gives nil there)
+    //   terrain.revision(pos) -> a number that changes whenever the terrain there is edited (nil off every terrain)
     //   ---- nav: a layered walkability grid (Navigation/NavGrid.h), baked from the STATIC bodies on first use.
     //   Cells are integer ids. Costs count steps: 1 per orthogonal step, `diagonal` per diagonal one.
     //   nav.bake([{ cell_size=1, agent_radius=0.3, agent_height=1.8, max_step=0.4, max_slope=40, min=vec3, max=vec3 }])

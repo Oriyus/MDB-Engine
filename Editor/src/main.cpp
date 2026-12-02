@@ -402,12 +402,12 @@ public:
         }
         m_PendingSelect = EnvVar("MDB_SELECT");     // selected once the scene has it (loads are queued)
         m_PendingHide = EnvVar("MDB_HIDE");         // hidden in the Viewport once the scene has them (the Hierarchy eye)
-        // MDB_TERRAIN_TOOL=raise|smooth|flatten|noise|paint[:layer 1-4]|scatter[:items]: that terrain brush is chosen (with MDB_SELECT=Terrain)
+        // MDB_TERRAIN_TOOL=raise|smooth|flatten|noise|paint[:layer 1-4]|hole|scatter[:items]: that terrain brush is chosen (with MDB_SELECT=Terrain)
         if (auto tt = EnvVar("MDB_TERRAIN_TOOL"); !tt.empty()) {
             using T = TerrainEditor::Tool;
             const std::string tool = tt.substr(0, tt.find(':'));
             m_TerrainEditor.SetTool(tool == "raise" ? T::Raise : tool == "smooth" ? T::Smooth : tool == "flatten" ? T::Flatten
-                                  : tool == "noise" ? T::Noise : tool == "paint" ? T::Paint : tool == "scatter" ? T::Scatter : T::None);
+                                  : tool == "noise" ? T::Noise : tool == "paint" ? T::Paint : tool == "hole" ? T::Hole : tool == "scatter" ? T::Scatter : T::None);
             // scatter:<path>[,<path>...]: the items to scatter
             if (tool == "scatter" && tt.size() > 8) {
                 std::stringstream items(tt.substr(8));

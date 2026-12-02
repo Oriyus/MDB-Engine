@@ -13,7 +13,9 @@ namespace Engine {
     class Scene;
 
     // What a terrain brush does (Editor/src/TerrainEditor; TerrainData::ApplyBrush)
-    enum class TerrainBrushMode { Raise, Lower, Smooth, Flatten, Noise, Paint };
+    // Add: Amount metres at the centre (times the falloff), at once, not per second (scripts: craters, mounds).
+    // Hole / Fill: cut a hole through the terrain where the brush weight is over one half / close it again.
+    enum class TerrainBrushMode { Raise, Lower, Smooth, Flatten, Noise, Paint, Add, Hole, Fill };
 
     // One stroke step. Radius and the centre are in the terrain entity's own metres (X/Z, centred on it).
     struct TerrainBrush {
@@ -25,6 +27,7 @@ namespace Engine {
         int   Layer = 0;              // Paint: which layer (0..3)
         float NoiseScale = 3.0f;      // Noise: feature size in metres
         uint32_t Seed = 1;            // Noise
+        float Amount = 0.0f;          // Add: metres at the centre (negative digs)
     };
 
     // Fractal noise for TerrainData::Generate
@@ -74,6 +77,18 @@ namespace Engine {
         // The weights at a point (u, v = 0..1 over the area), bilinear, summing to 1
         glm::vec4 WeightsAt(float u, float v) const;
 
+        // ---- holes: per height sample; every triangle with a hole sample at a corner is gone (drawn, bodies, rays,
+        // HeightAt, grass), the same rule as Jolt's height field. None by default (no memory used).
+        bool HasHoles() const { return m_Holes != nullptr; }
+        bool HoleAt(int x, int z) const;                 // a sample; false off the grid
+        void SetHole(int x, int z, bool hole);
+        void ClearHoles();
+        const std::vector<uint8_t>* Holes() const { return m_Holes.get(); }   // null when there are none
+
+        // ---- what changed since the last call (samples, inclusive): physics rebuilds that part, navigation re-bakes it.
+        // False if nothing changed. Any copy starts with what its original had pending.
+        bool TakeEditRect(glm::ivec4& rect) const;
+
         // ---- editing. Marks what changed (chunks to rebuild, paint to upload) and bumps Revision.
         void ApplyBrush(const TerrainBrush& brush, const glm::vec2& size, const glm::vec2& centre, float dt);
         void Generate(const TerrainNoise& noise, const glm::vec2& size);
@@ -99,7 +114,8 @@ namespace Engine {
         uint64_t Hash() const;
 
         // ---- ray test in the entity's space (direction need not be unit length). t along the direction.
-        bool Raycast(const glm::vec2& size, const glm::vec3& origin, const glm::vec3& direction, float maxT, float& t) const;
+        // throughHoles false: holes count as ground (the editor's brush can reach a hole to fill it)
+        bool Raycast(const glm::vec2& size, const glm::vec3& origin, const glm::vec3& direction, float maxT, float& t, bool throughHoles = true) const;
 
         // ---- rendering (GL thread): rebuild the chunks that changed and upload changed paint
         // Levels of detail: level k draws every 2^k-th sample (0 = all, at most MaxLodLevels - 1 = every 16th) from the
@@ -145,6 +161,11 @@ namespace Engine {
         std::shared_ptr<std::vector<uint8_t>> m_Splat;
         void OwnHeights() { if (m_Heights.use_count() > 1) m_Heights = std::make_shared<std::vector<float>>(*m_Heights); }
         void OwnSplat() { if (m_Splat.use_count() > 1) m_Splat = std::make_shared<std::vector<uint8_t>>(*m_Splat); }
+        std::shared_ptr<std::vector<uint8_t>> m_Holes;      // per sample, 1 = hole; null = none (copy on write too)
+        void OwnHoles();
+        bool ChunkHasHoles(int sx, int sz, int qx, int qz) const;
+        mutable glm::ivec4 m_EditRect{ 0 };                 // TakeEditRect: samples changed since the last call
+        mutable bool m_EditPending = false;
         uint64_t m_Revision = 1;
         mutable uint64_t m_HashRevision = 0, m_Hash = 0;
         mutable uint64_t m_RangeRevision = 0;

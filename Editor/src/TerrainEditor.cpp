@@ -160,7 +160,7 @@ bool TerrainEditor::PickPoint(Scene& scene, entt::entity e, const Camera& camera
     const glm::vec3 o = glm::vec3(toLocal * a);
     const glm::vec3 d = glm::vec3(toLocal * glm::vec4(glm::vec3(b - a), 0.0f));   // near to far plane: t in 0..1
     float hit;
-    if (!t.Data->Raycast(t.Size, o, d, 1.0f, hit)) return false;
+    if (!t.Data->Raycast(t.Size, o, d, 1.0f, hit, false)) return false;   // holes count as ground here: the brush can fill them
     local = o + d * hit;
     return true;
 }
@@ -210,6 +210,7 @@ bool TerrainEditor::Viewport(Scene& scene, entt::entity e, const Camera& camera,
         case Tool::Flatten: b.Mode = TerrainBrushMode::Flatten; break;
         case Tool::Noise:   b.Mode = TerrainBrushMode::Noise; break;
         case Tool::Paint:   b.Mode = TerrainBrushMode::Paint; break;
+        case Tool::Hole:    b.Mode = io.KeyShift ? TerrainBrushMode::Fill : TerrainBrushMode::Hole; break;
         default: break;
         }
         tc.Data->ApplyBrush(b, tc.Size, glm::vec2(local.x, local.z), std::clamp(dt, 0.0f, 0.1f));
@@ -237,6 +238,7 @@ bool TerrainEditor::Viewport(Scene& scene, entt::entity e, const Camera& camera,
         ImU32 col = IM_COL32(255, 200, 80, 230);
         if (m_Tool == Tool::Raise && io.KeyShift) col = IM_COL32(110, 170, 255, 230);
         else if (m_Tool == Tool::Smooth) col = IM_COL32(150, 255, 170, 230);
+        else if (m_Tool == Tool::Hole) col = io.KeyShift ? IM_COL32(120, 230, 90, 230) : IM_COL32(255, 70, 60, 230);
         else if (m_Tool == Tool::Flatten) col = IM_COL32(255, 140, 220, 230);
         else if (m_Tool == Tool::Scatter) col = io.KeyShift ? IM_COL32(255, 90, 80, 230) : IM_COL32(120, 230, 90, 230);
         else if (m_Tool == Tool::Paint) {
@@ -289,6 +291,7 @@ void TerrainEditor::DrawInspector(Scene& scene, entt::entity entity, ResourceLib
         { Tool::Flatten, "Flatten", "Level the ground to one height (Ctrl+click picks it)" },
         { Tool::Noise,   "Noise",   "Roughen the ground with small bumps" },
         { Tool::Paint,   "Paint",   "Paint the chosen layer" },
+        { Tool::Hole,    "Hole",    "Cut holes through the ground: caves, wells, tunnel mouths (Shift: fill them)" },
         { Tool::Scatter, "Scatter", "Paint models or prefabs onto the ground: trees, rocks, bushes (Shift: erase)" },
     };
     for (const auto& b : kTools) {

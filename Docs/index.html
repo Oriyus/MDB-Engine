@@ -289,6 +289,7 @@ e.Add&lt;RigidBodyComponent&gt;().Type = BodyType::Static;</code></pre>
 <tr><td>Collision</td><td>A Rigid Body with shape <b>Terrain</b> (Create &gt; Terrain adds a static one; the Inspector has <b>Make solid</b>) is a Jolt height field. The navigation bake sees it like any static body. It can't be dynamic.</td></tr>
 <tr><td>Files</td><td>Heights and paint are not in the scene file: they are in <code>Assets/Terrains/&lt;name&gt;.terrain</code> (named after the scene; the scene stores the path and a hash of the contents). The editor writes them every time it saves the scene. A duplicated terrain gets a file of its own when it is saved with different contents. Build Game copies them with the rest of Assets.</td></tr>
 <tr><td>Grass</td><td>Foliage fields follow the terrain's surface and can grow only on one painted layer (see <a href="#engine-foliage">Grass</a>).</td></tr>
+<tr><td>Holes</td><td>The <b>Hole</b> tool cuts holes through the ground (cave and well mouths, a tunnel's entrance under a hill), <b>Shift</b> fills them. A hole is a set of height samples: every triangle touching one is gone, drawn and solid alike (the same rule as the physics height field), so bodies fall through, rays pass, <code>terrain.height</code> gives <code>nil</code>, grass doesn't grow there and the nav grid has no cells. The edge follows the grid (finer resolution, finer edge). A chunk with a hole is always drawn at full detail. Stored in the <code>.terrain</code> file (version 2; files without holes stay version 1).</td></tr>
 </table>
 <p>Measured on the terrain demo (120 × 120 m, 257², 64 chunks, 19,000 grass clumps on the grass layer): 144 FPS in the Debug editor at 1600 × 900 on an RTX 2060.</p>
 <p><b>Level of detail.</b> Far from the camera, a chunk is drawn with every 2nd, 4th, 8th or 16th sample instead of all of them, as long as the ground stays within <b>Scene Settings &gt; Levels of Detail &gt; Terrain error</b> pixels of the full surface (default 1, measured at 1080 lines; 0 draws everything at full detail; <code>scene.terrain_lod_error</code> in scripts). Flat ground goes coarse close up, rough ground stays detailed further out. Neighbouring chunks differ by at most one level and their edges are stitched, so there are no cracks. Physics, raycasts, <code>terrain.height</code> and grass always use the full heights. <b>Viewport &gt; Debug &gt; LOD Levels</b> colours chunks by level (green full, yellow, orange, red, purple). On a 1 km, 1025² terrain the triangles in view went from 1.24 million to 0.52 million and the GPU frame from 4.3 to 3.2 ms (2.7 ms at 2 pixels), with no visible difference.</p>
@@ -1222,6 +1223,7 @@ MDBEditor.exe &gt; log.txt</code></pre>
 <tr><td><b>Flatten</b></td><td>Levels to the height where the stroke starts (or a fixed Target height). <b>Ctrl+click</b> picks the height under the mouse.</td></tr>
 <tr><td><b>Noise</b></td><td>Roughens the ground with bumps of the chosen size.</td></tr>
 <tr><td><b>Paint</b></td><td>Paints the chosen layer (the round button beside each layer picks it).</td></tr>
+<tr><td><b>Hole</b></td><td>Cuts a hole through the ground where the brush is over half strength; <b>Shift</b> fills holes. The brush still finds the ground over a hole, so you can fill it.</td></tr>
 <tr><td><b>Scatter</b></td><td>Places models or prefabs on the ground (trees, rocks, bushes) up to the density; hold <b>Shift</b> to erase the group's instances under the brush. See <a href="#editor-scatter">Scatter brush</a>.</td></tr>
 </table>
 <ul>
@@ -1605,6 +1607,12 @@ local clumps = scene.render_stats().foliage   -- clumps drawn last frame</code><
 local y2 = terrain.height(self.position)    -- or give a vec3 (its y is ignored)
 local n = terrain.normal(x, z)              -- unit vec3, world space: n.y near 1 is level ground
 if y then self.position = vec3(x, y + 0.5, z) end   -- stand something on the ground</code></pre>
+<p>Scripts can also <b>change</b> a terrain while the game runs: <code>terrain.sculpt(pos, opts)</code> is one brush step at a world point, on the terrain there (or <code>terrain = entity</code>). The modes <code>raise</code>, <code>lower</code>, <code>smooth</code>, <code>flatten</code> (to <code>target</code>, a world height), <code>noise</code> and <code>paint</code> (<code>layer</code> 1 to 4) work like the editor's brushes, per second of <code>dt</code> (this frame's by default, so call it every frame); <code>add</code> moves the ground by <code>amount</code> metres at the centre at once (negative digs a crater); <code>hole</code> / <code>fill</code> cut and close holes. Bodies resting on the changed ground wake up, physics rebuilds the height field (at most every 0.1 s while it keeps changing) and the nav grid re-bakes that part. Changes last until Play stops; save games don't keep them.</p>
+<pre><code class="lua">terrain.sculpt(hit.point, { mode = "add", amount = -1.5, radius = 3 })        -- an explosion's crater
+terrain.sculpt(self.position, { mode = "flatten", target = 4, radius = 2 })   -- every frame: levels a spot
+terrain.set_hole(pos, 2)                -- a round hole 2 m across... (set_hole(pos, 2, false) closes it)
+if terrain.hole(p) then fall() end      -- nothing to stand on here
+local r = terrain.revision(p)           -- changes whenever the terrain there is edited</code></pre>
 </section>
 
 <section class="doc" data-group="Scripting" id="script-database">
