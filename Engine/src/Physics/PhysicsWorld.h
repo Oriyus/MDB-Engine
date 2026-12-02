@@ -132,6 +132,8 @@ namespace Engine {
         float GetRagdollPoseError(entt::entity e, bool world = false) const;
         // The entity's +Z and +Y as the root part carries them now (which way a fallen body faces); false: not simulated
         bool GetRagdollFacing(entt::entity e, glm::vec3& forward, glm::vec3& up) const;
+        // Balance (RagdollComponent::Balance > 0, simulated): true while it keeps it; error = m its centre of mass is off
+        bool GetRagdollBalance(entt::entity e, float& error) const;
         glm::vec3 GetRagdollVelocity(entt::entity e) const;   // m/s, the mass-weighted mean of its parts (0: not simulated)
         uint32_t RagdollCount() const;                         // ragdolls with bodies (simulated or hitboxes)
 

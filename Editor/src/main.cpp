@@ -5630,6 +5630,12 @@ private:
             ImGui::SetItemTooltip("Springs pull every part towards where the animation has it in the world: blows knock it\n"
                                   "about and it recovers. While above 0 the entity keeps its own body or character and its\n"
                                   "place, and the parts never touch them. 0: it falls, and the entity follows its hip");
+            if (rc.Motor > 0.0f) {
+                ImGui::SliderFloat("Balance", &rc.Balance, 0.0f, 1.0f, rc.Balance > 0.0f ? "%.2f" : "off");
+                ImGui::SetItemTooltip("With Hold at 0: stands on its own feet. The parts above the feet keep the animated posture\n"
+                                      "and height and its weight is steered back over its feet; pushed further than the limit, it falls");
+                if (rc.Balance > 0.0f) ImGui::DragFloat("Balance limit", &rc.BalanceLimit, 0.01f, 0.01f, 2.0f, "%.2f m");
+            }
             if (model && model->IsSkinned()) {
                 if (ImGui::Button("Fit to skeleton")) FitRagdoll(*model, mr->LocalOffset, rc);
                 ImGui::SetItemTooltip("Replace the parts by ones fitted to the bones and the mesh around them (and set the mass)");

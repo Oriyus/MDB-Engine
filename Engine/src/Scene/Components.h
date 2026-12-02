@@ -302,16 +302,25 @@ namespace Engine {
         float JointFriction = 2.0f;
         float BlendOut = 0.4f;
         bool  Hitboxes = false;
-        bool  Active = false;             // saved: a save game restarts the fall from the animated pose
+        bool  Active = false;             // saved, with where the parts lie (save games: LevelState "ragdollPose")
         float Motor = 0.0f;               // powered: see above
         float MotorFrequency = 10.0f;
         float Hold = 0.0f;
+        // Balance (0..1, needs Motor): standing on its own feet with Hold at 0. The parts above the feet are pulled
+        // towards the animated posture and height while the centre of mass is steered back over the middle of the feet;
+        // blows sway it and it recovers, and once the centre of mass is more than BalanceLimit m off that point it lets
+        // go and falls (Lua e.ragdoll.balanced turns false). Set Balance to 0 and back to try again.
+        float Balance = 0.0f;
+        float BalanceLimit = 0.2f;
 
         // Runtime (not saved): written by PhysicsWorld, read by Scene::UpdateAnimations / ApplyRagdolls
         float Weight = 0.0f;              // 1 = the bodies pose the bones, fading to 0 after Active goes off
         std::vector<glm::mat4> PartWorld; // each built part's bone in world space (as the bodies left it)
         std::vector<int> PartNodes;       // the skeleton node of each PartWorld entry
         std::vector<glm::mat4> AnimGlobals;   // the animated pose (model space) before the bodies override it
+        // A fallen pose from a save game (LevelState "ragdollPose"): the next build places the bodies there, at rest
+        std::vector<int> RestoreNodes;
+        std::vector<glm::mat4> RestoreWorld;
     };
 
     // A reflection probe: the scene seen from the entity's position, baked into a cubemap (SceneRenderer, Renderer/

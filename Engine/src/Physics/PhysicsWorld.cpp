@@ -450,6 +450,10 @@ namespace Engine {
         std::vector<glm::quat> TargetRot;
         bool HasTarget = false;
         glm::vec3 RootForward{ 0, 0, 1 }, RootUp{ 0, 1, 0 };          // the entity's +Z and +Y in the root body's frame
+        // Balance: the bodies it stands on (leaves of the part tree in the lowest 30% of the rest pose), whether it lost it
+        std::vector<int> Feet;
+        bool BalanceLost = false;
+        float BalanceError = 0.0f;                // m: the centre of mass from where it should be (last step)
     };
     struct RagdollImpulse { entt::entity E = entt::null; std::string Bone; glm::vec3 Impulse{ 0.0f }, Point{ 0.0f }; bool HasPoint = false; };
 
@@ -636,6 +640,72 @@ namespace Engine {
                     bi.SetLinearAndAngularVelocity(id, ToJolt(nv), ToJolt(nav));
                 }
             }
+            // Balance: the parts above the feet go to the animated posture and height, placed so the centre of mass moves
+            // back over the feet (keeping the animation's offset from them) at about 3 /s; lost past BalanceLimit
+            if (rc.Balance <= 0.0f) { rb.BalanceLost = false; rb.BalanceError = 0.0f; }
+            else if (targets && !rb.BalanceLost && !rb.Feet.empty()) {
+                float mass = 0.0f;
+                glm::vec3 com(0.0f), comT(0.0f), feet(0.0f), feetT(0.0f), vcom(0.0f), vfeet(0.0f);
+                for (size_t k = 0; k < n; k++) {
+                    const float m = rb.Mass[k];
+                    com += m * ToGlm(JPH::Vec3(bi.GetCenterOfMassPosition(rb.R->GetBodyID((int)k))));
+                    comT += m * rb.TargetPos[k];
+                    vcom += m * ToGlm(bi.GetLinearVelocity(rb.R->GetBodyID((int)k)));
+                    mass += m;
+                }
+                for (int f : rb.Feet) {
+                    feet += ToGlm(JPH::Vec3(bi.GetPosition(rb.R->GetBodyID(f))));
+                    feetT += rb.TargetPos[f];
+                    vfeet += ToGlm(bi.GetLinearVelocity(rb.R->GetBodyID(f)));
+                }
+                com /= mass; comT /= mass; vcom /= mass;
+                vfeet /= (float)rb.Feet.size();
+                feet /= (float)rb.Feet.size(); feetT /= (float)rb.Feet.size();
+                glm::vec3 err = feet + (comT - feetT) - com;
+                err.y = 0.0f;
+                // Lost when the capture point (where the centre of mass would come to rest over, moving as it does: com +
+                // v / sqrt(g / h), velocities relative to the feet) is more than BalanceLimit off: a blow that sets the
+                // body moving fast enough topples it before it has actually left its feet
+                const float g = std::abs(System.GetGravity().GetY());
+                const float omega = std::sqrt(std::max(g, 0.1f) / std::max(com.y - feet.y, 0.1f));
+                glm::vec3 capture = err - (vcom - vfeet) / omega;
+                capture.y = 0.0f;
+                rb.BalanceError = glm::length(capture);
+                if (rb.BalanceError > std::max(rc.BalanceLimit, 0.01f)) rb.BalanceLost = true;
+                else {
+                    glm::vec3 shift = com - comT + err * std::min(1.0f, 3.0f * dt);
+                    shift.y = 0.0f;
+                    std::vector<bool> isFoot(n, false);
+                    for (int f : rb.Feet) isFoot[f] = true;
+                    for (size_t k = 0; k < n; k++) {
+                        if (isFoot[k]) continue;
+                        const float h = std::clamp(rc.Balance * strength(k), 0.0f, 1.0f);
+                        if (h <= 0.0f) continue;
+                        powered = true;
+                        const float w = 2.0f * 3.14159265f * 8.0f * h;
+                        const float K = w * w, C = 2.0f * w;
+                        const float denom = 1.0f + dt * C + dt * dt * K;
+                        const JPH::BodyID id = rb.R->GetBodyID((int)k);
+                        const glm::vec3 x = ToGlm(JPH::Vec3(bi.GetPosition(id)));
+                        const glm::quat q = ToGlm(bi.GetRotation(id));
+                        JPH::Vec3 lv, ang;
+                        bi.GetLinearAndAngularVelocity(id, lv, ang);
+                        const glm::vec3 v = ToGlm(lv), av = ToGlm(ang);
+                        // No sideways target speed: the targets ride along with the body (the entity follows the hip), so its own
+                        // speed would never be damped and a drift would run away
+                        const glm::vec3 tv(0.0f, rb.TargetVel[k].y, 0.0f);
+                        const glm::vec3 nv = (v + dt * K * (rb.TargetPos[k] + shift - x) + (dt * C + dt * dt * K) * tv) / denom;
+                        glm::quat d = rb.TargetRot[k] * glm::inverse(q);
+                        if (d.w < 0.0f) d = -d;
+                        const float angle = 2.0f * std::acos(std::min(d.w, 1.0f));
+                        const glm::vec3 axis(d.x, d.y, d.z);
+                        const float len = glm::length(axis);
+                        const glm::vec3 e = len > 1e-6f ? axis / len * angle : glm::vec3(0.0f);
+                        const glm::vec3 nav = (av + dt * K * e + (dt * C + dt * dt * K) * rb.TargetAngVel[k]) / denom;
+                        bi.SetLinearAndAngularVelocity(id, ToJolt(nv), ToJolt(nav));
+                    }
+                }
+            }
             if (powered) {                                  // a powered ragdoll follows a moving animation: never asleep
                 const JPH::Array<JPH::BodyID>& ids = rb.R->GetBodyIDs();
                 bi.ActivateBodies(ids.data(), (int)ids.size());
@@ -804,6 +874,37 @@ namespace Engine {
                 for (int a = (int)i; a >= 0; a = cur[a].Parent)
                     subtree[a] += cur[i].Mass * glm::length(cur[i].Center - cur[a].Joint);
             }
+            // Feet for balance: parts no other part hangs from, in the lowest 30% of the rest pose
+            {
+                float lo = 1e30f, hi = -1e30f;
+                for (const RagdollBodyDesc& d : rest) { lo = std::min(lo, d.Center.y); hi = std::max(hi, d.Center.y); }
+                std::vector<bool> hasChild(cur.size(), false);
+                for (size_t i = 0; i < cur.size(); i++) if (cur[i].Parent >= 0) hasChild[cur[i].Parent] = true;
+                for (size_t i = 0; i < cur.size(); i++)
+                    if (!hasChild[i] && rest[i].Center.y <= lo + 0.3f * (hi - lo)) rb.Feet.push_back((int)i);
+            }
+            // A fallen pose from a save game: the bodies where the bones lay, at rest
+            if (dynamic && rc.RestoreNodes.size() == cur.size() && rc.RestoreWorld.size() == cur.size()) {
+                bool same = true;
+                for (size_t i = 0; i < cur.size() && same; i++) same = rc.RestoreNodes[i] == cur[i].Node;
+                if (same) {
+                    for (size_t i = 0; i < cur.size(); i++) {
+                        const glm::mat4 body = rc.RestoreWorld[i] * glm::inverse(rb.BodyToBone[i]);
+                        const glm::vec3 pos(body[3]);
+                        const glm::quat rot = glm::normalize(glm::quat_cast(glm::mat3(glm::normalize(glm::vec3(body[0])),
+                            glm::normalize(glm::vec3(body[1])), glm::normalize(glm::vec3(body[2])))));
+                        const JPH::BodyID id = ragdoll->GetBodyID((int)i);
+                        bi.SetPositionAndRotation(id, JPH::RVec3(pos.x, pos.y, pos.z), ToJolt(rot), JPH::EActivation::Activate);
+                        bi.SetLinearAndAngularVelocity(id, JPH::Vec3::sZero(), JPH::Vec3::sZero());
+                        rb.PrevPos[i] = rb.CurPos[i] = pos;
+                        rb.PrevRot[i] = rb.CurRot[i] = rot;
+                        rc.PartWorld[i] = rc.RestoreWorld[i];
+                    }
+                }
+                else ENGINE_WARN("Physics: a saved ragdoll pose doesn't match its parts any more (started from the animation)");
+            }
+            rc.RestoreNodes.clear();
+            rc.RestoreWorld.clear();
             const float g = std::abs(System.GetGravity().GetY());
             for (size_t i = 0; i < cur.size(); i++) rb.MotorTorque.push_back(std::max(2.0f * g * subtree[i], 0.5f));
             const glm::quat rootInv = glm::inverse(cur[0].Rotation);
@@ -1890,6 +1991,15 @@ namespace Engine {
         }
         return sum / (float)rb.CurPos.size();
     }
+    bool PhysicsWorld::GetRagdollBalance(entt::entity e, float& error) const {
+        error = 0.0f;
+        auto it = m_Impl->Ragdolls.find(e);
+        const auto* rc = m_Impl->Reg ? m_Impl->Reg->try_get<RagdollComponent>(e) : nullptr;
+        if (it == m_Impl->Ragdolls.end() || !it->second.Dynamic || !rc || rc->Balance <= 0.0f) return false;
+        error = it->second.BalanceError;
+        return !it->second.BalanceLost;
+    }
+
     bool PhysicsWorld::GetRagdollFacing(entt::entity e, glm::vec3& forward, glm::vec3& up) const {
         auto it = m_Impl->Ragdolls.find(e);
         if (it == m_Impl->Ragdolls.end() || !it->second.Dynamic || it->second.CurRot.empty()) return false;
@@ -2165,7 +2275,11 @@ namespace Engine {
             const glm::vec3 root = glm::vec3(rc->PartWorld[0][3]);
             RayHit ground;
             glm::vec3 origin = root + rb.OriginOffset;
-            if (Raycast(root, glm::vec3(0.0f, -1.0f, 0.0f), 3.0f, ground, e)) origin = glm::vec3(root.x, ground.Point.y, root.z);
+            // Balancing: keep the origin's built offset from the hip (it stands as animated; straight under the hip, the
+            // animated target would move back by that offset every step and the body chase it)
+            const bool balancing = rc->Balance > 0.0f && !rb.BalanceLost;
+            if (Raycast(root, glm::vec3(0.0f, -1.0f, 0.0f), 3.0f, ground, e))
+                origin = balancing ? glm::vec3(origin.x, ground.Point.y, origin.z) : glm::vec3(root.x, ground.Point.y, root.z);
             scene.SetWorldPosition(e, origin);
         }
         // Fading back to the animation after a ragdoll stopped

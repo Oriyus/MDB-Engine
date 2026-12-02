@@ -744,6 +744,15 @@ r:add_impulse(other.body.velocity * other.body.mass * 0.5, nil, hit.point)
 r.active = true; r.hold = 0; r.motor = 0.15
 self.rotation = vec3(0, r.heading, 0); r.motor = 1      -- then raise r.hold from 0 to 1 over 1.2 s
 r:set_strength("b_LeftUpperArm_09", 0)                   -- a limp front leg</code></pre>
+<h4>Balance, getting up, saved falls</h4>
+<p><b>Balance</b> (under Powered, with Motor on; 0..1) makes a ragdoll with Hold at 0 stand on its own feet: the parts above its feet (the lowest leaves of the part tree) keep the animated posture and height while its weight is steered back over the middle of its feet. A blow sways it and it recovers; one that sets the body moving too fast for its feet (the <i>capture point</i>, where its centre of mass would come to rest, more than <b>Balance limit</b> metres off, 0.2 by default) makes it lose its balance and fall. <code>e.ragdoll.balanced</code> turns false then (set <code>balance</code> to 0 and back to stand again); <code>balance_error</code> is that distance. Push the body, not the feet: <code>add_impulse(v, "b_Hip_01")</code> (a push spread over every part, feet included, only slides it).</p>
+<p><code>e.ragdoll:get_up{ front = "GetUpFront", back = "GetUpBack", blend = 0.5 }</code> stops a fallen ragdoll, turns the entity to face the way the body lies, and plays the clip for how it lies (<code>"back"</code> when its up points down, else <code>"front"</code>; one missing = the other; a state name when the animator runs a graph); it returns which. The bodies fade into the clip over <code>blend</code>.</p>
+<p>Save games keep where a fallen ragdoll lies: loading puts its parts back there, at rest, instead of standing it up and dropping it again.</p>
+<pre><code class="lua">fox:add_ragdoll{ motor = 1, balance = 1 }           -- stands with hold 0
+fox.ragdoll.active = true
+if not fox.ragdoll.balanced and fox.ragdoll.velocity:length() &lt; 0.1 then
+    fox.ragdoll:get_up{ front = "Survey", blend = 0.6 }
+end</code></pre>
 <p>Example: <code>Scenes/ragdolls.json</code> (foxes walking in circles that a thrower pelts with balls: gentle lobs make a fox stagger and catch itself while walking on, every third ball is fast and knocks it down, and it gets up where it lies once still; <code>ragdoll_fox.lua</code>). <code>Scripts/ragdoll_test.lua</code> (22 checks), <code>Scripts/ragdoll_power_test.lua</code> (22 checks). Not yet: animated get-up clips (the Fox has none: getting up is the hold pulling it into the walk), balance (a held body is kept up by its springs, not by its feet), saving the fallen pose (a save game restarts the fall from the animated pose).</p>
 <h3>Character controller</h3>
 <p>A <b>Character Controller</b> (Inspector &gt; Add Component, or <b>Create &gt; Character</b> for one with a capsule to look at and its origin at the feet) is for anything that walks: players, NPCs that need real collision. It is an upright capsule moved by Jolt's <code>CharacterVirtual</code>, by sweeps rather than by the solver, so it never tips, bounces or catches on seams. Each fixed step:</p>

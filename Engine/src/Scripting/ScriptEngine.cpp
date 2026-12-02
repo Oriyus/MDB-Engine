@@ -835,6 +835,8 @@ namespace Engine {
                     rc.Motor = std::clamp(opts->get<sol::optional<float>>("motor").value_or(rc.Motor), 0.0f, 1.0f);
                     rc.MotorFrequency = std::clamp(opts->get<sol::optional<float>>("motor_frequency").value_or(rc.MotorFrequency), 0.5f, 30.0f);
                     rc.Hold = std::clamp(opts->get<sol::optional<float>>("hold").value_or(rc.Hold), 0.0f, 1.0f);
+                    rc.Balance = std::clamp(opts->get<sol::optional<float>>("balance").value_or(rc.Balance), 0.0f, 1.0f);
+                    rc.BalanceLimit = std::max(opts->get<sol::optional<float>>("balance_limit").value_or(rc.BalanceLimit), 0.01f);
                 }
                 if (!reg.all_of<AnimatorComponent>(e.Handle)) reg.emplace<AnimatorComponent>(e.Handle);
                 reg.emplace_or_replace<RagdollComponent>(e.Handle, rc);
@@ -2198,6 +2200,7 @@ namespace Engine {
             "force", sol::readonly_property([state](const JointRef& j) { return state(j).Force; }));
 
         // Reflection probes: the box, its blend, and bake() for a new capture (the scene as it is now; the next frame)
+        // Balance (live): balance, balance_limit; read-only balanced, balance_error (m). get_up{ front, back, blend, loop }.
         // e.ragdoll: settings (changes rebuild hitboxes at once; a simulated ragdoll takes them the next time it starts),
         // active (true starts it from the animated pose; false fades back to the animation over blend_out seconds),
         // stop([seconds]), add_impulse(impulse [, bone [, point]]), fit() (parts from the skeleton again), and the
@@ -2219,6 +2222,62 @@ namespace Engine {
             "hold", sol::property(
                 [](const RagdollRef& r) { return r.E.Get<RagdollComponent>().Hold; },
                 [](const RagdollRef& r, float v) { r.E.Get<RagdollComponent>().Hold = std::clamp(v, 0.0f, 1.0f); }),
+            "balance", sol::property(
+                [](const RagdollRef& r) { return r.E.Get<RagdollComponent>().Balance; },
+                [](const RagdollRef& r, float v) { r.E.Get<RagdollComponent>().Balance = std::clamp(v, 0.0f, 1.0f); }),
+            "balance_limit", sol::property(
+                [](const RagdollRef& r) { return r.E.Get<RagdollComponent>().BalanceLimit; },
+                [](const RagdollRef& r, float v) { r.E.Get<RagdollComponent>().BalanceLimit = std::max(v, 0.01f); }),
+            "balanced", sol::readonly_property([this](const RagdollRef& r) {
+                r.E.Get<RagdollComponent>();
+                float err;
+                return Physics && Physics->GetRagdollBalance(r.E.Handle, err);
+            }),
+            "balance_error", sol::readonly_property([this](const RagdollRef& r) {
+                r.E.Get<RagdollComponent>();
+                float err = 0.0f;
+                if (Physics) Physics->GetRagdollBalance(r.E.Handle, err);
+                return err;
+            }),
+            // get_up{ front = clip or state, back = clip or state, blend = seconds, loop = false }: stop the ragdoll, turn
+            // the entity to face the way the body lies (heading), and play the clip for how it lies ("back": its up
+            // points down; else "front"; one missing = the other), as a graph state if the animator runs a graph.
+            // Returns "front" / "back" (nil when not simulated). The bodies fade into the clip over blend (blend_out).
+            "get_up", [this](const RagdollRef& r, sol::optional<sol::table> opts) -> sol::object {
+                auto& rc = r.E.Get<RagdollComponent>();
+                glm::vec3 f, u;
+                if (!Physics || !rc.Active || !Physics->GetRagdollFacing(r.E.Handle, f, u)) return sol::make_object(*Lua, sol::lua_nil);
+                const bool back = u.y < 0.0f;
+                const glm::vec3 d = std::abs(f.y) < 0.7f ? f : (back ? -u : u);
+                std::optional<std::string> front, backClip;
+                float blend = rc.BlendOut;
+                bool loop = false;
+                if (opts) {
+                    if (auto v = opts->get<sol::optional<std::string>>("front")) front = *v;
+                    if (auto v = opts->get<sol::optional<std::string>>("back")) backClip = *v;
+                    blend = std::max(opts->get<sol::optional<float>>("blend").value_or(blend), 0.0f);
+                    loop = opts->get<sol::optional<bool>>("loop").value_or(false);
+                }
+                auto& t = r.E.Get<TransformComponent>();
+                if (glm::length(glm::vec2(d.x, d.z)) > 1e-4f) t.Rotation = glm::vec3(0.0f, std::atan2(d.x, d.z), 0.0f);
+                rc.BlendOut = blend;
+                rc.Active = false;
+                const std::optional<std::string> clip = back ? (backClip ? backClip : front) : (front ? front : backClip);
+                if (clip && r.E.Has<AnimatorComponent>()) {
+                    auto& an = r.E.Get<AnimatorComponent>();
+                    if (an.GraphData) {
+                        if (!AnimGraphPlayState(an, 0, *clip, blend))
+                            throw std::runtime_error("ragdoll:get_up: no state \"" + *clip + "\" in the animation graph");
+                    }
+                    else {
+                        an.BlendTime = blend;
+                        an.Clip = *clip;
+                        an.Loop = loop;
+                        an.Playing = true;
+                    }
+                }
+                return sol::make_object(*Lua, std::string(back ? "back" : "front"));
+            },
             "set_strength", [](const RagdollRef& r, const std::string& bone, float s) {
                 for (auto& p : r.E.Get<RagdollComponent>().Parts)
                     if (p.Bone == bone) { p.Strength = std::max(s, 0.0f); return; }

@@ -198,6 +198,8 @@ namespace Engine {
             if (rc.Motor != def.Motor) jr["motor"] = rc.Motor;
             if (rc.MotorFrequency != def.MotorFrequency) jr["motorFrequency"] = rc.MotorFrequency;
             if (rc.Hold != def.Hold) jr["hold"] = rc.Hold;
+            if (rc.Balance != def.Balance) jr["balance"] = rc.Balance;
+            if (rc.BalanceLimit != def.BalanceLimit) jr["balanceLimit"] = rc.BalanceLimit;
             j["ragdoll"] = jr;
         }
         if (e.Has<ReflectionProbeComponent>()) {
@@ -604,6 +606,8 @@ namespace Engine {
             rc.Motor = jr.value("motor", rc.Motor);
             rc.MotorFrequency = jr.value("motorFrequency", rc.MotorFrequency);
             rc.Hold = jr.value("hold", rc.Hold);
+            rc.Balance = jr.value("balance", rc.Balance);
+            rc.BalanceLimit = jr.value("balanceLimit", rc.BalanceLimit);
             if (jr.contains("parts") && jr["parts"].is_array()) {
                 for (const auto& jp : jr["parts"]) {
                     RagdollPart p;

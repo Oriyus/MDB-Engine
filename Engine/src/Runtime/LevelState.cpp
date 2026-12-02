@@ -107,6 +107,19 @@ namespace Engine {
             json as = AnimStateToJson(*an);
             if (!as.empty()) j["animState"] = std::move(as);
         }
+        // A fallen ragdoll: where its bones lie (bones in world space), so a load puts it back there instead of falling again
+        if (const auto* rc = scene.Registry().try_get<RagdollComponent>(handle);
+            rc && rc->Active && !rc->PartWorld.empty() && rc->PartWorld.size() == rc->PartNodes.size()) {
+            json nodes = json::array(), world = json::array();
+            for (size_t i = 0; i < rc->PartWorld.size(); i++) {
+                nodes.push_back(rc->PartNodes[i]);
+                json m = json::array();
+                const float* f = &rc->PartWorld[i][0][0];
+                for (int c = 0; c < 16; c++) m.push_back(f[c]);
+                world.push_back(std::move(m));
+            }
+            j["ragdollPose"] = { { "nodes", std::move(nodes) }, { "world", std::move(world) } };
+        }
         return j;
     }
 
@@ -132,6 +145,22 @@ namespace Engine {
         ComponentsFromJson(j, e, resources);
         if (auto as = j.find("animState"); as != j.end() && as->is_object())
             if (auto* an = scene.Registry().try_get<AnimatorComponent>(e.GetHandle())) AnimStateFromJson(*as, *an);
+        if (auto rp = j.find("ragdollPose"); rp != j.end() && rp->is_object())
+            if (auto* rc = scene.Registry().try_get<RagdollComponent>(e.GetHandle()); rc && rc->Active) {
+                rc->RestoreNodes.clear();
+                rc->RestoreWorld.clear();
+                const json& nodes = (*rp)["nodes"];
+                const json& world = (*rp)["world"];
+                if (nodes.is_array() && world.is_array() && nodes.size() == world.size())
+                    for (size_t i = 0; i < nodes.size(); i++) {
+                        if (!world[i].is_array() || world[i].size() != 16) { rc->RestoreNodes.clear(); rc->RestoreWorld.clear(); break; }
+                        glm::mat4 m;
+                        float* f = &m[0][0];
+                        for (int c = 0; c < 16; c++) f[c] = world[i][c].get<float>();
+                        rc->RestoreNodes.push_back(nodes[i].get<int>());
+                        rc->RestoreWorld.push_back(m);
+                    }
+            }
         return e.GetHandle();
     }
 
