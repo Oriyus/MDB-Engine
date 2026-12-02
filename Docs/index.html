@@ -805,6 +805,16 @@ audio.play_at("Sounds/thud.wav", self.position, { volume = 0.8, pitch = 1.2 })
 self:add_audio("Sounds/lava_loop.wav", { loop = true, min_distance = 2, max_distance = 14, bus = "ambience" })
 audio.play("Sounds/click.wav", { bus = "ui" })
 audio.set_volume("music", 0.6)                    -- or "master"; audio.volume(bus), set_muted / muted</code></pre>
+<p><b>Occlusion.</b> Walls between the listener and a 3D sound muffle it. While playing, every 3D Audio Source is tested each frame with three rays from the listener against the level itself (static bodies and Nav obstacle bodies, as the navigation bake sees them): one to the source and one half a metre to either side. The share of blocked rays, times the source's <b>Occlusion</b> strength (Inspector, 0..1, default 1, saved as <code>"occlusion"</code> only when not 1), eases in over about 0.15 s. Fully blocked, a sound plays at 35% volume through a low-pass filter at 700 Hz (20 kHz when open), so it sounds like it comes through the wall. A 3D one-shot is tested once, when it starts. The Inspector shows how occluded a source is during Play. The rays cost next to nothing (coin rush: the whole audio update takes 0.005 ms).</p>
+<p><b>Bus effects.</b> Each bus runs its mixed sound through three effects in turn: a <b>low-pass</b> filter (muffle everything, e.g. under water or with a pause menu open), an <b>echo</b> (a delay fed back into itself) and a <b>reverb</b> (Freeverb: 8 comb and 4 all-pass filters per channel; room size = tail length, damping = darker). A wet amount of 0 turns an effect off. Scripts set them, and they reset when Play stops. Each bus also has a <b>level meter</b> (its recent peak), for VU bars or tests.</p>
+<pre><code class="lua">audio.set_effects("sfx", { reverb = { wet = 0.3, room = 0.85, damping = 0.4 } })   -- a cave
+audio.set_effects("music", { lowpass = 600 })                                       -- muffled: the pause menu
+audio.set_effects("voice", { echo = { wet = 0.3, delay = 0.25, decay = 0.4 } })    -- a canyon
+audio.set_effects("sfx", { reverb = 0.3 })           -- a number = the wet amount, other settings default
+audio.effects("sfx").reverb.room                      -- what is set; audio.clear_effects([bus])
+audio.level("music")                                  -- the bus's peak lately (or "master")
+self.audio.occlusion = 0.5                            -- how much walls muffle this source
+audio.occlusion(entity)                               -- how muffled it is now, 0..1 (also self.audio.occluded)</code></pre>
 </section>
 
 <section class="doc" data-group="Engine" id="engine-navigation">
@@ -1038,6 +1048,7 @@ audio.set_volume("music", 0.6)                    -- or "master"; audio.volume(b
 <tr><td><code>nav_rebake_test.lua</code></td><td>Partial re-bakes: static walls added, moved and removed, a nav-obstacle door raised, a plain kinematic body ignored, blocked marks and far cells kept (17; <code>MDB_SCENE=demo.json</code>)</td></tr>
 <tr><td><code>save_test.lua</code></td><td>Saves, loads, level changes, restart (46)</td></tr>
 <tr><td><code>prefab_nest_test.lua</code></td><td>Nested prefabs: a house nesting two doors, overrides inside nested parts, door edits reaching every house, apply from a nested part, loops refused, three levels (21; <code>MDB_SCENE=demo.json</code>; writes <code>Prefabs/_test</code>)</td></tr>
+<tr><td><code>audio_fx_test.lua</code></td><td>Sound occlusion (open, behind a wall, strength 0, partly covered, cleared) and bus effects (round trip, clamping, errors, the meter moving through every effect) (15; <code>MDB_SCENE=demo.json</code>)</td></tr>
 <tr><td><code>level_load_test.lua</code></td><td>Level changes read in the background: the old level keeps running while <code>level.loading()</code> rises, the new one is entered, <code>level.preload</code>, a missing level refused (11; <code>MDB_SCENE=demo.json</code>)</td></tr>
 <tr><td><code>anim_save_test.lua</code></td><td>Animators in save games: graph state, phase and parameters, a cross-fade in progress, a clip's time (12; <code>MDB_SCENE=demo.json</code>)</td></tr>
 <tr><td><code>ui_test.lua</code></td><td>Laid-out UI with a simulated pointer (21)</td></tr>
@@ -1632,7 +1643,11 @@ self.audio.bus = "music"                                            -- sfx music
 audio.set_volume("music", 0.5)    -- bus or "master", 0..1 (in the game: the player's settings, saved on quit)
 audio.volume("music"); audio.set_muted("voice", true); audio.muted("voice")
 audio.buses()                     -- { "sfx", "music", "voice", "ui", "ambience" }
-audio.voices("music")             -- sounds alive on a bus (no bus: all)</code></pre>
+audio.voices("music")             -- sounds alive on a bus (no bus: all)
+
+audio.set_effects("sfx", { lowpass = 800, reverb = { wet, room, damping }, echo = { wet, delay, decay } })
+audio.effects("sfx"); audio.clear_effects(); audio.level("sfx")
+self.audio.occlusion = 0          -- walls don't muffle it; self.audio.occluded / audio.occlusion(e): how much they do now</code></pre>
 <p>An unknown bus name is a script error. In the editor, Stop puts back the mix Play began with.</p>
 </section>
 

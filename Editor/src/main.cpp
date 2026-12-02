@@ -6281,6 +6281,9 @@ private:
             if (a.Spatial) {
                 ImGui::DragFloat("Full volume within", &a.MinDistance, 0.1f, 0.01f, 100.0f, "%.1f m");
                 ImGui::DragFloat("Fades out to", &a.MaxDistance, 0.5f, 0.1f, 500.0f, "%.1f m");
+                ImGui::SliderFloat("Occlusion##audio", &a.Occlusion, 0.0f, 1.0f);
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("How much walls between the listener and the source muffle it (quieter, duller). 0 = never");
+                if (m_PlayState != PlayState::Edit) ImGui::TextDisabled("Occluded now: %.0f%%", m_Session->Audio().SourceOcclusion(e.GetHandle()) * 100.0f);
             }
             ImGui::TextDisabled("Plays during Play. Assets/Sounds: .wav .mp3 .flac");
             if (ImGui::Button("Remove##audio")) e.Remove<AudioSourceComponent>();

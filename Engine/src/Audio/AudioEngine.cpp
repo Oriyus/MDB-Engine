@@ -11,6 +11,10 @@
 #include <miniaudio.h>
 
 #include <algorithm>
+#include <array>
+#include <atomic>
+#include <cmath>
+#include <mutex>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -23,13 +27,165 @@ namespace Engine {
         AudioBus ValidBus(AudioBus b) { return (int)b < kAudioBusCount ? b : AudioBus::SFX; }
     }
 
-    // A ma_sound must not move after init, so every voice lives on the heap
+    // A ma_sound must not move after init, so every voice lives on the heap. A 3D voice plays through its own low-pass
+    // node (occlusion) into its bus.
     struct Voice {
         ma_sound Sound{};
-        bool Initialized = false;
+        ma_lpf_node Lpf{};
+        bool Initialized = false, LpfReady = false;
         AudioBus Bus = AudioBus::SFX;
-        ~Voice() { if (Initialized) ma_sound_uninit(&Sound); }
+        float Cutoff = 0.0f;                  // what Lpf is set to
+        float Occlusion = 0.0f;               // eased share blocked x strength
+        ~Voice() {
+            if (Initialized) ma_sound_uninit(&Sound);
+            if (LpfReady) ma_lpf_node_uninit(&Lpf, nullptr);
+        }
     };
+
+    constexpr float kOpenCutoff = 20000.0f, kClosedCutoff = 700.0f, kClosedGain = 0.35f;
+    float OcclusionCutoff(float occ) { return std::exp(std::log(kOpenCutoff) + (std::log(kClosedCutoff) - std::log(kOpenCutoff)) * occ); }
+
+    // The DSP of one bus (AudioBusEffects), run on the audio thread by a custom miniaudio node. The main thread writes
+    // Wanted under M; the audio thread picks it up when Version changes (try_lock: never waits).
+    struct BusFx {
+        std::mutex M;
+        AudioBusEffects Wanted;
+        std::atomic<uint32_t> Version{ 1 };
+        std::atomic<float> Peak{ 0.0f };
+        uint32_t Seen = 0, Channels = 2, Rate = 48000;
+        AudioBusEffects P;
+        // low-pass: a 2nd-order Butterworth biquad per channel (transposed direct form II)
+        float B0 = 1, B1 = 0, B2 = 0, A1 = 0, A2 = 0;
+        std::vector<float> Z1, Z2;
+        // echo: a delay line per channel, up to 2 s
+        std::vector<float> Echo;              // interleaved
+        size_t EchoMax = 0, EchoLen = 1, EchoPos = 0;
+        // reverb: Freeverb, its tuning at 44.1 kHz scaled to the rate; channel c's lines are 23 x c samples longer
+        struct Line { std::vector<float> Buf; size_t Pos = 0; float Store = 0.0f; };
+        std::vector<std::array<Line, 8>> Combs;
+        std::vector<std::array<Line, 4>> Passes;
+        bool ReverbClear = true;              // lines are silent (cleared when the reverb turns off)
+
+        void Init(uint32_t channels, uint32_t rate) {
+            Channels = std::max<uint32_t>(channels, 1);
+            Rate = std::max<uint32_t>(rate, 8000);
+            Z1.assign(Channels, 0.0f);
+            Z2.assign(Channels, 0.0f);
+            EchoMax = (size_t)Rate * 2;
+            Echo.assign(EchoMax * Channels, 0.0f);
+            static const int kComb[8] = { 1116, 1188, 1277, 1356, 1422, 1491, 1557, 1617 };
+            static const int kPass[4] = { 556, 441, 341, 225 };
+            const double s = Rate / 44100.0;
+            Combs.resize(Channels);
+            Passes.resize(Channels);
+            for (uint32_t c = 0; c < Channels; c++) {
+                for (int k = 0; k < 8; k++) Combs[c][k].Buf.assign((size_t)((kComb[k] + 23 * c) * s) + 1, 0.0f);
+                for (int k = 0; k < 4; k++) Passes[c][k].Buf.assign((size_t)((kPass[k] + 23 * c) * s) + 1, 0.0f);
+            }
+        }
+
+        void Take() {
+            if (Version.load(std::memory_order_acquire) == Seen) return;
+            std::unique_lock<std::mutex> lock(M, std::try_to_lock);
+            if (!lock.owns_lock()) return;
+            const AudioBusEffects old = P;
+            P = Wanted;
+            Seen = Version.load();
+            lock.unlock();
+            if (P.LowPass > 0.0f && P.LowPass != old.LowPass) {
+                const double f = std::clamp((double)P.LowPass, 20.0, Rate * 0.45);
+                const double w = 2.0 * 3.14159265358979 * f / Rate, cw = std::cos(w), alpha = std::sin(w) / (2.0 * 0.70710678);
+                const double a0 = 1.0 + alpha;
+                B0 = (float)((1.0 - cw) / 2.0 / a0); B1 = (float)((1.0 - cw) / a0); B2 = B0;
+                A1 = (float)(-2.0 * cw / a0); A2 = (float)((1.0 - alpha) / a0);
+                if (old.LowPass <= 0.0f) { std::fill(Z1.begin(), Z1.end(), 0.0f); std::fill(Z2.begin(), Z2.end(), 0.0f); }
+            }
+            const size_t len = std::clamp<size_t>((size_t)(P.EchoDelay * Rate), 1, EchoMax);
+            if (len != EchoLen || (P.EchoWet > 0.0f && old.EchoWet <= 0.0f)) {
+                EchoLen = len;
+                EchoPos = 0;
+                std::fill(Echo.begin(), Echo.end(), 0.0f);
+            }
+        }
+
+        void Process(const float* in, float* out, uint32_t frames) {
+            Take();
+            const uint32_t C = Channels;
+            if (in != out) std::copy(in, in + (size_t)frames * C, out);
+            if (P.LowPass > 0.0f)
+                for (uint32_t i = 0; i < frames; i++)
+                    for (uint32_t c = 0; c < C; c++) {
+                        float& x = out[i * C + c];
+                        const float y = B0 * x + Z1[c];
+                        Z1[c] = B1 * x - A1 * y + Z2[c];
+                        Z2[c] = B2 * x - A2 * y;
+                        x = y;
+                    }
+            if (P.EchoWet > 0.0f) {
+                const float decay = std::clamp(P.EchoDecay, 0.0f, 0.95f), wet = P.EchoWet;
+                for (uint32_t i = 0; i < frames; i++) {
+                    for (uint32_t c = 0; c < C; c++) {
+                        float& d = Echo[EchoPos * C + c];
+                        const float x = out[i * C + c], delayed = d;
+                        d = x + delayed * decay;
+                        out[i * C + c] = x + delayed * wet;
+                    }
+                    if (++EchoPos >= EchoLen) EchoPos = 0;
+                }
+            }
+            if (P.ReverbWet > 0.0f) {
+                ReverbClear = false;
+                const float feedback = std::clamp(P.ReverbRoom, 0.0f, 1.0f) * 0.28f + 0.7f;
+                const float damp = std::clamp(P.ReverbDamping, 0.0f, 1.0f) * 0.4f, wet = P.ReverbWet * 3.0f;
+                for (uint32_t i = 0; i < frames; i++) {
+                    float mono = 0.0f;
+                    for (uint32_t c = 0; c < C; c++) mono += out[i * C + c];
+                    mono *= 0.015f / (float)C;
+                    for (uint32_t c = 0; c < C; c++) {
+                        float acc = 0.0f;
+                        for (Line& l : Combs[c]) {
+                            const float y = l.Buf[l.Pos];
+                            l.Store = y * (1.0f - damp) + l.Store * damp;
+                            l.Buf[l.Pos] = mono + l.Store * feedback;
+                            if (++l.Pos >= l.Buf.size()) l.Pos = 0;
+                            acc += y;
+                        }
+                        for (Line& l : Passes[c]) {
+                            const float b = l.Buf[l.Pos];
+                            l.Buf[l.Pos] = acc + b * 0.5f;
+                            if (++l.Pos >= l.Buf.size()) l.Pos = 0;
+                            acc = b - acc;
+                        }
+                        out[i * C + c] += acc * wet;
+                    }
+                }
+            }
+            else if (!ReverbClear) {                 // turned off: no old tail when it comes back
+                for (auto& lines : Combs) for (Line& l : lines) { std::fill(l.Buf.begin(), l.Buf.end(), 0.0f); l.Store = 0.0f; }
+                for (auto& lines : Passes) for (Line& l : lines) std::fill(l.Buf.begin(), l.Buf.end(), 0.0f);
+                ReverbClear = true;
+            }
+            float peak = 0.0f;
+            for (size_t i = 0, n = (size_t)frames * C; i < n; i++) peak = std::max(peak, std::fabs(out[i]));
+            // the meter falls by half every ~0.1 s between louder blocks
+            const float fall = std::pow(0.5f, (float)frames / (Rate * 0.1f));
+            Peak.store(std::max(peak, Peak.load(std::memory_order_relaxed) * fall), std::memory_order_relaxed);
+        }
+    };
+
+    struct FxNode {
+        ma_node_base Base;                    // first: miniaudio treats the node as its base
+        BusFx* Fx = nullptr;
+    };
+
+    void FxNodeProcess(ma_node* node, const float** in, ma_uint32* inCount, float** out, ma_uint32* outCount) {
+        FxNode* n = reinterpret_cast<FxNode*>(node);
+        const ma_uint32 frames = std::min(*inCount, *outCount);
+        n->Fx->Process(in[0], out[0], frames);
+        *outCount = frames;
+    }
+
+    ma_node_vtable g_FxVtable = { FxNodeProcess, nullptr, 1, 1, MA_NODE_FLAG_CONTINUOUS_PROCESSING };
 
     struct Source {
         std::unique_ptr<Voice> V;
@@ -40,8 +196,13 @@ namespace Engine {
     struct AudioEngine::Impl {
         std::string AssetDir;
         ma_engine Engine{};
-        ma_sound_group Groups[kAudioBusCount]{};   // one per bus, straight into the engine's endpoint
-        bool GroupsReady = false;
+        ma_sound_group Groups[kAudioBusCount]{};   // one per bus, into its effect node, into the engine's endpoint
+        FxNode FxNodes[kAudioBusCount]{};
+        BusFx Fx[kAudioBusCount];
+        AudioBusEffects Effects[kAudioBusCount];    // what was asked (main thread)
+        bool GroupsReady = false, FxReady = false;
+        OcclusionQuery Occlude;
+        glm::vec3 Listener{ 0.0f };
         bool Ready = false;
         bool Paused = false;
         AudioMix Mix;
@@ -51,6 +212,35 @@ namespace Engine {
         std::unordered_map<entt::entity, Source> Sources;
         std::unordered_set<entt::entity> PendingPlay;     // PlaySource before the source exists
         std::unordered_set<std::string> Missing;          // clips that failed to load: warn once
+
+        // Whether the line from the listener to `pos` is blocked: 0..1 (three rays: centre, half a metre either side)
+        float Blocked(const glm::vec3& pos) const {
+            if (!Occlude) return 0.0f;
+            const glm::vec3 d = pos - Listener;
+            const float len = glm::length(d);
+            if (len < 0.5f) return 0.0f;
+            const glm::vec3 dir = d / len;
+            glm::vec3 side = glm::cross(dir, glm::vec3(0, 1, 0));
+            side = glm::length(side) < 1e-3f ? glm::vec3(1, 0, 0) : glm::normalize(side);
+            const glm::vec3 end = pos - dir * 0.3f;               // stop short: a source on a wall isn't behind it
+            int hits = 0;
+            if (Occlude(Listener, end)) hits++;
+            if (Occlude(Listener, end + side * 0.5f)) hits++;
+            if (Occlude(Listener, end - side * 0.5f)) hits++;
+            return hits / 3.0f;
+        }
+
+        // The voice's filter and the volume it plays at for this much occlusion
+        void SetOcclusion(Voice& v, float occ) {
+            v.Occlusion = occ;
+            if (!v.LpfReady) return;
+            const float cutoff = OcclusionCutoff(occ);
+            if (std::fabs(cutoff - v.Cutoff) < v.Cutoff * 0.02f) return;
+            v.Cutoff = cutoff;
+            const ma_lpf_node_config c = ma_lpf_node_config_init(ma_engine_get_channels(&Engine), ma_engine_get_sample_rate(&Engine),
+                std::min<double>(cutoff, ma_engine_get_sample_rate(&Engine) * 0.45), 2);
+            ma_lpf_node_reinit(&c.lpf, &v.Lpf);
+        }
 
         std::unique_ptr<Voice> Load(const std::string& clip, bool spatial, AudioBus bus) {
             if (!Ready || clip.empty() || Missing.count(clip)) return nullptr;
@@ -64,6 +254,15 @@ namespace Engine {
                 return nullptr;
             }
             v->Initialized = true;
+            if (spatial) {                                       // sound -> low-pass (occlusion) -> bus
+                v->Cutoff = std::min(kOpenCutoff, ma_engine_get_sample_rate(&Engine) * 0.45f);
+                const ma_lpf_node_config c = ma_lpf_node_config_init(ma_engine_get_channels(&Engine), ma_engine_get_sample_rate(&Engine), v->Cutoff, 2);
+                if (ma_lpf_node_init(ma_engine_get_node_graph(&Engine), &c, nullptr, &v->Lpf) == MA_SUCCESS) {
+                    v->LpfReady = true;
+                    ma_node_attach_output_bus(&v->Lpf, 0, &Groups[(int)bus], 0);
+                    ma_node_attach_output_bus(&v->Sound, 0, &v->Lpf, 0);
+                }
+            }
             return v;
         }
 
@@ -125,6 +324,30 @@ namespace Engine {
             return;
         }
         I.GroupsReady = true;
+        // Each bus: group -> effect node -> endpoint
+        {
+            const ma_uint32 channels = ma_engine_get_channels(&I.Engine);
+            int fx = 0;
+            for (; fx < kAudioBusCount; fx++) {
+                I.Fx[fx].Init(channels, ma_engine_get_sample_rate(&I.Engine));
+                I.FxNodes[fx].Fx = &I.Fx[fx];
+                ma_node_config c = ma_node_config_init();
+                c.vtable = &g_FxVtable;
+                c.pInputChannels = &channels;
+                c.pOutputChannels = &channels;
+                if (ma_node_init(ma_engine_get_node_graph(&I.Engine), &c, nullptr, &I.FxNodes[fx].Base) != MA_SUCCESS) break;
+                ma_node_attach_output_bus(&I.FxNodes[fx].Base, 0, ma_engine_get_endpoint(&I.Engine), 0);
+                ma_node_attach_output_bus(&I.Groups[fx], 0, &I.FxNodes[fx].Base, 0);
+            }
+            if (fx < kAudioBusCount) {                           // keep the buses straight into the endpoint
+                for (int i = 0; i < fx; i++) {
+                    ma_node_attach_output_bus(&I.Groups[i], 0, ma_engine_get_endpoint(&I.Engine), 0);
+                    ma_node_uninit(&I.FxNodes[i].Base, nullptr);
+                }
+                ENGINE_WARN("Audio: can't create the bus effect nodes, effects are off");
+            }
+            else I.FxReady = true;
+        }
         I.Ready = true;
         I.ApplyMix();
         ENGINE_INFO("Audio ready (miniaudio, {} Hz, {} buses)", ma_engine_get_sample_rate(&I.Engine), kAudioBusCount);
@@ -136,6 +359,7 @@ namespace Engine {
         I.OneShots.clear();
         I.Sources.clear();
         if (I.GroupsReady) for (auto& g : I.Groups) ma_sound_group_uninit(&g);
+        if (I.FxReady) for (auto& n : I.FxNodes) ma_node_uninit(&n.Base, nullptr);
         if (I.Ready) ma_engine_uninit(&I.Engine);
     }
 
@@ -156,11 +380,13 @@ namespace Engine {
             ma_sound_set_position(&v->Sound, position.x, position.y, position.z);
             ma_sound_set_min_distance(&v->Sound, 2.0f);       // one-shots carry well: full volume nearby
             ma_sound_set_max_distance(&v->Sound, 40.0f);
-            I.StartOneShot(std::move(v), volume, pitch);
+            const float occ = I.Blocked(position);            // tested once, as it starts
+            I.SetOcclusion(*v, occ);
+            I.StartOneShot(std::move(v), volume * (1.0f - (1.0f - kClosedGain) * occ), pitch);
         }
     }
 
-    void AudioEngine::Update(Scene& scene) {
+    void AudioEngine::Update(Scene& scene, float dt) {
         Impl& I = *m_Impl;
         if (!I.Ready) return;
         I.ReapOneShots();
@@ -191,7 +417,18 @@ namespace Engine {
                 src.Bus = bus;
                 if (!src.V) continue;
             }
-            Impl::Apply(&src.V->Sound, a, glm::vec3(scene.GetWorldMatrix(e)[3]));   // world position (parents included)
+            const glm::vec3 pos = glm::vec3(scene.GetWorldMatrix(e)[3]);              // world position (parents included)
+            Impl::Apply(&src.V->Sound, a, pos);
+            // Occlusion: eased towards the share of rays blocked (only while it is heard: playing, 3D, within reach)
+            {
+                float target = 0.0f;
+                if (a.Spatial && a.Occlusion > 0.0f && I.Occlude && ma_sound_is_playing(&src.V->Sound) &&
+                    glm::length(pos - I.Listener) < a.MaxDistance * 1.5f + 2.0f)
+                    target = I.Blocked(pos) * std::clamp(a.Occlusion, 0.0f, 1.0f);
+                const float k = 1.0f - std::exp(-std::max(dt, 0.0f) * 7.0f);
+                I.SetOcclusion(*src.V, src.V->Occlusion + (target - src.V->Occlusion) * k);
+                ma_sound_set_volume(&src.V->Sound, std::max(a.Volume, 0.0f) * (1.0f - (1.0f - kClosedGain) * src.V->Occlusion));
+            }
             if (fresh && (a.PlayOnStart || I.PendingPlay.count(e))) ma_sound_start(&src.V->Sound);
             else if (I.PendingPlay.count(e)) { ma_sound_seek_to_pcm_frame(&src.V->Sound, 0); ma_sound_start(&src.V->Sound); }
             else if (resume) ma_sound_start(&src.V->Sound);
@@ -217,6 +454,7 @@ namespace Engine {
     }
 
     void AudioEngine::StopAll() {
+        ClearEffects();
         m_Impl->OneShots.clear();
         m_Impl->Sources.clear();
         m_Impl->PendingPlay.clear();
@@ -239,6 +477,7 @@ namespace Engine {
 
     void AudioEngine::SetListener(const glm::vec3& position, const glm::vec3& forward, const glm::vec3& up) {
         if (!m_Impl->Ready) return;
+        m_Impl->Listener = position;
         ma_engine_listener_set_position(&m_Impl->Engine, 0, position.x, position.y, position.z);
         ma_engine_listener_set_direction(&m_Impl->Engine, 0, forward.x, forward.y, forward.z);
         ma_engine_listener_set_world_up(&m_Impl->Engine, 0, up.x, up.y, up.z);
@@ -265,6 +504,39 @@ namespace Engine {
     void AudioEngine::SetMix(const AudioMix& mix) { m_Impl->SetMix(mix); }
     const AudioMix& AudioEngine::GetMix() const { return m_Impl->Mix; }
     uint32_t AudioEngine::Revision() const { return m_Impl->Revision; }
+
+    void AudioEngine::SetBusEffects(AudioBus bus, const AudioBusEffects& fx) {
+        Impl& I = *m_Impl;
+        const int b = (int)ValidBus(bus);
+        AudioBusEffects c = fx;
+        c.LowPass = c.LowPass > 0.0f ? std::clamp(c.LowPass, 20.0f, 20000.0f) : 0.0f;
+        c.ReverbWet = std::clamp(c.ReverbWet, 0.0f, 1.0f);
+        c.ReverbRoom = std::clamp(c.ReverbRoom, 0.0f, 1.0f);
+        c.ReverbDamping = std::clamp(c.ReverbDamping, 0.0f, 1.0f);
+        c.EchoWet = std::clamp(c.EchoWet, 0.0f, 1.0f);
+        c.EchoDelay = std::clamp(c.EchoDelay, 0.01f, 2.0f);
+        c.EchoDecay = std::clamp(c.EchoDecay, 0.0f, 0.95f);
+        if (c == I.Effects[b]) return;
+        I.Effects[b] = c;
+        std::lock_guard<std::mutex> lock(I.Fx[b].M);
+        I.Fx[b].Wanted = c;
+        I.Fx[b].Version.fetch_add(1, std::memory_order_release);
+    }
+
+    const AudioBusEffects& AudioEngine::GetBusEffects(AudioBus bus) const { return m_Impl->Effects[(int)ValidBus(bus)]; }
+
+    void AudioEngine::ClearEffects() { for (int i = 0; i < kAudioBusCount; i++) SetBusEffects((AudioBus)i, AudioBusEffects{}); }
+
+    float AudioEngine::BusLevel(AudioBus bus) const {
+        return m_Impl->FxReady ? m_Impl->Fx[(int)ValidBus(bus)].Peak.load(std::memory_order_relaxed) : 0.0f;
+    }
+
+    void AudioEngine::SetOcclusionQuery(OcclusionQuery query) { m_Impl->Occlude = std::move(query); }
+
+    float AudioEngine::SourceOcclusion(entt::entity e) const {
+        auto it = m_Impl->Sources.find(e);
+        return it != m_Impl->Sources.end() && it->second.V ? it->second.V->Occlusion : 0.0f;
+    }
 
     uint32_t AudioEngine::VoiceCount() const {
         return (uint32_t)(m_Impl->OneShots.size() + m_Impl->Sources.size());

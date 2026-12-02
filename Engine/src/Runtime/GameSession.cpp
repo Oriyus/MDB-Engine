@@ -101,6 +101,14 @@ namespace Engine {
         m_Audio = std::make_unique<AudioEngine>(assetDir);
         m_Prefabs = std::make_unique<PrefabLibrary>(assetDir, resources);
         m_Scripts = std::make_unique<ScriptEngine>(assetDir, engineDir, m_Physics.get(), m_Audio.get());
+        // Sound occlusion: a ray against the level itself (static bodies and nav obstacles), as the nav bake sees it
+        m_Audio->SetOcclusionQuery([this](const glm::vec3& from, const glm::vec3& to) {
+            const glm::vec3 d = to - from;
+            const float len = glm::length(d);
+            if (!m_Running || len < 1e-3f) return false;
+            RayHit hit;
+            return m_Physics->Raycast(from, d / len, len, hit, entt::null, true);
+        });
         m_Scripts->SetResources(resources);
         m_Scripts->SetPrefabs(m_Prefabs.get());
         m_Scripts->SetNavigation(m_Nav.get());
@@ -177,7 +185,7 @@ namespace Engine {
         { PROFILE_SCOPE("Physics"); m_Physics->Step(m_Scene, stepDt, singleStep); }   // physics overrides dynamic transforms
         { PROFILE_SCOPE("Navigation"); UpdateNavigation(realDt); }
         m_Scripts->DispatchCollisions(m_Scene);            // on_collision_* / on_trigger_*
-        { PROFILE_SCOPE("Audio"); m_Audio->Update(m_Scene); }   // entity sounds follow their transforms
+        { PROFILE_SCOPE("Audio"); m_Audio->Update(m_Scene, realDt); }   // entity sounds follow their transforms (occlusion: real time)
         if (m_Scripts->ConsumeRestartRequest()) RequestRestart();   // scene.restart(): next frame
     }
 

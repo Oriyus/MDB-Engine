@@ -308,6 +308,7 @@ namespace Engine {
                            { "playOnStart", a.PlayOnStart },{ "spatial", a.Spatial },
                            { "minDistance", a.MinDistance },{ "maxDistance", a.MaxDistance } };
             if (a.Bus != AudioBus::SFX) j["audio"]["bus"] = AudioBusName(a.Bus);   // only when set (no new prefab overrides)
+            if (a.Occlusion != 1.0f) j["audio"]["occlusion"] = a.Occlusion;
         }
         return j;
     }
@@ -776,6 +777,7 @@ namespace Engine {
             s.Spatial = ja.value("spatial", true);
             s.MinDistance = ja.value("minDistance", 1.0f);
             s.MaxDistance = ja.value("maxDistance", 25.0f);
+            s.Occlusion = std::clamp(ja.value("occlusion", 1.0f), 0.0f, 1.0f);
             if (const std::string bus = ja.value("bus", std::string()); !bus.empty() && !AudioBusFromName(bus, s.Bus))
                 ENGINE_WARN("Unknown audio bus '{}' (sfx, music, voice, ui, ambience)", bus);
             e.Add<AudioSourceComponent>(s);

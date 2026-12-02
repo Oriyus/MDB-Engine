@@ -978,6 +978,7 @@ namespace Engine {
                     a.MinDistance = opts->get_or<float>("min_distance", a.MinDistance);
                     a.MaxDistance = opts->get_or<float>("max_distance", a.MaxDistance);
                     if (auto bus = opts->get<sol::optional<std::string>>("bus")) a.Bus = LuaAudioBus(*bus);
+                    a.Occlusion = std::clamp(opts->get<sol::optional<float>>("occlusion").value_or(a.Occlusion), 0.0f, 1.0f);
                 }
                 e.Owner->Registry().emplace_or_replace<AudioSourceComponent>(e.Handle, a);
                 if (Audio && a.PlayOnStart) Audio->PlaySource(e.Handle);   // also restarts a replaced source
@@ -1719,6 +1720,50 @@ namespace Engine {
 
         // ---- audio: one-shots, and the AudioSource view handed out by e.audio
         sol::table audio = lua.create_named_table("audio");
+        // ---- bus effects: low-pass, echo and reverb on a whole bus (reset when Play stops)
+        auto busOf = [](const std::string& name) { return LuaAudioBus(name); };
+        audio.set_function("set_effects", [this, busOf](const std::string& bus, sol::optional<sol::table> t) {
+            const AudioBus b = busOf(bus);
+            AudioBusEffects fx;
+            if (t) {
+                fx.LowPass = t->get<sol::optional<float>>("lowpass").value_or(0.0f);
+                auto part = [&](const char* key, float& wet, float& a, const char* an, float& b2, const char* bn) {
+                    const sol::object o = (*t)[key];
+                    if (o.is<float>()) wet = o.as<float>();
+                    else if (o.is<sol::table>()) {
+                        const sol::table p = o.as<sol::table>();
+                        wet = p.get<sol::optional<float>>("wet").value_or(0.3f);
+                        a = p.get<sol::optional<float>>(an).value_or(a);
+                        b2 = p.get<sol::optional<float>>(bn).value_or(b2);
+                    }
+                    else if (o.valid() && o.get_type() != sol::type::lua_nil)
+                        throw std::runtime_error(std::string("audio.set_effects: ") + key + " is a number (wet) or a table");
+                };
+                part("reverb", fx.ReverbWet, fx.ReverbRoom, "room", fx.ReverbDamping, "damping");
+                part("echo", fx.EchoWet, fx.EchoDelay, "delay", fx.EchoDecay, "decay");
+            }
+            if (Audio) Audio->SetBusEffects(b, fx);
+        });
+        audio.set_function("effects", [this, busOf](const std::string& bus, sol::this_state s) {
+            sol::state_view L(s);
+            const AudioBusEffects fx = Audio ? Audio->GetBusEffects(busOf(bus)) : AudioBusEffects{};
+            sol::table t = L.create_table();
+            t["lowpass"] = fx.LowPass;
+            t["reverb"] = L.create_table_with("wet", fx.ReverbWet, "room", fx.ReverbRoom, "damping", fx.ReverbDamping);
+            t["echo"] = L.create_table_with("wet", fx.EchoWet, "delay", fx.EchoDelay, "decay", fx.EchoDecay);
+            return t;
+        });
+        audio.set_function("clear_effects", [this, busOf](sol::optional<std::string> bus) {
+            if (!Audio) return;
+            if (bus) Audio->SetBusEffects(busOf(*bus), AudioBusEffects{});
+            else Audio->ClearEffects();
+        });
+        audio.set_function("level", [this, busOf](const std::string& bus) {   // peak of the bus's output lately, 0..1+
+            if (!Audio) return 0.0f;
+            if (bus == "master") { float m = 0.0f; for (int i = 0; i < kAudioBusCount; i++) m = std::max(m, Audio->BusLevel((AudioBus)i)); return m; }
+            return Audio->BusLevel(busOf(bus));
+        });
+        audio.set_function("occlusion", [this](const ScriptEntity& e) { return Audio && e.Valid() ? Audio->SourceOcclusion(e.Handle) : 0.0f; });
         auto soundOpts = [](const sol::optional<sol::table>& o, float& volume, float& pitch, AudioBus& bus) {
             volume = o ? o->get<sol::optional<float>>("volume").value_or(1.0f) : 1.0f;
             pitch = o ? o->get<sol::optional<float>>("pitch").value_or(1.0f) : 1.0f;
@@ -2141,6 +2186,13 @@ namespace Engine {
             "bus", sol::property(
                 [](const AudioRef& a) { return std::string(AudioBusName(a.E.Get<AudioSourceComponent>().Bus)); },
                 [](const AudioRef& a, const std::string& v) { a.E.Get<AudioSourceComponent>().Bus = LuaAudioBus(v); }),
+            "occlusion", sol::property(
+                [](const AudioRef& a) { return a.E.Get<AudioSourceComponent>().Occlusion; },
+                [](const AudioRef& a, float v) { a.E.Get<AudioSourceComponent>().Occlusion = std::clamp(v, 0.0f, 1.0f); }),
+            "occluded", sol::readonly_property([this](const AudioRef& a) {   // how muffled it is now, 0..1
+                a.E.Get<AudioSourceComponent>();
+                return Audio ? Audio->SourceOcclusion(a.E.Handle) : 0.0f;
+            }),
             "playing", sol::readonly_property([this](const AudioRef& a) {
                 a.E.Get<AudioSourceComponent>();
                 return Audio && Audio->IsSourcePlaying(a.E.Handle);

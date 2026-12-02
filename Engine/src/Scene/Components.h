@@ -552,6 +552,9 @@ namespace Engine {
         float MinDistance = 1.0f;     // full volume inside this radius
         float MaxDistance = 25.0f;    // stops getting quieter beyond this
         AudioBus Bus = AudioBus::SFX; // the mixer bus it plays on (JSON "bus" only when not sfx)
+        // How much level geometry between the listener and a 3D source muffles it (quieter, high frequencies cut),
+        // 0..1; JSON "occlusion" only when not 1
+        float Occlusion = 1.0f;
     };
 
     // Marks an entity as part of a prefab instance (see Scene/Prefab.h). Path is relative to the

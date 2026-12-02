@@ -3,12 +3,23 @@
 #include <entt/entt.hpp>
 #include <glm/glm.hpp>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 
 namespace Engine {
 
     class Scene;
+
+    // Effects on a whole bus, applied in this order after its sounds are mixed: a low-pass filter (muffle: under
+    // water, behind a door), an echo (a delay fed back into itself) and a reverb (Freeverb: 8 combs and 4 all-passes
+    // per channel). Wet 0 = that effect off. Run-time only: Play stopping clears them.
+    struct AudioBusEffects {
+        float LowPass = 0.0f;                       // cut-off in Hz; 0 = off
+        float ReverbWet = 0.0f, ReverbRoom = 0.7f, ReverbDamping = 0.5f;   // room 0..1 = tail length, damping 0..1 = darker
+        float EchoWet = 0.0f, EchoDelay = 0.3f, EchoDecay = 0.4f;          // delay in seconds (0.01..2), decay 0..0.95
+        bool operator==(const AudioBusEffects&) const = default;
+    };
 
     // Sound through miniaudio. Two kinds:
     //  - one-shots: Play / PlayAt, fire and forget (coin pickups, impacts). Cleaned up when done.
@@ -19,6 +30,10 @@ namespace Engine {
     // Every sound plays on a bus (AudioMix.h): a miniaudio sound group with that bus's volume and mute,
     // under the master volume. Pause stops every bus but UI, so menu sounds still play.
     // If no audio device can be opened, everything here quietly does nothing (the mix is still kept).
+    // Occlusion: with a query set (GameSession: a ray against the level), every playing 3D source is tested each Update
+    // with three rays from the listener (to its centre and half a metre either side); the share blocked x the source's
+    // Occlusion eases in (about 0.15 s) and makes it quieter (down to 35%) and duller (a low-pass from 20 kHz down to
+    // 700 Hz per source). A 3D one-shot is tested once when it starts.
     class AudioEngine {
     public:
         explicit AudioEngine(std::string assetDir);
@@ -34,7 +49,7 @@ namespace Engine {
 
         // Sync entity sources with the scene: create new ones, follow transforms and settings,
         // drop the ones whose entity or component is gone. Call every frame while playing.
-        void Update(Scene& scene);
+        void Update(Scene& scene, float dt = 1.0f / 60.0f);
         void PlaySource(entt::entity e);        // (re)start from the beginning
         void StopSource(entt::entity e);
         bool IsSourcePlaying(entt::entity e) const;
@@ -59,6 +74,17 @@ namespace Engine {
         void SetMix(const AudioMix& mix);
         const AudioMix& GetMix() const;
         uint32_t Revision() const;
+
+        // Bus effects (see AudioBusEffects); ClearEffects = all off (StopAll does it too)
+        void SetBusEffects(AudioBus bus, const AudioBusEffects& fx);
+        const AudioBusEffects& GetBusEffects(AudioBus bus) const;
+        void ClearEffects();
+        float BusLevel(AudioBus bus) const;     // the bus's output peak lately (0..1, more if it clips), for meters
+
+        // true = something blocks the straight line between the two points
+        using OcclusionQuery = std::function<bool(const glm::vec3& from, const glm::vec3& to)>;
+        void SetOcclusionQuery(OcclusionQuery query);
+        float SourceOcclusion(entt::entity e) const;   // how muffled that entity's source is now, 0..1
 
         uint32_t VoiceCount() const;            // sounds currently alive (one-shots + sources)
         uint32_t VoiceCount(AudioBus bus) const;
