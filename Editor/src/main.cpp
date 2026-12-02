@@ -5296,6 +5296,12 @@ private:
                 ImGui::SetItemTooltip("Physics only moves it, never turns it: for characters (a pushed box\n"
                     "would tip over). Scripts can still turn it. Applies on the next Play.");
             }
+            if (rb.Type != BodyType::Static && !rb.IsTrigger) {
+                if (rb.Type == BodyType::Kinematic) ImGui::SameLine();
+                ImGui::Checkbox("Nav obstacle", &rb.NavObstacle);
+                ImGui::SetItemTooltip("The navigation grid treats it as part of the level (like a static body) and is\n"
+                    "baked again round it when it moves: doors, crates pushed about. Applies on the next Play.");
+            }
 
             if (ImGui::Button("Remove##rb")) e.Remove<RigidBodyComponent>();
             if (rb.Type != BodyType::Static && (e.Has<SpinComponent>() || e.Has<OrbitComponent>()) && rb.Type == BodyType::Dynamic)

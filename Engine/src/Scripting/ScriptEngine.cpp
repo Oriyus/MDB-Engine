@@ -611,6 +611,7 @@ namespace Engine {
             "type", sol::readonly_property([](const BodyRef& b) { return std::string(BodyTypeName(b.E.Get<RigidBodyComponent>().Type)); }),
             "trigger", sol::readonly_property([](const BodyRef& b) { return b.E.Get<RigidBodyComponent>().IsTrigger; }),
             "lock_rotation", sol::readonly_property([](const BodyRef& b) { return b.E.Get<RigidBodyComponent>().LockRotation; }),
+            "nav_obstacle", sol::readonly_property([](const BodyRef& b) { return b.E.Get<RigidBodyComponent>().NavObstacle; }),
             "mass", sol::readonly_property([](const BodyRef& b) { return b.E.Get<RigidBodyComponent>().Mass; }),
             "add_force", [this](const BodyRef& b, const glm::vec3& f) { b.E.Get<RigidBodyComponent>(); Physics->AddForce(b.E.Handle, f); },
             "add_impulse", [this](const BodyRef& b, const glm::vec3& i) { b.E.Get<RigidBodyComponent>(); Physics->AddImpulse(b.E.Handle, i); });
@@ -1083,6 +1084,7 @@ namespace Engine {
                     rb.Restitution = opts->get_or<float>("bounciness", rb.Restitution);
                     rb.IsTrigger = opts->get<sol::optional<bool>>("trigger").value_or(false);
                     rb.LockRotation = opts->get<sol::optional<bool>>("lock_rotation").value_or(false);
+                    rb.NavObstacle = opts->get<sol::optional<bool>>("nav_obstacle").value_or(false);
                     rb.InitialVelocity = opts->get<sol::optional<glm::vec3>>("velocity").value_or(glm::vec3(0.0f));
                 }
                 e.Owner->Registry().emplace_or_replace<RigidBodyComponent>(e.Handle, rb);
@@ -2647,12 +2649,19 @@ namespace Engine {
                 auto mn = t.get<sol::optional<glm::vec3>>("min");
                 auto mx = t.get<sol::optional<glm::vec3>>("max");
                 if (mn && mx) { s.AutoBounds = false; s.BoundsMin = *mn; s.BoundsMax = *mx; }
+                s.AutoRebake = t.get<sol::optional<bool>>("auto_rebake").value_or(s.AutoRebake);
+                s.RebakeInterval = t.get<sol::optional<float>>("rebake_interval").value_or(s.RebakeInterval);
             }
             NavConfig = s;
             NavTried = true;
             return Nav->Bake(*Physics, s) ? Nav->CellCount() : 0;
         });
         nav.set_function("baked", [this]() { return Nav && Nav->IsBaked(); });
+        // Bake again where a box (world min, max) is: after changing the level in ways physics doesn't report. Automatic
+        // re-bakes (static bodies added / removed / moved, NavObstacle bodies moving) need no call.
+        nav.set_function("rebake", [this](const glm::vec3& mn, const glm::vec3& mx) { return EnsureNav() && Nav->Rebake(*Physics, mn, mx); });
+        nav.set_function("rebake_count", [this]() { return Nav ? (int)Nav->RebakeCount() : 0; });   // partial bakes since the full one
+        nav.set_function("last_rebake_ms", [this]() { return Nav ? Nav->LastRebakeMs() : 0.0f; });
         nav.set_function("cell_size", [this]() { return EnsureNav() ? Nav->Settings().CellSize : NavConfig.CellSize; });
 
         nav.set_function("find_path", [this](const glm::vec3& from, const glm::vec3& to, sol::optional<sol::table> opts) -> sol::object {

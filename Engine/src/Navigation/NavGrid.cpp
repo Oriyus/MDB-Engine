@@ -57,10 +57,99 @@ namespace Engine {
 
     void NavGrid::Clear() {
         m_Baked = false;
+        m_RebakeCount = 0;
         m_W = m_D = 0;
         m_ColumnStart.clear();
         m_Cells.clear();
         m_Blocked.clear();
+    }
+
+    // ---- one column: every walkable height under its centre (bottom to top)
+    void NavGrid::ColumnHeights(const PhysicsWorld& physics, int ix, int iz, std::vector<float>& heights) const {
+        const NavSettings& s = m_Settings;
+        const float cs = s.CellSize;
+        const float cosSlope = std::cos(glm::radians(std::clamp(s.MaxSlope, 0.0f, 89.0f)));
+        const glm::vec3 up(0.0f, 1.0f, 0.0f);
+        const float lowRay = s.MaxStep + 0.05f, highRay = s.AgentHeight * 0.8f;
+        RayHit hit;
+        auto blockedRay = [&](const glm::vec3& o, const glm::vec3& d, float len) {
+            return len > 0.0f && physics.Raycast(o, d, len, hit, entt::null, true);
+        };
+        static thread_local std::vector<RayHit> hits;
+        const float x = m_Origin.x + (ix + 0.5f) * cs, z = m_Origin.y + (iz + 0.5f) * cs;
+        physics.RaycastAll(glm::vec3(x, m_Top, z), -up, m_Span, hits, true);
+        heights.clear();
+        for (const RayHit& h : hits) {                       // top down
+            if (h.Normal.y < cosSlope) continue;
+            const glm::vec3 p(x, h.Point.y, z);
+            bool dup = false;
+            for (float y : heights) dup |= std::abs(y - p.y) < 0.05f;
+            if (dup) continue;
+            if (blockedRay(p + up * 0.02f, up, s.AgentHeight - 0.02f)) continue;   // no head room
+            bool wall = false;                               // a wall closer than the agent radius
+            for (int k = 0; k < 8 && !wall; k++) {
+                const float a = k * 0.78539816f;
+                const glm::vec3 d(std::cos(a), 0.0f, std::sin(a));
+                wall = blockedRay(p + up * lowRay, d, s.AgentRadius)
+                    || ((k & 1) == 0 && blockedRay(p + up * highRay, d, s.AgentRadius));
+            }
+            if (wall) continue;
+            heights.push_back(p.y);
+        }
+        std::sort(heights.begin(), heights.end());           // bottom to top
+    }
+
+    // ---- a link from cell a to the column (nx, nz): a step up or down, nothing in the way at foot and chest height
+    int NavGrid::LinkTo(const PhysicsWorld& physics, int a, int nx, int nz) const {
+        if (nx < 0 || nz < 0 || nx >= m_W || nz >= m_D) return -1;
+        const NavSettings& s = m_Settings;
+        const float lowRay = s.MaxStep + 0.05f, highRay = s.AgentHeight * 0.8f;
+        const Cell& ca = m_Cells[a];
+        const int column = nz * m_W + nx;
+        int best = -1;
+        float bestDy = s.MaxStep + 1e-4f;
+        for (int i = m_ColumnStart[column]; i < m_ColumnStart[column + 1]; i++) {
+            const float dy = std::abs(m_Cells[i].Pos.y - ca.Pos.y);
+            if (dy <= bestDy) { bestDy = dy; best = i; }
+        }
+        if (best < 0) return -1;
+        const Cell& b = m_Cells[best];
+        const float base = std::max(ca.Pos.y, b.Pos.y);
+        glm::vec3 d = b.Pos - ca.Pos;
+        d.y = 0.0f;
+        const float len = glm::length(d);
+        RayHit hit;
+        for (float h : { lowRay, highRay }) {
+            const glm::vec3 o(ca.Pos.x, base + h, ca.Pos.z);
+            if (len > 0.0f && physics.Raycast(o, d, len, hit, entt::null, true)) return -1;
+        }
+        return best;
+    }
+
+    // ---- links of the given cells: orthogonal ones, made symmetric over `check`, then diagonals (only where both
+    // orthogonal neighbours link: no cutting corners), made symmetric again
+    void NavGrid::LinkCells(const PhysicsWorld& physics, const std::vector<int>& cells, const std::vector<int>& check) {
+        auto symmetric = [&](int first, int last) {
+            for (int i : check)
+                for (int d = first; d <= last; d++) {
+                    const int n = m_Cells[i].Link[d];
+                    if (n >= 0 && m_Cells[n].Link[kOpposite[d]] != i) m_Cells[i].Link[d] = -1;
+                }
+        };
+        for (int i : cells) {
+            const int ix = m_Cells[i].Column % m_W, iz = m_Cells[i].Column / m_W;
+            for (int d = 0; d < 4; d++) m_Cells[i].Link[d] = LinkTo(physics, i, ix + kDX[d], iz + kDZ[d]);
+        }
+        symmetric(0, 3);
+        for (int i : cells) {
+            Cell& c = m_Cells[i];
+            const int ix = c.Column % m_W, iz = c.Column / m_W;
+            for (int d = 4; d < 8; d++) {
+                const int ox = kDX[d] > 0 ? 0 : 1, oz = kDZ[d] > 0 ? 2 : 3;
+                c.Link[d] = (c.Link[ox] >= 0 && c.Link[oz] >= 0) ? LinkTo(physics, i, ix + kDX[d], iz + kDZ[d]) : -1;
+            }
+        }
+        symmetric(4, 7);
     }
 
     bool NavGrid::Bake(const PhysicsWorld& physics, const NavSettings& settings) {
@@ -87,97 +176,30 @@ namespace Engine {
             ENGINE_WARN("Navigation: {} x {} columns is too many, clamped to {} per side", m_W, m_D, kMaxColumns);
         m_W = std::clamp(m_W, 1, kMaxColumns);
         m_D = std::clamp(m_D, 1, kMaxColumns);
-
-        const float top = mx.y + 1.0f, span = mx.y - mn.y + 2.0f;
-        const float cosSlope = std::cos(glm::radians(std::clamp(s.MaxSlope, 0.0f, 89.0f)));
-        const glm::vec3 up(0.0f, 1.0f, 0.0f);
-        const float lowRay = s.MaxStep + 0.05f, highRay = s.AgentHeight * 0.8f;
-        RayHit hit;
-        auto blockedRay = [&](const glm::vec3& o, const glm::vec3& d, float len) {
-            return len > 0.0f && physics.Raycast(o, d, len, hit, entt::null, true);
-        };
+        m_Top = mx.y + 1.0f;
+        m_Span = mx.y - mn.y + 2.0f;
 
         // ---- 1. walkable surfaces: every upward-facing hit under each column centre
         m_ColumnStart.assign(size_t(m_W) * m_D + 1, 0);
-        std::vector<RayHit> hits;
         std::vector<float> heights;
-        for (int iz = 0; iz < m_D; iz++) {
+        for (int iz = 0; iz < m_D; iz++)
             for (int ix = 0; ix < m_W; ix++) {
                 const int column = iz * m_W + ix;
                 m_ColumnStart[column] = (int)m_Cells.size();
-                const float x = m_Origin.x + (ix + 0.5f) * cs, z = m_Origin.y + (iz + 0.5f) * cs;
-                physics.RaycastAll(glm::vec3(x, top, z), -up, span, hits, true);
-                heights.clear();
-                for (const RayHit& h : hits) {                       // top down
-                    if (h.Normal.y < cosSlope) continue;
-                    const glm::vec3 p(x, h.Point.y, z);
-                    bool dup = false;
-                    for (float y : heights) dup |= std::abs(y - p.y) < 0.05f;
-                    if (dup) continue;
-                    if (blockedRay(p + up * 0.02f, up, s.AgentHeight - 0.02f)) continue;   // no head room
-                    bool wall = false;                               // a wall closer than the agent radius
-                    for (int k = 0; k < 8 && !wall; k++) {
-                        const float a = k * 0.78539816f;
-                        const glm::vec3 d(std::cos(a), 0.0f, std::sin(a));
-                        wall = blockedRay(p + up * lowRay, d, s.AgentRadius)
-                            || ((k & 1) == 0 && blockedRay(p + up * highRay, d, s.AgentRadius));
-                    }
-                    if (wall) continue;
-                    heights.push_back(p.y);
-                }
-                std::sort(heights.begin(), heights.end());           // bottom to top
+                ColumnHeights(physics, ix, iz, heights);
                 for (float y : heights) {
                     Cell c;
-                    c.Pos = glm::vec3(x, y, z);
+                    c.Pos = glm::vec3(m_Origin.x + (ix + 0.5f) * cs, y, m_Origin.y + (iz + 0.5f) * cs);
                     c.Column = column;
                     m_Cells.push_back(c);
                 }
             }
-        }
         m_ColumnStart.back() = (int)m_Cells.size();
 
-        // ---- 2. links: a step up or down, with nothing in the way at foot and chest height
-        auto linkTo = [&](const Cell& a, int nx, int nz) -> int {
-            if (nx < 0 || nz < 0 || nx >= m_W || nz >= m_D) return -1;
-            const int column = nz * m_W + nx;
-            int best = -1;
-            float bestDy = s.MaxStep + 1e-4f;
-            for (int i = m_ColumnStart[column]; i < m_ColumnStart[column + 1]; i++) {
-                const float dy = std::abs(m_Cells[i].Pos.y - a.Pos.y);
-                if (dy <= bestDy) { bestDy = dy; best = i; }
-            }
-            if (best < 0) return -1;
-            const Cell& b = m_Cells[best];
-            const float base = std::max(a.Pos.y, b.Pos.y);
-            glm::vec3 d = b.Pos - a.Pos;
-            d.y = 0.0f;
-            const float len = glm::length(d);
-            for (float h : { lowRay, highRay }) {
-                const glm::vec3 o(a.Pos.x, base + h, a.Pos.z);
-                if (blockedRay(o, d, len)) return -1;
-            }
-            return best;
-        };
-        auto symmetric = [&](int first, int last) {
-            for (int i = 0; i < (int)m_Cells.size(); i++)
-                for (int d = first; d <= last; d++) {
-                    const int n = m_Cells[i].Link[d];
-                    if (n >= 0 && m_Cells[n].Link[kOpposite[d]] != i) m_Cells[i].Link[d] = -1;
-                }
-        };
-        for (Cell& c : m_Cells) {
-            const int ix = c.Column % m_W, iz = c.Column / m_W;
-            for (int d = 0; d < 4; d++) c.Link[d] = linkTo(c, ix + kDX[d], iz + kDZ[d]);
-        }
-        symmetric(0, 3);
-        for (Cell& c : m_Cells) {
-            const int ix = c.Column % m_W, iz = c.Column / m_W;
-            for (int d = 4; d < 8; d++) {
-                const int ox = kDX[d] > 0 ? 0 : 1, oz = kDZ[d] > 0 ? 2 : 3;   // no cutting corners
-                c.Link[d] = (c.Link[ox] >= 0 && c.Link[oz] >= 0) ? linkTo(c, ix + kDX[d], iz + kDZ[d]) : -1;
-            }
-        }
-        symmetric(4, 7);
+        // ---- 2. links
+        std::vector<int> all(m_Cells.size());
+        for (int i = 0; i < (int)all.size(); i++) all[i] = i;
+        LinkCells(physics, all, all);
 
         m_Blocked.assign(m_Cells.size(), 0);
         m_Baked = true;
@@ -188,6 +210,77 @@ namespace Engine {
         for (int c = 0; c + 1 < (int)m_ColumnStart.size(); c++) layered += m_ColumnStart[c + 1] - m_ColumnStart[c] > 1;
         ENGINE_INFO("Navigation: baked {} x {} columns of {:.2f} m, {} cells ({} columns with more than one layer) in {:.1f} ms",
             m_W, m_D, cs, m_Cells.size(), layered, m_BakeMs);
+        return true;
+    }
+
+    // Bake again only the columns a box (world space) touches, grown by the agent radius: something there moved,
+    // appeared or went away. Their cells are found anew; the links of those cells and of the ring of columns round
+    // them are made again (a link only joins neighbouring columns, so nothing further out can have changed). Cells
+    // elsewhere keep their links (renumbered), and blocked marks stay with the cells they were on.
+    bool NavGrid::Rebake(const PhysicsWorld& physics, const glm::vec3& boxMin, const glm::vec3& boxMax) {
+        if (!m_Baked) return false;
+        const auto t0 = std::chrono::steady_clock::now();
+        const NavSettings& s = m_Settings;
+        const float cs = s.CellSize, grow = s.AgentRadius + 0.05f;
+        const int x0 = std::max((int)std::floor((boxMin.x - grow - m_Origin.x) / cs), 0);
+        const int z0 = std::max((int)std::floor((boxMin.z - grow - m_Origin.y) / cs), 0);
+        const int x1 = std::min((int)std::floor((boxMax.x + grow - m_Origin.x) / cs), m_W - 1);
+        const int z1 = std::min((int)std::floor((boxMax.z + grow - m_Origin.y) / cs), m_D - 1);
+        if (x0 > x1 || z0 > z1) return false;                 // outside the grid
+        // A box reaching above the baked range (a stack of crates, a raised door): look down from above it
+        if (boxMax.y + 1.0f > m_Top) { m_Span += boxMax.y + 1.0f - m_Top; m_Top = boxMax.y + 1.0f; }
+        auto within = [&](int column, int ring) {
+            const int ix = column % m_W, iz = column / m_W;
+            return ix >= x0 - ring && ix <= x1 + ring && iz >= z0 - ring && iz <= z1 + ring;
+        };
+
+        // ---- new cells: the box's columns baked again, the others copied (old index -> new)
+        std::vector<Cell> cells;
+        cells.reserve(m_Cells.size() + 16);
+        std::vector<int> start(m_ColumnStart.size(), 0), remap(m_Cells.size(), -1);
+        std::vector<uint8_t> blocked;
+        blocked.reserve(m_Blocked.size() + 16);
+        std::vector<float> heights;
+        for (int column = 0; column < m_W * m_D; column++) {
+            start[column] = (int)cells.size();
+            const int first = m_ColumnStart[column], end = m_ColumnStart[column + 1];
+            if (!within(column, 0)) {
+                for (int i = first; i < end; i++) { remap[i] = (int)cells.size(); cells.push_back(m_Cells[i]); blocked.push_back(m_Blocked[i]); }
+                continue;
+            }
+            const int ix = column % m_W, iz = column / m_W;
+            ColumnHeights(physics, ix, iz, heights);
+            for (float y : heights) {
+                Cell c;
+                c.Pos = glm::vec3(m_Origin.x + (ix + 0.5f) * cs, y, m_Origin.y + (iz + 0.5f) * cs);
+                c.Column = column;
+                uint8_t mark = 0;                            // a blocked cell at about that height stays blocked
+                for (int i = first; i < end; i++) if (m_Blocked[i] && std::abs(m_Cells[i].Pos.y - y) < 0.1f) mark = 1;
+                cells.push_back(c);
+                blocked.push_back(mark);
+            }
+        }
+        start.back() = (int)cells.size();
+        // Links of copied cells point at copied cells (only the ring next to the box can reach into it, and the ring is
+        // linked again below): renumber them
+        for (Cell& c : cells)
+            for (int& l : c.Link) if (l >= 0) l = l < (int)remap.size() ? remap[l] : -1;
+        m_Cells.swap(cells);
+        m_ColumnStart.swap(start);
+        m_Blocked.swap(blocked);
+
+        // ---- links again: the box's columns and the ring round them; symmetry checked one ring further
+        std::vector<int> relink, check;
+        for (int i = 0; i < (int)m_Cells.size(); i++) {
+            if (within(m_Cells[i].Column, 1)) relink.push_back(i);
+            if (within(m_Cells[i].Column, 2)) check.push_back(i);
+        }
+        for (int i : relink) for (int& l : m_Cells[i].Link) l = -1;
+        LinkCells(physics, relink, check);
+
+        m_BakeCount++;
+        m_RebakeCount++;
+        m_RebakeMs = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t0).count();
         return true;
     }
 

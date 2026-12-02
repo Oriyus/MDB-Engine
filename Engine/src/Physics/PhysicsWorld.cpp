@@ -184,6 +184,9 @@ namespace Engine {
             std::vector<Record> m_Records;
         };
 
+        // Body user data of a RigidBody marked NavObstacle: staticOnly queries (the navigation bake, sight, cover) see it
+        constexpr JPH::uint64 kNavObstacleData = 1;
+
         // The bodies of one entity a query skips (its body, a character's inner body, its ragdoll parts)
         using IgnoreList = std::vector<JPH::BodyID>;
         inline bool Ignored(const IgnoreList& list, const JPH::BodyID& id) {
@@ -195,7 +198,7 @@ namespace Engine {
             explicit RayFilter(IgnoreList ignore, bool staticOnly = false) : m_Ignore(std::move(ignore)), m_StaticOnly(staticOnly) {}
             bool ShouldCollide(const JPH::BodyID& id) const override { return !Ignored(m_Ignore, id); }
             bool ShouldCollideLocked(const JPH::Body& body) const override {
-                return !body.IsSensor() && (!m_StaticOnly || body.IsStatic());
+                return !body.IsSensor() && (!m_StaticOnly || body.IsStatic() || body.GetUserData() == kNavObstacleData);
             }
         private:
             IgnoreList m_Ignore;
@@ -373,6 +376,9 @@ namespace Engine {
         // Kinematic: the world position at the last frame and the velocity the transform moved with since then
         glm::vec3 FramePos{ 0.0f }, FrameVel{ 0.0f };
         bool HasFramePos = false;
+        // Level geometry for navigation (static, or NavObstacle; not a trigger): its world box when last reported
+        bool Nav = false;
+        glm::vec3 NavMin{ 0.0f }, NavMax{ 0.0f };
     };
 
     // CharacterVirtual whose supporting volume (where ground contacts start) can follow a changed capsule
@@ -873,6 +879,7 @@ namespace Engine {
             }
             Bindings.clear();
             Characters.clear();
+            NavChanges.clear();
             BodyToEntity.clear();
             Touching.clear();
             Queued.clear();
@@ -909,6 +916,7 @@ namespace Engine {
 
         void RemoveBinding(std::unordered_map<entt::entity, Binding>::iterator it) {
             const uint32_t id = it->second.Id.GetIndexAndSequenceNumber();
+            if (it->second.Nav) NavChanges.emplace_back(it->second.NavMin, it->second.NavMax);
             CloseTouches(id);
             RemoveJointsWith(it->second.Id);
             auto& bi = System.GetBodyInterface();
@@ -1122,6 +1130,7 @@ namespace Engine {
             bs.mFriction = rb.Friction;
             bs.mRestitution = rb.Restitution;
             bs.mIsSensor = rb.IsTrigger;
+            if (rb.NavObstacle && !rb.IsTrigger && type != BodyType::Static) bs.mUserData = kNavObstacleData;
             if (motion == JPH::EMotionType::Dynamic) {
                 bs.mOverrideMassProperties = JPH::EOverrideMassProperties::CalculateInertia;
                 bs.mMassPropertiesOverride.mMass = std::max(rb.Mass, 0.001f);
@@ -1149,8 +1158,27 @@ namespace Engine {
             b.PrevRot = b.CurRot = q;
             b.WrittenRot = t.Rotation;
             BodyToEntity[id.GetIndexAndSequenceNumber()] = e;
+            b.Nav = !rb.IsTrigger && (type == BodyType::Static || rb.NavObstacle);
+            if (b.Nav) { NavBox(b); NavChanges.emplace_back(b.NavMin, b.NavMax); }
             return &(Bindings[e] = b);
         }
+
+        // Where a body is now (world box), kept in NavMin / NavMax
+        void NavBox(Binding& b) {
+            JPH::BodyLockRead lock(System.GetBodyLockInterface(), b.Id);
+            if (!lock.Succeeded()) return;
+            const JPH::AABox box = lock.GetBody().GetWorldSpaceBounds();
+            b.NavMin = ToGlm(box.mMin); b.NavMax = ToGlm(box.mMax);
+        }
+        // Level geometry for navigation that moved: the box it left and the box it is in now
+        void NavMoved(Binding& b) {
+            const glm::vec3 mn = b.NavMin, mx = b.NavMax;
+            NavBox(b);
+            if (glm::all(glm::lessThan(glm::abs(b.NavMin - mn), glm::vec3(0.01f))) && glm::all(glm::lessThan(glm::abs(b.NavMax - mx), glm::vec3(0.01f)))) return;
+            NavChanges.emplace_back(mn, mx);
+            NavChanges.emplace_back(b.NavMin, b.NavMax);
+        }
+        std::vector<std::pair<glm::vec3, glm::vec3>> NavChanges;   // boxes where level geometry changed (TakeNavChanges)
 
         // The binding for an entity, creating its body now if it has a RigidBody but no body yet
         Binding* Find(entt::entity e) {
@@ -1923,6 +1951,7 @@ namespace Engine {
                 b.PrevRot = b.CurRot = q;
                 b.WrittenPos = t.Position;
                 b.WrittenRot = t.Rotation;
+                if (b.Nav && b.Type == BodyType::Static) I.NavMoved(b);
             }
         }
 
@@ -2146,6 +2175,7 @@ namespace Engine {
         }
         scene.ApplyRagdolls();
         for (auto& [e, b] : I.Bindings) b.Force = glm::vec3(0.0f);   // add_force lasts one frame
+        for (auto& [e, b] : I.Bindings) if (b.Nav && b.Type != BodyType::Static) I.NavMoved(b);   // doors, pushed crates
 
         // Publish everything since the last Step (including bodies removed between steps)
         I.Events.swap(I.Queued);
@@ -2414,10 +2444,15 @@ namespace Engine {
         std::sort(hits.begin(), hits.end(), [](const RayHit& x, const RayHit& y) { return x.Distance < y.Distance; });
     }
 
+    void PhysicsWorld::TakeNavChanges(std::vector<std::pair<glm::vec3, glm::vec3>>& out) {
+        out.insert(out.end(), m_Impl->NavChanges.begin(), m_Impl->NavChanges.end());
+        m_Impl->NavChanges.clear();
+    }
+
     bool PhysicsWorld::StaticBounds(glm::vec3& mn, glm::vec3& mx) const {
         bool any = false;
         for (const auto& [e, b] : m_Impl->Bindings) {
-            if (b.Type != BodyType::Static || b.Trigger) continue;
+            if (!b.Nav) continue;
             JPH::BodyLockRead lock(m_Impl->System.GetBodyLockInterface(), b.Id);
             if (!lock.Succeeded()) continue;
             const JPH::AABox box = lock.GetBody().GetWorldSpaceBounds();

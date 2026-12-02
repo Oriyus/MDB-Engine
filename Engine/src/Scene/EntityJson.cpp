@@ -104,6 +104,7 @@ namespace Engine {
                                { "friction", rb.Friction },{ "restitution", rb.Restitution },
                                { "trigger", rb.IsTrigger } };
             if (rb.LockRotation) j["rigidBody"]["lockRotation"] = true;     // only when set (no new prefab overrides)
+            if (rb.NavObstacle) j["rigidBody"]["navObstacle"] = true;
         }
         if (e.Has<CharacterControllerComponent>()) {
             const auto& c = e.Get<CharacterControllerComponent>();
@@ -456,6 +457,7 @@ namespace Engine {
             rb.Restitution = jr.value("restitution", 0.2f);
             rb.IsTrigger = jr.value("trigger", false);
             rb.LockRotation = jr.value("lockRotation", false);
+            rb.NavObstacle = jr.value("navObstacle", false);
             e.Add<RigidBodyComponent>(rb);
         }
         if (j.contains("character")) {

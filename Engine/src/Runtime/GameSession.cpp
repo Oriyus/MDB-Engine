@@ -117,6 +117,7 @@ namespace Engine {
         if (m_Running) Stop();
         m_Physics->Reset();
         m_Nav->Clear();                  // the level may have changed: baked again on first use
+        m_NavPending.clear();
         *m_Fog = FogOfWar{};             // a script turns fog on again (and loads what was explored)
         m_Scene.Fog = FogOfWarState{};
         m_Scene.ResetParticles();        // emitters start over (the editor preview already ran them)
@@ -171,9 +172,41 @@ namespace Engine {
         m_Scripts->DispatchAnimationEvents(m_Scene);       // on_anim_event, "sound:" events
         { PROFILE_SCOPE("Scripts"); m_Scripts->Update(m_Scene, stepDt); }   // Lua on_update
         { PROFILE_SCOPE("Physics"); m_Physics->Step(m_Scene, stepDt, singleStep); }   // physics overrides dynamic transforms
+        { PROFILE_SCOPE("Navigation"); UpdateNavigation(realDt); }
         m_Scripts->DispatchCollisions(m_Scene);            // on_collision_* / on_trigger_*
         { PROFILE_SCOPE("Audio"); m_Audio->Update(m_Scene); }   // entity sounds follow their transforms
         if (m_Scripts->ConsumeRestartRequest()) RequestRestart();   // scene.restart(): next frame
+    }
+
+    // Level geometry changed (static bodies added, removed or moved; NavObstacle bodies moving): bake those parts of the
+    // grid again. Changes are gathered and done together at most every RebakeInterval seconds (a door swinging open is
+    // a few re-bakes, the last one where it stopped); boxes that touch are merged into one.
+    void GameSession::UpdateNavigation(float dt) {
+        m_Physics->TakeNavChanges(m_NavPending);
+        m_NavTimer += dt;
+        if (!m_Nav->IsBaked() || !m_Nav->Settings().AutoRebake) { m_NavPending.clear(); return; }   // (a bake sees it all)
+        if (m_NavPending.empty() || m_NavTimer < m_Nav->Settings().RebakeInterval) return;
+        const float gap = m_Nav->Settings().CellSize * 2.0f;
+        std::vector<std::pair<glm::vec3, glm::vec3>> merged;
+        for (const auto& b : m_NavPending) {
+            auto box = b;
+            for (bool again = true; again;) {
+                again = false;
+                for (size_t i = 0; i < merged.size(); i++) {
+                    const auto& m = merged[i];
+                    if (box.first.x > m.second.x + gap || m.first.x > box.second.x + gap ||
+                        box.first.z > m.second.z + gap || m.first.z > box.second.z + gap) continue;
+                    box = { glm::min(box.first, m.first), glm::max(box.second, m.second) };
+                    merged.erase(merged.begin() + i);
+                    again = true;
+                    break;
+                }
+            }
+            merged.push_back(box);
+        }
+        m_NavPending.clear();
+        for (const auto& b : merged) m_Nav->Rebake(*m_Physics, b.first, b.second);
+        m_NavTimer = 0.0f;
     }
 
     void GameSession::SetPaused(bool paused) { m_Audio->SetPaused(paused); }

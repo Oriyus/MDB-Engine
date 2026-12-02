@@ -15,6 +15,10 @@ namespace Engine {
         float MaxSlope = 40.0f;         // degrees: steeper surfaces are not walkable
         bool AutoBounds = true;         // bake over the bounds of every static body
         glm::vec3 BoundsMin{ -50.0f }, BoundsMax{ 50.0f };   // used when AutoBounds is off
+        // GameSession: when level geometry changes after the bake (a static body added, removed or moved, or a body marked
+        // NavObstacle moving: doors, pushed crates), re-bake the columns round it, at most every RebakeInterval seconds
+        bool AutoRebake = true;
+        float RebakeInterval = 0.2f;
     };
 
     struct NavPathOptions {
@@ -49,6 +53,10 @@ namespace Engine {
     class NavGrid {
     public:
         bool Bake(const PhysicsWorld& physics, const NavSettings& settings);
+        // Bake again only the columns a world box touches (grown by the agent radius) and relink round them. Cell numbers
+        // after them shift when a column gains or loses cells; blocked marks stay on their cells. False if not baked or
+        // the box misses the grid. Bodies the bake sees: static ones and NavObstacle ones (PhysicsWorld, staticOnly).
+        bool Rebake(const PhysicsWorld& physics, const glm::vec3& boxMin, const glm::vec3& boxMax);
         void Clear();
         bool IsBaked() const { return m_Baked; }
         const NavSettings& Settings() const { return m_Settings; }
@@ -92,6 +100,8 @@ namespace Engine {
         float CoverLow = 0.6f, CoverHigh = 1.5f;   // heights above the ground probed for cover
 
         float LastBakeMs() const { return m_BakeMs; }
+        float LastRebakeMs() const { return m_RebakeMs; }
+        uint32_t RebakeCount() const { return m_RebakeCount; }   // partial bakes since the last full one
 
         // ---- the column layout (fog of war and debug views work per column)
         int GridWidth() const { return m_W; }
@@ -113,11 +123,17 @@ namespace Engine {
         bool ColumnOf(float x, float z, int& ix, int& iz) const;
         int CellInColumn(int ix, int iz, float y) const;
         int StartCell(const glm::vec3& p) const;
+        void ColumnHeights(const PhysicsWorld& physics, int ix, int iz, std::vector<float>& heights) const;
+        int LinkTo(const PhysicsWorld& physics, int cell, int nx, int nz) const;
+        void LinkCells(const PhysicsWorld& physics, const std::vector<int>& cells, const std::vector<int>& check);
         bool LineClearFrom(int startCell, const glm::vec3& a, const glm::vec3& b, int goalCell) const;
 
         NavSettings m_Settings;
         bool m_Baked = false;
         float m_BakeMs = 0.0f;
+        float m_RebakeMs = 0.0f;
+        uint32_t m_RebakeCount = 0;
+        float m_Top = 0.0f, m_Span = 0.0f;   // the bake's downward rays: start height and length
         uint32_t m_BakeCount = 0;
         glm::vec2 m_Origin{ 0.0f };          // X/Z corner of column (0, 0)
         int m_W = 0, m_D = 0;                // columns along X and Z

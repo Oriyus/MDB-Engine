@@ -93,6 +93,9 @@ namespace Engine {
         // Dynamic only: physics never turns it (contacts and forces only move it). For characters: a pushed box would
         // tip over. Scripts can still turn it by setting its rotation.
         bool LockRotation = false;
+        // Kinematic or dynamic: the navigation grid treats it as level geometry (like a static body) and is re-baked round
+        // it when it moves (doors, crates pushed about). Also seen by line of sight and cover.
+        bool NavObstacle = false;
     };
 
     // A walking character (Jolt CharacterVirtual): an upright capsule moved by collision sweeps, not by the solver.

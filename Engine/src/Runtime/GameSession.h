@@ -89,6 +89,7 @@ namespace Engine {
         struct Campaign;
         nlohmann::json CaptureLevel(const std::vector<uint64_t>& exclude, nlohmann::json* game);
         bool EnterLevel(const nlohmann::json& enter, SceneSettings& settings);
+        void UpdateNavigation(float dt);   // re-bakes the grid where level geometry changed (NavSettings::AutoRebake)
 
         Scene& m_Scene;
         std::unique_ptr<PhysicsWorld> m_Physics;
@@ -98,6 +99,8 @@ namespace Engine {
         std::unique_ptr<PrefabLibrary> m_Prefabs;
         std::unique_ptr<ScriptEngine> m_Scripts;
         std::unique_ptr<Campaign> m_Campaign;
+        std::vector<std::pair<glm::vec3, glm::vec3>> m_NavPending;   // changed boxes not re-baked yet
+        float m_NavTimer = 1.0e9f;                                  // seconds since the last automatic re-bake
         bool m_Running = false;
     };
 

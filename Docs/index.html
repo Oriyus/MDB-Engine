@@ -968,6 +968,7 @@ audio.set_volume("music", 0.6)                    -- or "master"; audio.volume(b
 <table>
 <tr><th>Script</th><th>Checks</th></tr>
 <tr><td><code>nav_test.lua</code></td><td>Navigation grid (22 checks)</td></tr>
+<tr><td><code>nav_rebake_test.lua</code></td><td>Partial re-bakes: static walls added, moved and removed, a nav-obstacle door raised, a plain kinematic body ignored, blocked marks and far cells kept (17; <code>MDB_SCENE=demo.json</code>)</td></tr>
 <tr><td><code>save_test.lua</code></td><td>Saves, loads, level changes, restart (46)</td></tr>
 <tr><td><code>anim_save_test.lua</code></td><td>Animators in save games: graph state, phase and parameters, a cross-fade in progress, a clip's time (12; <code>MDB_SCENE=demo.json</code>)</td></tr>
 <tr><td><code>ui_test.lua</code></td><td>Laid-out UI with a simulated pointer (21)</td></tr>
@@ -2006,6 +2007,7 @@ nav.set_blocked(cell, true)                     -- a unit stands here; paths go 
 local y = nav.height(pos)
 local ok = nav.line_clear(a, b)</code></pre>
 <p>Other: <code>nav.baked()</code>, <code>nav.cell_size()</code>, <code>nav.nearest(pos [, max_dist [, free]])</code>, <code>nav.cell_position(cell)</code>, <code>nav.is_blocked(cell)</code>, <code>nav.clear_blocked()</code>.</p>
+<p><b>When the level changes during play</b>, the grid follows by itself: a static body added, removed or moved, or a body marked <b>Nav obstacle</b> (Inspector > Rigid Body, kinematic or dynamic; <code>add_body{ nav_obstacle = true }</code>, read <code>e.body.nav_obstacle</code>) moving, re-bakes only the cells round it (a door's old and new place), at most every 0.2 s while it keeps moving and once more where it stops. Nav obstacles are part of the level for line of sight and cover too. <code>nav.bake{ auto_rebake = false, rebake_interval = 0.5 }</code> changes that; <code>nav.rebake(min, max)</code> bakes a box again by hand; <code>nav.rebake_count()</code> and <code>nav.last_rebake_ms()</code> tell how often and how long (a few columns: about 10 ms in a Debug build, against about 0.5 s for a whole 40 x 40 grid). Cell numbers after a changed column move when it gains or loses cells, so look cells up again (<code>nav.cell_at</code>) rather than keeping them across a change; blocked marks stay where they were.</p>
 </section>
 
 <section class="doc" data-group="Scripting" id="script-saves">
