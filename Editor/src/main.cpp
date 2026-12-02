@@ -53,6 +53,7 @@
 #include "AnimGraphEditor.h"
 #include "BehaviorTreeEditor.h"
 #include "DatabaseEditor.h"
+#include "StringTableEditor.h"
 #include "UIEditor.h"
 #include "SequenceEditor.h"
 #include "MaterialEditor.h"
@@ -235,8 +236,12 @@ public:
         {
             ImGuiIO& io = ImGui::GetIO();
             io.IniFilename = "editor.ini";
+            // Latin with its extensions, Greek, Cyrillic, Vietnamese and punctuation: the string tables and dialogues show
+            // the project's languages (the game fonts' ranges, Runtime/GameUI)
+            static const ImWchar kEditorRanges[] = { 0x0020, 0x00FF, 0x0100, 0x024F, 0x0370, 0x03FF, 0x0400, 0x052F, 0x1E00, 0x1EFF,
+                                                     0x2000, 0x206F, 0x20A0, 0x20CF, 0x2100, 0x214F, 0x2190, 0x21FF, 0 };
             if (std::filesystem::exists("C:/Windows/Fonts/segoeui.ttf"))
-                io.Fonts->AddFontFromFileTTF("C:/Windows/Fonts/segoeui.ttf", 17.0f);
+                io.Fonts->AddFontFromFileTTF("C:/Windows/Fonts/segoeui.ttf", 17.0f, nullptr, kEditorRanges);
             else io.Fonts->AddFontDefault();
             if (std::filesystem::exists("C:/Windows/Fonts/consola.ttf"))
                 m_MonoFont = io.Fonts->AddFontFromFileTTF("C:/Windows/Fonts/consola.ttf", 15.0f);
@@ -356,6 +361,12 @@ public:
         m_Database.OnOpenAnimGraph = [this](const std::string& p) { m_AnimGraph.Open(p); m_ShowAnimGraph = true; };
         m_Database.OnPlaceNpc = [this](const std::string& id) { PlaceNpc(id, m_Camera->Position + m_Camera->GetFront() * 4.0f); };
         m_Database.TextureId = [this](const std::string& p) -> uint32_t { auto t = m_Resources->LoadTexture(p); return t ? t->GetID() : 0; };
+        m_Strings.OnSaved = [this]() { Engine::Localization::Get().Refresh(); };   // the game's tables follow at once
+        if (auto os = EnvVar("MDB_OPEN_STRINGS"); !os.empty()) {   // test hook: the String Tables window ("1" or a key)
+            m_ShowStrings = true;
+            if (os != "1") m_Strings.SelectKey(os);
+            if (EnvVar("MDB_SAVE_STRINGS") == "1") m_Strings.Save();   // re-save every table through the editor
+        }
         if (auto od = EnvVar("MDB_OPEN_DATABASE"); !od.empty()) {   // test hook: the Database window ("1", "npc:<id>", "item:<id>")
             m_ShowDatabase = true;
             if (od.rfind("npc:", 0) == 0) m_Database.SelectNpc(od.substr(4));
@@ -456,6 +467,8 @@ public:
         if (auto p = EnvVar("MDB_PREVIEW_ASSET"); !p.empty()) m_Preview.SetAsset(p);   // the Inspector's model preview
         m_History.Reset(m_Scene, m_Selected, m_Resources->Registry());
         if (EnvVar("MDB_PREFAB_STAGE_TEST") == "1") RunPrefabStageTest();   // before Play (Scripts/prefab_stage_test.lua)
+        if (EnvVar("MDB_STRINGS_TEST") == "1")       // the String Tables editor (Scripts/strings_test.lua)
+            RunStringTableSelfTest(Projects::Current().Root, Projects::Current().AssetDir());
         if (auto p = EnvVar("MDB_OPEN_PREFAB"); !p.empty()) OpenPrefabStage(p);   // prefab mode on that prefab
         // (with MDB_SCATTER_FILL, Play starts after the fill)
         if (EnvVar("MDB_AUTOPLAY") == "1" && EnvVar("MDB_SCATTER_FILL") != "1") m_PlayCmd = PlayCmd::Play;
@@ -541,7 +554,8 @@ public:
         bool kp = EdgePressed(Key::P, m_PDown);
         const bool dialogueKeys = (m_ShowDialogue && m_Dialogue.IsFocused()) || (m_ShowAnimGraph && m_AnimGraph.IsFocused()) || (m_ShowBehaviorTree && m_BehaviorTree.IsFocused()) ||
                                   (m_ShowDatabase && m_Database.IsFocused()) || (m_ShowUIEditor && m_UIEditor.IsFocused()) || (m_ShowSequencer && m_Sequencer.IsFocused()) ||
-                                  (m_ShowMaterialEditor && m_MaterialEditor.IsFocused()) || (m_ShowShaderGraph && m_ShaderGraph.IsFocused());   // those editors have their own shortcuts
+                                  (m_ShowMaterialEditor && m_MaterialEditor.IsFocused()) || (m_ShowShaderGraph && m_ShaderGraph.IsFocused()) ||
+                                  (m_ShowStrings && m_Strings.IsFocused());   // those editors have their own shortcuts
         // A closable game panel is up (inventory, a menu): Escape is its Back, not Stop
         const bool gameBack = m_PlayState == PlayState::Play && m_ViewingGame && m_Session->Scripts().WantsBack();
         if (!typing && kesc && !dialogueKeys && !gameBack) {
@@ -815,6 +829,11 @@ public:
                 ImGui::SetNextWindowDockID(vp->DockId, ImGuiCond_FirstUseEver);
             m_Database.Draw(&m_ShowDatabase);
         }
+        if (m_ShowStrings) {
+            if (ImGuiWindow* vp = ImGui::FindWindowByName("Viewport"); vp && vp->DockId)
+                ImGui::SetNextWindowDockID(vp->DockId, ImGuiCond_FirstUseEver);
+            m_Strings.Draw(&m_ShowStrings);
+        }
         if (m_ShowUIEditor) {
             if (ImGuiWindow* vp = ImGui::FindWindowByName("Viewport"); vp && vp->DockId)
                 ImGui::SetNextWindowDockID(vp->DockId, ImGuiCond_FirstUseEver);
@@ -849,6 +868,7 @@ public:
         DrawMaterialQuitModal();
         DrawShaderGraphQuitModal();
         DrawDatabaseQuitModal();
+        DrawStringsQuitModal();
         DrawUIQuitModal();
         DrawSequenceQuitModal();
         DrawGraphQuitModal();
@@ -917,6 +937,7 @@ public:
     // Quit (Esc in Edit mode or the window's close button): ask first if there are unsaved changes
     void RequestQuit() {
         if (m_Database.IsDirty() && !m_DbDiscarded) { m_AskDbQuit = true; m_ShowDatabase = true; return; }
+        if (m_Strings.IsDirty() && !m_StringsDiscarded) { m_AskStringsQuit = true; m_ShowStrings = true; return; }
         if (m_UIEditor.IsDirty() && !m_UIDiscarded) { m_AskUIQuit = true; m_ShowUIEditor = true; return; }
         if (m_Sequencer.IsDirty() && !m_SeqDiscarded) { m_AskSeqQuit = true; m_ShowSequencer = true; return; }
         if (m_MaterialEditor.IsDirty() && !m_MaterialDiscarded) { m_AskMaterialQuit = true; m_ShowMaterialEditor = true; return; }
@@ -1000,6 +1021,7 @@ public:
         unsaved(m_UIEditor.IsDirty(), "the UI Editor");
         unsaved(m_Sequencer.IsDirty(), "the Sequencer");
         unsaved(m_Database.IsDirty(), "the Database");
+        unsaved(m_Strings.IsDirty(), "the String Tables");
         unsaved(m_History.IsDirty(), "the scene");
         m_BuildCheckOnly = false;
         LOG_INFO("Build check: {} of {} assets used, {} error(s), {} warning(s) ({:.0f} ms)", m_BuildCheck->Ship.size(),
@@ -1262,6 +1284,7 @@ public:
 
     bool OnCloseRequested() override {
         if (m_Database.IsDirty() && !m_DbDiscarded && !m_QuitConfirmed) { m_AskDbQuit = true; m_ShowDatabase = true; return false; }
+        if (m_Strings.IsDirty() && !m_StringsDiscarded && !m_QuitConfirmed) { m_AskStringsQuit = true; m_ShowStrings = true; return false; }
         if (m_UIEditor.IsDirty() && !m_UIDiscarded && !m_QuitConfirmed) { m_AskUIQuit = true; m_ShowUIEditor = true; return false; }
         if (m_Sequencer.IsDirty() && !m_SeqDiscarded && !m_QuitConfirmed) { m_AskSeqQuit = true; m_ShowSequencer = true; return false; }
         if (m_MaterialEditor.IsDirty() && !m_MaterialDiscarded && !m_QuitConfirmed) { m_AskMaterialQuit = true; m_ShowMaterialEditor = true; return false; }
@@ -1397,6 +1420,21 @@ public:
         }
         ImGui::SameLine();
         if (ImGui::Button("Cancel", ImVec2(110, 0))) { m_AskUIQuit = false; m_SwitchProject.clear(); ImGui::CloseCurrentPopup(); }
+        ImGui::EndPopup();
+    }
+
+    // Quitting with unsaved changes in the String Tables window: asked first
+    void DrawStringsQuitModal() {
+        if (m_AskStringsQuit && !ImGui::IsPopupOpen("Unsaved string tables")) ImGui::OpenPopup("Unsaved string tables");
+        ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+        if (!ImGui::BeginPopupModal("Unsaved string tables", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
+        ImGui::TextUnformatted("The string tables (Assets/Localization) have unsaved changes.");
+        ImGui::Spacing();
+        if (ImGui::Button("Save", ImVec2(110, 0)) && m_Strings.Save()) { m_AskStringsQuit = false; ImGui::CloseCurrentPopup(); RequestQuit(); }
+        ImGui::SameLine();
+        if (ImGui::Button("Discard", ImVec2(110, 0))) { m_AskStringsQuit = false; m_StringsDiscarded = true; ImGui::CloseCurrentPopup(); RequestQuit(); }
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel", ImVec2(110, 0))) { m_AskStringsQuit = false; m_SwitchProject.clear(); ImGui::CloseCurrentPopup(); }
         ImGui::EndPopup();
     }
 
@@ -2931,6 +2969,7 @@ private:
             ImGui::MenuItem("AnimGraph Editor", nullptr, &m_ShowAnimGraph);
             ImGui::MenuItem("Behavior Tree Editor", nullptr, &m_ShowBehaviorTree);
             ImGui::MenuItem("Database", nullptr, &m_ShowDatabase);
+            ImGui::MenuItem("String Tables", nullptr, &m_ShowStrings);
             ImGui::MenuItem("UI Editor", nullptr, &m_ShowUIEditor);
             ImGui::MenuItem("Sequencer", nullptr, &m_ShowSequencer);
             ImGui::MenuItem("Material Editor", nullptr, &m_ShowMaterialEditor);
@@ -4199,6 +4238,8 @@ private:
                 break;
             case AssetBrowser::Action::OpenExternal:
                 if (a.Path == Engine::GameDatabase::kPath) { m_ShowDatabase = true; ImGui::SetWindowFocus("###DatabaseEditor"); break; }
+                if (a.Path.rfind("Localization/", 0) == 0 && a.Path.find('/', 13) == std::string::npos && a.Path.size() > 18 &&
+                    a.Path.compare(a.Path.size() - 5, 5, ".json") == 0) { m_ShowStrings = true; ImGui::SetWindowFocus("###StringTables"); break; }
                 if (!Platform::OpenWithSystem(m_Assets.Absolute(a.Path))) LOG_WARN("No program opens {}", a.Path);
                 break;
             }
@@ -7301,6 +7342,8 @@ private:
     DatabaseEditor m_Database{ Projects::Current().AssetDir() };   // the Database window (items, NPCs, stats)
     bool  m_ShowDatabase = false;
     bool  m_AskDbQuit = false, m_DbDiscarded = false;
+    StringTableEditor m_Strings{ Projects::Current().AssetDir() };   // the String Tables window (Assets/Localization)
+    bool  m_ShowStrings = false, m_AskStringsQuit = false, m_StringsDiscarded = false;
     UIEditor m_UIEditor{ Projects::Current().AssetDir() };   // the UI Editor (layouts in Assets/UI for ui.show)
     MaterialEditor m_MaterialEditor{ Projects::EngineDir(), Projects::Current().AssetDir() };   // .mat files
     ShaderGraphEditor m_ShaderGraph{ Projects::EngineDir(), Projects::Current().AssetDir() };    // .shadergraph files
