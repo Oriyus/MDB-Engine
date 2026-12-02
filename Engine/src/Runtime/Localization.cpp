@@ -4,6 +4,7 @@
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #ifdef _WIN32
@@ -66,9 +67,18 @@ namespace Engine {
         if (j.is_discarded() || !j.is_object()) { ENGINE_WARN("Localization: {} isn't valid JSON", path); return false; }
         out.Name = j.value("name", std::string());
         out.Strings.clear();
+        out.Plurals.clear();
         if (j.contains("strings") && j["strings"].is_object())
-            for (auto& [k, v] : j["strings"].items())
+            for (auto& [k, v] : j["strings"].items()) {
                 if (v.is_string()) out.Strings[k] = v.get<std::string>();
+                else if (v.is_object()) {                    // plural forms by category
+                    auto& forms = out.Plurals[k];
+                    for (auto& [cat, text] : v.items())
+                        if (text.is_string()) forms[cat] = text.get<std::string>();
+                    if (forms.empty()) { out.Plurals.erase(k); continue; }
+                    out.Strings[k] = forms.count("other") ? forms["other"] : forms.begin()->second;
+                }
+            }
         return true;
     }
 
@@ -94,6 +104,7 @@ namespace Engine {
             m_Tables[code] = std::move(t);
         }
         m_FolderStamp = FolderStamp(dir);
+        m_AssetPaths.clear();
         if (!m_Tables.count(m_Language)) m_Language = m_Tables.count(m_Default) || m_Tables.empty() ? m_Default : m_Tables.begin()->first;
         m_Revision++;
     }
@@ -107,7 +118,7 @@ namespace Engine {
 
     bool Localization::SetLanguage(const std::string& code) {
         if (!m_Tables.count(code)) return false;
-        if (code != m_Language) { m_Language = code; m_Revision++; }
+        if (code != m_Language) { m_Language = code; m_Revision++; m_AssetPaths.clear(); }
         return true;
     }
 
@@ -138,6 +149,92 @@ namespace Engine {
             if (s != t->second.Strings.end()) return &s->second;
         }
         return nullptr;
+    }
+
+    const std::string* Localization::FindPlural(const std::string& key, double n) const {
+        for (const std::string* code : { &m_Language, &m_Default }) {
+            auto t = m_Tables.find(*code);
+            if (t == m_Tables.end()) continue;
+            auto p = t->second.Plurals.find(key);
+            if (p != t->second.Plurals.end()) {
+                auto f = p->second.find(PluralCategory(*code, n));
+                if (f == p->second.end()) f = p->second.find("other");
+                return f != p->second.end() ? &f->second : &p->second.begin()->second;
+            }
+            auto s = t->second.Strings.find(key);
+            if (s != t->second.Strings.end()) return &s->second;
+        }
+        return nullptr;
+    }
+
+    bool Localization::IsPlural(const std::string& key) const {
+        for (const std::string* code : { &m_Language, &m_Default }) {
+            auto t = m_Tables.find(*code);
+            if (t == m_Tables.end()) continue;
+            if (t->second.Plurals.count(key)) return true;
+            if (t->second.Strings.count(key)) return false;
+        }
+        return false;
+    }
+
+    // CLDR plural rules (cardinal) for the common languages; others: "one" for exactly 1, else "other"
+    const char* Localization::PluralCategory(const std::string& language, double n) {
+        std::string lang = language.substr(0, language.find_first_of("-_"));
+        for (char& c : lang) c = (char)std::tolower((unsigned char)c);
+        const double an = std::fabs(n);
+        const bool integer = an == std::floor(an) && an < 1e15;
+        const long long i = (long long)std::floor(std::min(an, 1e15));
+        const long long m10 = i % 10, m100 = i % 100;
+        auto in = [&lang](std::initializer_list<const char*> set) {
+            for (const char* s : set) if (lang == s) return true;
+            return false;
+        };
+        if (in({ "ja", "zh", "ko", "vi", "th", "id", "ms", "lo", "my" })) return "other";
+        if (in({ "fr", "pt" })) return i <= 1 ? "one" : "other";                  // 0 and 1 (and 1.5) are singular
+        const bool few = m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14);
+        if (in({ "ru", "uk", "be" })) {
+            if (!integer) return "other";
+            if (m10 == 1 && m100 != 11) return "one";
+            return few ? "few" : "many";
+        }
+        if (in({ "sr", "hr", "bs", "sh" })) {
+            if (!integer) return "other";
+            if (m10 == 1 && m100 != 11) return "one";
+            return few ? "few" : "other";
+        }
+        if (lang == "pl") {
+            if (!integer) return "other";
+            if (i == 1) return "one";
+            return few ? "few" : "many";
+        }
+        if (in({ "cs", "sk" })) {
+            if (!integer) return "many";
+            if (i == 1) return "one";
+            return i >= 2 && i <= 4 ? "few" : "other";
+        }
+        if (lang == "ar") {
+            if (!integer) return "other";
+            if (i == 0) return "zero";
+            if (i == 1) return "one";
+            if (i == 2) return "two";
+            if (m100 >= 3 && m100 <= 10) return "few";
+            if (m100 >= 11) return "many";
+            return "other";
+        }
+        return integer && i == 1 ? "one" : "other";
+    }
+
+    std::string Localization::AssetPath(const std::string& path) const {
+        if (m_AssetDir.empty() || path.empty()) return path;
+        const std::string cacheKey = m_Language + "|" + path;
+        if (auto c = m_AssetPaths.find(cacheKey); c != m_AssetPaths.end()) return c->second;
+        std::string out = path;
+        for (const std::string* code : { &m_Language, &m_Default }) {
+            const std::string candidate = "Localization/" + *code + "/" + path;
+            std::error_code ec;
+            if (fs::is_regular_file(fs::u8path(m_AssetDir + candidate), ec)) { out = candidate; break; }
+        }
+        return m_AssetPaths[cacheKey] = out;
     }
 
     std::string Localization::Text(const std::string& key, const std::string& fallback) const {

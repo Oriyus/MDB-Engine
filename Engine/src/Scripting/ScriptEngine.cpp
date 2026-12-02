@@ -3413,7 +3413,7 @@ namespace Engine {
         // ---- data files: any JSON under Assets as a Lua table (dialogues, item tables, quest lists)
         sol::table dataT = lua.create_named_table("data");
         dataT.set_function("load", [this](const std::string& path) -> std::tuple<sol::object, sol::object> {
-            std::ifstream in(AssetDir + path);
+            std::ifstream in(AssetDir + Localization::Get().AssetPath(path));   // the language's copy if there is one
             if (!in) return { sol::make_object(*Lua, sol::lua_nil), sol::make_object(*Lua, "can't open " + path) };
             try {
                 nlohmann::json j;
@@ -3427,17 +3427,33 @@ namespace Engine {
 
         // ---- loc: the game's text in the player's language (Runtime/Localization; UI text also takes {@key})
         sol::table loc = lua.create_named_table("loc");
-        loc.set_function("get", [this](const std::string& key, sol::optional<sol::table> vars) {
-            const std::string* s = Localization::Get().Find(key);
+        // loc.get(key, vars): vars.n (a number) picks a plural form; loc.plural(key, n, vars) the same with n given
+        auto locText = [this](const std::string& key, sol::optional<double> n, sol::optional<sol::table> vars) {
+            const Localization& l = Localization::Get();
+            const std::string* s = n ? l.FindPlural(key, *n) : l.Find(key);
             std::string text = s ? *s : key;
-            if (vars) {
-                std::unordered_map<std::string, std::string> v;
-                sol::function tostr = (*Lua)["tostring"];
-                for (auto& [k, val] : *vars) if (k.is<std::string>()) v[k.as<std::string>()] = tostr(val).get<std::string>();
-                text = Localization::Format(text, v);
+            std::unordered_map<std::string, std::string> v;
+            sol::function tostr = (*Lua)["tostring"];
+            if (n) {                                          // whole numbers without ".0"
+                char buf[48];
+                if (*n == std::floor(*n) && std::fabs(*n) < 1e15) std::snprintf(buf, sizeof buf, "%lld", (long long)*n);
+                else std::snprintf(buf, sizeof buf, "%g", *n);
+                v["n"] = buf;
             }
-            return text;
+            if (vars) for (auto& [k, val] : *vars) if (k.is<std::string>()) v[k.as<std::string>()] = tostr(val).get<std::string>();
+            return Localization::Format(text, v);
+        };
+        loc.set_function("get", [locText](const std::string& key, sol::optional<sol::table> vars) {
+            sol::optional<double> n;
+            if (vars) { sol::object o = (*vars)["n"]; if (o.is<double>()) n = o.as<double>(); }
+            return locText(key, n, vars);
         });
+        loc.set_function("plural", [locText](const std::string& key, double n, sol::optional<sol::table> vars) { return locText(key, n, vars); });
+        loc.set_function("is_plural", [](const std::string& key) { return Localization::Get().IsPlural(key); });
+        loc.set_function("plural_category", [](double n, sol::optional<std::string> lang) {
+            return std::string(Localization::PluralCategory(lang.value_or(Localization::Get().Language()), n));
+        });
+        loc.set_function("asset", [](const std::string& path) { return Localization::Get().AssetPath(path); });
         loc.set_function("has", [](const std::string& key) { return Localization::Get().Find(key) != nullptr; });
         loc.set_function("expand", [](const std::string& text) { return Localization::Get().Expand(text); });
         loc.set_function("language", []() { return Localization::Get().Language(); });

@@ -9,6 +9,7 @@
     "menu.keys": "Esc resume  ·  R restart  ·  Q quit  ·  F11 full screen",
     "menu.audio": "Audio",
     "menu.controls": "Controls",
+    "boxes": { "one": "{n} box", "other": "{n} boxes" },
     "menu.language": "Language",
     "menu.back": "Back",
     "menu.esc_back": "Esc back",

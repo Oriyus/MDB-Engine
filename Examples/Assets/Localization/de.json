@@ -9,6 +9,7 @@
     "menu.keys": "Esc weiter  ·  R neu starten  ·  Q beenden  ·  F11 Vollbild",
     "menu.audio": "Ton",
     "menu.controls": "Steuerung",
+    "boxes": { "one": "{n} Kiste", "other": "{n} Kisten" },
     "menu.vibration": "Vibration",
     "menu.on": "Ein",
     "menu.off": "Aus",

@@ -43,6 +43,20 @@ namespace Engine {
 
         // The text of a key in the current language, else the default's; null if neither has it
         const std::string* Find(const std::string& key) const;
+        // Plural forms: a table's value may be an object of CLDR categories instead of a string,
+        //   "coins": { "one": "{n} coin", "other": "{n} coins" }      (sr: "one", "few", "other"; ar: also "zero", "two", "many")
+        // FindPlural picks the form for n by the language's rule (PluralCategory); a missing category falls back to
+        // "other". Find / Expand give "other" for such a key. A plain string key gives that string for any n.
+        const std::string* FindPlural(const std::string& key, double n) const;
+        bool IsPlural(const std::string& key) const;
+        // The CLDR plural category of n in a language ("en", "sr-Latn"): zero, one, two, few, many or other
+        static const char* PluralCategory(const std::string& language, double n);
+
+        // Localized assets: Assets/Localization/<code>/<path> replaces Assets/<path> for that language (a voice line,
+        // an image with text on it, a data file). Returns the path to use, relative to Assets: the current language's
+        // copy, else the default language's, else `path` itself. Sounds, ui.image and data.load go through it.
+        std::string AssetPath(const std::string& path) const;
+
         // Find, else `fallback` (the engine's own menus pass their English)
         std::string Text(const std::string& key, const std::string& fallback) const;
         // Replaces every {@key} (a key: letters, digits, '.', '_', '-', ':') by its text (missing: the key itself)
@@ -57,7 +71,13 @@ namespace Engine {
         uint64_t Revision() const { return m_Revision; }
 
     private:
-        struct Table { std::string Name; std::unordered_map<std::string, std::string> Strings; int64_t Stamp = 0; };
+        struct Table {
+            std::string Name;
+            std::unordered_map<std::string, std::string> Strings;   // plural keys: their "other" form
+            std::unordered_map<std::string, std::unordered_map<std::string, std::string>> Plurals;
+            int64_t Stamp = 0;
+        };
+        mutable std::unordered_map<std::string, std::string> m_AssetPaths;   // "<lang>|<path>" -> resolved (cleared on changes)
         bool ReadTable(const std::string& path, Table& out) const;
         std::string m_AssetDir, m_Language = "en", m_Default = "en";
         std::unordered_map<std::string, Table> m_Tables;

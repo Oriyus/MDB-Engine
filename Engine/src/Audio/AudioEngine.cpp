@@ -1,4 +1,5 @@
 #include "Audio/AudioEngine.h"
+#include "Runtime/Localization.h"
 #include "Scene/Scene.h"
 #include "Scene/Components.h"
 #include "Core/Log.h"
@@ -248,7 +249,7 @@ namespace Engine {
             auto v = std::make_unique<Voice>();
             v->Bus = bus;
             const ma_uint32 flags = MA_SOUND_FLAG_DECODE | (spatial ? 0 : MA_SOUND_FLAG_NO_SPATIALIZATION);
-            const std::string path = AssetDir + clip;
+            const std::string path = AssetDir + Localization::Get().AssetPath(clip);   // a voice line in the player's language
             if (ma_sound_init_from_file(&Engine, path.c_str(), flags, &Groups[(int)bus], nullptr, &v->Sound) != MA_SUCCESS) {
                 if (Missing.insert(clip).second) ENGINE_WARN("Audio: can't load '{}'", path);
                 return nullptr;

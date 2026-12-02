@@ -9,6 +9,7 @@
     "menu.keys": "Esc настави  ·  R поново  ·  Q изађи  ·  F11 цео екран",
     "menu.audio": "Звук",
     "menu.controls": "Контроле",
+    "boxes": { "one": "{n} кутија", "few": "{n} кутије", "other": "{n} кутија" },
     "menu.vibration": "Вибрација",
     "menu.on": "Укључено",
     "menu.off": "Искључено",
