@@ -33,6 +33,8 @@
 #include "Runtime/GameSession.h"
 #include "Runtime/GameUI.h"
 #include "Runtime/UILayout.h"
+#include "Runtime/Localization.h"
+#include "Core/SettingsFile.h"
 #include "Audio/AudioEngine.h"
 
 #include <glad/glad.h>
@@ -175,6 +177,19 @@ public:
         nlohmann::json bindings;                 // ... and controls (applied when the scripts start)
         if (LoadInputBindings(m_Cfg.SettingsFile, bindings)) m_Session->Scripts().SetInputOverrides(bindings);
         m_Video = m_SavedVideo = m_Cfg.Video;   // ... and video (the window already opened with it)
+        // ... and the language (before any script starts): the player's choice, else the system's if the game has it,
+        // else the project's default (Runtime/Localization). MDB_LANGUAGE=<code> overrides (tests, screen captures).
+        {
+            Localization& loc = Localization::Get();
+            loc.Load(m_Cfg.AssetDir);
+            nlohmann::json j;
+            if (ReadSettingsSection(m_Cfg.SettingsFile, "language", j) && j.is_string()) m_SavedLanguage = j.get<std::string>();
+            std::string lang = m_SavedLanguage;
+            if (const char* e = std::getenv("MDB_LANGUAGE")) lang = e;
+            if (lang.empty() || !loc.Has(lang)) lang = loc.Match(Localization::SystemLocale());
+            if (!lang.empty()) loc.SetLanguage(lang);
+            m_ChosenLanguage = m_SavedLanguage;
+        }
         m_Session->Scripts().SetVideo(this);
         m_Session->Scripts().SetSettingsFile(m_Cfg.SettingsFile);   // prefs.* (the game's own options)
 
@@ -368,6 +383,7 @@ public:
     void OnShutdown() override {
         SaveMix();
         SaveInput();
+        SaveLanguage();
         SaveVideo();
 #ifdef __EMSCRIPTEN__
         EM_ASM({ if (Module.gameEnded) Module.gameEnded(); });   // the page writes the saves back and says so
@@ -417,19 +433,21 @@ public:
         po.X = 0.5f; po.Y = 0.47f; po.W = 380.0f;
         po.Padding = 22.0f;
         m_Menu.BeginPanel("pause", po);
-        m_Menu.Label("Paused", MenuLabel(48.0f));
+        m_Menu.Label(Tr("menu.paused", "Paused"), MenuLabel(48.0f));
         m_Menu.Space(6.0f);
-        const char* labels[] = { "Resume", "Settings", "Restart", "Quit" };
+        const char* ids[] = { "resume", "settings", "restart", "quit" };
+        const std::string labels[] = { Tr("menu.resume", "Resume"), Tr("menu.settings", "Settings"), Tr("menu.restart", "Restart"), Tr("menu.quit", "Quit") };
         int clicked = -1;
         for (int i = 0; i < 4; i++) {
             UIButtonOptions b;
+            b.Id = ids[i];                       // (the label changes with the language; the focus mustn't)
             b.Fill = true;
             b.H = 50.0f;
             b.Size = 24.0f;
             if (m_Menu.Button(labels[i], b)) clicked = i;
         }
         m_Menu.Space(4.0f);
-        m_Menu.Label("Esc resume  \xC2\xB7  R restart  \xC2\xB7  Q quit  \xC2\xB7  F11 full screen", MenuLabel(15.0f, true));   // UTF-8 middle dots
+        m_Menu.Label(Tr("menu.keys", "Esc resume  \xC2\xB7  R restart  \xC2\xB7  Q quit  \xC2\xB7  F11 full screen"), MenuLabel(15.0f, true));   // UTF-8 middle dots
         m_Menu.EndPanel();
 
         // Acted on next frame by OnUpdate (or right away for quitting)
@@ -446,10 +464,14 @@ public:
         po.X = 0.5f; po.Y = 0.47f; po.W = 760.0f;
         po.Padding = 22.0f;
         m_Menu.BeginPanel("settings", po);
-        m_Menu.Label("Settings", MenuLabel(44.0f));
-        m_SettingsTab = m_Menu.Tabs("settings_tab", { "Audio", "Controls" }, m_SettingsTab);
+        m_Menu.Label(Tr("menu.settings", "Settings"), MenuLabel(44.0f));
+        std::vector<std::string> tabs = { Tr("menu.audio", "Audio"), Tr("menu.controls", "Controls") };
+        const bool languages = Engine::Localization::Get().Languages().size() > 1;   // a Language tab when there is a choice
+        if (languages) tabs.push_back(Tr("menu.language", "Language"));
+        m_SettingsTab = std::min(m_Menu.Tabs("settings_tab", tabs, m_SettingsTab), (int)tabs.size() - 1);
         m_Menu.Space(6.0f);
         if (m_SettingsTab == 1) DrawControlsTab();
+        else if (m_SettingsTab == 2) DrawLanguageTab();
         else DrawAudioTab();
 
         m_Menu.Space(6.0f);
@@ -458,17 +480,46 @@ public:
         back.H = 50.0f;
         back.Size = 24.0f;
         back.Disabled = m_Capture.Active();
-        const bool leave = m_Menu.Button("Back", back);
-        m_Menu.Label("Esc back", MenuLabel(15.0f, true));
+        back.Id = "back";
+        const bool leave = m_Menu.Button(Tr("menu.back", "Back"), back);
+        m_Menu.Label(Tr("menu.esc_back", "Esc back"), MenuLabel(15.0f, true));
         m_Menu.EndPanel();
         if (leave) LeaveSettings();
     }
+
+    // Language: a button per string table (Runtime/Localization); the choice applies at once and is saved with the
+    // other settings (scripts get the "language_changed" event)
+    void DrawLanguageTab() {
+        using namespace Engine;
+        Localization& loc = Localization::Get();
+        for (const auto& [code, name] : loc.Languages()) {
+            UIButtonOptions b;
+            b.Id = "lang:" + code;
+            b.Fill = true;
+            b.H = 42.0f;
+            b.Size = 21.0f;
+            b.Selected = code == loc.Language();
+            if (m_Menu.Button(name, b) && code != loc.Language()) {
+                const std::string before = loc.Language();
+                loc.SetLanguage(code);
+                m_ChosenLanguage = code;
+                m_Session->Scripts().EmitEvent("language_changed", { { "language", code }, { "previous", before } });
+            }
+        }
+    }
+
+    void SaveLanguage() {
+        if (m_ChosenLanguage != m_SavedLanguage && Engine::WriteSettingsSection(m_Cfg.SettingsFile, "language", m_ChosenLanguage))
+            m_SavedLanguage = m_ChosenLanguage;
+    }
+
+    static std::string Tr(const char* key, const char* english) { return Engine::Localization::Get().Text(key, english); }
 
     void DrawAudioTab() {
         using namespace Engine;
         AudioEngine& audio = m_Session->Audio();
         AudioMix mix = audio.GetMix();
-        m_Menu.Label("Volume", MenuLabel(20.0f, true));
+        m_Menu.Label(Tr("menu.volume", "Volume"), MenuLabel(20.0f, true));
         m_Menu.Space(4.0f);
 
         bool changed = false;
@@ -478,6 +529,7 @@ public:
             float& volume = master ? mix.Master : mix.Volume[bus];
             bool& muted = master ? mix.MasterMuted : mix.Muted[bus];
             const std::string name = master ? "Master" : AudioBusLabel((AudioBus)bus);
+            const std::string shown = master ? Tr("menu.master", "Master") : Tr(("menu.bus." + std::string(AudioBusName((AudioBus)bus))).c_str(), name.c_str());
             m_Menu.BeginRow(14.0f);
             UITextOptions t;
             t.Size = 20.0f;
@@ -485,7 +537,7 @@ public:
             t.Align = 2;
             t.Bold = true;
             t.Muted = muted;
-            m_Menu.Label(name, t);
+            m_Menu.Label(shown, t);
             UISliderOptions s;
             s.W = 300.0f;
             s.H = 26.0f;
@@ -506,7 +558,7 @@ public:
             b.Size = 18.0f;
             b.HasColor = muted;
             b.Color = glm::vec3(0.35f, 0.16f, 0.16f);
-            if (m_Menu.Button(muted ? "Muted" : "On", b)) { muted = !muted; changed = true; }
+            if (m_Menu.Button(muted ? Tr("menu.muted", "Muted") : Tr("menu.on", "On"), b)) { muted = !muted; changed = true; }
             m_Menu.EndRow();
         }
         if (changed) audio.SetMix(mix);
@@ -528,8 +580,8 @@ public:
         };
         m_Menu.BeginRow(kRowGap);
         header("", kLabelW);
-        header("Keyboard / mouse", kCellW);
-        header("Gamepad", kCellW);
+        header(Tr("menu.keyboard_mouse", "Keyboard / mouse"), kCellW);
+        header(Tr("menu.gamepad", "Gamepad"), kCellW);
         m_Menu.EndRow();
 
         int rows = 0;
@@ -543,7 +595,11 @@ public:
                 m_Menu.BeginRow(kRowGap);
                 UITextOptions t;
                 t.Size = 19.0f; t.Width = kLabelW; t.Align = 2; t.Bold = true;
-                m_Menu.Label(slots == 1 ? a.DisplayLabel() : a.DisplayLabel() + " " + InputSlotKey(a.Type, s), t);
+                {   // string table keys "input.<action>" and "input.<action>.<slot>" translate the rows (Runtime/Localization)
+                    const std::string key = "input." + a.Name;
+                    const std::string english = slots == 1 ? a.DisplayLabel() : a.DisplayLabel() + " " + InputSlotKey(a.Type, s);
+                    m_Menu.Label(slots == 1 ? Tr(key.c_str(), english.c_str()) : Tr((key + "." + InputSlotKey(a.Type, s)).c_str(), english.c_str()), t);
+                }
                 for (int dev = 0; dev < 2; dev++) {
                     const bool gamepad = dev == 1;
                     const bool capturing = m_Capture.Active() && m_Capture.Gamepad() == gamepad &&
@@ -559,7 +615,7 @@ public:
                     b.W = kCellW; b.H = 34.0f; b.Size = 17.0f;
                     b.Selected = capturing;
                     if (capturing) text = "...";
-                    else if (text.empty()) { text = "(none)"; b.HasColor = true; b.Color = glm::vec3(0.16f, 0.17f, 0.2f); }
+                    else if (text.empty()) { text = Tr("menu.none", "(none)"); b.HasColor = true; b.Color = glm::vec3(0.16f, 0.17f, 0.2f); }
                     if (m_Menu.Button(text, b) && !m_Capture.Active() && !m_InputWait) {
                         m_Capture.Begin(gamepad);
                         m_CaptureAction = a.Name;
@@ -570,14 +626,14 @@ public:
                 m_Menu.EndRow();
             }
         }
-        if (rows == 0) m_Menu.Label("This game has no controls to change.", MenuLabel(19.0f, true));
+        if (rows == 0) m_Menu.Label(Tr("menu.no_controls", "This game has no controls to change."), MenuLabel(19.0f, true));
         m_Menu.EndScroll();
 
         // What is going on: the capture's keys, or what the last change did
         std::string note = m_ControlsNote;
         if (m_Capture.Active())
-            note = m_Capture.Gamepad() ? "Press a button or push a stick  \xC2\xB7  Start cancels  \xC2\xB7  Back clears"
-                                       : "Press a key or mouse button  \xC2\xB7  Esc cancels  \xC2\xB7  Delete clears";
+            note = m_Capture.Gamepad() ? Tr("menu.capture_pad", "Press a button or push a stick  \xC2\xB7  Start cancels  \xC2\xB7  Back clears")
+                                       : Tr("menu.capture_key", "Press a key or mouse button  \xC2\xB7  Esc cancels  \xC2\xB7  Delete clears");
         m_Menu.Space(4.0f);
         UITextOptions nt = MenuLabel(17.0f, !m_Capture.Active());
         nt.Shadow = false;
@@ -588,9 +644,10 @@ public:
         reset.H = 40.0f;
         reset.Size = 20.0f;
         reset.Disabled = m_Capture.Active() || m_Session->Scripts().InputOverrides().empty();
-        if (m_Menu.Button("Reset to defaults", reset)) {
+        reset.Id = "reset_controls";
+        if (m_Menu.Button(Tr("menu.reset_controls", "Reset to defaults"), reset)) {
             m_Session->Scripts().SetInputOverrides(nlohmann::json::object());
-            m_ControlsNote = "Controls are back to the game's defaults.";
+            m_ControlsNote = Tr("menu.controls_reset", "Controls are back to the game's defaults.");
         }
     }
 
@@ -643,6 +700,7 @@ public:
         m_ControlsNote.clear();
         SaveMix();
         SaveInput();
+        SaveLanguage();
     }
 
     void SaveInput() {
@@ -698,7 +756,8 @@ private:
     struct LevelLook { bool AO = true, Bloom = true, Shadows = true, Fog = false; float Exposure = 1.0f; };
     LevelLook m_LevelLook;                   // the level's own render switches, before the player's video settings
     nlohmann::json m_SavedInput = nlohmann::json::object();   // the same for the binding overrides
-    int m_SettingsTab = 0;                   // Audio, Controls
+    int m_SettingsTab = 0;                   // Audio, Controls, Language (when the game has more than one)
+    std::string m_SavedLanguage, m_ChosenLanguage;   // the settings file's "language" ("" = none: the system's), and the menu's choice
     Engine::InputCapture m_Capture;          // Controls: waiting for the key / button to bind
     std::string m_CaptureAction;
     int m_CaptureSlot = 0;

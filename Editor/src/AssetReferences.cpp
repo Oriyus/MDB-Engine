@@ -780,6 +780,7 @@ UsedAssets FindUsedAssets(const std::string& projectDir, const std::string& asse
     add("Data/database.json", "always read (the game database)");
     add("Data/input.json", "always read (input actions)");
     addFolder("Scripts/Lib", "always read (script libraries)");
+    addFolder("Localization", "always read (string tables)");
     for (const std::string& rel : all)
         for (const std::string& pattern : include)
             if (Engine::Project::Matches(rel, pattern)) { add(rel, "\"Always include\": " + pattern); break; }

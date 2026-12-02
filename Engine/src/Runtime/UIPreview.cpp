@@ -1,4 +1,5 @@
 #include "Runtime/UIPreview.h"
+#include "Runtime/Localization.h"
 
 #include <sol/sol.hpp>
 #include <algorithm>
@@ -88,6 +89,13 @@ namespace Engine {
         m->Lua = std::make_unique<sol::state>();
         sol::state& lua = *m->Lua;
         lua.open_libraries(sol::lib::base, sol::lib::math, sol::lib::string, sol::lib::table);
+        {   // loc.get / has / expand / language, as in a game (Runtime/Localization)
+            sol::table loc = lua.create_named_table("loc");
+            loc.set_function("get", [](const std::string& k) { const std::string* s = Localization::Get().Find(k); return s ? *s : k; });
+            loc.set_function("has", [](const std::string& k) { return Localization::Get().Find(k) != nullptr; });
+            loc.set_function("expand", [](const std::string& t) { return Localization::Get().Expand(t); });
+            loc.set_function("language", []() { return Localization::Get().Language(); });
+        }
         m->Env = lua.create_table();
         sol::table meta = lua.create_table();
         meta["__index"] = lua.globals();

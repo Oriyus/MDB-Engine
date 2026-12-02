@@ -21,6 +21,10 @@
 -- has_item). event is a name sent with events.emit(name, { dialogue, node, speaker }) to every script's
 -- on_event. Text takes ui.label markup, and {=expr} is replaced by the expression's value.
 -- The runner itself sends "dialogue_started" and "dialogue_ended" ({ dialogue, speaker }).
+-- Translations (Runtime/Localization): a line's text comes from the string table key "dialogue.<name>.<node id>" when
+-- the current language (or the default) has it, its speaker from "...<node id>.speaker", choice i from
+-- "...<node id>.choice<i>" and its tooltip from "...<node id>.why<i>"; otherwise the file's own text. {@key} works
+-- inside any of them too. So a dialogue is translated without touching its file.
 
 dialogue = dialogue or {}
 dialogue.helpers = dialogue.helpers or {}
@@ -67,6 +71,13 @@ local function fire(talk, name, node)
     events.emit(name, { dialogue = talk.name, node = node and node.id, speaker = talk.speaker_entity })
 end
 
+-- The current language's text for a dialogue key, else the file's; {@key} markup expanded either way
+local function tr(talk, key, text)
+    local full = "dialogue." .. talk.name .. key
+    if loc and loc.has(full) then return loc.get(full) end
+    return loc and loc.expand(text) or text
+end
+
 local function interpolate(talk, text, where)
     return (text:gsub("{=(.-)}", function(code)
         local fn = compile(talk, code, true, where)
@@ -93,14 +104,15 @@ function Talk:go(id)
             run(self, node.action, where)
             fire(self, node.event, node)
             self.node = node
-            self.speaker = (node.speaker and node.speaker ~= "") and node.speaker or self.default_speaker
-            self.text = interpolate(self, node.text or "", where)
+            local k = "." .. node.id
+            self.speaker = tr(self, k .. ".speaker", (node.speaker and node.speaker ~= "") and node.speaker or self.default_speaker)
+            self.text = interpolate(self, tr(self, k, node.text or ""), where)
             self.options = {}
             for i, c in ipairs(node.choices or {}) do
                 local ok = test(self, c.cond, where .. " choice " .. i)
                 if ok or c.show == "disabled" then
-                    table.insert(self.options, { text = interpolate(self, c.text or "", where), enabled = ok,
-                                                 why = c.why, choice = c })
+                    table.insert(self.options, { text = interpolate(self, tr(self, k .. ".choice" .. i, c.text or ""), where), enabled = ok,
+                                                 why = c.why and tr(self, k .. ".why" .. i, c.why), choice = c })
                 end
             end
             return

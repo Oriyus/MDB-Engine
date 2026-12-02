@@ -14,6 +14,7 @@ namespace Engine {
     //   { "title": "My Game", "scene": "main.json", "width": 1280, "height": 720, "fullscreen": false,
     //     "vsync": true, "exclude": ["Scripts/*_test.lua"], "include": ["Dialogues/*"], "allAssets": false, "webTextures": true,
     //     "fonts": { "regular": "Fonts/x-Regular.ttf", "bold": "Fonts/x-Bold.ttf" } }
+    // "language": the string tables' default language (Assets/Localization/<code>.json; Runtime/Localization), else "en".
     // "fonts": the game UI's two fonts (files under Assets; Runtime/GameUI LoadGameFonts), else the engine's own.
     // "scene" is the start scene (in Assets/Scenes). "exclude" lists files under Assets that Build Game
     // leaves out ('*' matches anything, including '/'). Build Game ships only the assets the game uses (found by
@@ -34,6 +35,7 @@ namespace Engine {
         bool AllAssets = false;                // ship every asset, used or not
         bool WebTextures = true;               // web builds pack the BC7 texture cache
         std::string FontRegular, FontBold;     // under Assets ("" = the engine's fonts)
+        std::string Language;                  // the default language of the string tables ("" = "en"; Runtime/Localization)
 
         std::string AssetDir() const { return Root + "Assets/"; }
         std::string File() const { return Root + "project.json"; }

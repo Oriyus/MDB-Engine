@@ -539,6 +539,8 @@ namespace Engine {
         // what applied (scripts change it too, with input.set_bindings), for the app to save. InputActions is the
         // live map, DefaultInputActions the project's (both read at Start).
         void SetInputOverrides(const nlohmann::json& overrides);
+        // Queues an event for every script's on_event(self, name, data) (data: JSON -> a Lua table); nothing while stopped
+        void EmitEvent(const std::string& name, const nlohmann::json& data);
         const nlohmann::json& InputOverrides() const;
         const InputMap& InputActions() const;
         const InputMap& DefaultInputActions() const;

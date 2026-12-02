@@ -895,7 +895,7 @@ audio.set_volume("music", 0.6)                    -- or "master"; audio.volume(b
 { "title": "My Game", "scene": "main.json", "width": 1600, "height": 900, "fullscreen": true, "vsync": true,
   "exclude": ["Scripts/*_test.lua"],
   "fonts": { "regular": "Fonts/MyFont-Regular.ttf", "bold": "Fonts/MyFont-Bold.ttf" } }</code></pre>
-<p><b>fonts</b> sets the game UI's two fonts (TrueType files under Assets): <i>regular</i> for laid-out labels and <code>ui.text</code> with <code>regular = true</code>, <i>bold</i> for titles, buttons, <code>{b}</code> markup and other <code>ui.text</code>. Without it (or if a file is missing, which the log says) the engine's own are used: Segoe UI on Windows, Roboto / Droid Sans on the web. They load with Latin, Latin-1, Latin Extended-A and general punctuation (dashes, curly quotes, bullet, ellipsis). Ship the font's licence with it (e.g. <code>Fonts/OFL.txt</code>). The editor reads them when it opens the project.</p>
+<p><b>fonts</b> sets the game UI's two fonts (TrueType files under Assets): <i>regular</i> for laid-out labels and <code>ui.text</code> with <code>regular = true</code>, <i>bold</i> for titles, buttons, <code>{b}</code> markup and other <code>ui.text</code>. Without it (or if a file is missing, which the log says) the engine's own are used: Segoe UI on Windows, Roboto / Droid Sans on the web. They load with Latin (Latin-1, Extended-A and -B, Vietnamese), Greek, Cyrillic, general punctuation and currency signs (see <a href="#localization">Localization</a>). <b>language</b> names the default string table (<code>Assets/Localization/&lt;code&gt;.json</code>, else <code>en</code>). Ship the font's licence with it (e.g. <code>Fonts/OFL.txt</code>). The editor reads them when it opens the project.</p>
 <ul>
   <li><b>File › New Project</b>: pick an empty folder; the project is made there and opened.</li>
   <li><b>File › Open Project / Recent Projects</b>: the editor restarts on that project (asking about unsaved changes first). It reopens the last project next time; the window title shows which one is open.</li>
@@ -1045,7 +1045,7 @@ MDBEditor.exe &gt; log.txt</code></pre>
   <li>Navigation bakes once, single-threaded, from static bodies only.</li>
   <li>Terrain: level of detail without blending between levels (a chunk changes level in one step, within the error), one material blend of 4 layers (no per-layer normal maps), no holes; scripts can read it but not sculpt it.</li>
   <li>Saves: no thumbnails or file versioning.</li>
-  <li>UI: no keyboard/gamepad focus, no text input, Latin glyphs only.</li>
+  <li>UI: Latin, Greek and Cyrillic glyphs only (no CJK, Arabic or right-to-left text).</li>
   <li>Dialogue: no voice, portraits or localization; Lua errors appear at run time.</li>
 </ul>
 </section>
@@ -2121,6 +2121,30 @@ for i, o in ipairs(talk.options) do
     if ui.button(o.text, { disabled = not o.enabled, tooltip = o.why }) then talk:choose(i) end
 end
 if #talk.options == 0 and ui.button("Continue") then talk:continue() end</code></pre>
+</section>
+
+<section class="doc" data-group="Scripting" id="localization">
+<h2>Localization (languages)</h2>
+<p>A game's text can come in several languages. Each language is one <b>string table</b> in <code>Assets/Localization/&lt;code&gt;.json</code>, named by its code (<code>en</code>, <code>de</code>, <code>sr</code>, <code>pt-BR</code>):</p>
+<pre><code>{ "name": "Deutsch",
+  "strings": { "menu.resume": "Weiter", "coins": "{n} Münzen", "dialogue.sage.5": "Was möchtest du wissen?" } }</code></pre>
+<p><code>name</code> is what the language menu shows (in that language). <code>project.json</code>'s <code>"language"</code> names the <b>default</b> table (else <code>en</code>): a key the current language lacks comes from it, and a key no table has shows as the key itself, so gaps are easy to spot. Tables edited while the editor runs are read again within a second; Build Game always ships the folder.</p>
+<p><b>Using keys.</b> Write <code>{@key}</code> anywhere in UI text: labels, buttons, panel titles, tabs, tooltips, text field hints, the old positional <code>ui.text</code>, UI Editor layouts and database names and descriptions shown through them. The text is replaced before it is measured, so wrapping and auto-sized panels fit the translation. What a player types into a text field is never expanded. In code:</p>
+<pre><code>loc.get("coins", { n = game.gold })   -- the current language's text; {n} replaced by the value (missing key: the key)
+loc.has("coins")                      -- true if the current or the default table has it
+loc.expand("{@menu.resume}!")         -- replaces every {@key} in a string
+loc.language()                        -- "de"
+loc.default_language()                -- "en"
+loc.set_language("de")                -- false if there is no such table; sends "language_changed" to every on_event
+loc.languages()                       -- { { code = "de", name = "Deutsch" }, ... } (sorted by code)
+
+function on_event(self, name, data)
+    if name == "language_changed" then rebuild_signs(data.language, data.previous) end
+end</code></pre>
+<p><b>Dialogues</b> are translated without touching their files: the runner takes a line's text from the key <code>dialogue.&lt;dialogue name&gt;.&lt;node id&gt;</code> when the table has it, its speaker from <code>...&lt;node id&gt;.speaker</code>, choice <i>i</i> from <code>...&lt;node id&gt;.choice&lt;i&gt;</code> and its tooltip from <code>...&lt;node id&gt;.why&lt;i&gt;</code>; untranslated nodes keep the file's text. Markup and <code>{=expr}</code> work in translations too (the node ids are shown in the Dialogue Editor).</p>
+<p><b>The player's language.</b> Game.exe takes the language saved in the player's settings file (<code>"language"</code>), else the system's language when the game has a table for it (<code>de-AT</code> matches <code>de-AT</code>, then <code>de</code>; the web build asks the browser), else the default. When a game has more than one table, the pause menu's Settings gets a <b>Language</b> tab; the choice applies at once and is saved. The engine's own menus look up <code>menu.*</code> keys (<code>menu.resume</code>, <code>menu.bus.music</code>... see <code>Examples/Assets/Localization/en.json</code> for the full list) and the Controls tab <code>input.&lt;action&gt;</code> / <code>input.&lt;action&gt;.&lt;slot&gt;</code> (<code>input.jump</code>, <code>input.move.up</code>); without them they stay English. In the editor, <b>Play &gt; Language</b> switches the language for play-testing and the UI Editor's preview. Test hook: <code>MDB_LANGUAGE=&lt;code&gt;</code> (editor and Game).</p>
+<p><b>Fonts.</b> The game fonts now hold Latin (with Extended-A and -B), Greek, Cyrillic, Vietnamese, general punctuation and currency signs, as far as the font file has them (Segoe UI on Windows and the web build's Roboto / Droid Sans have them all). Chinese, Japanese, Korean, Arabic and other scripts need a font of your own (<code>project.json</code> <code>"fonts"</code>) and aren't in the glyph ranges yet; right-to-left text isn't laid out.</p>
+<p>Example: <code>Examples/Assets/Localization</code> has English, German and Serbian (Cyrillic): the pause menu, <code>UI/options.json</code>, the input actions and the sage's dialogue (all of it in German, some in Serbian). <code>Scripts/loc_test.lua</code> checks it (15 checks: <code>MDB_SCENE=demo.json MDB_AUTOPLAY=1 MDB_TEST_SCRIPT=Scripts/loc_test.lua</code>).</p>
 </section>
 
 <section class="doc" data-group="Scripting" id="script-examples">

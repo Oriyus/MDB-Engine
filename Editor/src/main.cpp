@@ -32,6 +32,7 @@
 #include "Runtime/ResourceLibrary.h"
 #include "Runtime/GameSession.h"
 #include "Runtime/GameUI.h"
+#include "Runtime/Localization.h"
 #include "Navigation/NavGrid.h"
 #include "DemoLevels.h"
 #include "EditorHistory.h"
@@ -103,6 +104,10 @@ public:
         m_Renderer = std::make_unique<SceneRenderer>(Projects::EngineDir(), Projects::Current().AssetDir());
         Splash::Report(0.10f, "Starting physics, audio and scripting");
         m_Session = std::make_unique<GameSession>(m_Scene, Projects::Current().AssetDir(), Projects::EngineDir(), m_Resources->Registry());
+        // String tables (Play > Language picks one; MDB_LANGUAGE=<code> for tests)
+        Localization::Get().Load(Projects::Current().AssetDir());
+        if (const char* lang = std::getenv("MDB_LANGUAGE"); lang && !Localization::Get().SetLanguage(lang))
+            LOG_WARN("MDB_LANGUAGE: no string table for '{}'", lang);
         m_TerrainEditor.OnEditMaterial = [this](const std::string& path) { m_MaterialEditor.Open(path); m_ShowMaterialEditor = true; };
         // Renaming / moving assets: the files' references are rewritten by the Assets panel, the rest is ours
         m_Assets.CanMove = [this](const AssetRefs::Plan& plan) { return CanMoveAssets(plan); };
@@ -717,6 +722,7 @@ public:
             m_MaterialCheck = 0.0f;
             m_Resources->RefreshShaderGraphs([this](const std::string& p) { return m_ShaderGraph.Holds(p); });
             m_Resources->RefreshMaterials([this](const Engine::MaterialAsset& m) { return m_MaterialEditor.Holds(m); });
+            Engine::Localization::Get().Refresh();      // string tables edited while the editor runs
         }
 
         glViewport(0, 0, (int)GetWindow().GetWidth(), (int)GetWindow().GetHeight());
@@ -2692,6 +2698,22 @@ private:
             ImGui::SetItemTooltip("During Play, show the scene's primary Camera entity.\n"
                 "Untick to fly the editor camera (and use editor shortcuts) while the game runs.");
             if (ImGui::MenuItem("Reload Scripts", "F5", false, playing)) m_ReloadScripts = true;
+            {   // the game's language (Assets/Localization/<code>.json): UI {@key} text, loc.get, translated dialogues
+                Engine::Localization& loc = Engine::Localization::Get();
+                const auto langs = loc.Languages();
+                if (ImGui::BeginMenu("Language", !langs.empty())) {
+                    for (const auto& [code, name] : langs) {
+                        const std::string label = name + "  (" + code + (code == loc.DefaultLanguage() ? ", default)" : ")");
+                        if (ImGui::MenuItem(label.c_str(), nullptr, code == loc.Language()) && code != loc.Language()) {
+                            const std::string before = loc.Language();
+                            loc.SetLanguage(code);
+                            if (playing) m_Session->Scripts().EmitEvent("language_changed", { { "language", code }, { "previous", before } });
+                        }
+                    }
+                    ImGui::EndMenu();
+                }
+                if (langs.empty()) ImGui::SetItemTooltip("Add string tables in Assets/Localization (en.json, de.json...) to translate the game.");
+            }
             ImGui::Separator();
             ImGui::TextDisabled("T throws a ball while playing");
             ImGui::EndMenu();

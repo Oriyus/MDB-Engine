@@ -1,6 +1,7 @@
 #include "Runtime/GameUI.h"
 #include "Renderer/Texture.h"
 #include "Core/Log.h"
+#include "Runtime/Localization.h"
 
 #include <algorithm>
 #include <cfloat>
@@ -13,9 +14,12 @@ namespace Engine {
     UIFonts LoadGameFonts(const std::string& regularFile, const std::string& boldFile) {
         ImGuiIO& io = ImGui::GetIO();
         if (io.Fonts->Fonts.empty()) io.Fonts->AddFontDefault();
-        // Latin, Latin-1, Latin Extended-A (c with caron, s with caron, d with stroke...) and general punctuation
-        // (dashes, curly quotes, bullet, ellipsis); the atlas only holds the glyphs asked for
-        static const ImWchar kRanges[] = { 0x0020, 0x00FF, 0x0100, 0x017F, 0x2010, 0x2030, 0 };
+        // Latin, Latin-1, Latin Extended-A and -B (c with caron, s with caron, d with stroke, Romanian...), Greek,
+        // Cyrillic (Russian, Ukrainian, Serbian, Bulgarian...), Latin Extended Additional (Vietnamese), general
+        // punctuation (dashes, curly quotes, bullet, ellipsis, guillemets) and currency signs (euro): what string tables
+        // in those languages need (Localization). The atlas only holds the glyphs asked for (and the font has).
+        static const ImWchar kRanges[] = { 0x0020, 0x00FF, 0x0100, 0x024F, 0x0370, 0x03FF, 0x0400, 0x052F, 0x1E00, 0x1EFF,
+                                           0x2010, 0x205E, 0x20A0, 0x20BF, 0 };
         // the large bold: printable ASCII only, so its big glyphs stay a small part of the atlas
         static const ImWchar kLargeRanges[] = { 0x0020, 0x007E, 0 };
         std::string boldPath;
@@ -114,7 +118,10 @@ namespace Engine {
                 if (!it.Regular && fonts.BoldLarge && px > kLargeFrom
                     && std::all_of(it.Text.begin(), it.Text.end(), [](char c) { return (unsigned char)c < 0x80; }))
                     font = fonts.BoldLarge;
-                DrawLabel(dl, font, px, at(it.X, it.Y), it.Align, it.Text, it.Color, it.Alpha, it.Shadow);
+                if (Localization::NeedsExpand(it.Text))           // positional ui.text: {@key} (Localization)
+                    DrawLabel(dl, font, px, at(it.X, it.Y), it.Align, Localization::Get().Expand(it.Text), it.Color, it.Alpha, it.Shadow);
+                else
+                    DrawLabel(dl, font, px, at(it.X, it.Y), it.Align, it.Text, it.Color, it.Alpha, it.Shadow);
                 break;
             }
 

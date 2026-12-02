@@ -18,6 +18,7 @@
 #include "Scene/EntityJson.h"          // glm <-> json
 #include "Renderer/MaterialAsset.h"
 #include "Runtime/UILayout.h"
+#include "Runtime/Localization.h"
 #include "Runtime/UIDocument.h"
 #include "Runtime/GameDatabase.h"
 #include "Runtime/Characters.h"
@@ -3194,6 +3195,38 @@ namespace Engine {
             }
         });
 
+        // ---- loc: the game's text in the player's language (Runtime/Localization; UI text also takes {@key})
+        sol::table loc = lua.create_named_table("loc");
+        loc.set_function("get", [this](const std::string& key, sol::optional<sol::table> vars) {
+            const std::string* s = Localization::Get().Find(key);
+            std::string text = s ? *s : key;
+            if (vars) {
+                std::unordered_map<std::string, std::string> v;
+                sol::function tostr = (*Lua)["tostring"];
+                for (auto& [k, val] : *vars) if (k.is<std::string>()) v[k.as<std::string>()] = tostr(val).get<std::string>();
+                text = Localization::Format(text, v);
+            }
+            return text;
+        });
+        loc.set_function("has", [](const std::string& key) { return Localization::Get().Find(key) != nullptr; });
+        loc.set_function("expand", [](const std::string& text) { return Localization::Get().Expand(text); });
+        loc.set_function("language", []() { return Localization::Get().Language(); });
+        loc.set_function("default_language", []() { return Localization::Get().DefaultLanguage(); });
+        loc.set_function("set_language", [this](const std::string& code) {
+            Localization& l = Localization::Get();
+            const std::string before = l.Language();
+            if (!l.SetLanguage(code)) return false;
+            if (before != code && Events.size() < 1024)       // every script's on_event gets "language_changed"
+                Events.push_back({ "language_changed", sol::make_object(*Lua, Lua->create_table_with("language", code, "previous", before)) });
+            return true;
+        });
+        loc.set_function("languages", [this]() {
+            sol::table t = Lua->create_table();
+            int i = 1;
+            for (const auto& [code, name] : Localization::Get().Languages()) t[i++] = Lua->create_table_with("code", code, "name", name);
+            return t;
+        });
+
         BindDatabase();             // db.*, e.npc, e.pickup, scene.spawn_npc / spawn_pickup / pickups / npcs
         BindMaterials();            // material.get / set / exists
         BindUIDocuments();          // ui.show
@@ -4021,6 +4054,12 @@ namespace Engine {
         return scale;
     }
 
+    void ScriptEngine::EmitEvent(const std::string& name, const nlohmann::json& data) {
+        Impl& m = *m_Impl;
+        if (!m.Lua || m.Events.size() >= 1024) return;
+        m.Events.push_back({ name, m.FromJson(data) });
+    }
+
     void ScriptEngine::Start(Scene& scene) {
         Impl& m = *m_Impl;
         if (m.Lua) Stop(scene);
@@ -4042,6 +4081,7 @@ namespace Engine {
         m.SimPointer = false;
         m.UIWarned = false;
         m.Errors.clear();
+        Localization::Get().Ensure(m.AssetDir);   // string tables (re-read when changed; the language stays)
         m.Lua = std::make_unique<sol::state>();
         m.BindApi();
         m.SimPad = false;

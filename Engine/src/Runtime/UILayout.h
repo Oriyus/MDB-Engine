@@ -261,6 +261,7 @@ namespace Engine {
         Rect Clip() const;
         ImFont* FontFor(bool bold);
         float Measure(const std::string& text, float size, bool bold);
+        bool m_RawText = false;                  // a text field draws what was typed: no {@key} expansion (Localization)
         glm::vec2 LayoutText(const std::string& text, float x, float y, float width, const UITextOptions& o, bool emit);
 
         ImFont* m_Bold = nullptr;

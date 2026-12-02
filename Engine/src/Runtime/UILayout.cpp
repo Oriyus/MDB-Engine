@@ -1,5 +1,6 @@
 #include "Runtime/UILayout.h"
 #include "Core/Input.h"
+#include "Runtime/Localization.h"
 
 #include <imgui.h>
 #include <algorithm>
@@ -327,7 +328,7 @@ namespace Engine {
     void UIContext::EmitText(const std::string& text, float x, float y, float size, const glm::vec3& color, float alpha,
         bool bold, bool shadow, int align) {
         ScriptUIItem& t = Emit(ScriptUIItem::Type::Text, x, y, 0, 0);
-        t.Text = text;
+        t.Text = !m_RawText && Localization::NeedsExpand(text) ? Localization::Get().Expand(text) : text;
         t.Size = size;
         t.Color = color;
         t.Alpha = alpha;
@@ -449,6 +450,7 @@ namespace Engine {
 
     float UIContext::Measure(const std::string& text, float size, bool bold) {
         if (text.empty()) return 0.0f;
+        if (!m_RawText && Localization::NeedsExpand(text)) return Measure(Localization::Get().Expand(text), size, bold);
         ImFont* f = FontFor(bold);
         if (!f) return 0.5f * size * (float)text.size();
         return f->CalcTextSizeA(size, FLT_MAX, 0.0f, text.c_str()).x;
@@ -463,7 +465,9 @@ namespace Engine {
 
     // Lays text out from (x, y), wrapping at `width` (0: only at line breaks). Returns the widest
     // line and the height. emit: also write the text items (lines aligned within `width`).
-    glm::vec2 UIContext::LayoutText(const std::string& text, float x, float y, float width, const UITextOptions& o, bool emit) {
+    glm::vec2 UIContext::LayoutText(const std::string& source, float x, float y, float width, const UITextOptions& o, bool emit) {
+        // {@key} -> the current language's text first, so it is measured and wrapped as itself (Localization)
+        const std::string& text = Localization::NeedsExpand(source) ? Localization::Get().Expand(source) : source;
         const float size = o.Size > 0.0f ? o.Size : Theme.TextSize;
         const glm::vec3 base = o.HasColor ? o.Color : (o.Muted ? Theme.MutedColor : Theme.TextColor);
         std::vector<Piece> pieces = ParseMarkup(text, base, o.Bold);
@@ -1101,7 +1105,11 @@ namespace Engine {
         m_Panels.push_back({ "#osk", p });       // on top: hover goes to it next frame, not to what lies under it
     }
 
-    UIInputResult UIContext::Input(const std::string& fieldId, const std::string& text, const UIInputOptions& o) {
+    UIInputResult UIContext::Input(const std::string& fieldId, const std::string& text, const UIInputOptions& oIn) {
+        // What was typed is drawn and measured as it is (no {@key} expansion); the hint and tooltip are localized
+        UIInputOptions o = oIn;
+        o.Hint = Localization::Get().Expand(o.Hint);
+        struct RawScope { bool& f; RawScope(bool& b) : f(b) { f = true; } ~RawScope() { f = false; } } raw(m_RawText);
         const bool multi = o.Multiline && !o.Password;
         const float size = o.Size > 0.0f ? o.Size : Theme.TextSize;
         const float lineH = size * 1.2f;
