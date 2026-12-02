@@ -46,6 +46,7 @@ namespace Engine {
 
         uint32_t First = 0;                 // into DrawList::Indices
         uint32_t Count = 0;
+        int32_t Cmd = -1;                   // GPU occlusion culling: its indirect draw command (-1: drawn with Count as usual)
 
         bool SameState(const DrawBatch& o) const {
             return Geometry == o.Geometry && Part == o.Part && Albedo == o.Albedo && Normal == o.Normal &&
@@ -107,6 +108,18 @@ namespace Engine {
         std::vector<glm::vec4> OpaqueBoxes;
         bool WantBoxes = false;             // input (kept across Clear): fill OpaqueBoxes (only the occlusion oracle needs them)
         uint32_t OcclusionCulled = 0;       // opaque parts left out because hidden (occlusion oracle)
+        // GPU occlusion culling (Renderer/OcclusionCulling), set around the opaque passes: while Section >= 0 the Opaque
+        // batches read their instance indices from Indices (bound at binding 1 instead of the list's own) and a batch with
+        // a Cmd is drawn by glDrawElementsIndirect with command Section x CmdCount + Cmd of Commands (the GPU wrote its
+        // instance count); DrawPlain: the batches without one are drawn too (their indices copied as they are)
+        struct GpuCull {
+            uint32_t Commands = 0, Indices = 0, CmdCount = 0;
+            int Section = -1;
+            bool DrawPlain = true;
+            std::vector<uint32_t> Vaos;     // per command
+            std::vector<uint32_t> Tris;     // per command: triangles a draw of one instance (stats count every instance, as without culling)
+        } Cull;
+        uint32_t IndexBufferID() const { return m_Buffers[1]; }
         std::vector<DrawBatch> Selected;    // the highlighted parts inside the view (editor outline), albedo only for alpha tests
         // Input, kept across Clear: entity handles (entt integral, sorted) to collect into Selected. Null or empty: none.
         const std::vector<uint32_t>* Highlight = nullptr;

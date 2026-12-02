@@ -20,6 +20,7 @@ namespace Engine {
         void SetIndexBuffer(std::shared_ptr<IndexBuffer> ib);
 
         const std::shared_ptr<IndexBuffer>& GetIndexBuffer() const { return m_IndexBuffer; }
+        uint32_t GetID() const { return m_ID; }
 
     private:
         uint32_t m_ID = 0;

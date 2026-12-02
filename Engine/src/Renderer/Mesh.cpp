@@ -106,6 +106,14 @@ namespace Engine {
         glDrawElements(GL_TRIANGLES, count, GL_UNSIGNED_INT, nullptr);
     }
 
+    bool Mesh::GetIndexedDraw(int32_t part, IndexedDraw& out) const {
+        if (part > 0 || !m_VAO || !m_VAO->GetIndexBuffer()) return false;
+        out.Vao = m_VAO->GetID();
+        out.Count = m_VAO->GetIndexBuffer()->GetCount();
+        out.FirstIndex = 0;
+        return true;
+    }
+
     void Mesh::DrawInstanced(uint32_t instances) const {
         if (instances == 0) return;
         uint32_t count = m_VAO->GetIndexBuffer()->GetCount();

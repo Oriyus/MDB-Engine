@@ -43,6 +43,8 @@ namespace Engine {
         bool HasCollisionMesh() const { return !m_CollisionIndices.empty(); }
         // Vegetation: the vertices carry wind weights from COLOR_0 (Vertex::Wind); its levels of detail do too
         bool HasVertexWind() const override { return m_VertexWind; }
+        // A submesh, or the whole model when it has only one (each submesh is a Mesh)
+        bool GetIndexedDraw(int32_t part, IndexedDraw& out) const override;
         // How the file's COLOR_0 was read: Tint (architecture), Wind (vegetation) or Ignored (none / other category)
         enum class VertexColorUse { Ignored, Tint, Wind };
 

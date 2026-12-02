@@ -1,5 +1,6 @@
 #pragma once
 #include <entt/entt.hpp>
+#include <cstdlib>
 #include <string>
 #include "Scene/Components.h"
 #include "Renderer/DrawList.h"
@@ -144,6 +145,9 @@ namespace Engine {
 #else
         bool GpuLightBinning = true;       // sort point lights into clusters with a compute shader (LightClusters); false = on the CPU (tests, comparison), not saved
 #endif
+        // GPU occlusion culling of the opaque scene (Renderer/OcclusionCulling; with the depth pre-pass, Rendered view,
+        // desktop only). Not saved; MDB_OCCLUSION_CULLING=0 starts with it off (comparisons)
+        bool OcclusionCulling = [] { const char* v = std::getenv("MDB_OCCLUSION_CULLING"); return !(v && std::string(v) == "0"); }();
         // Entities the editor hides (the Hierarchy's eye; filled each frame in Edit mode, empty in the game): sorted
         // entt integrals of every hidden entity, descendants included. Their mesh parts, terrain chunks and grass
         // fields are not drawn (no shadows, no click picking either). Not saved.

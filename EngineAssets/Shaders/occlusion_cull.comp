@@ -1,0 +1,80 @@
+#version 450 core
+// GPU occlusion culling (Renderer/OcclusionCulling): one thread per opaque part. A visible part is added to its batch's
+// indirect draw command (instance count) and its instance index written after the ones before it, at the batch's
+// first index (the compacted list the vertex shaders read through u_InstanceBase). Phases: 0 = against last frame's
+// pyramid from last frame's camera (u_AcceptAll: no history, everything), 1 = the parts phase 0 left out against this
+// frame's first pyramid, 2 = every part against the final one (the lit pass). Parts without a command (Cmd ~0u) are
+// copied as they are in phases 0 and 2.
+layout(local_size_x = 64) in;
+
+struct Entry { vec4 Center; vec4 Extent; uint Instance; uint Cmd; uint First; uint Slot; };
+struct Command { uint Count; uint InstanceCount; uint FirstIndex; uint BaseVertex; uint BaseInstance; };
+
+layout(std430, binding = 11) readonly buffer Entries { Entry u_Entries[]; };
+layout(std430, binding = 12) buffer Flags { uint u_Flags[]; };            // phase 0: drawn
+layout(std430, binding = 13) buffer Commands { Command u_Commands[]; };
+layout(std430, binding = 14) writeonly buffer Out { uint u_Out[]; };
+layout(std430, binding = 15) buffer Stats { uint u_Stats[4]; };          // phase 0 drawn, phase 1 found, culled, tested
+
+layout(binding = 31) uniform sampler2D u_HiZ;
+uniform mat4 u_ViewProj;
+uniform vec2 u_Screen;                    // the full-resolution screen (level 0 of the pyramid is half of it)
+uniform int u_Levels;
+uniform int u_Phase;
+uniform int u_AcceptAll;
+uniform int u_Count;
+uniform int u_CmdBase;                    // this phase's section of the commands
+
+// The box's nearest depth against the farthest depth of the pyramid over the box's screen rectangle, at the level where
+// that is at most 2 x 2 texels
+bool Visible(Entry e) {
+    if (e.Extent.x < 0.0) return true;                        // no box known
+    vec3 c = e.Center.xyz;
+    vec3 x = e.Extent.xyz * 1.02 + 0.02;                      // a margin: wind sway, float rounding
+    vec2 mn = vec2(1e30), mx = vec2(-1e30);
+    float zNear = 1.0;
+    for (int k = 0; k < 8; k++) {
+        vec3 p = c + x * vec3((k & 1) != 0 ? 1.0 : -1.0, (k & 2) != 0 ? 1.0 : -1.0, (k & 4) != 0 ? 1.0 : -1.0);
+        vec4 q = u_ViewProj * vec4(p, 1.0);
+        if (q.w <= 1e-4) return true;                         // reaches behind the camera
+        vec3 ndc = q.xyz / q.w;
+        mn = min(mn, ndc.xy);
+        mx = max(mx, ndc.xy);
+        zNear = min(zNear, ndc.z * 0.5 + 0.5);
+    }
+    if (mx.x < -1.0 || mx.y < -1.0 || mn.x > 1.0 || mn.y > 1.0) return true;   // off that view's screen: unknown
+    if (zNear <= 0.0) return true;
+    vec2 a = clamp((mn * 0.5 + 0.5) * u_Screen, vec2(0.0), u_Screen - 1.0);
+    vec2 b = clamp((mx * 0.5 + 0.5) * u_Screen, vec2(0.0), u_Screen - 1.0);
+    float span = max(b.x - a.x, b.y - a.y);
+    int level = span <= 1.0 ? 0 : int(ceil(log2(span)));     // in screen pixels: the rectangle covers <= 2 x 2 there
+    int mip = clamp(level - 1, 0, u_Levels - 1);              // pyramid level m holds 2^(m+1) pixels a texel
+    ivec2 size = textureSize(u_HiZ, mip);
+    int shift = mip + 1;
+    ivec2 p0 = min(ivec2(a) >> shift, size - 1), p1 = min(ivec2(b) >> shift, size - 1);
+    float far = 0.0;
+    for (int y = p0.y; y <= p1.y; y++)
+        for (int x = p0.x; x <= p1.x; x++) far = max(far, texelFetch(u_HiZ, ivec2(x, y), mip).r);
+    return zNear <= far + 1e-6;
+}
+
+void main() {
+    int i = int(gl_GlobalInvocationID.x);
+    if (i >= u_Count) return;
+    Entry e = u_Entries[i];
+    if (e.Cmd == 0xFFFFFFFFu) {                               // never culled: copied where it was
+        if (u_Phase != 1) u_Out[e.First + e.Slot] = e.Instance;
+        return;
+    }
+    if (u_Phase == 1 && u_Flags[i] != 0u) return;              // drawn in phase 0 already
+    bool vis = (u_Phase == 0 && u_AcceptAll != 0) || Visible(e);
+    if (u_Phase == 0) u_Flags[i] = vis ? 1u : 0u;
+    if (u_Phase == 2) atomicAdd(u_Stats[3], 1u);
+    if (!vis) {
+        if (u_Phase == 2) atomicAdd(u_Stats[2], 1u);
+        return;
+    }
+    if (u_Phase < 2) atomicAdd(u_Stats[u_Phase], 1u);
+    uint slot = atomicAdd(u_Commands[u_CmdBase + int(e.Cmd)].InstanceCount, 1u);
+    u_Out[e.First + slot] = e.Instance;
+}

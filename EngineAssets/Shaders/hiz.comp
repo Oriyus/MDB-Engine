@@ -1,0 +1,24 @@
+#version 450 core
+// One level of the occlusion-culling pyramid (Renderer/OcclusionCulling): each texel = the farthest depth of the 2 x 2
+// below it (the levels are powers of two, each exactly half the one before; level 0, at least half the screen, reads
+// past the screen's edge as its last pixel). Level 0 reads the depth buffer (unit 31), the others the level before (image 0).
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(binding = 31) uniform sampler2D u_Depth;
+layout(r32f, binding = 0) uniform readonly image2D u_Src;
+layout(r32f, binding = 1) uniform writeonly image2D u_Dst;
+uniform int u_FromDepth;
+uniform ivec4 u_Sizes;               // source size (xy), this level's (zw)
+
+float Src(ivec2 p) {
+    p = min(p, u_Sizes.xy - 1);
+    return u_FromDepth != 0 ? texelFetch(u_Depth, p, 0).r : imageLoad(u_Src, p).r;
+}
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(p, u_Sizes.zw))) return;
+    ivec2 s = p * 2;
+    float m = max(max(Src(s), Src(s + ivec2(1, 0))), max(Src(s + ivec2(0, 1)), Src(s + ivec2(1, 1))));
+    imageStore(u_Dst, p, vec4(m));
+}

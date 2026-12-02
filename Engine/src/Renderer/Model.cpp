@@ -513,6 +513,11 @@ namespace Engine {
         return ok;
     }
 
+    bool Model::GetIndexedDraw(int32_t part, IndexedDraw& out) const {
+        if (part < 0) { if (m_Submeshes.size() != 1) return false; part = 0; }
+        return part < (int32_t)m_Submeshes.size() && m_Submeshes[(size_t)part].Geometry->GetIndexedDraw(-1, out);
+    }
+
     void Model::DrawSubmeshInstanced(uint32_t i, uint32_t count) const {
         if (i < m_Submeshes.size()) m_Submeshes[i].Geometry->DrawInstanced(count);
     }

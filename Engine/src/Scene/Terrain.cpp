@@ -662,6 +662,13 @@ namespace Engine {
             void DrawSubmeshInstanced(uint32_t part, uint32_t count) const override { if (count) DrawPart(part, count); }
             void GetLocalBounds(glm::vec3& mn, glm::vec3& mx) const override { mn = m_Min; mx = m_Max; }
             uint32_t TriangleCount() const override { return m_Set->Count[0] / 3; }
+            bool GetIndexedDraw(int32_t part, IndexedDraw& out) const override {
+                if (part < 0 || part >= (int32_t)m_Set->First.size()) part = 0;
+                out.Vao = m_VAO->GetID();
+                out.Count = m_Set->Count[part];
+                out.FirstIndex = m_Set->First[part];
+                return true;
+            }
         private:
             void DrawPart(uint32_t part, uint32_t instances) const {
                 if (part >= m_Set->First.size()) part = 0;

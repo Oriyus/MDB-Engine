@@ -57,6 +57,7 @@ namespace Engine {
         void GetCollisionGeometry(std::vector<glm::vec3>& positions, std::vector<uint32_t>& indices) const override;
         uint32_t TriangleCount() const override { return (uint32_t)(m_Indices.size() / 3); }
         bool GetPartVertices(int32_t part, std::vector<Vertex>& vertices, std::vector<uint32_t>& indices) const override;
+        bool GetIndexedDraw(int32_t part, IndexedDraw& out) const override;
 
         // Unit cube centered on the origin (1x1x1)
         static std::shared_ptr<Mesh> CreateCube();

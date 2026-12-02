@@ -2,6 +2,8 @@
 #include "Core/SplashScreen.h"
 #include "Renderer/Shader.h"
 #include "Renderer/DrawList.h"
+#include "Renderer/OcclusionCulling.h"
+#include "Renderer/RenderStats.h"
 #include "Renderer/Renderable.h"
 #include "Renderer/ShaderGraph.h"
 #include "Renderer/ParticleRenderer.h"
@@ -118,6 +120,8 @@ namespace Engine {
             const char* e = std::getenv("MDB_OCCLUSION_ORACLE");
             return e && std::string(e) == "1" ? std::make_unique<OcclusionOracle>() : nullptr;
         }();
+        std::unique_ptr<OcclusionCulling> Occlusion;   // GPU occlusion culling of the opaque passes (made on first use)
+        uint64_t OcclusionLog = 0;
         std::string AssetDir;                    // the project's Assets (Environments)
         std::string EngineDir;                   // the engine's files (Shaders)
         std::unique_ptr<Shader> Lit, LitArea, PointDepth, SunDepth, Post, SSAOShader, SSAOBlur, BloomDown, BloomUp, FXAA, ParticleShader, DecalShader;
@@ -580,7 +584,10 @@ namespace Engine {
         I.Draws->Highlight = &I.HighlightSorted;
 
         // 1) Depth passes (all point lights + sun)
-        I.Draws->WantBoxes = I.Oracle != nullptr;   // the boxes only the occlusion oracle reads
+        // GPU occlusion culling needs the depth pre-pass and the boxes; the oracle (a measurement) replaces it
+        const bool occlusion = rendered && DepthPrepass && scene.OcclusionCulling && !I.Oracle && OcclusionCulling::Supported();
+        if (!occlusion && I.Occlusion) I.Occlusion->Reset();
+        I.Draws->WantBoxes = I.Oracle != nullptr || occlusion;   // the boxes only occlusion culling reads
         // Reflection probes first: a capture draws the scene with the same shaders and its own draw list (Rendered only)
 #ifdef __EMSCRIPTEN__
         {   // WebGL2: probes need the lit shaders' MDB_WEB_PROBES variant (no texture unit to spare otherwise): switch while the
@@ -633,7 +640,22 @@ namespace Engine {
                 PROFILE_SCOPE("Depth pre-pass");
                 glColorMaski(0, GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
                 glColorMaski(1, GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+                // Occlusion culling (Renderer/OcclusionCulling): what last frame's depth says may be visible first, then
+                // what this depth shows of the rest
+                bool culling = false;
+                if (occlusion) {
+                    PROFILE_SCOPE("Occlusion culling");
+                    if (!I.Occlusion) {
+                        I.Occlusion = std::make_unique<OcclusionCulling>();
+                        I.Occlusion->SetShaderDir(I.EngineDir + "Shaders");
+                    }
+                    culling = I.Occlusion->Begin(*I.Draws, view.GetViewProjection(), I.HDR->GetWidth(), I.HDR->GetHeight());
+                }
                 scene.Render(view, *I.Prepass, *I.Draws, nullptr, nullptr, Scene::RenderPass::Opaque);
+                if (culling) {
+                    { PROFILE_SCOPE("Occlusion culling"); I.Occlusion->Phase1(*I.Draws, I.HDR->GetDepthAttachment()); }
+                    scene.Render(view, *I.Prepass, *I.Draws, nullptr, nullptr, Scene::RenderPass::Opaque);
+                }
                 // The selection outline tests against the depth of solid objects only: grass, decals and glass do not hide it
                 if (!I.Draws->Selected.empty()) selDepth = I.CopyDepthInto(I.SelDepth, I.SelDepthW, I.SelDepthH, I.HDR->GetWidth(), I.HDR->GetHeight());
                 // Contact shadows march through the opaque scene's depth, taken before the grass: with the blades in it,
@@ -650,6 +672,7 @@ namespace Engine {
                 glColorMaski(1, GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
                 glDepthFunc(GL_LEQUAL);
                 glDepthMask(GL_FALSE);
+                if (culling) { PROFILE_SCOPE("Occlusion culling"); I.Occlusion->Phase2(*I.Draws, I.HDR->GetDepthAttachment()); }
                 I.Gpu.Mark("depth pre-pass");
                 if (I.Oracle && rendered) { PROFILE_SCOPE("Occlusion oracle"); I.Oracle->Run(*I.Draws, view, I.HDR->GetDepthAttachment(), I.HDR->GetWidth(), I.HDR->GetHeight()); }
             }
@@ -679,6 +702,16 @@ namespace Engine {
             }
             if (taa) I.HDR->SetVelocityWrites(true);
             { PROFILE_SCOPE("Opaque pass"); scene.Render(view, I.Draws->AreaLights ? *I.LitArea : *I.Lit, *I.Draws, shadows, env); }
+            if (I.Occlusion && I.Draws->Cull.Section >= 0) {   // the other passes draw the whole list again
+                I.Occlusion->End(*I.Draws);
+                const OcclusionCulling::Stats& st = I.Occlusion->LastStats();
+                RenderStats::OcclusionTested = st.Tested;
+                RenderStats::OcclusionCulled = st.Culled;
+                RenderStats::OcclusionPhase0 = st.Phase0;
+                RenderStats::OcclusionPhase1 = st.Phase1;
+                if (Profiler::Enabled() && ++I.OcclusionLog % 300 == 0)
+                    ENGINE_INFO("profile: occlusion culling: {} of {} opaque parts hidden, pre-pass drew {} + {}", st.Culled, st.Tested, st.Phase0, st.Phase1);
+            }
             I.Gpu.Mark("opaque scene");
             I.Shadows.ContactDepth = 0;                    // no contact shadows on grass (thin blades: not worth the rays)
             if (!prepass && !I.Draws->Selected.empty())
@@ -821,6 +854,7 @@ namespace Engine {
     }
 
     void SceneRenderer::ResetTemporalHistory() {
+        if (m_Impl->Occlusion) m_Impl->Occlusion->Reset();   // a camera cut: last frame's depth says nothing
         m_Impl->HistoryValid = false;
         m_Impl->HasPrevViewProj = false;     // and no camera motion is read into the first frame
     }
@@ -846,6 +880,7 @@ namespace Engine {
         SGProgram::ReloadAll();                // shader graph programs are made again from the new files on first use
         LightClusters::ReloadShader();
         I.Probes->ReloadShaders();
+        if (I.Occlusion) I.Occlusion->Reload();
     }
 
     void SceneRenderer::RequestEnvironment(const std::string& hdrFile) {

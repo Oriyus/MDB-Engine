@@ -7,6 +7,7 @@
 #include "Renderer/Texture.h"
 #include "Renderer/Camera.h"
 #include "Renderer/LightClusters.h"
+#include "Renderer/OcclusionCulling.h"
 #include "Renderer/Mesh.h"
 #include "Renderer/Model.h"
 #include "Renderer/RenderStats.h"
@@ -4166,6 +4167,9 @@ private:
         if (RenderStats::Foliage > 0) std::snprintf(lines[n++], 96, "Foliage     %u clumps", RenderStats::Foliage);
         if (RenderStats::LodReduced + RenderStats::LodCulled > 0)
             std::snprintf(lines[n++], 96, "LOD         %u lower / %u culled", RenderStats::LodReduced, RenderStats::LodCulled);
+        if (RenderStats::OcclusionTested > 0)
+            std::snprintf(lines[n++], 96, "Occlusion   %u / %u hidden (%u + %u drawn)", RenderStats::OcclusionCulled, RenderStats::OcclusionTested,
+                RenderStats::OcclusionPhase0, RenderStats::OcclusionPhase1);
         if (RenderStats::Lights > 0)
             std::snprintf(lines[n++], 96, "Lights      %u / %u seen, %u max (%s)", RenderStats::LightsVisible, RenderStats::Lights, RenderStats::LightsPerCluster,
                 m_Scene.GpuLightBinning && Engine::LightClusters::GpuAvailable() ? "GPU" : "CPU");
@@ -4769,6 +4773,9 @@ private:
                     "blue 1, green 2, yellow 4, orange 8, red 16 or more");
                 ImGui::MenuItem("GPU Light Binning", nullptr, &m_Scene.GpuLightBinning);
                 ImGui::SetItemTooltip("Sort point lights into clusters with a compute shader (off: on the CPU, to compare)");
+                ImGui::MenuItem("Occlusion Culling", nullptr, &m_Scene.OcclusionCulling, Engine::OcclusionCulling::Supported());
+                ImGui::SetItemTooltip("Leave out of the opaque passes what the depth shows is hidden (GPU, two-phase Hi-Z;\n"
+                    "rests where little is hidden). Needs the depth pre-pass and the Rendered view.");
                 ImGui::MenuItem("Shadow Atlas", nullptr, &m_ShowShadowAtlas);
                 ImGui::SetItemTooltip("Show the shadow atlas in a corner: every shadowed light's squares (dark = near the light),\n"
                     "outlined and named (orange: point lights and wide spots, one square per cube face; blue: spots)");

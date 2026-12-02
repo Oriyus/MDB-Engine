@@ -8,6 +8,10 @@ namespace Engine {
     struct Material;
     struct Vertex;
 
+    // One part as a single indexed draw (GPU occlusion culling draws it with glDrawElementsIndirect, the instance count
+    // coming from the GPU): its vertex array, index count and first index (32-bit indices, base vertex 0)
+    struct IndexedDraw { uint32_t Vao = 0, Count = 0, FirstIndex = 0; };
+
     class Renderable {
     public:
         virtual ~Renderable() = default;
@@ -40,6 +44,10 @@ namespace Engine {
         // True when the vertices carry wind weights (Vertex::Wind, from a vegetation model's COLOR_0): lit.vert and
         // shadow.vert then sway by them instead of by height (InstanceData::Info.w)
         virtual bool HasVertexWind() const { return false; }
+
+        // A part (-1: all of it) as one indexed draw; false if it takes several draws or can't say (then it is never
+        // occlusion-culled: Renderer/OcclusionCulling)
+        virtual bool GetIndexedDraw(int32_t part, IndexedDraw& out) const { return false; }
     };
 
 } // namespace Engine

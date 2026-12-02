@@ -1370,7 +1370,23 @@ namespace Engine {
             shader.SetFloat("u_TerrainBlend", m.Blend);
         }
 
-        void DrawBatchGeometry(const DrawBatch& b) {
+        void DrawBatchGeometry(const DrawBatch& b, const DrawList::GpuCull* cull = nullptr) {
+#ifndef __EMSCRIPTEN__
+            if (cull && cull->Section >= 0) {          // GPU occlusion culling: the instance count is on the GPU
+                if (b.Cmd < 0) { if (!cull->DrawPlain) return; }
+                else {
+                    if (b.Count == 0 || (size_t)b.Cmd >= cull->Vaos.size()) return;
+                    RenderStats::DrawCalls++;
+                    // triangles as without culling (the GPU knows how many it kept); phase 1 re-draws batches of phase 0
+                    if (cull->Section != 1) RenderStats::Triangles += cull->Tris[(size_t)b.Cmd] * b.Count;
+                    glBindVertexArray(cull->Vaos[(size_t)b.Cmd]);
+                    glBindBuffer(GL_DRAW_INDIRECT_BUFFER, cull->Commands);
+                    glDrawElementsIndirect(GL_TRIANGLES, GL_UNSIGNED_INT,
+                        (const void*)(size_t(cull->Section * cull->CmdCount + (uint32_t)b.Cmd) * 5 * sizeof(uint32_t)));
+                    return;
+                }
+            }
+#endif
             if (b.Count == 0) return;                  // every instance culled (occlusion)
             if (b.Part < 0) b.Geometry->DrawInstanced(b.Count);
             else            b.Geometry->DrawSubmeshInstanced((uint32_t)b.Part, b.Count);
@@ -2472,6 +2488,7 @@ namespace Engine {
     void Scene::DrawListBatches(Shader& shader, const DrawList& list, RenderPass pass) {
         // Each batch: its textures and alpha settings, then one instanced call for all its objects
         list.Bind();
+        const DrawList::GpuCull* gpuCull = nullptr;   // set while drawing the Opaque batches with GPU occlusion culling
         auto drawBatches = [&](const std::vector<DrawBatch>& batches) {
             CullSwitch cull;
             const TerrainMaterial* terrain = nullptr;
@@ -2528,7 +2545,7 @@ namespace Engine {
                 SetBones(shader, b.Bones);
                 SetPrevBones(b.PrevBones);
                 shader.SetInt("u_InstanceBase", (int)b.First);
-                DrawBatchGeometry(b);
+                DrawBatchGeometry(b, gpuCull);
             }
             if (terrain) cur->SetInt("u_Terrain", 0);
             if (cur != &shader) shader.Bind();      // back to the plain program for whoever draws next
@@ -2536,6 +2553,14 @@ namespace Engine {
 
         if (pass == RenderPass::Opaque) {
             // Opaque and cutout parts, in any order (the depth buffer sorts them)
+            if (list.Cull.Section >= 0) {               // GPU occlusion culling: this pass's compacted indices
+                glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, list.Cull.Indices);
+                gpuCull = &list.Cull;
+                drawBatches(list.Opaque);
+                gpuCull = nullptr;
+                glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, list.IndexBufferID());
+                return;
+            }
             drawBatches(list.Opaque);
             return;
         }
