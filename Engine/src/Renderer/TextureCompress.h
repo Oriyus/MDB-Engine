@@ -1,6 +1,7 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -32,6 +33,13 @@ namespace Engine {
 
         bool Enabled();                              // cache entries are used (desktop; the web if it has BC7)
         bool CanEncode();                            // new images are compressed and cached (desktop only)
+        // New images are compressed on a worker thread (desktop; MDB_TEXTURE_BACKGROUND=0 turns it off): the texture
+        // is drawn as RGBA8 meanwhile and swaps to BC7 when the blocks are ready (Texture2D)
+        bool Background();
+        // Run fn on the worker thread, after every job queued before it (one at a time, in order)
+        void RunInBackground(std::function<void()> fn);
+        void WaitForBackground();                    // until every queued job is done (before copying the cache)
+        size_t BackgroundJobs();                     // queued or running
         void SetCacheDir(const std::string& dir);    // trailing slash; "" = no cache (compress in memory only)
         const std::string& CacheDir();
 
@@ -43,9 +51,10 @@ namespace Engine {
         std::vector<std::vector<uint8_t>> BuildMips(const uint8_t* rgba, uint32_t width, uint32_t height, bool srgb);
         // Encode one RGBA8 level to BC7 (several threads). perceptual: weigh errors as the eye does (colour maps);
         // off for data (normals, roughness), where every channel counts the same.
-        std::vector<uint8_t> EncodeBC7(const uint8_t* rgba, uint32_t width, uint32_t height, bool perceptual);
+        // threads: at most that many (0 = one per hardware thread)
+        std::vector<uint8_t> EncodeBC7(const uint8_t* rgba, uint32_t width, uint32_t height, bool perceptual, size_t threads = 0);
         // Every level (as BuildMips gives them, or any chain halving down to 1 x 1)
-        Image Encode(const std::vector<std::vector<uint8_t>>& levels, uint32_t width, uint32_t height, bool srgb);
+        Image Encode(const std::vector<std::vector<uint8_t>>& levels, uint32_t width, uint32_t height, bool srgb, size_t threads = 0);
 
         // Cache entries by name ("<hash in hex>" or "<hash>-a<cutoff>"). Load is false when missing or unreadable.
         bool Load(const std::string& name, Image& out);

@@ -11,6 +11,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <thread>
 
 namespace Engine {
 
@@ -29,6 +30,27 @@ namespace Engine {
         LoadTimer() { Depth++; }
         ~LoadTimer() { if (--Depth == 0) s_LoadSeconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - Start).count(); }
     };
+
+    // A compression running on the worker: the result waits here until the texture next asks (Poll)
+    struct Texture2D::Job {
+        std::atomic<bool> Done{ false };
+        TextureCompress::Image Result;
+        std::string Name;
+        double Ms = 0.0;
+    };
+
+    namespace {
+        std::vector<std::pair<uint32_t, int>> g_Retired;   // GL textures replaced by compressed ones, frames left
+    }
+
+    void Texture2D::EndFrame() {
+        for (size_t i = 0; i < g_Retired.size();) {
+            if (--g_Retired[i].second > 0) { i++; continue; }
+            glDeleteTextures(1, &g_Retired[i].first);
+            g_Retired[i] = g_Retired.back();
+            g_Retired.pop_back();
+        }
+    }
 
     uint64_t Texture2D::KeyFor(const void* data, size_t size, bool srgb) { return TextureCompress::ContentKey(data, size, srgb); }
 
@@ -97,7 +119,7 @@ namespace Engine {
     void Texture2D::UseCompressed(const TextureCompress::Image& img) const {
         const uint32_t id = TextureCompress::CreateTexture(img);
         if (!id) return;
-        if (m_ID) glDeleteTextures(1, &m_ID);
+        if (m_ID) g_Retired.emplace_back(m_ID, 3);         // deleted a few frames on (EndFrame)
         m_ID = id;
         m_Levels = (uint32_t)img.Levels.size();
         m_PendingCompress = false;
@@ -115,6 +137,41 @@ namespace Engine {
         if (m_Hash) TextureCompress::Save(name, img);
     }
 
+    void Texture2D::Compress(std::vector<std::vector<uint8_t>> levels, bool buildMips, const std::string& name) const {
+        m_PendingCompress = false;
+        if (levels.empty() || levels[0].empty()) return;
+        if (!TextureCompress::Background()) {
+            if (buildMips) levels = TextureCompress::BuildMips(levels[0].data(), m_Width, m_Height, m_SRGB);
+            CompressAndSave(levels, name);
+            return;
+        }
+        // On the worker: the RGBA8 texture is drawn meanwhile. It leaves a couple of cores to the main thread and the driver.
+        static const size_t threads = std::max<size_t>(1, std::thread::hardware_concurrency() > 2 ? std::thread::hardware_concurrency() - 2 : 1);
+        auto job = std::make_shared<Job>();
+        job->Name = name;
+        m_Job = job;
+        const uint32_t w = m_Width, h = m_Height;
+        const bool srgb = m_SRGB, save = m_Hash != 0;
+        TextureCompress::RunInBackground([job, levels = std::move(levels), buildMips, w, h, srgb, save]() mutable {
+            const auto start = std::chrono::steady_clock::now();
+            if (buildMips) levels = TextureCompress::BuildMips(levels[0].data(), w, h, srgb);
+            job->Result = TextureCompress::Encode(levels, w, h, srgb, threads);
+            job->Ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+            if (save) TextureCompress::Save(job->Name, job->Result);
+            job->Done.store(true, std::memory_order_release);
+        });
+    }
+
+    void Texture2D::Poll() const {
+        if (!m_Job || !m_Job->Done.load(std::memory_order_acquire)) return;
+        const std::shared_ptr<Job> job = std::move(m_Job);
+        m_Job.reset();
+        LoadTimer timer;
+        ENGINE_INFO("Compressed {} ({}x{}) to BC7 in {:.0f} ms (worker thread){}", m_Label, m_Width, m_Height, job->Ms,
+            m_Hash && !TextureCompress::CacheDir().empty() ? " (cached)" : "");
+        UseCompressed(job->Result);
+    }
+
     void Texture2D::Create(const uint8_t* pixels, bool srgb, bool compress, uint64_t hash) {
         m_SRGB = srgb;
         m_Hash = hash;
@@ -122,11 +179,13 @@ namespace Engine {
         bool alpha = false;
         for (size_t i = 0; i < count && !alpha; i++) alpha = pixels[i * 4 + 3] < 255;
 
+        bool queue = false;
         if (compress && TextureCompress::CanEncode()) {
-            if (!alpha) {                                     // opaque: compress now, mips and all
+            if (!alpha && !TextureCompress::Background()) {   // opaque: compress now, mips and all
                 CompressAndSave(TextureCompress::BuildMips(pixels, m_Width, m_Height, srgb), TextureCompress::HashName(hash));
                 if (m_ID) return;
             }
+            else if (!alpha) queue = true;                   // on the worker, once the RGBA8 texture is up
             else m_PendingCompress = true;                    // after PreserveAlphaCoverage / DropPixels
         }
 
@@ -144,6 +203,11 @@ namespace Engine {
         glGenerateTextureMipmap(m_ID);
         ApplyParams(m_ID);
         SetBytes(RGBA8Bytes(m_Width, m_Height, levels), false);
+        if (queue) {
+            std::vector<std::vector<uint8_t>> base(1);
+            base[0].assign(pixels, pixels + count * 4);
+            Compress(std::move(base), true, TextureCompress::HashName(hash));
+        }
     }
 
     void Texture2D::ApplyParams(uint32_t id) {
@@ -165,8 +229,11 @@ namespace Engine {
 
     void Texture2D::DropPixels() const {
         LoadTimer timer;
-        if (m_PendingCompress && !m_Pixels.empty())         // alpha is data: plain mips, then compressed
-            CompressAndSave(TextureCompress::BuildMips(m_Pixels.data(), m_Width, m_Height, m_SRGB), TextureCompress::HashName(m_Hash));
+        if (m_PendingCompress && !m_Pixels.empty()) {      // alpha is data: plain mips, then compressed
+            std::vector<std::vector<uint8_t>> base(1);
+            base[0] = std::move(m_Pixels);
+            Compress(std::move(base), true, TextureCompress::HashName(m_Hash));
+        }
         m_PendingCompress = false;
         m_Pixels.clear();
         m_Pixels.shrink_to_fit();
@@ -201,8 +268,11 @@ namespace Engine {
         m_Pixels.clear();
         m_Pixels.shrink_to_fit();
         auto plain = [&] {                                  // no coverage fix to make: compress with plain mips
-            if (compress && !base.empty())
-                CompressAndSave(TextureCompress::BuildMips(base.data(), m_Width, m_Height, m_SRGB), TextureCompress::HashName(m_Hash));
+            if (compress && !base.empty()) {
+                std::vector<std::vector<uint8_t>> one(1);
+                one[0] = std::move(base);
+                Compress(std::move(one), true, TextureCompress::HashName(m_Hash));
+            }
             m_PendingCompress = false;
         };
         if (base.empty() || m_Levels < 2 || cutoff <= 0.0f || cutoff >= 1.0f) { plain(); return; }
@@ -300,14 +370,14 @@ namespace Engine {
                 }
                 o[3] = toByte(alpha[i] * scale * 255.0f);
             }
-            if (compress) { levels.emplace_back(out, out + n * 4); continue; }
+            if (compress) levels.emplace_back(out, out + n * 4);   // (and drawn as RGBA8 until compressed)
             glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
             glTextureSubImage2D(m_ID, (GLint)level, 0, 0, (GLsizei)w, (GLsizei)h, GL_RGBA, GL_UNSIGNED_BYTE, out);
             glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
         }
         if (compress) {
             const std::string name = TextureCompress::HashName(m_Hash) + "-a" + std::to_string((int)std::lround(cutoff * 1000.0f));
-            CompressAndSave(levels, name);
+            Compress(std::move(levels), false, name);
         }
         m_PendingCompress = false;
     }
@@ -319,7 +389,7 @@ namespace Engine {
     }
 
     void Texture2D::Bind(uint32_t slot) const {
-        glBindTextureUnit(slot, m_ID);
+        glBindTextureUnit(slot, GetID());
     }
 
     std::shared_ptr<Texture2D> Texture2D::FromMemory(const uint8_t* data, size_t size, bool srgb, bool compress) {

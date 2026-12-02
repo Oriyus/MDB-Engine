@@ -10,8 +10,12 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <condition_variable>
+#include <deque>
+#include <functional>
 #include <mutex>
 #include <set>
+#include <thread>
 
 namespace Engine::TextureCompress {
 
@@ -76,6 +80,75 @@ namespace Engine::TextureCompress {
 #endif
     }
 
+    namespace {
+        // One worker thread, started with the first job. Declared after the cache's globals, so it is destroyed (and
+        // joined: the running job finishes, queued ones are dropped) before them at exit.
+        struct Worker {
+            std::mutex Mutex;
+            std::condition_variable Wake, Idle;
+            std::deque<std::function<void()>> Jobs;
+            size_t Running = 0;
+            bool Stop = false;
+            std::thread Thread;
+            void Loop() {
+                std::unique_lock<std::mutex> lock(Mutex);
+                for (;;) {
+                    Wake.wait(lock, [&] { return Stop || !Jobs.empty(); });
+                    if (Stop) return;
+                    auto job = std::move(Jobs.front());
+                    Jobs.pop_front();
+                    Running++;
+                    lock.unlock();
+                    job();
+                    lock.lock();
+                    Running--;
+                    if (Jobs.empty() && Running == 0) Idle.notify_all();
+                }
+            }
+            ~Worker() {
+                { std::lock_guard<std::mutex> lock(Mutex); Stop = true; Jobs.clear(); }
+                Wake.notify_all();
+                if (Thread.joinable()) Thread.join();
+            }
+        };
+        Worker g_Worker;
+    }
+
+    bool Background() {
+#ifdef __EMSCRIPTEN__
+        return false;
+#else
+        static const bool on = [] {
+            const char* e = std::getenv("MDB_TEXTURE_BACKGROUND");
+            return !(e && std::string(e) == "0");
+        }();
+        return on && CanEncode();
+#endif
+    }
+
+    void RunInBackground(std::function<void()> fn) {
+#ifdef __EMSCRIPTEN__
+        fn();
+#else
+        {
+            std::lock_guard<std::mutex> lock(g_Worker.Mutex);
+            g_Worker.Jobs.push_back(std::move(fn));
+            if (!g_Worker.Thread.joinable()) g_Worker.Thread = std::thread([] { g_Worker.Loop(); });
+        }
+        g_Worker.Wake.notify_one();
+#endif
+    }
+
+    void WaitForBackground() {
+        std::unique_lock<std::mutex> lock(g_Worker.Mutex);
+        g_Worker.Idle.wait(lock, [] { return g_Worker.Jobs.empty() && g_Worker.Running == 0; });
+    }
+
+    size_t BackgroundJobs() {
+        std::lock_guard<std::mutex> lock(g_Worker.Mutex);
+        return g_Worker.Jobs.size() + g_Worker.Running;
+    }
+
     void SetCacheDir(const std::string& dir) {
         std::lock_guard<std::mutex> lock(g_Mutex);
         if (dir == g_CacheDir) return;
@@ -128,7 +201,7 @@ namespace Engine::TextureCompress {
         return levels;
     }
 
-    std::vector<uint8_t> EncodeBC7(const uint8_t* rgba, uint32_t w, uint32_t h, bool perceptual) {
+    std::vector<uint8_t> EncodeBC7(const uint8_t* rgba, uint32_t w, uint32_t h, bool perceptual, size_t threads) {
         static std::once_flag once;
         std::call_once(once, [] { bc7enc_compress_block_init(); });
         bc7enc_compress_block_params params;
@@ -137,7 +210,9 @@ namespace Engine::TextureCompress {
         const uint32_t bw = (w + 3) / 4, bh = (h + 3) / 4;
         std::vector<uint8_t> out(size_t(bw) * bh * 16);
         uint8_t* dst = out.data();
-        ParallelFor(bh, ParallelParts(bh, 4), [&](size_t, size_t begin, size_t end) {
+        size_t parts = ParallelParts(bh, 4);
+        if (threads > 0) parts = std::min(parts, threads);
+        ParallelFor(bh, parts, [&](size_t, size_t begin, size_t end) {
             uint8_t block[64];
             for (size_t by = begin; by < end; by++)
                 for (uint32_t bx = 0; bx < bw; bx++) {
@@ -152,13 +227,13 @@ namespace Engine::TextureCompress {
         return out;
     }
 
-    Image Encode(const std::vector<std::vector<uint8_t>>& levels, uint32_t w, uint32_t h, bool srgb) {
+    Image Encode(const std::vector<std::vector<uint8_t>>& levels, uint32_t w, uint32_t h, bool srgb, size_t threads) {
         Image img;
         img.Width = w; img.Height = h; img.SRGB = srgb;
         for (const auto& px : levels) {
             Level l;
             l.Width = w; l.Height = h;
-            l.Data = EncodeBC7(px.data(), w, h, srgb);
+            l.Data = EncodeBC7(px.data(), w, h, srgb, threads);
             img.Levels.push_back(std::move(l));
             w = std::max(w / 2, 1u); h = std::max(h / 2, 1u);
         }

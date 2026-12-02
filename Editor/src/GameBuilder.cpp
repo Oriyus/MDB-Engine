@@ -278,6 +278,7 @@ std::vector<std::string> GameBuilder::CachedTextures(const Engine::Project& proj
     std::vector<std::string> out;
     std::set<std::string> seen;
     const std::string cache = Engine::TextureCompress::CacheDir();
+    Engine::TextureCompress::WaitForBackground();   // images still being compressed get their entries first
     if (cache.empty()) return out;
     auto extOf = [](const std::string& rel) {
         std::string ext = fs::u8path(rel).extension().string();

@@ -37,8 +37,9 @@ namespace Engine {
         uint32_t GetHeight() const { return m_Height; }
         // The GL texture (0 if loading failed). It can change once, when a texture with transparency gets compressed
         // (PreserveAlphaCoverage / DropPixels): read it when binding, don't keep it.
-        uint32_t GetID() const { return m_ID; }
+        uint32_t GetID() const { if (m_Job) Poll(); return m_ID; }
         bool IsCompressed() const { return m_Compressed; }
+        bool IsCompressing() const { return m_Job != nullptr; }   // RGBA8 for now: BC7 blocks being made on the worker
         bool IsSRGB() const { return m_SRGB; }
         // An RGBA8 copy of level `level` (decoded by the driver if compressed), rows bottom first
         std::vector<uint8_t> ReadPixels(uint32_t level, uint32_t& width, uint32_t& height) const;
@@ -57,6 +58,9 @@ namespace Engine {
         static size_t GpuBytes() { return s_Bytes.load(); }
         static size_t CompressedBytes() { return s_CompressedBytes.load(); }
         static double LoadSeconds() { return s_LoadSeconds; }   // time spent making textures (decode, encode, cache, upload)
+        // Once a frame (Application, after the swap): GL textures replaced a while ago are deleted. Not at once: an ImGui
+        // image call may have recorded the old id earlier in the frame.
+        static void EndFrame();
 
     private:
         Texture2D() = default;
@@ -64,6 +68,11 @@ namespace Engine {
         bool CreateFromCache(uint64_t hash) const;
         void UseCompressed(const TextureCompress::Image& image) const;   // replaces the GL texture
         void CompressAndSave(const std::vector<std::vector<uint8_t>>& levels, const std::string& name) const;
+        // Compress these levels (buildMips: only level 0 given, make the rest) now, or on the worker if TextureCompress::Background()
+        void Compress(std::vector<std::vector<uint8_t>> levels, bool buildMips, const std::string& name) const;
+        void Poll() const;                                // a finished background job: swap to its texture
+        struct Job;
+        mutable std::shared_ptr<Job> m_Job;
         void SetBytes(size_t bytes, bool compressed) const;
         static void ApplyParams(uint32_t id);
         static uint64_t KeyFor(const void* data, size_t size, bool srgb);

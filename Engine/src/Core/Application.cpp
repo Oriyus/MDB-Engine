@@ -107,6 +107,7 @@ namespace Engine {
         }
 
         { PROFILE_SCOPE("Swap"); m_Window->OnUpdate(); }
+        Texture2D::EndFrame();
         if (!m_Window->IsVisible()) {   // the first frame is drawn: now the window can appear, and the splash go
             Splash::Report(1.0f, "Ready");
             m_Window->Show();
