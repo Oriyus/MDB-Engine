@@ -121,6 +121,7 @@ namespace Engine {
                 json js = { { "id", s.Id },{ "name", s.Name },{ "kind", kind },
                             { "speed", s.Speed },{ "speedParam", s.SpeedParam },{ "loop", s.Loop },{ "pos", s.Pos } };
                 if (s.Kind == AnimStateKind::Clip) js["clip"] = s.Clip;
+                else if (s.IsShared()) js["machineFile"] = s.MachineFile;   // (Sub is a resolved copy)
                 else if (s.Kind == AnimStateKind::Machine) {
                     json jm = json::object();
                     if (!s.Sub.empty()) { MachineToJson(s.Sub.front(), jm); jm["exitPos"] = s.Sub.front().ExitPos; }
@@ -164,7 +165,8 @@ namespace Engine {
                 s.SpeedParam = js.value("speedParam", std::string());
                 s.Loop = js.value("loop", true);
                 if (js.contains("pos")) s.Pos = js["pos"].get<glm::vec2>();
-                if (s.Kind == AnimStateKind::Machine) {
+                s.MachineFile = js.value("machineFile", std::string());
+                if (s.Kind == AnimStateKind::Machine && s.MachineFile.empty()) {
                     s.Sub.emplace_back();
                     if (auto jm = js.find("machine"); jm != js.end() && jm->is_object() && depth < 32) MachineFromJson(*jm, s.Sub.back(), depth + 1);
                 }
@@ -187,6 +189,7 @@ namespace Engine {
 
     json AnimGraph::ToJson() const {
         json j = { { "version", 1 } };
+        if (SubGraph) j["subGraph"] = true;
         json params = json::array();
         for (const AnimParam& p : Params) params.push_back({ { "name", p.Name },{ "type", TypeName(p.Type) },{ "default", p.Default } });
         j["params"] = params;
@@ -203,6 +206,7 @@ namespace Engine {
 
     AnimGraph AnimGraph::FromJson(const json& j) {
         AnimGraph g;
+        g.SubGraph = j.value("subGraph", false);
         for (const json& jp : j.value("params", json::array())) {
             AnimParam p;
             p.Name = jp.value("name", std::string());
@@ -307,6 +311,7 @@ namespace Engine {
                     if (s.Clip.empty()) out.push_back(where + "no clip");
                     else if (!clipOk(s.Clip)) out.push_back(where + "the model has no clip \"" + s.Clip + "\"");
                 }
+                else if (s.IsShared() && s.Sub.empty()) {}      // a file of its own (checked there; this graph unresolved)
                 else if (s.Kind == AnimStateKind::Machine) {
                     if (depth + 1 > kMaxMachineDepth) out.push_back(where + "machines nested deeper than " + std::to_string(kMaxMachineDepth) + " play the rest pose");
                     else if (s.Sub.empty()) out.push_back(where + "no states");
@@ -340,7 +345,7 @@ namespace Engine {
                 const std::string name = at + (t.From == AnimTransition::AnyState ? std::string("Any State") : from ? from->Name : std::string("?")) +
                                          " -> " + (exit ? std::string("Exit") : to ? to->Name : std::string("?")) + ": ";
                 if ((!to && !exit) || (t.From != AnimTransition::AnyState && !from)) { out.push_back(name + "links a missing state"); continue; }
-                if (exit && depth == 0) { out.push_back(name + "Exit is only inside a machine state"); continue; }
+                if (exit && depth == 0 && !SubGraph) { out.push_back(name + "Exit is only inside a machine state"); continue; }
                 if (t.Conditions.empty() && !t.HasExitTime) out.push_back(name + "no conditions and no exit time: never taken");
                 if (t.Conditions.empty() && t.From == AnimTransition::AnyState) out.push_back(name + "from Any State without conditions");
                 for (const AnimCondition& c : t.Conditions)
@@ -348,11 +353,39 @@ namespace Engine {
             }
         };
         if (Layers.empty()) out.push_back("The graph has no layers");
+        if (SubGraph && Layers.size() > 1) out.push_back("A shared machine: only its first layer is used inside other graphs");
         for (const AnimGraphLayer& L : Layers) {
             if (!paramOk(L.WeightParam)) out.push_back(L.Name + ": no parameter \"" + L.WeightParam + "\" (weight)");
             checkMachine(L, L.Name + ": ", 0);
         }
         return out;
+    }
+
+    // ---------------------------------------------------------------- shared machines
+    void ResolveAnimGraph(AnimGraph& g, const std::function<std::shared_ptr<const AnimGraph>(const std::string&)>& load,
+                          std::vector<std::string>* problems) {
+        g.Uses.clear();
+        auto use = [&](const std::string& f) { if (std::find(g.Uses.begin(), g.Uses.end(), f) == g.Uses.end()) g.Uses.push_back(f); };
+        std::function<void(AnimGraphLayer&, int)> walk = [&](AnimGraphLayer& L, int depth) {
+            for (AnimState& s : L.States) {
+                if (s.Kind != AnimStateKind::Machine) continue;
+                if (s.IsShared()) {
+                    s.Sub.clear();
+                    use(s.MachineFile);
+                    const std::shared_ptr<const AnimGraph> src = load ? load(s.MachineFile) : nullptr;
+                    if (!src || src->Layers.empty()) {
+                        if (problems) problems->push_back(s.Name + ": can't use the machine file \"" + s.MachineFile + "\"");
+                        continue;
+                    }
+                    s.Sub.push_back(src->Layers.front());             // resolved already (by `load`)
+                    for (const std::string& f : src->Uses) use(f);
+                    for (const AnimParam& p : src->Params)               // its parameters, unless the graph has them
+                        if (!g.FindParam(p.Name)) g.Params.push_back(p);
+                }
+                else if (!s.Sub.empty() && depth < 32) walk(s.Sub.front(), depth + 1);
+            }
+        };
+        for (AnimGraphLayer& L : g.Layers) walk(L, 0);
     }
 
     // ---------------------------------------------------------------- clip time (shared with Scene.cpp)

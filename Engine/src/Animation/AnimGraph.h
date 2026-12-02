@@ -2,6 +2,7 @@
 #include "Renderer/Model.h"
 #include <glm/glm.hpp>
 #include <nlohmann/json.hpp>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -30,6 +31,9 @@ namespace Engine {
     //               may go to Exit, which marks the machine done (it keeps playing that state); a transition out of
     //               the machine with an exit time waits for that (any exit time value), one without leaves from
     //               any inner state when its conditions hold. Entering the machine starts it at its entry state.
+    //               A machine can be shared: MachineFile names a graph file (marked SubGraph) whose first layer is the
+    //               machine, so one Locomotion machine serves many graphs and layers. ResolveAnimGraph (ResourceLibrary
+    //               does it when loading) copies it into Sub and adds the file's parameters the graph lacks.
     //   Transitions from a state (or from Any State) to another when all conditions hold and, with an exit time,
     //               once the state's phase has passed it; the two states cross-fade over Duration seconds.
     //               Triggers in the conditions are reset when it is taken. Entering a state sends scripts
@@ -96,6 +100,10 @@ namespace Engine {
         // unused). Speed and SpeedParam multiply its states' speeds; Loop is unused.
         std::vector<AnimGraphLayer> Sub;
         bool IsMachine() const { return Kind == AnimStateKind::Machine && !Sub.empty(); }
+        // A shared machine: the graph file ("AnimGraphs/x.json") whose first layer it runs. Only the path is saved; Sub is
+        // the resolved copy (ResolveAnimGraph), empty in a graph as read from its file (the editor's).
+        std::string MachineFile;
+        bool IsShared() const { return Kind == AnimStateKind::Machine && !MachineFile.empty(); }
         float Speed = 1.0f;
         std::string SpeedParam;          // optional: the speed is also multiplied by this parameter
         bool Loop = true;
@@ -133,6 +141,10 @@ namespace Engine {
     struct AnimGraph {
         std::vector<AnimParam> Params;
         std::vector<AnimGraphLayer> Layers;
+        // Meant to be used inside other graphs (a Machine state's MachineFile): its first layer may go to Exit
+        bool SubGraph = false;
+        // Resolved graphs: every machine file it uses, directly or through others (not saved)
+        std::vector<std::string> Uses;
 
         const AnimParam* FindParam(const std::string& name) const;
         nlohmann::json ToJson() const;
@@ -143,6 +155,12 @@ namespace Engine {
         // clips: the clips of the model it is meant for (null: not checked). where: "layer:state" per issue (optional).
         std::vector<std::string> Issues(const std::vector<std::string>* clips = nullptr) const;
     };
+
+    // Fill in shared machines (AnimState::MachineFile) with a copy of the first layer of each file `load` returns (itself
+    // resolved already), add the parameters of those files that g lacks, and list the files in g.Uses. A file that
+    // can't be loaded leaves the state empty (it plays the rest pose) and adds a line to problems.
+    void ResolveAnimGraph(AnimGraph& g, const std::function<std::shared_ptr<const AnimGraph>(const std::string&)>& load,
+                          std::vector<std::string>* problems = nullptr);
 
     // Advance a clip's time by `step` seconds and report the events it crossed into an.Fired (an Animator's events,
     // and "end" when a non-looping clip reaches its end). Looping clips wrap in either direction.

@@ -2,6 +2,7 @@
 #include "Scene/Components.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cfloat>
 #include <cmath>
 #include <filesystem>
@@ -232,11 +233,41 @@ static AnimGraphLayer NewMachine(const std::string& clip) {
 void AnimGraphEditor::OpenMachine(int stateId) {
     AnimState* s = Machine().Find(stateId);
     if (!s || s->Kind != AnimStateKind::Machine) return;
+    if (s->IsShared()) {                       // a file of its own: edit it there (a button comes back)
+        const std::string file = s->MachineFile, back = m_Path;
+        Open(file);
+        m_ReturnTo = back;
+        return;
+    }
     if (s->Sub.empty()) s->Sub.push_back(NewMachine(m_Clips.empty() ? std::string() : m_Clips.front()));
     m_MachinePath.push_back(stateId);
     m_Sel = Sel::None;
     m_SelTransition = -1;
     m_FrameNext = true;
+}
+
+bool AnimGraphEditor::ExitShown() const { return !m_MachinePath.empty() || (m_Graph.SubGraph && m_Layer == 0); }
+
+// An inline machine becomes AnimGraphs/<state name>.json (a shared machine file with this graph's parameters, which the
+// inside may use) and the state uses that file
+void AnimGraphEditor::MakeShared(AnimState& s) {
+    if (s.Sub.empty()) return;
+    std::string stem;
+    for (char c : s.Name) stem += (std::isalnum((unsigned char)c) || c == '_' || c == '-') ? (char)std::tolower((unsigned char)c) : '_';
+    if (stem.empty()) stem = "machine";
+    std::string path = "AnimGraphs/" + stem + ".json";
+    std::error_code ec;
+    for (int i = 2; fs::exists(fs::u8path(m_AssetDir + path), ec); i++) path = "AnimGraphs/" + stem + "_" + std::to_string(i) + ".json";
+    AnimGraph file;
+    file.SubGraph = true;
+    file.Params = m_Graph.Params;
+    file.Layers.push_back(s.Sub.front());
+    file.Layers.front().Name = s.Name;
+    if (!file.Save(m_AssetDir + path)) { m_Status = "Can't write " + path; return; }
+    s.MachineFile = path;
+    s.Sub.clear();
+    m_Status = "Made " + path + " (save this graph to keep using it)";
+    Commit();
 }
 
 // The live runtime of the machine shown, if the animator is inside it now (every machine state on the path current)
@@ -438,7 +469,7 @@ int AnimGraphEditor::StateAt(ImVec2 p) const {
 bool AnimGraphEditor::ArrowEnds(const AnimTransition& t, ImVec2& a, ImVec2& b) const {
     const AnimGraphLayer& L = Machine();
     const AnimState* to = L.Find(t.To);
-    const bool exit = t.To == AnimTransition::Exit && !m_MachinePath.empty();
+    const bool exit = t.To == AnimTransition::Exit && ExitShown();
     if ((!to && !exit) || t.From == t.To) return false;
     Geo from;
     if (t.From == AnimTransition::AnyState) from = PillGeo(L.AnyPos);
@@ -482,7 +513,7 @@ void AnimGraphEditor::FrameAll() {
     };
     add(L.EntryPos, kPillW, kPillH);
     add(L.AnyPos, kPillW, kPillH);
-    if (!m_MachinePath.empty()) add(L.ExitPos, kPillW, kPillH);
+    if (ExitShown()) add(L.ExitPos, kPillW, kPillH);
     for (const AnimState& s : L.States) add(s.Pos, kNodeW, 110.0f);
     const float zx = (m_CanvasSize.x - 80) / std::max(1.0f, mx.x - mn.x), zy = (m_CanvasSize.y - 80) / std::max(1.0f, mx.y - mn.y);
     m_Zoom = std::clamp(std::min(zx, zy), 0.25f, 1.25f);
@@ -677,6 +708,9 @@ void AnimGraphEditor::DrawSidePanel() {
             return;
         }
     }
+    if (ImGui::Checkbox("Shared machine", &m_Graph.SubGraph)) Commit();
+    ImGui::SetItemTooltip("This graph is meant to run inside other graphs: a State machine state can name this file\n"
+                          "(its first layer runs there, and may go to Exit)");
     ImGui::PushItemWidth(-90.0f);
     InputString("Name##layer", L.Name);
     if (m_Layer == 0) ImGui::TextDisabled("The base layer: the whole skeleton");
@@ -782,6 +816,12 @@ void AnimGraphEditor::DrawCanvas() {
         const AnimGraphLayer& layer = Layer();
         ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(6, 2));
         int goTo = -1;
+        if (!m_ReturnTo.empty() && m_ReturnTo != m_Path) {
+            if (ImGui::SmallButton(("< " + fs::u8path(m_ReturnTo).stem().string() + "##back").c_str())) { const std::string back = m_ReturnTo; m_ReturnTo.clear(); Open(back); }
+            else ImGui::SetItemTooltip("Back to %s, where this shared machine was opened from", m_ReturnTo.c_str());
+            ImGui::SameLine();
+        }
+        if (m_Graph.SubGraph) { ImGui::TextColored(ImVec4(0.55f, 0.9f, 0.75f, 1.0f), "shared machine"); ImGui::SameLine(); }
         const std::string root = layer.Name + (m_Layer == 0 ? "  (base layer)" : "");
         if (m_MachinePath.empty()) ImGui::TextDisabled("%s", root.c_str());
         else if (ImGui::SmallButton((root + "##crumb").c_str())) goTo = 0;
@@ -803,7 +843,7 @@ void AnimGraphEditor::DrawCanvas() {
         if (goTo >= 0) { m_MachinePath.resize(goTo); m_Sel = Sel::None; m_SelTransition = -1; m_FrameNext = true; }
     }
     AnimGraphLayer& L = Machine();
-    const bool inside = !m_MachinePath.empty();
+    const bool inside = ExitShown();
     int openMachine = 0;
     m_CanvasMin = ImGui::GetCursorScreenPos();
     m_CanvasSize = ImGui::GetContentRegionAvail();
@@ -998,7 +1038,20 @@ void AnimGraphEditor::DrawCanvas() {
             const bool ok = !c.empty() && (m_Clips.empty() || std::find(m_Clips.begin(), m_Clips.end(), c) != m_Clips.end());
             return ok ? IM_COL32(220, 222, 228, 230) : IM_COL32(240, 120, 100, 240);
         };
-        if (machine) {
+        if (machine && s.IsShared()) {
+            text("shared: " + fs::u8path(s.MachineFile).stem().string(), IM_COL32(170, 230, 205, 230));
+            std::string inner = "double-click to open the file";
+            if (live && live->State == s.Id && !live->Sub.empty() && m_Live && m_Live->GraphData) {   // the resolved copy
+                const AnimGraphLayer* lm = m_Layer < (int)m_Live->GraphData->Layers.size() ? &m_Live->GraphData->Layers[m_Layer] : nullptr;
+                for (int id : m_MachinePath) { const AnimState* x = lm ? lm->Find(id) : nullptr; lm = x && x->IsMachine() ? &x->Sub.front() : nullptr; }
+                const AnimState* me = lm ? lm->Find(s.Id) : nullptr;
+                if (me && me->IsMachine())
+                    if (const AnimState* in = me->Sub.front().Find(live->Sub.front().State))
+                        inner = "> " + in->Name + (live->Sub.front().Exited ? "  (exited)" : "");
+            }
+            text(inner, IM_COL32(200, 205, 215, 190));
+        }
+        else if (machine) {
             const size_t n = s.Sub.empty() ? 0 : s.Sub.front().States.size();
             text("state machine: " + std::to_string(n) + (n == 1 ? " state" : " states"), IM_COL32(170, 230, 205, 230));
             std::string inner = "double-click to open";
@@ -1328,7 +1381,7 @@ void AnimGraphEditor::DrawStateProperties(AnimState& s) {
     if (kind != (int)s.Kind) {
         const AnimStateKind was = s.Kind;
         s.Kind = (AnimStateKind)kind;
-        if (s.Kind == AnimStateKind::Machine && s.Sub.empty())
+        if (s.Kind == AnimStateKind::Machine && s.Sub.empty() && s.MachineFile.empty())
             s.Sub.push_back(NewMachine(!s.Clip.empty() ? s.Clip : m_Clips.empty() ? std::string() : m_Clips.front()));
         if (s.Kind == AnimStateKind::Blend1D && s.Points.empty()) {
             s.Points.push_back({ s.Clip, 0.0f, 1.0f });
@@ -1350,13 +1403,41 @@ void AnimGraphEditor::DrawStateProperties(AnimState& s) {
     }
     if (s.Kind == AnimStateKind::Clip) ClipCombo("Clip", s.Clip);
     else if (s.Kind == AnimStateKind::Machine) {
-        const AnimGraphLayer* m = s.Sub.empty() ? nullptr : &s.Sub.front();
-        const AnimState* entry = m ? m->Find(m->Entry) : nullptr;
-        ImGui::TextDisabled("%zu state(s) inside, starting in %s", m ? m->States.size() : 0, entry ? entry->Name.c_str() : "(nothing)");
-        if (ImGui::Button("Open")) OpenMachine(s.Id);
-        ImGui::SetItemTooltip("Edit the machine inside (or double-click the node). Backspace comes back up.");
-        ImGui::TextDisabled("Entering it starts at its entry state. A transition out with an exit time waits\n"
-                            "for it to reach Exit; one without leaves from any state inside.");
+        // Inline (kept in this graph) or a shared machine file (the first layer of a graph marked "shared machine")
+        const std::string preview = s.MachineFile.empty() ? std::string("(inline: in this graph)") : s.MachineFile;
+        if (ImGui::BeginCombo("Machine", preview.c_str())) {
+            if (ImGui::Selectable("(inline: in this graph)", s.MachineFile.empty()) && !s.MachineFile.empty()) {
+                s.MachineFile.clear();
+                s.Sub.assign(1, NewMachine(m_Clips.empty() ? std::string() : m_Clips.front()));
+            }
+            for (const std::string& f : ListFiles()) {
+                if (f == m_Path) continue;
+                auto g = AnimGraph::Load(m_AssetDir + f);
+                if (!g || !g->SubGraph) continue;
+                if (ImGui::Selectable(f.c_str(), f == s.MachineFile)) { s.MachineFile = f; s.Sub.clear(); }
+            }
+            ImGui::EndCombo();
+        }
+        ImGui::SetItemTooltip("Inline: the machine is part of this graph. A file: a graph marked \"Shared machine\"\n"
+                              "(its first layer), used by every graph that names it: edit it once, all of them change");
+        if (s.IsShared()) {
+            if (ImGui::Button("Open file")) OpenMachine(s.Id);
+            ImGui::SetItemTooltip("Edit the shared machine (a button above the canvas comes back here)");
+            ImGui::TextDisabled("Its parameters this graph lacks are added when it is used, so scripts can set\nthem too. Entering it starts at its entry state.");
+        }
+        else {
+            const AnimGraphLayer* m = s.Sub.empty() ? nullptr : &s.Sub.front();
+            const AnimState* entry = m ? m->Find(m->Entry) : nullptr;
+            ImGui::TextDisabled("%zu state(s) inside, starting in %s", m ? m->States.size() : 0, entry ? entry->Name.c_str() : "(nothing)");
+            if (ImGui::Button("Open")) OpenMachine(s.Id);
+            ImGui::SetItemTooltip("Edit the machine inside (or double-click the node). Backspace comes back up.");
+            ImGui::SameLine();
+            if (ImGui::Button("Make shared")) { MakeShared(s); ImGui::PopItemWidth(); return; }
+            ImGui::SetItemTooltip("Move this machine into a file of its own (AnimGraphs/<name>.json), so other graphs\n"
+                                  "and layers can use the same one");
+            ImGui::TextDisabled("Entering it starts at its entry state. A transition out with an exit time waits\n"
+                                "for it to reach Exit; one without leaves from any state inside.");
+        }
     }
     else {
         auto liveValue = [&](const std::string& param) {
@@ -1560,7 +1641,7 @@ void AnimGraphEditor::DrawTransitionProperties(int index) {
     if (ImGui::BeginCombo("To", toName)) {
         for (const AnimState& s : L.States)
             if (ImGui::Selectable(s.Name.c_str(), s.Id == t.To)) t.To = s.Id;
-        if (!m_MachinePath.empty() && ImGui::Selectable("Exit (the machine is done)", t.To == AnimTransition::Exit)) t.To = AnimTransition::Exit;
+        if (ExitShown() && ImGui::Selectable("Exit (the machine is done)", t.To == AnimTransition::Exit)) t.To = AnimTransition::Exit;
         ImGui::EndCombo();
     }
     if (t.To == AnimTransition::Exit)

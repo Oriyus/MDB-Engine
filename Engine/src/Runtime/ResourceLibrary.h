@@ -135,8 +135,14 @@ namespace Engine {
         std::unordered_map<std::string, CachedTerrain> m_Terrains;                // by path
         struct CachedSurface { std::shared_ptr<const TerrainSurfaceMaps> Data; std::filesystem::file_time_type Stamps[3]; };
         std::unordered_map<std::string, CachedSurface> m_Surfaces;                // by the three paths + flip
-        struct CachedGraph { std::shared_ptr<const AnimGraph> Data; std::filesystem::file_time_type Stamp; bool Live = false; };
+        // Raw = as read (or the editor's live copy), Data = with its shared machines filled in (ResolveAnimGraph); Deps = the
+        // machine files it took in, as they were then (one of them reloaded or edited: resolved again)
+        struct CachedGraph {
+            std::shared_ptr<const AnimGraph> Raw, Data; std::filesystem::file_time_type Stamp; bool Live = false;
+            std::vector<std::pair<std::string, std::shared_ptr<const AnimGraph>>> Deps;
+        };
         std::unordered_map<std::string, CachedGraph> m_Graphs;                    // by path
+        std::vector<std::string> m_GraphsResolving;                               // (a graph that uses itself)
         std::shared_ptr<const GameDatabase> m_Database;
         std::filesystem::file_time_type m_DatabaseStamp{};
         bool m_DatabaseLive = false;

@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "subGraph": true,
+  "params": [ { "name": "go", "type": "bool", "default": 0.0 } ],
+  "layers": [
+    {
+      "name": "Base", "mask": "", "weight": 1.0, "weightParam": "", "additive": false,
+      "entry": 1, "entryPos": [ 20.0, 40.0 ], "anyPos": [ 20.0, 260.0 ],
+      "states": [
+        { "id": 1, "name": "Idle", "kind": "clip", "clip": "Survey", "speed": 1.0, "speedParam": "", "loop": true, "pos": [ 200.0, 30.0 ] },
+        { "id": 2, "name": "Loop", "kind": "machine", "machineFile": "AnimGraphs/fox_cycle.json", "speed": 1.0, "speedParam": "", "loop": true, "pos": [ 480.0, 30.0 ] }
+      ],
+      "transitions": [
+        { "from": 1, "to": 2, "duration": 0.1, "exitTime": null, "conditions": [ { "param": "go", "op": "true", "value": 0.0 } ] }
+      ]
+    }
+  ]
+}

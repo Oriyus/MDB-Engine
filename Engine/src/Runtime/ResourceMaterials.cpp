@@ -448,7 +448,7 @@ namespace Engine {
         Rekey(m_DataTextures, moved, notNull);
         Rekey(m_Terrains, moved, [](const CachedTerrain& c) { return c.Data != nullptr; });
         Rekey(m_Surfaces, moved, [](const CachedSurface& c) { return c.Data != nullptr; });
-        Rekey(m_Graphs, moved, [](const CachedGraph& c) { return c.Data != nullptr; });
+        Rekey(m_Graphs, moved, [](const CachedGraph& c) { return c.Raw != nullptr; });
         Rekey(m_UIDocs, moved, [](const CachedUI& c) { return c.Data != nullptr && !c.Missing; });
         Rekey(m_ShaderGraphs, moved, [](const std::shared_ptr<CachedShaderGraph>& c) { return c && !c->Missing; });
         Rekey(m_Materials, moved, [](const CachedMaterial& c) { return c.Asset && !c.Asset->Missing; });

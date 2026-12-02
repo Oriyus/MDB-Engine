@@ -61,6 +61,8 @@ private:
     Engine::AnimGraphLayer& Machine();
     const Engine::AnimGraphLayer& Machine() const;
     void OpenMachine(int stateId);             // show a Machine state's inside (one level down)
+    bool ExitShown() const;                    // the Exit node: inside a machine, or a shared machine file's first layer
+    void MakeShared(Engine::AnimState& s);     // move an inline machine into a file of its own and use that
     const Engine::AnimGraphLayerState* LiveLevel() const;   // the live runtime of the machine shown (null: not in it)
     std::string LivePath(const std::string& state) const;    // "Combat/Attack" for play_state
     Engine::AnimState& AddState(Engine::AnimStateKind kind, ImVec2 pos, const std::string& clip = "");
@@ -106,6 +108,7 @@ private:
     Engine::AnimGraph m_Graph;
     int m_Layer = 0;
     std::vector<int> m_MachinePath;            // Machine states opened inside the layer (see Machine())
+    std::string m_ReturnTo;                    // the graph a shared machine file was opened from (a "back" button)
     std::string m_SavedText, m_PublishedText;
 
     std::vector<std::string> m_History;

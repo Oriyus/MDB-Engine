@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "params": [
+    { "name": "moving", "type": "bool", "default": 0.0 },
+    { "name": "stop", "type": "trigger", "default": 0.0 },
+    { "name": "patrol", "type": "trigger", "default": 0.0 }
+  ],
+  "layers": [
+    {
+      "name": "Base",
+      "mask": "",
+      "weight": 1.0,
+      "weightParam": "",
+      "additive": false,
+      "entry": 1,
+      "entryPos": [ 20.0, 40.0 ],
+      "anyPos": [ 20.0, 260.0 ],
+      "states": [
+        { "id": 1, "name": "Idle", "kind": "clip", "clip": "Survey", "speed": 1.0, "speedParam": "", "loop": true, "pos": [ 200.0, 30.0 ] },
+        { "id": 2, "name": "Move", "kind": "machine", "machineFile": "AnimGraphs/fox_locomotion.json", "speed": 1.0, "speedParam": "", "loop": true, "pos": [ 480.0, 30.0 ] },
+        { "id": 3, "name": "Patrol", "kind": "machine", "machineFile": "AnimGraphs/fox_locomotion.json", "speed": 0.5, "speedParam": "", "loop": true, "pos": [ 330.0, 250.0 ] }
+      ],
+      "transitions": [
+        { "from": 1, "to": 2, "duration": 0.2, "exitTime": null, "conditions": [ { "param": "moving", "op": "true", "value": 0.0 } ] },
+        { "from": 2, "to": 1, "duration": 0.3, "exitTime": 1.0, "conditions": [] },
+        { "from": 2, "to": 1, "duration": 0.1, "exitTime": null, "conditions": [ { "param": "stop", "op": "true", "value": 0.0 } ] },
+        { "from": "any", "to": 3, "duration": 0.1, "exitTime": null, "conditions": [ { "param": "patrol", "op": "true", "value": 0.0 } ] },
+        { "from": 3, "to": 1, "duration": 0.2, "exitTime": 1.0, "conditions": [] }
+      ]
+    }
+  ]
+}

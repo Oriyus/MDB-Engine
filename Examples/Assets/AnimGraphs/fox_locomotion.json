@@ -1,0 +1,42 @@
+{
+  "version": 1,
+  "subGraph": true,
+  "params": [
+    { "name": "moving", "type": "bool", "default": 0.0 },
+    { "name": "fast", "type": "bool", "default": 0.0 }
+  ],
+  "layers": [
+    {
+      "name": "Locomotion",
+      "mask": "",
+      "weight": 1.0,
+      "weightParam": "",
+      "additive": false,
+      "entry": 1,
+      "entryPos": [ 20.0, 40.0 ],
+      "anyPos": [ 20.0, 260.0 ],
+      "exitPos": [ 520.0, 260.0 ],
+      "states": [
+        { "id": 1, "name": "Walk", "kind": "clip", "clip": "Walk", "speed": 1.0, "speedParam": "", "loop": true, "pos": [ 200.0, 30.0 ] },
+        { "id": 2, "name": "Fast", "kind": "machine", "speed": 1.0, "speedParam": "", "loop": true, "pos": [ 460.0, 30.0 ],
+          "machine": {
+            "entry": 1,
+            "entryPos": [ 20.0, 40.0 ],
+            "anyPos": [ 20.0, 260.0 ],
+            "exitPos": [ 460.0, 120.0 ],
+            "states": [
+              { "id": 1, "name": "Run", "kind": "clip", "clip": "Run", "speed": 1.0, "speedParam": "", "loop": true, "pos": [ 200.0, 30.0 ] }
+            ],
+            "transitions": [
+              { "from": 1, "to": "exit", "duration": 0.2, "exitTime": null, "conditions": [ { "param": "fast", "op": "false", "value": 0.0 } ] }
+            ]
+          } }
+      ],
+      "transitions": [
+        { "from": 1, "to": 2, "duration": 0.2, "exitTime": null, "conditions": [ { "param": "fast", "op": "true", "value": 0.0 } ] },
+        { "from": 2, "to": 1, "duration": 0.25, "exitTime": 1.0, "conditions": [] },
+        { "from": 1, "to": "exit", "duration": 0.2, "exitTime": null, "conditions": [ { "param": "moving", "op": "false", "value": 0.0 } ] }
+      ]
+    }
+  ]
+}

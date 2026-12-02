@@ -191,25 +191,59 @@ namespace Engine {
 
     std::shared_ptr<const AnimGraph> ResourceLibrary::LoadAnimGraph(const std::string& path) {
         namespace fs = std::filesystem;
-        auto it = m_Graphs.find(path);
-        if (it != m_Graphs.end() && it->second.Live) return it->second.Data;   // the editor's copy wins
-        std::error_code ec;
-        const fs::path file = fs::u8path(m_AssetDir + path);
-        const auto stamp = fs::last_write_time(file, ec);
-        if (ec) {
-            if (it == m_Graphs.end()) { ENGINE_WARN("AnimGraph {}: no such file", path); m_Graphs[path] = { nullptr, {}, false }; }
-            return it != m_Graphs.end() ? it->second.Data : nullptr;
+        if (std::find(m_GraphsResolving.begin(), m_GraphsResolving.end(), path) != m_GraphsResolving.end()) {
+            ENGINE_WARN("AnimGraph {}: it uses itself as a machine (through its machine files)", path);
+            return nullptr;
         }
-        if (it != m_Graphs.end() && it->second.Stamp == stamp) return it->second.Data;
-        std::string error;
-        auto graph = AnimGraph::Load(file.string(), &error);
-        if (!graph) ENGINE_WARN("AnimGraph {}: {}", path, error);
-        m_Graphs[path] = { graph, stamp, false };
-        return graph;
+        CachedGraph& c = m_Graphs[path];
+        if (!c.Live) {                                   // the editor's copy wins until replaced
+            std::error_code ec;
+            const fs::path file = fs::u8path(m_AssetDir + path);
+            const auto stamp = fs::last_write_time(file, ec);
+            if (ec) {
+                if (!c.Raw && c.Stamp == fs::file_time_type{}) { ENGINE_WARN("AnimGraph {}: no such file", path); c.Stamp = fs::file_time_type::min(); }
+                if (!c.Raw) return nullptr;
+            }
+            else if (!c.Raw || c.Stamp != stamp) {
+                std::string error;
+                auto graph = AnimGraph::Load(file.string(), &error);
+                if (!graph) ENGINE_WARN("AnimGraph {}: {}", path, error);
+                c.Raw = graph; c.Data = nullptr; c.Stamp = stamp; c.Deps.clear();
+            }
+        }
+        if (!c.Raw) return nullptr;
+        // Resolved already, and every machine file it took in still the same?
+        if (c.Data) {
+            bool same = true;
+            for (const auto& d : c.Deps) {
+                m_GraphsResolving.push_back(path);
+                const auto now = LoadAnimGraph(d.first);
+                m_GraphsResolving.pop_back();
+                if (now != d.second) { same = false; break; }
+            }
+            if (same) return m_Graphs[path].Data;
+        }
+        // Fill in its shared machines (each loaded, and so resolved, through here)
+        auto resolved = std::make_shared<AnimGraph>(*c.Raw);
+        std::vector<std::pair<std::string, std::shared_ptr<const AnimGraph>>> deps;
+        std::vector<std::string> problems;
+        m_GraphsResolving.push_back(path);
+        ResolveAnimGraph(*resolved, [&](const std::string& f) {
+            auto g = LoadAnimGraph(f);
+            deps.emplace_back(f, g);
+            return g;
+        }, &problems);
+        m_GraphsResolving.pop_back();
+        for (const std::string& p : problems) ENGINE_WARN("AnimGraph {}: {}", path, p);
+        CachedGraph& again = m_Graphs[path];             // (the map may have grown meanwhile)
+        again.Data = resolved;
+        again.Deps = std::move(deps);
+        return resolved;
     }
 
     void ResourceLibrary::SetAnimGraph(const std::string& path, std::shared_ptr<const AnimGraph> graph) {
-        m_Graphs[path] = { std::move(graph), {}, true };
+        CachedGraph& c = m_Graphs[path];
+        c.Raw = std::move(graph); c.Data = nullptr; c.Deps.clear(); c.Stamp = {}; c.Live = true;
     }
 
     std::shared_ptr<const GameDatabase> ResourceLibrary::LoadDatabase() {

@@ -307,11 +307,13 @@ public:
             m_ShowDialogue = true;
         }
         // Every edit in the AnimGraph Editor goes live at once: the animators using that file play the new graph
-        // (their states are kept by id), and so does anything that loads it from now on (until saved or discarded)
+        // (their states are kept by id), and so does anything that loads it from now on (until saved or discarded). A shared
+        // machine file reaches every graph using it: each animator's graph is fetched again (resolved anew if it changed).
         m_AnimGraph.OnChanged = [this](const std::string& path, std::shared_ptr<const Engine::AnimGraph> graph) {
             m_Resources->SetAnimGraph(path, graph);
             for (auto [e, an] : m_Scene.Registry().view<Engine::AnimatorComponent>().each())
-                if (an.Graph == path) an.GraphData = graph;
+                if (!an.Graph.empty())
+                    if (auto g = m_Resources->LoadAnimGraph(an.Graph); g && g != an.GraphData) an.GraphData = g;
         };
         // The Database window: every edit goes live (a running game reads the new values), and in Edit mode the
         // NPCs placed in the scene take a changed model, height, graph, script or body at once
