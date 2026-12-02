@@ -424,6 +424,54 @@ namespace Engine {
             lowest = any ? std::min(lowest, leg.Lift) : leg.Lift;
             any = true;
         }
+        // Body on slopes: a plane h = a + b f + c r through the feet's ground heights (f along the entity's horizontal +Z, r
+        // along its right), least squares with a little ridge so feet side by side give no pitch and feet in a line no roll
+        glm::vec3 fwd(entityWorld[2].x, 0.0f, entityWorld[2].z);
+        fwd = glm::length(fwd) > 1e-5f ? glm::normalize(fwd) : glm::vec3(0.0f, 0.0f, 1.0f);
+        const glm::vec3 right = glm::normalize(glm::cross(up, fwd));
+        const glm::vec3 origin(entityWorld[3]);
+        float meanF = 0.0f, meanR = 0.0f, meanH = 0.0f, legCount = 0.0f;
+        glm::vec3 feetMid(0.0f);
+        for (size_t i = 0; i < fp.Feet.size(); i++) {
+            if (legs[i].End < 0) continue;
+            meanF += glm::dot(legs[i].Foot - origin, fwd);
+            meanR += glm::dot(legs[i].Foot - origin, right);
+            meanH += fp.Feet[i].Lift;
+            feetMid += legs[i].Foot;
+            legCount += 1.0f;
+        }
+        float slopeF = 0.0f, slopeR = 0.0f;                // the body's applied rise per metre forward / right
+        if (legCount > 0.0f) {
+            meanF /= legCount; meanR /= legCount; meanH /= legCount; feetMid /= legCount;
+            float sff = 0.0f, srr = 0.0f, sfr = 0.0f, sfh = 0.0f, srh = 0.0f;
+            for (size_t i = 0; i < fp.Feet.size(); i++) {
+                if (legs[i].End < 0) continue;
+                const float df = glm::dot(legs[i].Foot - origin, fwd) - meanF, dr = glm::dot(legs[i].Foot - origin, right) - meanR;
+                const float dh = fp.Feet[i].Lift - meanH;
+                sff += df * df; srr += dr * dr; sfr += df * dr; sfh += df * dh; srh += dr * dh;
+            }
+            const float ridge = 1e-4f * legCount;            // ~1 cm of spread: a fox's paws are only ~7 cm off its middle
+            const float a11 = sff + ridge, a22 = srr + ridge, det = a11 * a22 - sfr * sfr;
+            float b = 0.0f, c = 0.0f;
+            if (std::abs(det) > 1e-12f) { b = (a22 * sfh - sfr * srh) / det; c = (a11 * srh - sfr * sfh) / det; }
+            const float maxBody = std::clamp(fp.MaxBodyTilt, 0.0f, 60.0f);
+            const float pitchWant = std::clamp(glm::degrees(std::atan(b)) * std::clamp(fp.BodyPitch, 0.0f, 1.0f), -maxBody, maxBody);
+            const float rollWant = std::clamp(glm::degrees(std::atan(c)) * std::clamp(fp.BodyRoll, 0.0f, 1.0f), -maxBody, maxBody);
+            fp.Pitch += (pitchWant - fp.Pitch) * follow;
+            fp.Roll += (rollWant - fp.Roll) * follow;
+            slopeF = std::tan(glm::radians(fp.Pitch)) * w;
+            slopeR = std::tan(glm::radians(fp.Roll)) * w;
+            // Each leg's hip moves with the tilt (about the middle of the feet): it needs that much less drop
+            lowest = 0.0f;
+            bool first = true;
+            for (size_t i = 0; i < fp.Feet.size(); i++) {
+                if (legs[i].End < 0) continue;
+                const float shift = slopeF * (glm::dot(legs[i].Foot - origin, fwd) - meanF) + slopeR * (glm::dot(legs[i].Foot - origin, right) - meanR);
+                const float need = fp.Feet[i].Lift - shift;
+                lowest = first ? need : std::min(lowest, need);
+                first = false;
+            }
+        }
         // The pelvis goes down by the lowest foot's drop, so that leg can still reach
         const float drop = any ? std::clamp(lowest, -std::max(fp.MaxPelvisDrop, 0.0f), 0.0f) : 0.0f;
         fp.PelvisDrop += (drop - fp.PelvisDrop) * follow;
@@ -445,6 +493,21 @@ namespace Engine {
         if (pelvis >= 0 && pelvis < (int)pose.size() && std::abs(fp.PelvisDrop) > 1e-6f) {
             const glm::vec3 now = glm::vec3(modelToWorld * an.Globals[pelvis][3]);
             const glm::vec3 want = glm::vec3(worldToModel * glm::vec4(now + up * (fp.PelvisDrop * w), 1.0f));
+            const int parent = model.NodeParent(pelvis);
+            const glm::mat4 parentGlobal = parent >= 0 ? an.Globals[parent] : glm::mat4(1.0f);
+            pose[pelvis].T = glm::vec3(glm::inverse(parentGlobal) * glm::vec4(want, 1.0f));
+            model.PoseToGlobals(pose, an.Globals);
+        }
+        if (pelvis >= 0 && pelvis < (int)pose.size() && (std::abs(slopeF) > 1e-5f || std::abs(slopeR) > 1e-5f)) {
+            // Turn the pelvis (and everything on it) so its up is the tilted plane's normal, about the point at the pelvis's
+            // height over the middle of the feet
+            const glm::vec3 normal = glm::normalize(up - slopeF * fwd - slopeR * right);
+            const glm::quat tiltModel = RotationBetween(glm::normalize(dirToModel * up), glm::normalize(dirToModel * normal));
+            const glm::vec3 pelvisWorld = glm::vec3(modelToWorld * an.Globals[pelvis][3]);
+            const glm::vec3 pivot = glm::vec3(worldToModel * glm::vec4(feetMid.x, pelvisWorld.y, feetMid.z, 1.0f));
+            const glm::vec3 now = glm::vec3(an.Globals[pelvis][3]);
+            const glm::vec3 want = pivot + tiltModel * (now - pivot);
+            RotateNode(model, an.Globals, pose, pelvis, tiltModel);
             const int parent = model.NodeParent(pelvis);
             const glm::mat4 parentGlobal = parent >= 0 ? an.Globals[parent] : glm::mat4(1.0f);
             pose[pelvis].T = glm::vec3(glm::inverse(parentGlobal) * glm::vec4(want, 1.0f));

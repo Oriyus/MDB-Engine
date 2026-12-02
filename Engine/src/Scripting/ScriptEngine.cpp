@@ -1903,9 +1903,9 @@ namespace Engine {
                 if (n >= 1 && n <= (int)iks.size()) iks.erase(iks.begin() + (n - 1));
             },
             // ---- Foot placement: set_feet{ enabled, bones = { "LeftFoot", ... }, pelvis, weight, ray_up, ray_down,
-            //      max_pelvis_drop, align_slope, max_slope (degrees), smoothing } changes the keys given (bones replaces
+            //      max_pelvis_drop, align_slope, max_slope (degrees), smoothing, body_pitch, body_roll, max_body_tilt } changes the keys given (bones replaces
             //      the list; enabled defaults to true when bones are given). feet() -> those keys plus, per foot,
-            //      lift (m from the origin), ground (true when its ray hit) and normal, and pelvis_drop, fade.
+            //      lift (m from the origin), ground (true when its ray hit) and normal, and pelvis_drop, fade, pitch, roll (the body's tilt now, degrees).
             "set_feet", [](const AnimatorRef& a, sol::table opts) {
                 FootPlacement& f = a.E.Get<AnimatorComponent>().Feet;
                 if (const auto bones = opts.get<sol::optional<sol::table>>("bones")) {
@@ -1929,6 +1929,9 @@ namespace Engine {
                 f.AlignSlope = std::clamp(opts.get<sol::optional<float>>("align_slope").value_or(f.AlignSlope), 0.0f, 1.0f);
                 f.MaxSlope = std::clamp(opts.get<sol::optional<float>>("max_slope").value_or(f.MaxSlope), 0.0f, 89.0f);
                 f.Smoothing = std::max(0.0f, opts.get<sol::optional<float>>("smoothing").value_or(f.Smoothing));
+                f.BodyPitch = std::clamp(opts.get<sol::optional<float>>("body_pitch").value_or(f.BodyPitch), 0.0f, 1.0f);
+                f.BodyRoll = std::clamp(opts.get<sol::optional<float>>("body_roll").value_or(f.BodyRoll), 0.0f, 1.0f);
+                f.MaxBodyTilt = std::clamp(opts.get<sol::optional<float>>("max_body_tilt").value_or(f.MaxBodyTilt), 0.0f, 60.0f);
             },
             "feet", [this](const AnimatorRef& a) {
                 const FootPlacement& f = a.E.Get<AnimatorComponent>().Feet;
@@ -1944,6 +1947,8 @@ namespace Engine {
                     "max_slope", f.MaxSlope, "smoothing", f.Smoothing);
                 t["lift"] = lift; t["ground"] = ground; t["normal"] = normal;
                 t["pelvis_drop"] = f.PelvisDrop; t["fade"] = f.Fade;
+                t["body_pitch"] = f.BodyPitch; t["body_roll"] = f.BodyRoll; t["max_body_tilt"] = f.MaxBodyTilt;
+                t["pitch"] = f.Pitch; t["roll"] = f.Roll;
                 return t;
             },
             "ik_count", [](const AnimatorRef& a) { return (int)a.E.Get<AnimatorComponent>().IK.size(); },

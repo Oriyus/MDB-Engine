@@ -6056,6 +6056,12 @@ private:
                     ImGui::SliderFloat("Max slope", &fp.MaxSlope, 0.0f, 89.0f, "%.0f deg");
                     ImGui::DragFloat("Smoothing", &fp.Smoothing, 0.1f, 0.0f, 60.0f, "%.1f /s");
                     ImGui::SetItemTooltip("How fast the feet follow the ground (0 = at once)");
+                    ImGui::SliderFloat("Body pitch", &fp.BodyPitch, 0.0f, 1.0f);
+                    ImGui::SetItemTooltip("How much the body noses up and down with the slope under the feet\n(quadrupeds: 1; bipeds usually stay upright: 0)");
+                    ImGui::SliderFloat("Body roll", &fp.BodyRoll, 0.0f, 1.0f);
+                    ImGui::SetItemTooltip("How much the body leans across a side slope");
+                    if (fp.BodyPitch > 0.0f || fp.BodyRoll > 0.0f)
+                        ImGui::SliderFloat("Max body tilt", &fp.MaxBodyTilt, 0.0f, 60.0f, "%.0f deg");
                     ImGui::TextDisabled("Scripts: e.animator:set_feet{...}, feet().");
                     ImGui::TreePop();
                 }

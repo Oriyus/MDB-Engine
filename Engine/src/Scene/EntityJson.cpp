@@ -278,6 +278,9 @@ namespace Engine {
                 j["animator"]["feet"] = { { "enabled", f.Enabled },{ "bones", feet },{ "pelvis", f.Pelvis },{ "weight", f.Weight },
                     { "rayUp", f.RayUp },{ "rayDown", f.RayDown },{ "maxPelvisDrop", f.MaxPelvisDrop },
                     { "alignSlope", f.AlignSlope },{ "maxSlope", f.MaxSlope },{ "smoothing", f.Smoothing } };
+                if (f.BodyPitch != 0.0f) j["animator"]["feet"]["bodyPitch"] = f.BodyPitch;   // only when used
+                if (f.BodyRoll != 0.0f) j["animator"]["feet"]["bodyRoll"] = f.BodyRoll;
+                if (f.MaxBodyTilt != 25.0f) j["animator"]["feet"]["maxBodyTilt"] = f.MaxBodyTilt;
             }
             if (a.RootMotion || !a.RootBone.empty()) {
                 j["animator"]["rootMotion"] = a.RootMotion;
@@ -734,6 +737,9 @@ namespace Engine {
                 f.AlignSlope = jf.value("alignSlope", 1.0f);
                 f.MaxSlope = jf.value("maxSlope", 40.0f);
                 f.Smoothing = jf.value("smoothing", 15.0f);
+                f.BodyPitch = jf.value("bodyPitch", 0.0f);
+                f.BodyRoll = jf.value("bodyRoll", 0.0f);
+                f.MaxBodyTilt = jf.value("maxBodyTilt", 25.0f);
             }
             a.RootMotion = ja.value("rootMotion", false);
             a.RootBone = ja.value("rootBone", std::string());

@@ -668,6 +668,8 @@
         "clip": "",
         "feet": {
           "alignSlope": 1.0,
+          "bodyPitch": 1.0,
+          "bodyRoll": 0.5,
           "bones": [
             "b_LeftFoot01_017",
             "b_RightFoot01_021",

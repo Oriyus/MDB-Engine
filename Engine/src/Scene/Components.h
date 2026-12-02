@@ -624,9 +624,16 @@ namespace Engine {
         float AlignSlope = 1.0f;          // 0..1: how much the feet turn with the ground
         float MaxSlope = 40.0f;           // degrees: steeper ground turns the feet only this much
         float Smoothing = 15.0f;          // 1/s: how fast heights and slopes follow the ground (0 = at once)
+        // Body on slopes: the pelvis turns towards the plane through the ground under the feet (a quadruped noses up a hill,
+        // leans across a side slope), pivoting about the middle of the feet. 0..1 of the ground's pitch (along the entity's
+        // +Z) and roll (across it); 0 = upright (bipeds usually stay upright). At most MaxBodyTilt degrees each.
+        float BodyPitch = 0.0f;
+        float BodyRoll = 0.0f;
+        float MaxBodyTilt = 25.0f;
         // Runtime (not saved)
         float PelvisDrop = 0.0f;          // smoothed, m (<= 0)
         float Fade = 1.0f;                // 0..1: on a character controller, 0 while in the air
+        float Pitch = 0.0f, Roll = 0.0f;  // the body's smoothed tilt, degrees (pitch > 0: nose up; roll > 0: right side up)
     };
 
     // One layer of a running animation graph (runtime, not saved): its state, and the one it is fading out of
