@@ -40,6 +40,7 @@ namespace Engine {
         float Cutoff = 0.5f;
         bool DoubleSided = false;           // back faces drawn too (culling off for this batch)
         const std::vector<glm::mat4>* Bones = nullptr;   // skinned: this entity's bone palette (never shared)
+        const std::vector<glm::mat4>* PrevBones = nullptr;   // skinned: its palette last frame (motion vectors; = Bones if new)
         const TerrainMaterial* Terrain = nullptr;        // a terrain chunk: lit.frag blends its layers (null in shadow lists)
         const SGBinding* Graph = nullptr;         // a shader graph material: drawn with its program and values
 
@@ -112,6 +113,12 @@ namespace Engine {
         // Motion vectors: each drawn entity's world matrix (with LocalOffset) last frame and this frame, by entt handle.
         // Kept across Clear; BuildDrawList swaps them. A part not drawn last frame gets PrevModel = Model (no motion).
         std::unordered_map<uint32_t, glm::mat4> PrevWorld, CurWorld;
+        // Skinned parts: each entity's bone palette this frame and last (by entt handle; kept across Clear), so lit.vert
+        // can skin last frame's position too and the limbs get motion vectors of their own. Frame = the BuildDrawList
+        // count it was last seen at; entries unseen for two builds are dropped. Batches point at Prev (map nodes are stable).
+        struct BoneHistory { std::vector<glm::mat4> Prev, Cur; uint64_t Frame = 0; };
+        std::unordered_map<uint32_t, BoneHistory> Bones;
+        uint64_t BuildCount = 0;
         // Shadow-casting parts that moved (or animate) last frame and this frame: one starting or stopping refreshes the
         // cached sun cascades' still casters
         std::unordered_set<uint32_t> PrevMoving, CurMoving;

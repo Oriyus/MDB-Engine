@@ -1248,6 +1248,30 @@ namespace Engine {
             shader.SetMat4Array("u_Bones", bones->data(), (uint32_t)std::min(bones->size(), kMaxBones));
         }
 
+        // lit.vert's last-frame palette (motion vectors of skinned limbs): a uniform block at binding 2, since a second
+        // 128-matrix uniform array would not fit the vertex shader's default uniform space (1024 vec4 on NVIDIA). One
+        // buffer, rewritten per skinned batch. The web build has no block (its limbs move with their entity only).
+        // BindPrevBones before a pass that draws with lit.vert (the block must have a buffer even when no batch is skinned).
+#ifndef __EMSCRIPTEN__
+        constexpr size_t kMaxPrevBones = 128;
+        GLuint PrevBonesBuffer() {
+            static GLuint buffer = 0;
+            if (!buffer) {
+                glCreateBuffers(1, &buffer);
+                glNamedBufferData(buffer, kMaxPrevBones * sizeof(glm::mat4), nullptr, GL_DYNAMIC_DRAW);
+            }
+            return buffer;
+        }
+        void BindPrevBones() { glBindBufferBase(GL_UNIFORM_BUFFER, 2, PrevBonesBuffer()); }
+        void SetPrevBones(const std::vector<glm::mat4>* prev) {
+            if (!prev || prev->empty()) return;
+            glNamedBufferSubData(PrevBonesBuffer(), 0, std::min(prev->size(), kMaxPrevBones) * sizeof(glm::mat4), prev->data());
+        }
+#else
+        void BindPrevBones() {}
+        void SetPrevBones(const std::vector<glm::mat4>*) {}
+#endif
+
         // Face culling per batch: a double-sided batch turns it off, the next single-sided one back on. Leaves it
         // as it found it, and never turns on culling that was off (X-ray wireframe, grass).
         struct CullSwitch {
@@ -1677,6 +1701,10 @@ namespace Engine {
         const uint32_t sunSize = (shadows && shadows->Sun) ? shadows->Sun->GetSize() : 2048u;
         list.Clear();
         const Frustum frustum(camera.GetViewProjection());
+        // Bone palettes of skinned parts not seen for two builds are dropped (no batch points at them any more)
+        list.BuildCount++;
+        for (auto it = list.Bones.begin(); it != list.Bones.end();)
+            it = it->second.Frame + 1 < list.BuildCount ? list.Bones.erase(it) : std::next(it);
 
         std::vector<ShadowTileGpu> atlasTiles;
         GatherPointLights(*this, camera, [&](const glm::vec3& c, const glm::vec3& e) { return frustum.Visible(c, e); },
@@ -1858,6 +1886,17 @@ namespace Engine {
                 list.CurWorld[moveKey] = world;
                 wasMoving = list.PrevMoving.count(moveKey) != 0;
             }
+            // Last frame's bone palette (motion vectors of the limbs): the one kept from the build before, if there was one
+            const std::vector<glm::mat4>* prevBones = bones;
+            if (bones) {
+                DrawList::BoneHistory& h = list.Bones[moveKey];
+                const bool seen = !h.Cur.empty() && h.Frame + 1 == list.BuildCount;
+                if (seen) std::swap(h.Prev, h.Cur);
+                h.Cur = *bones;
+                if (!seen || h.Prev.size() != h.Cur.size()) h.Prev = h.Cur;
+                h.Frame = list.BuildCount;
+                prevBones = &h.Prev;
+            }
             // (A new level of detail changes the shadow's shape too.)
             const bool moving = bones || prevWorld != world || lodChanged;
             // Cached sun cascades: moving casters go in the overlay pass. So does one that stopped this frame or is new:
@@ -1929,6 +1968,7 @@ namespace Engine {
                 b.Cutoff = s.Cutoff;
                 b.DoubleSided = s.DoubleSided;
                 b.Bones = bones;
+                b.PrevBones = prevBones;
                 b.Graph = mat->Graph.get();
 
                 if (anyShadow && (!mat || (mat->CastShadows && !mat->Unlit))) {
@@ -2370,6 +2410,7 @@ namespace Engine {
             const TerrainMaterial* terrain = nullptr;
             const SGBinding* graph = nullptr;
             Shader* cur = &shader;                   // a shader graph batch swaps in the graph's program (batches are sorted by graph)
+            BindPrevBones();
             shader.SetInt("u_Terrain", 0);
             for (const DrawBatch& b : batches) {
                 if (b.Graph != graph) {
@@ -2418,6 +2459,7 @@ namespace Engine {
                     if (terrain) BindTerrain(shader, *terrain);
                 }
                 SetBones(shader, b.Bones);
+                SetPrevBones(b.PrevBones);
                 shader.SetInt("u_InstanceBase", (int)b.First);
                 DrawBatchGeometry(b);
             }

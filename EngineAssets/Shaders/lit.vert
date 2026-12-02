@@ -27,6 +27,11 @@ uniform mat4 u_ViewProjection;
 const int MAX_BONES = 128;
 uniform int u_Skinned;
 uniform mat4 u_Bones[MAX_BONES];
+#ifndef MDB_WEB
+// Last frame's bone palette (Scene.cpp SetPrevBones), for the motion vectors of skinned limbs. A uniform block: a second
+// 128-matrix array would not fit the default uniform space. The web build has none (limbs move with their entity).
+layout(std140, binding = 2) uniform PrevBonesBlock { mat4 u_PrevBones[MAX_BONES]; };
+#endif
 
 out vec3 v_WorldPos;
 out vec3 v_Normal;
@@ -101,17 +106,26 @@ void main() {
 
     vec4 pos = vec4(a_Position, 1.0);
     vec3 nrm = a_Normal;
+    vec4 prevPos = pos;
     if (u_Skinned == 1) {
         mat4 skin = a_Weights.x * u_Bones[a_Bones.x] + a_Weights.y * u_Bones[a_Bones.y]
                   + a_Weights.z * u_Bones[a_Bones.z] + a_Weights.w * u_Bones[a_Bones.w];
+#ifndef MDB_WEB
+        mat4 prevSkin = a_Weights.x * u_PrevBones[a_Bones.x] + a_Weights.y * u_PrevBones[a_Bones.y]
+                      + a_Weights.z * u_PrevBones[a_Bones.z] + a_Weights.w * u_PrevBones[a_Bones.w];
+        prevPos = prevSkin * pos;
+#endif
         pos = skin * pos;
+#ifdef MDB_WEB
+        prevPos = pos;
+#endif
         nrm = mat3(skin) * nrm;           // bones carry no non-uniform scale in practice
     }
     vec4 world = inst.Model * pos;
     world = ApplyWind(world, pos.xyz, inst, u_SceneWindTime, a_Wind);
-    // Motion vectors: this frame and last, without the TAA jitter. Skinned parts move with their entity only
-    // (the previous bone pose is not kept), and their limbs are left to the resolve's neighbourhood clamp.
-    vec4 prevWorld = ApplyWind(inst.PrevModel * pos, pos.xyz, inst, u_SceneWindTimePrev, a_Wind);
+    // Motion vectors: this frame and last, without the TAA jitter. Skinned parts are skinned with last frame's palette
+    // too (desktop), so their limbs carry their own motion.
+    vec4 prevWorld = ApplyWind(inst.PrevModel * prevPos, prevPos.xyz, inst, u_SceneWindTimePrev, a_Wind);
 #ifdef MDB_GRAPH_VERTEX
     {
         vec3 gN = normalize(mat3(inst.Normal) * nrm);
