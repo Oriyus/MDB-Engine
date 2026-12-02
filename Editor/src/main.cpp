@@ -2402,6 +2402,42 @@ public:
                 if (jc.Type == JointType::Fixed) dl->AddRect(ImVec2(pa.x - 6, pa.y - 6), ImVec2(pa.x + 6, pa.y + 6), col);
             }
         }
+        DrawVehicles(origin, size);
+    }
+
+    // Vehicles: each wheel as a circle at the middle of its suspension travel (in Edit mode) with its travel as a line;
+    // steer wheels cyan, the rest orange. Selected vehicles always, all with View > Colliders.
+    void DrawVehicles(const ImVec2& origin, const ImVec2& size) {
+        using namespace Engine;
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        for (auto [e, vc] : m_Scene.Registry().view<VehicleComponent>().each()) {
+            const bool selected = IsSelected(e);
+            if ((!selected && !m_ShowColliders) || m_Scene.IsEditorHidden(e)) continue;
+            glm::vec3 t, s; glm::quat r;
+            Scene::Decompose(m_Scene.GetWorldMatrix(e), t, r, s);
+            const glm::vec3 right = r * glm::vec3(1, 0, 0), up = r * glm::vec3(0, 1, 0), fwd = r * glm::vec3(0, 0, 1);
+            for (const VehicleWheel& w : vc.Wheels) {
+                const ImU32 col = w.Steer ? IM_COL32(90, 220, 255, selected ? 255 : 150) : IM_COL32(255, 170, 60, selected ? 255 : 150);
+                const glm::vec3 top = t + r * w.Position;
+                const glm::vec3 centre = top - up * (0.5f * (w.SuspensionMin + w.SuspensionMax));
+                ImVec2 pa, pb;
+                if (ProjectToViewport(top - up * w.SuspensionMin, origin, size, pa) && ProjectToViewport(top - up * w.SuspensionMax, origin, size, pb))
+                    dl->AddLine(pa, pb, (col & 0x00FFFFFFu) | (120u << 24), 1.0f);
+                for (float side : { -0.5f, 0.5f }) {          // both faces of the tyre
+                    ImVec2 prev;
+                    bool havePrev = false;
+                    for (int k = 0; k <= 24; k++) {
+                        const float a = k / 24.0f * 6.2831853f;
+                        const glm::vec3 p = centre + right * (side * w.Width) + (up * std::cos(a) + fwd * std::sin(a)) * w.Radius;
+                        ImVec2 q;
+                        const bool ok = ProjectToViewport(p, origin, size, q);
+                        if (ok && havePrev) dl->AddLine(prev, q, col, selected ? 1.8f : 1.0f);
+                        prev = q;
+                        havePrev = ok;
+                    }
+                }
+            }
+        }
     }
 
     // Ragdolls: each part's body (capsule, box or sphere) where the current pose puts it, and a dot at each joint. Selected
@@ -6080,7 +6116,7 @@ private:
             auto& jc = e.Get<JointComponent>();
             ImGui::PushID("joint");
             int type = (int)jc.Type;
-            if (ImGui::Combo("Type", &type, "Fixed\0Point (ball)\0Hinge\0Slider\0Distance (rope)\0")) jc.Type = (JointType)type;
+            if (ImGui::Combo("Type", &type, "Fixed\0Point (ball)\0Hinge\0Slider\0Distance (rope)\0Six-axis\0")) jc.Type = (JointType)type;
             // The other body: any entity with a Rigid Body (or the world)
             std::string current = "World";
             if (jc.ConnectedID) {
@@ -6100,15 +6136,48 @@ private:
             ImGui::SetItemTooltip("The body it is joined to (one with a Rigid Body), or the world: a fixed point in space");
             ImGui::DragFloat3("Anchor", &jc.Anchor.x, 0.01f, 0.0f, 0.0f, "%.2f");
             ImGui::SetItemTooltip("The joint's point, in this entity's local space (its scale applies)");
-            if (jc.Type == JointType::Hinge || jc.Type == JointType::Slider) {
+            if (jc.Type == JointType::Hinge || jc.Type == JointType::Slider || jc.Type == JointType::SixAxis) {
                 ImGui::DragFloat3("Axis", &jc.Axis.x, 0.01f, -1.0f, 1.0f, "%.2f");
-                ImGui::SetItemTooltip(jc.Type == JointType::Hinge ? "What it turns about, in local space" : "What it slides along, in local space");
+                ImGui::SetItemTooltip(jc.Type == JointType::Hinge ? "What it turns about, in local space"
+                    : jc.Type == JointType::Slider ? "What it slides along, in local space" : "The joint frame's X axis, in local space (twist is about it)");
+            }
+            if (jc.Type == JointType::SixAxis) {
+                static const char* kAxisLabels[6] = { "Move X", "Move Y", "Move Z", "Turn X (twist)", "Turn Y", "Turn Z" };
+                if (ImGui::BeginTable("##six", 3, ImGuiTableFlags_SizingStretchProp)) {
+                    ImGui::TableSetupColumn("Axis", ImGuiTableColumnFlags_WidthFixed, 110.0f);
+                    ImGui::TableSetupColumn("Mode", ImGuiTableColumnFlags_WidthFixed, 90.0f);
+                    ImGui::TableSetupColumn("Range");
+                    for (int i = 0; i < 6; i++) {
+                        ImGui::PushID(i);
+                        ImGui::TableNextRow();
+                        ImGui::TableNextColumn();
+                        ImGui::TextUnformatted(kAxisLabels[i]);
+                        ImGui::TableNextColumn();
+                        ImGui::SetNextItemWidth(-1);
+                        int mode = (int)jc.SixMode[i];
+                        if (ImGui::Combo("##mode", &mode, "Locked\0Limited\0Free\0")) jc.SixMode[i] = (JointAxisMode)mode;
+                        ImGui::TableNextColumn();
+                        if (jc.SixMode[i] == JointAxisMode::Limited) {
+                            float r[2] = { jc.SixMin[i], jc.SixMax[i] };
+                            ImGui::SetNextItemWidth(-1);
+                            if (ImGui::DragFloat2("##range", r, i < 3 ? 0.01f : 0.5f, i < 3 ? 0.0f : -180.0f, i < 3 ? 0.0f : 180.0f,
+                                                  i < 3 ? "%.2f m" : "%.1f deg")) { jc.SixMin[i] = r[0]; jc.SixMax[i] = r[1]; }
+                        }
+                        ImGui::PopID();
+                    }
+                    ImGui::EndTable();
+                }
+                ImGui::DragFloat("Friction", &jc.Friction, 0.5f, 0.0f, 1e6f, "%.1f");
+                ImGui::SetItemTooltip("Resists every free or limited axis (N for moves, N*m for turns)");
+                ImGui::DragFloat("Spring", &jc.Spring, 0.05f, 0.0f, 60.0f, jc.Spring > 0.0f ? "%.2f Hz" : "stiff");
+                ImGui::SetItemTooltip("Softens the limits of the moving axes (Limited -0.01..0.01 = a spring back to the start)");
+                if (jc.Spring > 0.0f) ImGui::DragFloat("Damping", &jc.Damping, 0.01f, 0.0f, 2.0f, "%.2f");
             }
             if (jc.Type == JointType::Distance) {
                 ImGui::DragFloat3("Other end", &jc.ConnectedAnchor.x, 0.01f, 0.0f, 0.0f, "%.2f");
                 ImGui::SetItemTooltip("The rope's other end: in the connected entity's local space, or a world point when connected to the world");
             }
-            if (jc.Type != JointType::Fixed && jc.Type != JointType::Point) {
+            if (jc.Type != JointType::Fixed && jc.Type != JointType::Point && jc.Type != JointType::SixAxis) {
                 ImGui::Checkbox("Limits", &jc.Limits);
                 if (jc.Limits) {
                     const char* unit = jc.Type == JointType::Hinge ? "%.1f deg" : "%.2f m";
@@ -6150,12 +6219,105 @@ private:
                 if (s.Active) {
                     if (jc.Type == JointType::Hinge) ImGui::TextDisabled("Angle %.1f deg, force %.0f N", s.Angle, s.Force);
                     else if (jc.Type == JointType::Slider) ImGui::TextDisabled("Position %.2f m, force %.0f N", s.Position, s.Force);
+                    else if (jc.Type == JointType::SixAxis)
+                        ImGui::TextDisabled("Moved %.2f %.2f %.2f m, turned %.0f %.0f %.0f deg", s.Offset.x, s.Offset.y, s.Offset.z, s.Turn.x, s.Turn.y, s.Turn.z);
                     else ImGui::TextDisabled("Length %.2f m, force %.0f N", s.Length, s.Force);
                 }
                 else if (!jc.Broken) ImGui::TextDisabled("Not active (see the Console)");
             }
             else ImGui::TextDisabled("Built when Play starts, at the poses then");
             if (ImGui::Button("Remove##joint")) e.Remove<JointComponent>();
+            ImGui::PopID();
+        }
+        if (e.Has<VehicleComponent>() && ImGui::CollapsingHeader("Vehicle", ImGuiTreeNodeFlags_DefaultOpen)) {
+            auto& vc = e.Get<VehicleComponent>();
+            ImGui::PushID("vehicle");
+            if (!e.Has<RigidBodyComponent>() || e.Get<RigidBodyComponent>().Type != BodyType::Dynamic)
+                ImGui::TextColored(ImVec4(1.0f, 0.6f, 0.3f, 1.0f), "Needs a dynamic Rigid Body on this entity (the chassis)");
+            ImGui::TextDisabled("Faces +Z, +Y up");
+            ImGui::DragFloat("Engine torque", &vc.EngineTorque, 5.0f, 0.0f, 1e6f, "%.0f N*m");
+            ImGui::DragFloat("Max rpm", &vc.MaxRpm, 50.0f, 1100.0f, 30000.0f, "%.0f");
+            ImGui::DragFloat("Max steer", &vc.MaxSteer, 0.5f, 0.0f, 89.0f, "%.1f deg");
+            ImGui::DragFloat("Brake torque", &vc.BrakeTorque, 10.0f, 0.0f, 1e6f, "%.0f N*m");
+            ImGui::DragFloat("Handbrake torque", &vc.HandbrakeTorque, 10.0f, 0.0f, 1e6f, "%.0f N*m");
+            ImGui::DragFloat("Grip", &vc.Grip, 0.01f, 0.0f, 10.0f, "%.2f");
+            ImGui::SetItemTooltip("Tyre friction multiplier (1 = road tyres)");
+            ImGui::DragFloat("Anti-roll", &vc.AntiRoll, 10.0f, 0.0f, 1e6f, vc.AntiRoll > 0.0f ? "%.0f N/m" : "none");
+            ImGui::DragFloat("Max tilt", &vc.MaxTilt, 0.5f, 1.0f, 180.0f, "%.0f deg");
+            ImGui::SetItemTooltip("The car is kept within this pitch / roll (180 = free to roll over)");
+            int remove = -1;
+            for (int i = 0; i < (int)vc.Wheels.size(); i++) {
+                VehicleWheel& w = vc.Wheels[i];
+                ImGui::PushID(i);
+                const bool open = ImGui::TreeNodeEx("##wheel", ImGuiTreeNodeFlags_SpanAvailWidth, "Wheel %d%s%s%s", i + 1,
+                                                    w.Steer ? "  steer" : "", w.Drive ? "  drive" : "", w.Handbrake ? "  handbrake" : "");
+                if (open) {
+                    ImGui::DragFloat3("Position", &w.Position.x, 0.01f, 0.0f, 0.0f, "%.2f");
+                    ImGui::SetItemTooltip("Where the suspension hangs from, in metres from the origin (+X = left, +Z = front)");
+                    ImGui::DragFloat("Radius", &w.Radius, 0.005f, 0.02f, 5.0f, "%.2f m");
+                    ImGui::DragFloat("Width", &w.Width, 0.005f, 0.01f, 3.0f, "%.2f m");
+                    float susp[2] = { w.SuspensionMin, w.SuspensionMax };
+                    if (ImGui::DragFloat2("Suspension", susp, 0.005f, 0.0f, 3.0f, "%.2f m")) { w.SuspensionMin = susp[0]; w.SuspensionMax = std::max(susp[1], susp[0]); }
+                    ImGui::DragFloat("Spring", &w.SuspensionFrequency, 0.05f, 0.1f, 20.0f, "%.2f Hz");
+                    ImGui::DragFloat("Damping", &w.SuspensionDamping, 0.01f, 0.0f, 2.0f, "%.2f");
+                    ImGui::Checkbox("Steer", &w.Steer); ImGui::SameLine();
+                    ImGui::Checkbox("Drive", &w.Drive); ImGui::SameLine();
+                    ImGui::Checkbox("Handbrake", &w.Handbrake);
+                    std::string vis = "None";
+                    if (w.Visual) {
+                        const entt::entity o = m_Scene.FindByID(w.Visual);
+                        vis = o == entt::null ? "(missing)" : m_Scene.Registry().get<TagComponent>(o).Tag;
+                    }
+                    if (ImGui::BeginCombo("Visual", vis.c_str())) {
+                        if (ImGui::Selectable("None", w.Visual == 0)) w.Visual = 0;
+                        for (entt::entity c : m_Scene.GetChildren(e.GetHandle())) {
+                            const auto* id = m_Scene.Registry().try_get<IDComponent>(c);
+                            if (!id) continue;
+                            ImGui::PushID((int)entt::to_integral(c));
+                            if (ImGui::Selectable(m_Scene.Registry().get<TagComponent>(c).Tag.c_str(), w.Visual == id->ID)) w.Visual = id->ID;
+                            ImGui::PopID();
+                        }
+                        ImGui::EndCombo();
+                    }
+                    ImGui::SetItemTooltip("A child placed where the wheel is every frame (turning and spinning)");
+                    if (ImGui::SmallButton("Remove wheel")) remove = i;
+                    ImGui::TreePop();
+                }
+                ImGui::PopID();
+            }
+            if (remove >= 0) vc.Wheels.erase(vc.Wheels.begin() + remove);
+            if (ImGui::Button("+ Wheel")) {
+                VehicleWheel w;
+                if (!vc.Wheels.empty()) { w = vc.Wheels.back(); w.Visual = 0; w.Position.x = -w.Position.x; }
+                vc.Wheels.push_back(w);
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Four wheels")) {
+                // Fitted to the chassis box: wheels at its corners, hanging below it
+                glm::vec3 half(0.9f, 0.4f, 2.0f);
+                if (e.Has<RigidBodyComponent>()) half = glm::max(e.Get<RigidBodyComponent>().Size * 0.5f, glm::vec3(0.2f));
+                vc.Wheels.clear();
+                for (int k = 0; k < 4; k++) {
+                    VehicleWheel w;
+                    const bool front = k < 2, left = (k % 2) == 0;
+                    w.Position = glm::vec3(left ? half.x - w.Width * 0.5f : -(half.x - w.Width * 0.5f), -half.y * 0.5f, front ? half.z * 0.7f : -half.z * 0.7f);
+                    w.Steer = front;
+                    w.Drive = !front;
+                    w.Handbrake = !front;
+                    vc.Wheels.push_back(w);
+                }
+            }
+            ImGui::SetItemTooltip("Replace the wheels with four at the corners of the body's box: front steer, rear drive and handbrake");
+            if (m_PlayState != PlayState::Edit) {
+                const VehicleState s = m_Session->Physics().GetVehicleState(e.GetHandle());
+                if (s.Active) {
+                    int ground = 0;
+                    for (bool c : s.Contact) ground += c ? 1 : 0;
+                    ImGui::TextDisabled("%.1f km/h, gear %d, %.0f rpm, %d of %d wheels down", s.Speed * 3.6f, s.Gear, s.Rpm, ground, (int)s.Contact.size());
+                }
+                else ImGui::TextDisabled("Not active (see the Console)");
+            }
+            if (ImGui::Button("Remove##vehicle")) e.Remove<VehicleComponent>();
             ImGui::PopID();
         }
 
@@ -6808,6 +6970,7 @@ private:
             if (!e.Has<ReflectionProbeComponent>() && ImGui::MenuItem("Reflection Probe")) e.Add<ReflectionProbeComponent>();
             if (!e.Has<BehaviorTreeComponent>() && ImGui::MenuItem("Behavior Tree")) e.Add<BehaviorTreeComponent>();
             if (!e.Has<JointComponent>() && ImGui::MenuItem("Joint")) e.Add<JointComponent>();
+            if (!e.Has<VehicleComponent>() && ImGui::MenuItem("Vehicle")) e.Add<VehicleComponent>();
             {
                 const auto* mr = e.Has<MeshRendererComponent>() ? &e.Get<MeshRendererComponent>() : nullptr;
                 const Model* model = mr ? dynamic_cast<const Model*>(mr->Geometry.get()) : nullptr;

@@ -45,6 +45,7 @@
 #include <fstream>
 #include <array>
 #include <random>
+#include <set>
 #include <stdexcept>
 #include <typeinfo>
 #include <unordered_map>
@@ -104,6 +105,62 @@ namespace Engine {
         struct ParticlesRef { ScriptEntity E; };
         struct NpcRef { ScriptEntity E; };
         struct BehaviorRef { ScriptEntity E; };
+        struct VehicleRef { ScriptEntity E; };
+
+        // Six-axis joints: axis names, and one axis's setting from Lua ("locked", "free" or { min, max })
+        const char* kSixAxisNames[6] = { "move_x", "move_y", "move_z", "turn_x", "turn_y", "turn_z" };
+        void SetSixAxis(JointComponent& jc, int i, const sol::object& v) {
+            if (v.is<std::string>()) {
+                const std::string m = v.as<std::string>();
+                if (m == "locked") jc.SixMode[i] = JointAxisMode::Locked;
+                else if (m == "free") jc.SixMode[i] = JointAxisMode::Free;
+                else throw std::runtime_error("joint axis " + std::string(kSixAxisNames[i]) + ": '" + m + "' (locked, free or { min, max })");
+            }
+            else if (v.is<sol::table>()) {
+                sol::table t = v.as<sol::table>();
+                jc.SixMode[i] = JointAxisMode::Limited;
+                jc.SixMin[i] = t.get<sol::optional<float>>(1).value_or(jc.SixMin[i]);
+                jc.SixMax[i] = t.get<sol::optional<float>>(2).value_or(jc.SixMax[i]);
+            }
+            else throw std::runtime_error("joint axis " + std::string(kSixAxisNames[i]) + ": locked, free or { min, max }");
+        }
+        void SetSixAxes(JointComponent& jc, const sol::table& t) {
+            for (auto& [k, v] : t) {
+                int i = -1;
+                if (k.is<int>()) i = k.as<int>() - 1;
+                else if (k.is<std::string>())
+                    for (int n = 0; n < 6; n++) if (k.as<std::string>() == kSixAxisNames[n]) i = n;
+                if (i < 0 || i > 5) throw std::runtime_error("joint axes: unknown axis (move_x, move_y, move_z, turn_x, turn_y, turn_z)");
+                SetSixAxis(jc, i, v);
+            }
+        }
+
+        // A wheel from Lua: { position, radius, width, suspension = { min, max }, frequency, damping, steer, drive, handbrake, visual }
+        VehicleWheel WheelFromLua(const sol::table& t) {
+            static const std::set<std::string> known = { "position", "radius", "width", "suspension", "frequency", "damping",
+                                                         "steer", "drive", "handbrake", "visual" };
+            for (auto& [k, v] : t)
+                if (!k.is<std::string>() || !known.count(k.as<std::string>()))
+                    throw std::runtime_error("vehicle wheel: unknown key '" + (k.is<std::string>() ? k.as<std::string>() : std::string("?")) + "'");
+            VehicleWheel w;
+            w.Position = t.get<sol::optional<glm::vec3>>("position").value_or(w.Position);
+            w.Radius = std::max(t.get<sol::optional<float>>("radius").value_or(w.Radius), 0.02f);
+            w.Width = std::max(t.get<sol::optional<float>>("width").value_or(w.Width), 0.01f);
+            if (auto s = t.get<sol::optional<sol::table>>("suspension")) {
+                w.SuspensionMin = std::max(s->get<sol::optional<float>>(1).value_or(w.SuspensionMin), 0.0f);
+                w.SuspensionMax = std::max(s->get<sol::optional<float>>(2).value_or(w.SuspensionMax), w.SuspensionMin);
+            }
+            w.SuspensionFrequency = std::max(t.get<sol::optional<float>>("frequency").value_or(w.SuspensionFrequency), 0.1f);
+            w.SuspensionDamping = std::max(t.get<sol::optional<float>>("damping").value_or(w.SuspensionDamping), 0.0f);
+            w.Steer = t.get<sol::optional<bool>>("steer").value_or(w.Steer);
+            w.Drive = t.get<sol::optional<bool>>("drive").value_or(w.Drive);
+            w.Handbrake = t.get<sol::optional<bool>>("handbrake").value_or(w.Handbrake);
+            if (auto v = t.get<sol::optional<ScriptEntity>>("visual")) {
+                if (!v->Valid()) throw std::runtime_error("vehicle wheel: the visual entity no longer exists");
+                if (const auto* id = v->Owner->Registry().try_get<IDComponent>(v->Handle)) w.Visual = id->ID;
+            }
+            return w;
+        }
 
         constexpr int kKeyFirst = 32, kKeyCount = 349;   // GLFW_KEY_SPACE .. GLFW_KEY_LAST
         constexpr int kMouseCount = 8;
@@ -802,7 +859,9 @@ namespace Engine {
                     else if (type == "hinge") jc.Type = JointType::Hinge;
                     else if (type == "slider") jc.Type = JointType::Slider;
                     else if (type == "distance") jc.Type = JointType::Distance;
-                    else throw std::runtime_error("add_joint: unknown type '" + type + "' (fixed, point, hinge, slider, distance)");
+                    else if (type == "six_axis") jc.Type = JointType::SixAxis;
+                    else throw std::runtime_error("add_joint: unknown type '" + type + "' (fixed, point, hinge, slider, distance, six_axis)");
+                    if (auto axes = o.get<sol::optional<sol::table>>("axes")) SetSixAxes(jc, *axes);
                     if (auto other = o.get<sol::optional<ScriptEntity>>("connected")) {
                         if (!other->Valid()) throw std::runtime_error("add_joint: the connected entity no longer exists");
                         if (const auto* id = other->Owner->Registry().try_get<IDComponent>(other->Handle)) jc.ConnectedID = id->ID;
@@ -831,6 +890,35 @@ namespace Engine {
                 }
                 e.Owner->Registry().emplace_or_replace<JointComponent>(e.Handle, jc);
                 return JointRef{ e };
+            },
+            "vehicle", sol::readonly_property([](const ScriptEntity& e) -> sol::optional<VehicleRef> {
+                if (e.Has<VehicleComponent>()) return VehicleRef{ e };
+                return sol::nullopt;
+            }),
+            // add_vehicle{ wheels = { {...}, ... }, max_steer, engine_torque, max_rpm, brake_torque, handbrake_torque,
+            //              grip, anti_roll, max_tilt } on an entity with a dynamic Rigid Body
+            "add_vehicle", [](const ScriptEntity& e, sol::optional<sol::table> opts) {
+                if (!e.Valid()) throw std::runtime_error("entity no longer exists");
+                VehicleComponent v;
+                if (opts) {
+                    static const std::set<std::string> known = { "wheels", "max_steer", "engine_torque", "max_rpm", "brake_torque",
+                                                                 "handbrake_torque", "grip", "anti_roll", "max_tilt" };
+                    for (auto& [k, val] : *opts)
+                        if (!k.is<std::string>() || !known.count(k.as<std::string>()))
+                            throw std::runtime_error("add_vehicle: unknown key '" + (k.is<std::string>() ? k.as<std::string>() : std::string("?")) + "'");
+                    if (auto w = opts->get<sol::optional<sol::table>>("wheels"))
+                        for (size_t i = 1; i <= w->size(); i++) v.Wheels.push_back(WheelFromLua(w->get<sol::table>(i)));
+                    v.MaxSteer = opts->get<sol::optional<float>>("max_steer").value_or(v.MaxSteer);
+                    v.EngineTorque = std::max(opts->get<sol::optional<float>>("engine_torque").value_or(v.EngineTorque), 0.0f);
+                    v.MaxRpm = std::max(opts->get<sol::optional<float>>("max_rpm").value_or(v.MaxRpm), 1100.0f);
+                    v.BrakeTorque = std::max(opts->get<sol::optional<float>>("brake_torque").value_or(v.BrakeTorque), 0.0f);
+                    v.HandbrakeTorque = std::max(opts->get<sol::optional<float>>("handbrake_torque").value_or(v.HandbrakeTorque), 0.0f);
+                    v.Grip = std::max(opts->get<sol::optional<float>>("grip").value_or(v.Grip), 0.0f);
+                    v.AntiRoll = std::max(opts->get<sol::optional<float>>("anti_roll").value_or(v.AntiRoll), 0.0f);
+                    v.MaxTilt = std::clamp(opts->get<sol::optional<float>>("max_tilt").value_or(v.MaxTilt), 1.0f, 180.0f);
+                }
+                e.Owner->Registry().emplace_or_replace<VehicleComponent>(e.Handle, v);
+                return VehicleRef{ e };
             },
             "probe", sol::readonly_property([](const ScriptEntity& e) -> sol::optional<ProbeRef> {
                 if (e.Has<ReflectionProbeComponent>()) return ProbeRef{ e };
@@ -1033,6 +1121,7 @@ namespace Engine {
                 if (kind == "probe") return e.Has<ReflectionProbeComponent>();
                 if (kind == "behavior") return e.Has<BehaviorTreeComponent>();
                 if (kind == "joint") return e.Has<JointComponent>();
+                if (kind == "vehicle") return e.Has<VehicleComponent>();
                 if (kind == "ragdoll") return e.Has<RagdollComponent>();
                 throw std::runtime_error("unknown component kind '" + kind + "'");
             },
@@ -1055,6 +1144,7 @@ namespace Engine {
                 else if (kind == "probe") reg.remove<ReflectionProbeComponent>(e.Handle);
                 else if (kind == "behavior") reg.remove<BehaviorTreeComponent>(e.Handle);   // UpdateBehaviors stops the run
                 else if (kind == "joint") reg.remove<JointComponent>(e.Handle);
+                else if (kind == "vehicle") reg.remove<VehicleComponent>(e.Handle);
                 else if (kind == "ragdoll") reg.remove<RagdollComponent>(e.Handle);
                 else throw std::runtime_error("unknown component kind '" + kind + "'");
             },
@@ -2271,8 +2361,8 @@ namespace Engine {
         // anchor, axis, limits, spring or collide_connected rebuilds it next step (at the poses then); motor, friction
         // and break force apply at once. broken = false mends a broken joint (rebuilt where the bodies are).
         auto jointTypeName = [](JointType t) {
-            static const char* k[] = { "fixed", "point", "hinge", "slider", "distance" };
-            return std::string(k[std::clamp((int)t, 0, 4)]);
+            static const char* k[] = { "fixed", "point", "hinge", "slider", "distance", "six_axis" };
+            return std::string(k[std::clamp((int)t, 0, 5)]);
         };
         auto parseJointType = [](const std::string& s) {
             if (s == "fixed") return JointType::Fixed;
@@ -2280,7 +2370,8 @@ namespace Engine {
             if (s == "hinge") return JointType::Hinge;
             if (s == "slider") return JointType::Slider;
             if (s == "distance") return JointType::Distance;
-            throw std::runtime_error("unknown joint type '" + s + "' (fixed, point, hinge, slider, distance)");
+            if (s == "six_axis") return JointType::SixAxis;
+            throw std::runtime_error("unknown joint type '" + s + "' (fixed, point, hinge, slider, distance, six_axis)");
         };
         auto parseMotor = [](const std::string& s) {
             if (s == "off") return JointMotor::Off;
@@ -2365,7 +2456,89 @@ namespace Engine {
             "angle", sol::readonly_property([state](const JointRef& j) { return state(j).Angle; }),
             "position", sol::readonly_property([state](const JointRef& j) { return state(j).Position; }),
             "length", sol::readonly_property([state](const JointRef& j) { return state(j).Length; }),
-            "force", sol::readonly_property([state](const JointRef& j) { return state(j).Force; }));
+            "force", sol::readonly_property([state](const JointRef& j) { return state(j).Force; }),
+            // six-axis: { move_x = "locked" | "free" | { min, max }, ... } (setting merges the axes given)
+            "axes", sol::property(
+                [this](const JointRef& j) {
+                    const auto& c = j.E.Get<JointComponent>();
+                    sol::table t = Lua->create_table();
+                    for (int i = 0; i < 6; i++) {
+                        if (c.SixMode[i] == JointAxisMode::Limited) t[kSixAxisNames[i]] = Lua->create_table_with(1, c.SixMin[i], 2, c.SixMax[i]);
+                        else t[kSixAxisNames[i]] = c.SixMode[i] == JointAxisMode::Free ? "free" : "locked";
+                    }
+                    return t;
+                },
+                [](const JointRef& j, const sol::table& t) { SetSixAxes(j.E.Get<JointComponent>(), t); }),
+            "offset", sol::readonly_property([state](const JointRef& j) { return state(j).Offset; }),
+            "turn", sol::readonly_property([state](const JointRef& j) { return state(j).Turn; }));
+
+        // Vehicles (VehicleComponent): driving inputs (live), settings (changing them rebuilds the vehicle next step) and
+        // what the physics world says (last fixed step). Wheel indices start at 1.
+        auto vstate = [this](const VehicleRef& v) { return Physics ? Physics->GetVehicleState(v.E.Handle) : VehicleState{}; };
+        auto wheelIndex = [](const VehicleState& s, int i) {
+            if (i < 1 || i > (int)s.Contact.size()) throw std::runtime_error("vehicle: no wheel " + std::to_string(i));
+            return (size_t)(i - 1);
+        };
+#define MDB_VEH_FLOAT(name, field, lo, hi) \
+            name, sol::property([](const VehicleRef& v) { return v.E.Get<VehicleComponent>().field; }, \
+                                [](const VehicleRef& v, float x) { v.E.Get<VehicleComponent>().field = std::clamp(x, lo, hi); })
+        lua.new_usertype<VehicleRef>("Vehicle", sol::no_constructor,
+            MDB_VEH_FLOAT("throttle", Throttle, -1.0f, 1.0f),
+            MDB_VEH_FLOAT("steer", Steering, -1.0f, 1.0f),
+            MDB_VEH_FLOAT("brake", Brake, 0.0f, 1.0f),
+            MDB_VEH_FLOAT("handbrake", Handbrake, 0.0f, 1.0f),
+            MDB_VEH_FLOAT("max_steer", MaxSteer, 0.0f, 89.0f),
+            MDB_VEH_FLOAT("engine_torque", EngineTorque, 0.0f, 1e7f),
+            MDB_VEH_FLOAT("max_rpm", MaxRpm, 1100.0f, 1e5f),
+            MDB_VEH_FLOAT("brake_torque", BrakeTorque, 0.0f, 1e7f),
+            MDB_VEH_FLOAT("handbrake_torque", HandbrakeTorque, 0.0f, 1e7f),
+            MDB_VEH_FLOAT("grip", Grip, 0.0f, 100.0f),
+            MDB_VEH_FLOAT("anti_roll", AntiRoll, 0.0f, 1e7f),
+            MDB_VEH_FLOAT("max_tilt", MaxTilt, 1.0f, 180.0f),
+            // a copy of the wheels ({ position, radius, ... }); assign a list to replace them
+            "wheels", sol::property(
+                [this](const VehicleRef& v) {
+                    sol::table list = Lua->create_table();
+                    int n = 1;
+                    for (const auto& w : v.E.Get<VehicleComponent>().Wheels) {
+                        sol::table t = Lua->create_table();
+                        t["position"] = w.Position;
+                        t["radius"] = w.Radius;
+                        t["width"] = w.Width;
+                        t["suspension"] = Lua->create_table_with(1, w.SuspensionMin, 2, w.SuspensionMax);
+                        t["frequency"] = w.SuspensionFrequency;
+                        t["damping"] = w.SuspensionDamping;
+                        t["steer"] = w.Steer;
+                        t["drive"] = w.Drive;
+                        t["handbrake"] = w.Handbrake;
+                        const entt::entity o = w.Visual ? v.E.Owner->FindByID(w.Visual) : entt::null;
+                        if (o != entt::null) t["visual"] = MakeEntity(o);
+                        list[n++] = t;
+                    }
+                    return list;
+                },
+                [](const VehicleRef& v, const sol::table& t) {
+                    std::vector<VehicleWheel> wheels;
+                    for (size_t i = 1; i <= t.size(); i++) wheels.push_back(WheelFromLua(t.get<sol::table>(i)));
+                    v.E.Get<VehicleComponent>().Wheels = std::move(wheels);
+                }),
+            "active", sol::readonly_property([vstate](const VehicleRef& v) { return vstate(v).Active; }),
+            "speed", sol::readonly_property([vstate](const VehicleRef& v) { return vstate(v).Speed; }),
+            "rpm", sol::readonly_property([vstate](const VehicleRef& v) { return vstate(v).Rpm; }),
+            "gear", sol::readonly_property([vstate](const VehicleRef& v) { return vstate(v).Gear; }),
+            "grounded", sol::readonly_property([vstate](const VehicleRef& v) {     // how many wheels touch the ground
+                int n = 0;
+                for (bool c : vstate(v).Contact) n += c ? 1 : 0;
+                return n;
+            }),
+            "contact", [vstate, wheelIndex](const VehicleRef& v, int i) { const auto s = vstate(v); return (bool)s.Contact[wheelIndex(s, i)]; },
+            "suspension", [vstate, wheelIndex](const VehicleRef& v, int i) { const auto s = vstate(v); return s.Suspension[wheelIndex(s, i)]; },
+            "ground", [this, vstate, wheelIndex](const VehicleRef& v, int i) -> sol::object {
+                const auto s = vstate(v);
+                const entt::entity g = s.Ground[wheelIndex(s, i)];
+                return g != entt::null ? MakeEntity(g) : sol::make_object(*Lua, sol::lua_nil);
+            });
+#undef MDB_VEH_FLOAT
 
         // Reflection probes: the box, its blend, and bake() for a new capture (the scene as it is now; the next frame)
         // Balance (live): balance, balance_limit; read-only balanced, balance_error (m). get_up{ front, back, blend, loop }.

@@ -239,8 +239,14 @@ namespace Engine {
     // (degrees or metres), with at most MotorForce (N*m or N). Friction resists turning / sliding (N*m or N).
     // BreakForce: over this many newtons the joint breaks for good (0 = never; scripts get on_joint_break).
     // The two bodies don't collide with each other unless CollideConnected (a door overlapping its frame).
-    enum class JointType : int { Fixed = 0, Point = 1, Hinge = 2, Slider = 3, Distance = 4 };   // saved by name
+    //   SixAxis   each of six axes of a frame at Anchor is Locked, Limited (SixMin..SixMax) or Free: moves along X, Y, Z
+    //             (metres), then turns about X, Y, Z (degrees; X = twist -180..180, Y and Z = swing -180..0 / 0..180). The
+    //             frame's X is Axis, its Y the perpendicular the other joints use (Up projected across Axis, else +X).
+    //             Spring / Damping soften the moving limits (a spring: Limited to a tiny range, -0.01..0.01). Friction resists every
+    //             free or limited axis. No motors.
+    enum class JointType : int { Fixed = 0, Point = 1, Hinge = 2, Slider = 3, Distance = 4, SixAxis = 5 };   // saved by name
     enum class JointMotor : int { Off = 0, Velocity = 1, Position = 2 };
+    enum class JointAxisMode : uint8_t { Locked = 0, Limited = 1, Free = 2 };     // saved by name
     struct JointComponent {
         JointType Type = JointType::Hinge;
         uint64_t ConnectedID = 0;         // the other entity's IDComponent (0 = the world)
@@ -257,6 +263,41 @@ namespace Engine {
         float BreakForce = 0.0f;
         bool  CollideConnected = false;
         bool  Broken = false;             // broke during play (saved, so a save game keeps the door off its hinges)
+        // six-axis: move X, Y, Z, turn X, Y, Z
+        JointAxisMode SixMode[6] = { JointAxisMode::Locked, JointAxisMode::Locked, JointAxisMode::Locked,
+                                     JointAxisMode::Locked, JointAxisMode::Locked, JointAxisMode::Locked };
+        float SixMin[6] = { -0.5f, -0.5f, -0.5f, -45.0f, -45.0f, -45.0f };
+        float SixMax[6] = { 0.5f, 0.5f, 0.5f, 45.0f, 45.0f, 45.0f };
+    };
+
+    // A wheeled vehicle (Jolt's VehicleConstraint) on this entity's dynamic Rigid Body (its shape is the chassis). The car
+    // faces the entity's +Z with +Y up. Wheels hang from Position (metres from the entity's origin along its own axes,
+    // unscaled) on a suspension of SuspensionMin..SuspensionMax metres, springing at SuspensionFrequency Hz. Steer wheels
+    // turn up to MaxSteer degrees; Drive wheels get the engine's torque (pairs left / right by their x share a
+    // differential); Handbrake wheels lock with the handbrake. A wheel's Visual (an entity ID, usually a child) is placed
+    // where the wheel is every frame, turning and spinning, keeping the rotation it had relative to the car when Play began.
+    // Driving (runtime, not saved): Throttle -1..1 (back..forward; with the car rolling the other way, it brakes first),
+    // Steer -1..1 (left..right), Brake 0..1, Handbrake 0..1.
+    struct VehicleWheel {
+        uint64_t Visual = 0;
+        glm::vec3 Position{ 0.0f };
+        float Radius = 0.35f, Width = 0.25f;
+        float SuspensionMin = 0.1f, SuspensionMax = 0.35f;
+        float SuspensionFrequency = 1.5f, SuspensionDamping = 0.5f;
+        bool Steer = false, Drive = true, Handbrake = false;
+    };
+    struct VehicleComponent {
+        std::vector<VehicleWheel> Wheels;
+        float MaxSteer = 30.0f;            // degrees
+        float EngineTorque = 500.0f;       // N*m at the best rpm
+        float MaxRpm = 6000.0f;
+        float BrakeTorque = 1500.0f;       // N*m per wheel
+        float HandbrakeTorque = 4000.0f;
+        float Grip = 1.0f;                 // tyre friction multiplier
+        float AntiRoll = 1000.0f;          // N/m between the wheels of an axle (0 = none)
+        float MaxTilt = 60.0f;             // degrees: past this the wheels stop pushing (a car on its side)
+        // driving (runtime)
+        float Throttle = 0.0f, Steering = 0.0f, Brake = 0.0f, Handbrake = 0.0f;
     };
 
     // A ragdoll: physics bodies on the bones of the entity's skinned model (it needs an Animator), joined by swing-twist

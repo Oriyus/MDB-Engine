@@ -31,6 +31,10 @@
 #include <Jolt/Physics/Constraints/HingeConstraint.h>
 #include <Jolt/Physics/Constraints/SliderConstraint.h>
 #include <Jolt/Physics/Constraints/DistanceConstraint.h>
+#include <Jolt/Physics/Constraints/SixDOFConstraint.h>
+#include <Jolt/Physics/Vehicle/VehicleConstraint.h>
+#include <Jolt/Physics/Vehicle/WheeledVehicleController.h>
+#include <Jolt/Physics/Vehicle/VehicleCollisionTester.h>
 #include <Jolt/Physics/Collision/GroupFilter.h>
 #include <Jolt/Physics/Constraints/SwingTwistConstraint.h>
 #include <Jolt/Physics/Ragdoll/Ragdoll.h>
@@ -431,6 +435,17 @@ namespace Engine {
         JointState State;
     };
 
+    // A vehicle (VehicleComponent) as built
+    struct VehicleBinding {
+        JPH::Ref<JPH::VehicleConstraint> C;
+        JPH::Ref<JPH::VehicleCollisionTester> Tester;
+        JPH::BodyID Body;
+        VehicleComponent Built;                   // the settings it was made from (driving inputs aside)
+        std::vector<entt::entity> Visuals;        // per wheel (null = none)
+        std::vector<glm::quat> RestRot;           // per wheel: the visual's rotation in the wheel's frame
+        std::vector<glm::vec3> VisualScale;
+    };
+
     // A ragdoll (RagdollComponent) as built: Jolt's ragdoll and, per part (Jolt's order, parents first), its bone
     struct RagdollBinding {
         JPH::Ref<JPH::Ragdoll> R;
@@ -502,6 +517,7 @@ namespace Engine {
         std::vector<CollisionEvent> Events;    // what the last Step published
         float Accumulator = 0.0f;
         std::unordered_map<entt::entity, JointBinding> Joints;
+        std::unordered_map<entt::entity, VehicleBinding> Vehicles;
         JPH::Ref<JointPairFilter> JointFilter = new JointPairFilter();
         std::vector<JointBreak> QueuedBreaks, Breaks;
         std::unordered_map<entt::entity, RagdollBinding> Ragdolls;
@@ -960,6 +976,18 @@ namespace Engine {
             }
             Joints.erase(it);
         }
+        void RemoveVehicle(std::unordered_map<entt::entity, VehicleBinding>::iterator it) {
+            System.RemoveStepListener(it->second.C.GetPtr());
+            System.RemoveConstraint(it->second.C.GetPtr());
+            Vehicles.erase(it);
+        }
+        void RemoveVehiclesOn(JPH::BodyID id) {
+            for (auto it = Vehicles.begin(); it != Vehicles.end();) {
+                auto next = std::next(it);
+                if (it->second.Body == id) RemoveVehicle(it);
+                it = next;
+            }
+        }
         // Before a body is destroyed: the constraints holding it go first (they point at the body)
         void RemoveJointsWith(JPH::BodyID id) {
             for (auto it = Joints.begin(); it != Joints.end();) {
@@ -974,6 +1002,7 @@ namespace Engine {
             RagdollTrack.clear();
             RagdollImpulses.clear();
             BodyBone.clear();
+            while (!Vehicles.empty()) RemoveVehicle(Vehicles.begin());
             while (!Joints.empty()) RemoveJoint(Joints.begin());
             JointFilter->Pairs.clear();
             QueuedBreaks.clear();
@@ -1024,6 +1053,7 @@ namespace Engine {
             const uint32_t id = it->second.Id.GetIndexAndSequenceNumber();
             if (it->second.Nav) NavChanges.emplace_back(it->second.NavMin, it->second.NavMax);
             CloseTouches(id);
+            RemoveVehiclesOn(it->second.Id);
             RemoveJointsWith(it->second.Id);
             auto& bi = System.GetBodyInterface();
             bi.RemoveBody(it->second.Id);
@@ -1694,6 +1724,170 @@ namespace Engine {
                     if (!Characters.count(e) && !RagdollOwns(e)) CreateCharacter(e, t, c);
                 });
             SyncJoints(reg);                      // after the bodies: a joint needs both of its bodies
+            SyncVehicles(reg);
+        }
+
+        // ---- vehicles
+        static bool SameVehicle(const VehicleComponent& a, const VehicleComponent& b) {
+            if (a.Wheels.size() != b.Wheels.size()) return false;
+            for (size_t i = 0; i < a.Wheels.size(); i++) {
+                const VehicleWheel &x = a.Wheels[i], &y = b.Wheels[i];
+                if (x.Visual != y.Visual || x.Position != y.Position || x.Radius != y.Radius || x.Width != y.Width
+                    || x.SuspensionMin != y.SuspensionMin || x.SuspensionMax != y.SuspensionMax || x.SuspensionFrequency != y.SuspensionFrequency
+                    || x.SuspensionDamping != y.SuspensionDamping || x.Steer != y.Steer || x.Drive != y.Drive || x.Handbrake != y.Handbrake) return false;
+            }
+            return a.MaxSteer == b.MaxSteer && a.EngineTorque == b.EngineTorque && a.MaxRpm == b.MaxRpm && a.BrakeTorque == b.BrakeTorque
+                && a.HandbrakeTorque == b.HandbrakeTorque && a.Grip == b.Grip && a.AntiRoll == b.AntiRoll && a.MaxTilt == b.MaxTilt;
+        }
+
+        void BuildVehicle(entt::entity e, const VehicleComponent& vc, JPH::BodyID id) {
+            auto* s = new JPH::VehicleConstraintSettings();
+            JPH::Ref<JPH::VehicleConstraintSettings> keep = s;
+            s->mUp = JPH::Vec3::sAxisY();
+            s->mForward = JPH::Vec3::sAxisZ();
+            s->mMaxPitchRollAngle = glm::radians(std::clamp(vc.MaxTilt, 1.0f, 180.0f));
+            for (const VehicleWheel& w : vc.Wheels) {
+                auto* ws = new JPH::WheelSettingsWV();
+                ws->mPosition = ToJolt(w.Position);
+                ws->mSuspensionMinLength = std::max(0.0f, std::min(w.SuspensionMin, w.SuspensionMax));
+                ws->mSuspensionMaxLength = std::max(ws->mSuspensionMinLength + 0.01f, std::max(w.SuspensionMin, w.SuspensionMax));
+                ws->mSuspensionSpring.mFrequency = std::max(w.SuspensionFrequency, 0.1f);
+                ws->mSuspensionSpring.mDamping = std::max(w.SuspensionDamping, 0.0f);
+                ws->mRadius = std::max(w.Radius, 0.02f);
+                ws->mWidth = std::max(w.Width, 0.01f);
+                ws->mMaxSteerAngle = w.Steer ? glm::radians(std::clamp(vc.MaxSteer, 0.0f, 89.0f)) : 0.0f;
+                ws->mMaxBrakeTorque = std::max(vc.BrakeTorque, 0.0f);
+                ws->mMaxHandBrakeTorque = w.Handbrake ? std::max(vc.HandbrakeTorque, 0.0f) : 0.0f;
+                const float grip = std::max(vc.Grip, 0.0f);
+                for (auto& p : ws->mLongitudinalFriction.mPoints) p.mY *= grip;
+                for (auto& p : ws->mLateralFriction.mPoints) p.mY *= grip;
+                s->mWheels.push_back(ws);
+            }
+            // Axles: wheels at about the same z, left (+x: the car faces +Z) and right
+            struct Axle { int Left = -1, Right = -1; bool Drive = false; float Z = 0.0f; };
+            std::vector<Axle> axles;
+            for (int i = 0; i < (int)vc.Wheels.size(); i++) {
+                const VehicleWheel& w = vc.Wheels[i];
+                Axle* a = nullptr;
+                for (auto& ax : axles) if (std::abs(ax.Z - w.Position.z) < 0.3f && ((w.Position.x > 0.0f ? ax.Left : ax.Right) < 0)) { a = &ax; break; }
+                if (!a) { axles.push_back({}); a = &axles.back(); a->Z = w.Position.z; }
+                (w.Position.x > 0.0f ? a->Left : a->Right) = i;
+                a->Drive = a->Drive || w.Drive;
+            }
+            auto* cs = new JPH::WheeledVehicleControllerSettings();
+            cs->mEngine.mMaxTorque = std::max(vc.EngineTorque, 0.0f);
+            cs->mEngine.mMaxRPM = std::max(vc.MaxRpm, cs->mEngine.mMinRPM + 100.0f);
+            int driven = 0;
+            for (const Axle& a : axles) driven += a.Drive ? 1 : 0;
+            for (const Axle& a : axles) {
+                if (a.Drive) {
+                    JPH::VehicleDifferentialSettings d;
+                    d.mLeftWheel = a.Left;
+                    d.mRightWheel = a.Right;
+                    d.mEngineTorqueRatio = 1.0f / std::max(driven, 1);
+                    cs->mDifferentials.push_back(d);
+                }
+                if (a.Left >= 0 && a.Right >= 0 && vc.AntiRoll > 0.0f) {
+                    JPH::VehicleAntiRollBar bar;
+                    bar.mLeftWheel = a.Left;
+                    bar.mRightWheel = a.Right;
+                    bar.mStiffness = vc.AntiRoll;
+                    s->mAntiRollBars.push_back(bar);
+                }
+            }
+            s->mController = cs;
+
+            JPH::VehicleConstraint* c = nullptr;
+            {
+                JPH::BodyLockWrite lock(System.GetBodyLockInterface(), id);
+                if (!lock.Succeeded()) return;
+                c = new JPH::VehicleConstraint(lock.GetBody(), *s);
+            }
+            VehicleBinding vb;
+            vb.C = c;
+            vb.Tester = new JPH::VehicleCollisionTesterCastCylinder(Layers::Moving);
+            c->SetVehicleCollisionTester(vb.Tester.GetPtr());
+            vb.Body = id;
+            vb.Built = vc;
+            System.AddConstraint(c);
+            System.AddStepListener(c);
+            System.GetBodyInterface().ActivateBody(id);
+            // Each wheel visual keeps the rotation it has now relative to its wheel
+            glm::vec3 pos, scale;
+            glm::quat bodyRot;
+            WorldPose(e, pos, bodyRot, scale);
+            for (int i = 0; i < (int)vc.Wheels.size(); i++) {
+                entt::entity v = vc.Wheels[i].Visual ? Sc->FindByID(vc.Wheels[i].Visual) : entt::null;
+                if (v == e) v = entt::null;
+                glm::quat rest(1, 0, 0, 0);
+                glm::vec3 vscale(1.0f);
+                if (v != entt::null) {
+                    glm::vec3 vp;
+                    glm::quat vq;
+                    Scene::Decompose(Sc->GetWorldMatrix(v), vp, vq, vscale);
+                    const JPH::Mat44 wl = c->GetWheelLocalTransform((JPH::uint)i, JPH::Vec3::sAxisX(), JPH::Vec3::sAxisY());
+                    const glm::quat wheelRot = ToGlm(wl.GetQuaternion());
+                    rest = glm::inverse(wheelRot) * glm::inverse(bodyRot) * vq;
+                }
+                vb.Visuals.push_back(v);
+                vb.RestRot.push_back(rest);
+                vb.VisualScale.push_back(vscale);
+            }
+            Vehicles[e] = std::move(vb);
+        }
+
+        void SyncVehicles(entt::registry& reg) {
+            for (auto it = Vehicles.begin(); it != Vehicles.end();) {
+                auto next = std::next(it);
+                const entt::entity e = it->first;
+                const auto* vc = reg.valid(e) ? reg.try_get<VehicleComponent>(e) : nullptr;
+                auto b = Bindings.find(e);
+                if (!vc || !SameVehicle(*vc, it->second.Built) || b == Bindings.end() || b->second.Id != it->second.Body) RemoveVehicle(it);
+                it = next;
+            }
+            std::vector<entt::entity> want;
+            for (auto [e, vc] : reg.view<VehicleComponent>().each()) if (!Vehicles.count(e)) want.push_back(e);
+            for (entt::entity e : want) {
+                const VehicleComponent& vc = reg.get<VehicleComponent>(e);
+                if (vc.Wheels.empty()) { WarnOnce(e, "a vehicle needs wheels"); continue; }
+                const Binding* b = Find(e);
+                if (!b || b->Type != BodyType::Dynamic || b->Trigger) { WarnOnce(e, "a vehicle needs a dynamic Rigid Body on its entity"); continue; }
+                BuildVehicle(e, vc, b->Id);
+            }
+        }
+
+        // Before each step: the driving inputs. Throttle against the way the car rolls brakes first (then reverses)
+        void DriveVehicles(entt::registry& reg) {
+            auto& bi = System.GetBodyInterface();
+            for (auto& [e, vb] : Vehicles) {
+                const auto* vc = reg.try_get<VehicleComponent>(e);
+                if (!vc) continue;
+                float forward = std::clamp(vc->Throttle, -1.0f, 1.0f), brake = std::clamp(vc->Brake, 0.0f, 1.0f);
+                const float steer = std::clamp(vc->Steering, -1.0f, 1.0f), hand = std::clamp(vc->Handbrake, 0.0f, 1.0f);
+                const JPH::Vec3 fwd = bi.GetRotation(vb.Body) * JPH::Vec3::sAxisZ();
+                const float speed = bi.GetLinearVelocity(vb.Body).Dot(fwd);
+                if (forward * speed < 0.0f && std::abs(speed) > 1.0f) { brake = std::max(brake, std::abs(forward)); forward = 0.0f; }
+                static_cast<JPH::WheeledVehicleController*>(vb.C->GetController())->SetDriverInput(forward, steer, brake, hand);
+                if (forward != 0.0f || steer != 0.0f || brake != 0.0f || hand != 0.0f) bi.ActivateBody(vb.Body);
+            }
+        }
+
+        // After the bodies are written back: each wheel visual where its wheel is (the body between its last two states)
+        void PlaceWheels(Scene& scene, float alpha) {
+            for (auto& [e, vb] : Vehicles) {
+                auto b = Bindings.find(e);
+                if (b == Bindings.end()) continue;
+                const glm::mat4 body = glm::translate(glm::mat4(1.0f), Between(b->second.PrevPos, b->second.CurPos, alpha))
+                                     * glm::mat4_cast(Between(b->second.PrevRot, b->second.CurRot, alpha));
+                for (size_t i = 0; i < vb.Visuals.size(); i++) {
+                    const entt::entity v = vb.Visuals[i];
+                    if (v == entt::null || !scene.Registry().valid(v)) continue;
+                    const JPH::Mat44 wl = vb.C->GetWheelLocalTransform((JPH::uint)i, JPH::Vec3::sAxisX(), JPH::Vec3::sAxisY());
+                    glm::mat4 local = glm::mat4_cast(ToGlm(wl.GetQuaternion()) * vb.RestRot[i]);
+                    local[3] = glm::vec4(ToGlm(wl.GetTranslation()), 1.0f);
+                    scene.SetWorldMatrix(v, body * local * glm::scale(glm::mat4(1.0f), vb.VisualScale[i]));
+                }
+            }
         }
 
         // ---- joints
@@ -1701,7 +1895,9 @@ namespace Engine {
         static bool SameJoint(const JointComponent& a, const JointComponent& b) {
             return a.Type == b.Type && a.ConnectedID == b.ConnectedID && a.Anchor == b.Anchor && a.ConnectedAnchor == b.ConnectedAnchor
                 && a.Axis == b.Axis && a.Limits == b.Limits && a.LimitMin == b.LimitMin && a.LimitMax == b.LimitMax
-                && a.CollideConnected == b.CollideConnected && a.Spring == b.Spring && a.Damping == b.Damping;
+                && a.CollideConnected == b.CollideConnected && a.Spring == b.Spring && a.Damping == b.Damping
+                && (a.Type != JointType::SixAxis || (std::equal(a.SixMode, a.SixMode + 6, b.SixMode)
+                    && std::equal(a.SixMin, a.SixMin + 6, b.SixMin) && std::equal(a.SixMax, a.SixMax + 6, b.SixMax)));
         }
 
         static JPH::Vec3 Perpendicular(JPH::Vec3 axis) {
@@ -1728,6 +1924,10 @@ namespace Engine {
                 if (jc.Motor == JointMotor::Velocity) { s->SetMotorState(JPH::EMotorState::Velocity); s->SetTargetVelocity(jc.MotorTarget); }
                 else if (jc.Motor == JointMotor::Position) { s->SetMotorState(JPH::EMotorState::Position); s->SetTargetPosition(jc.MotorTarget); }
                 else s->SetMotorState(JPH::EMotorState::Off);
+            }
+            else if (jc.Type == JointType::SixAxis) {
+                auto* s = static_cast<JPH::SixDOFConstraint*>(jb.C.GetPtr());
+                for (int i = 0; i < 6; i++) s->SetMaxFriction((JPH::SixDOFConstraintSettings::EAxis)i, std::max(jc.Friction, 0.0f));
             }
             if (motor) {                                   // a sleeping body would ignore its motor
                 bi.ActivateBody(jb.A);
@@ -1784,6 +1984,32 @@ namespace Engine {
                 s->mNormalAxis1 = s->mNormalAxis2 = normal;
                 if (jc.Limits) { s->mLimitsMin = std::min(lo, 0.0f); s->mLimitsMax = std::max(hi, 0.0f); }
                 s->mMotorSettings = JPH::MotorSettings(4.0f, 1.0f);
+                settings = s;
+                break;
+            }
+            case JointType::SixAxis: {
+                using Ax = JPH::SixDOFConstraintSettings::EAxis;
+                auto* s = new JPH::SixDOFConstraintSettings();
+                s->mSpace = JPH::EConstraintSpace::WorldSpace;
+                s->mPosition1 = s->mPosition2 = JPH::RVec3(anchor);
+                s->mAxisX1 = s->mAxisX2 = axis;
+                {   // frame Y: up projected across the axis (else +X), so a horizontal axis keeps Y up and Z = X x Y
+                    const JPH::Vec3 other = std::abs(axis.GetY()) < 0.9f ? JPH::Vec3::sAxisY() : JPH::Vec3::sAxisX();
+                    s->mAxisY1 = s->mAxisY2 = (other - axis * axis.Dot(other)).Normalized();
+                }
+                s->mSwingType = JPH::ESwingType::Pyramid;     // swing limits need not be symmetric
+                for (int i = 0; i < 6; i++) {
+                    const Ax a = (Ax)i;
+                    float mn = std::min(jc.SixMin[i], jc.SixMax[i]), mx = std::max(jc.SixMin[i], jc.SixMax[i]);
+                    if (i >= 3) { mn = glm::radians(std::clamp(mn, -180.0f, 180.0f)); mx = glm::radians(std::clamp(mx, -180.0f, 180.0f)); }
+                    if (jc.SixMode[i] == JointAxisMode::Free) s->MakeFreeAxis(a);
+                    else if (jc.SixMode[i] == JointAxisMode::Locked) s->MakeFixedAxis(a);
+                    else s->SetLimitedAxis(a, mn, mx);
+                    if (i < 3 && jc.Spring > 0.0f) {
+                        s->mLimitsSpringSettings[i].mFrequency = jc.Spring;
+                        s->mLimitsSpringSettings[i].mDamping = std::max(jc.Damping, 0.0f);
+                    }
+                }
                 settings = s;
                 break;
             }
@@ -1894,6 +2120,7 @@ namespace Engine {
                     break;
                 }
                 case JointType::Distance: lambda = std::abs(static_cast<JPH::DistanceConstraint*>(jb.C.GetPtr())->GetTotalLambdaPosition()); break;
+                case JointType::SixAxis:  lambda = static_cast<JPH::SixDOFConstraint*>(jb.C.GetPtr())->GetTotalLambdaPosition().Length(); break;
                 }
                 JointState& st = jb.State;
                 st.Active = true;
@@ -1905,6 +2132,16 @@ namespace Engine {
                     const JPH::RMat44 m2 = jb.B.IsInvalid() ? jb.C->GetConstraintToBody1Matrix()
                         : bi.GetCenterOfMassTransform(jb.B) * jb.C->GetConstraintToBody1Matrix();
                     st.Length = (float)(m1.GetTranslation() - m2.GetTranslation()).Length();
+                    if (jb.Built.Type == JointType::SixAxis) {    // this end's frame in the other's: move, then twist / swing
+                        const JPH::RMat44 rel = m2.InversedRotationTranslation() * m1;
+                        st.Offset = ToGlm(JPH::Vec3(rel.GetTranslation()));
+                        JPH::Quat q = rel.GetQuaternion();
+                        JPH::Quat swing, twist;
+                        q.GetSwingTwist(swing, twist);
+                        st.Turn.x = glm::degrees(twist.GetRotationAngle(JPH::Vec3::sAxisX()));
+                        st.Turn.y = glm::degrees(2.0f * std::atan2(swing.GetY(), swing.GetW()));
+                        st.Turn.z = glm::degrees(2.0f * std::atan2(swing.GetZ(), swing.GetW()));
+                    }
                 }
                 if (jc->BreakForce > 0.0f && st.Force > jc->BreakForce) {
                     jc->Broken = true;
@@ -1979,6 +2216,29 @@ namespace Engine {
     }
     const std::vector<JointBreak>& PhysicsWorld::JointBreaks() const { return m_Impl->Breaks; }
     uint32_t PhysicsWorld::JointCount() const { return (uint32_t)m_Impl->Joints.size(); }
+
+    VehicleState PhysicsWorld::GetVehicleState(entt::entity e) const {
+        VehicleState s;
+        auto it = m_Impl->Vehicles.find(e);
+        if (it == m_Impl->Vehicles.end()) return s;
+        const auto& vb = it->second;
+        auto& bi = m_Impl->System.GetBodyInterface();
+        s.Active = true;
+        s.Speed = bi.GetLinearVelocity(vb.Body).Dot(bi.GetRotation(vb.Body) * JPH::Vec3::sAxisZ());
+        const auto* ctl = static_cast<const JPH::WheeledVehicleController*>(vb.C->GetController());
+        s.Rpm = ctl->GetEngine().GetCurrentRPM();
+        s.Gear = ctl->GetTransmission().GetCurrentGear();
+        for (const JPH::Wheel* w : vb.C->GetWheels()) {
+            s.Contact.push_back(w->HasContact());
+            s.Suspension.push_back(w->GetSuspensionLength());
+            entt::entity g = entt::null;
+            if (w->HasContact())
+                if (auto f = m_Impl->BodyToEntity.find(w->GetContactBodyID().GetIndexAndSequenceNumber()); f != m_Impl->BodyToEntity.end()) g = f->second;
+            s.Ground.push_back(g);
+        }
+        return s;
+    }
+    uint32_t PhysicsWorld::VehicleCount() const { return (uint32_t)m_Impl->Vehicles.size(); }
 
     void PhysicsWorld::AddRagdollImpulse(entt::entity e, const glm::vec3& impulse, const std::string& bone, const glm::vec3* point) {
         RagdollImpulse ri;
@@ -2264,6 +2524,7 @@ namespace Engine {
                     if (!rb.Dynamic || !reg.valid(e)) continue;
                     if (const auto* rc = reg.try_get<RagdollComponent>(e)) I.DriveRagdoll(rb, *rc, kFixedStep);
                 }
+                I.DriveVehicles(reg);
 
                 I.System.Update(kFixedStep, 1, &I.Temp, &I.Jobs);
                 I.GatherContacts();
@@ -2305,6 +2566,7 @@ namespace Engine {
             b.WrittenPos = t.Position;
             b.WrittenRot = t.Rotation;
         }
+        I.PlaceWheels(scene, alpha);
         for (auto& [e, cb] : I.Characters) {               // position only: physics never turns a character
             auto& t = reg.get<TransformComponent>(e);
             const glm::vec3 pos = Between(cb.PrevPos, cb.CurPos, alpha);

@@ -50,6 +50,19 @@ namespace Engine {
         float Position = 0.0f;            // slider: metres from where it started
         float Length = 0.0f;              // metres between the two anchor points now
         float Force = 0.0f;               // newtons it held in the last step
+        glm::vec3 Offset{ 0.0f };         // six-axis: this end's move along the joint frame's X, Y, Z (metres from the start)
+        glm::vec3 Turn{ 0.0f };           // six-axis: its turn about X, Y, Z (degrees: twist, then swing)
+    };
+
+    // A vehicle (VehicleComponent) as it stands after the last fixed step
+    struct VehicleState {
+        bool Active = false;              // built and driving
+        float Speed = 0.0f;               // m/s along the car's forward (+Z; negative = reversing)
+        float Rpm = 0.0f;
+        int Gear = 0;                     // -1 reverse, 0 neutral, 1..
+        std::vector<bool> Contact;        // per wheel: touching the ground
+        std::vector<float> Suspension;    // per wheel: suspension length (m)
+        std::vector<entt::entity> Ground; // per wheel: the entity it stands on (null if none or the level isn't one)
     };
 
     // A joint that broke (its BreakForce was exceeded), gathered during Step()
@@ -116,6 +129,11 @@ namespace Engine {
         JointState GetJointState(entt::entity e) const;
         const std::vector<JointBreak>& JointBreaks() const;   // broke during the last Step(), in order
         uint32_t JointCount() const;
+
+        // ---- Vehicles (VehicleComponent): built in Sync on the entity's dynamic body; rebuilt when its settings change.
+        // The driving inputs (Throttle, Steering, Brake, Handbrake) are read every step; wheel visuals are placed each Step.
+        VehicleState GetVehicleState(entt::entity e) const;
+        uint32_t VehicleCount() const;
 
         // ---- Ragdolls (RagdollComponent): built in Sync where the bones are. Active: simulated, and the entity's own body
         // or character controller is left out until it turns off; Hitboxes: bodies following the animation, for queries

@@ -160,9 +160,19 @@ namespace Engine {
         }
         if (e.Has<JointComponent>()) {
             auto& jc = e.Get<JointComponent>();
-            static const char* kTypes[] = { "fixed", "point", "hinge", "slider", "distance" };
+            static const char* kTypes[] = { "fixed", "point", "hinge", "slider", "distance", "six_axis" };
             static const char* kMotors[] = { "off", "velocity", "position" };
-            json jj = { { "type", kTypes[std::clamp((int)jc.Type, 0, 4)] },{ "anchor", jc.Anchor },{ "axis", jc.Axis } };
+            json jj = { { "type", kTypes[std::clamp((int)jc.Type, 0, 5)] },{ "anchor", jc.Anchor },{ "axis", jc.Axis } };
+            if (jc.Type == JointType::SixAxis) {        // [mode, min, max] per axis: move x y z, turn x y z
+                static const char* kModes[] = { "locked", "limited", "free" };
+                json axes = json::array();
+                for (int i = 0; i < 6; i++) {
+                    const int m = std::clamp((int)jc.SixMode[i], 0, 2);
+                    if (jc.SixMode[i] == JointAxisMode::Limited) axes.push_back({ kModes[m], jc.SixMin[i], jc.SixMax[i] });
+                    else axes.push_back({ kModes[m] });
+                }
+                jj["axes"] = axes;
+            }
             if (jc.ConnectedID) jj["connected"] = jc.ConnectedID;
             if (jc.ConnectedAnchor != glm::vec3(0.0f)) jj["connectedAnchor"] = jc.ConnectedAnchor;
             if (jc.Limits) jj["limits"] = { jc.LimitMin, jc.LimitMax };
@@ -206,6 +216,34 @@ namespace Engine {
             auto& p = e.Get<ReflectionProbeComponent>();
             j["reflectionProbe"] = { { "size", p.Size },{ "blendDistance", p.BlendDistance },{ "boxProjection", p.BoxProjection },
                                      { "intensity", p.Intensity },{ "diffuse", p.Diffuse } };
+        }
+        if (e.Has<VehicleComponent>()) {
+            const auto& v = e.Get<VehicleComponent>();
+            const VehicleComponent dv;
+            const VehicleWheel dw;
+            json wheels = json::array();
+            for (const auto& w : v.Wheels) {
+                json jw = { { "position", w.Position },{ "radius", w.Radius },{ "width", w.Width },
+                            { "suspension", { w.SuspensionMin, w.SuspensionMax } } };
+                if (w.Visual) jw["visual"] = w.Visual;
+                if (w.SuspensionFrequency != dw.SuspensionFrequency) jw["frequency"] = w.SuspensionFrequency;
+                if (w.SuspensionDamping != dw.SuspensionDamping) jw["damping"] = w.SuspensionDamping;
+                if (w.Steer) jw["steer"] = true;
+                if (!w.Drive) jw["drive"] = false;
+                if (w.Handbrake) jw["handbrake"] = true;
+                wheels.push_back(jw);
+            }
+            json jv = { { "wheels", wheels } };
+            auto opt = [&](const char* k, float a, float b) { if (a != b) jv[k] = a; };
+            opt("maxSteer", v.MaxSteer, dv.MaxSteer);
+            opt("engineTorque", v.EngineTorque, dv.EngineTorque);
+            opt("maxRpm", v.MaxRpm, dv.MaxRpm);
+            opt("brakeTorque", v.BrakeTorque, dv.BrakeTorque);
+            opt("handbrakeTorque", v.HandbrakeTorque, dv.HandbrakeTorque);
+            opt("grip", v.Grip, dv.Grip);
+            opt("antiRoll", v.AntiRoll, dv.AntiRoll);
+            opt("maxTilt", v.MaxTilt, dv.MaxTilt);
+            j["vehicle"] = jv;
         }
         if (e.Has<BehaviorTreeComponent>()) {
             auto& b = e.Get<BehaviorTreeComponent>();
@@ -576,7 +614,15 @@ namespace Engine {
             JointComponent jc;
             const std::string type = jj.value("type", std::string("hinge"));
             jc.Type = type == "fixed" ? JointType::Fixed : type == "point" ? JointType::Point : type == "slider" ? JointType::Slider
-                    : type == "distance" ? JointType::Distance : JointType::Hinge;
+                    : type == "distance" ? JointType::Distance : type == "six_axis" ? JointType::SixAxis : JointType::Hinge;
+            if (jj.contains("axes") && jj["axes"].is_array())
+                for (int i = 0; i < 6 && i < (int)jj["axes"].size(); i++) {
+                    const auto& a = jj["axes"][i];
+                    if (!a.is_array() || a.empty() || !a[0].is_string()) continue;
+                    const std::string m = a[0].get<std::string>();
+                    jc.SixMode[i] = m == "free" ? JointAxisMode::Free : m == "limited" ? JointAxisMode::Limited : JointAxisMode::Locked;
+                    if (a.size() >= 3) { jc.SixMin[i] = a[1].get<float>(); jc.SixMax[i] = a[2].get<float>(); }
+                }
             jc.ConnectedID = jj.value("connected", (uint64_t)0);
             if (jj.contains("anchor")) jc.Anchor = jj["anchor"].get<glm::vec3>();
             if (jj.contains("axis")) jc.Axis = jj["axis"].get<glm::vec3>();
@@ -643,6 +689,37 @@ namespace Engine {
             p.Intensity = std::max(jp.value("intensity", p.Intensity), 0.0f);
             p.Diffuse = jp.value("diffuse", p.Diffuse);
             e.Add<ReflectionProbeComponent>(p);
+        }
+        if (j.contains("vehicle") && j["vehicle"].is_object()) {
+            const auto& jv = j["vehicle"];
+            VehicleComponent v;
+            if (jv.contains("wheels") && jv["wheels"].is_array())
+                for (const auto& jw : jv["wheels"]) {
+                    VehicleWheel w;
+                    if (jw.contains("position")) w.Position = jw["position"].get<glm::vec3>();
+                    w.Radius = jw.value("radius", w.Radius);
+                    w.Width = jw.value("width", w.Width);
+                    if (jw.contains("suspension") && jw["suspension"].is_array() && jw["suspension"].size() == 2) {
+                        w.SuspensionMin = jw["suspension"][0].get<float>();
+                        w.SuspensionMax = jw["suspension"][1].get<float>();
+                    }
+                    w.Visual = jw.value("visual", (uint64_t)0);
+                    w.SuspensionFrequency = jw.value("frequency", w.SuspensionFrequency);
+                    w.SuspensionDamping = jw.value("damping", w.SuspensionDamping);
+                    w.Steer = jw.value("steer", false);
+                    w.Drive = jw.value("drive", true);
+                    w.Handbrake = jw.value("handbrake", false);
+                    v.Wheels.push_back(w);
+                }
+            v.MaxSteer = jv.value("maxSteer", v.MaxSteer);
+            v.EngineTorque = jv.value("engineTorque", v.EngineTorque);
+            v.MaxRpm = jv.value("maxRpm", v.MaxRpm);
+            v.BrakeTorque = jv.value("brakeTorque", v.BrakeTorque);
+            v.HandbrakeTorque = jv.value("handbrakeTorque", v.HandbrakeTorque);
+            v.Grip = jv.value("grip", v.Grip);
+            v.AntiRoll = jv.value("antiRoll", v.AntiRoll);
+            v.MaxTilt = jv.value("maxTilt", v.MaxTilt);
+            e.Add<VehicleComponent>(v);
         }
         if (j.contains("behavior") && j["behavior"].is_object()) {
             BehaviorTreeComponent b;
@@ -815,6 +892,7 @@ namespace Engine {
         if (e.Has<GrassBlockerComponent>())     e.Remove<GrassBlockerComponent>();
         if (e.Has<ReflectionProbeComponent>())  e.Remove<ReflectionProbeComponent>();
         if (e.Has<BehaviorTreeComponent>())     e.Remove<BehaviorTreeComponent>();
+        if (e.Has<VehicleComponent>())          e.Remove<VehicleComponent>();
         if (e.Has<JointComponent>())            e.Remove<JointComponent>();
         if (e.Has<RagdollComponent>())          e.Remove<RagdollComponent>();
         if (e.Has<NpcComponent>())              e.Remove<NpcComponent>();
