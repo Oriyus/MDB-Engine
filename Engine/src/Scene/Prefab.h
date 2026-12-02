@@ -87,6 +87,13 @@ namespace Engine {
 
         Entity InstanceRoot(Entity part);       // the root of the instance `part` belongs to
 
+        // For editing a prefab away from the scene (the editor's prefab mode): note every instance's overrides
+        // against the prefabs as they are now ({ instances: [...] }, by entity ID, so it outlives a snapshot
+        // restore), then, after some prefabs were written, put each instance of those (or of a prefab nesting one)
+        // back as the new prefab plus its own overrides, as Apply does for the other instances. Returns how many.
+        nlohmann::json RememberInstances(Scene& scene, const std::string& only = "");
+        int RefreshInstances(Scene& scene, const nlohmann::json& memo, const std::vector<std::string>& changed);
+
         bool Revert(Entity part);               // drop every override of this one entity
         bool IsModified(Entity part);           // has overrides (or its prefab can't be read)
         bool TransformOverridden(Entity part);  // a child part moved away from its node's transform

@@ -1064,6 +1064,7 @@ audio.occlusion(entity)                               -- how muffled it is now, 
 <tr><td><code>nav_rebake_test.lua</code></td><td>Partial re-bakes: static walls added, moved and removed, a nav-obstacle door raised, a plain kinematic body ignored, blocked marks and far cells kept (17; <code>MDB_SCENE=demo.json</code>)</td></tr>
 <tr><td><code>save_polish_test.lua</code></td><td>Save meta, thumbnails (a <code>file:</code> path, renewed by each save, deleted with it), format version, not outdated, <code>saves.info</code> (12; <code>MDB_SCENE=demo.json</code>, <code>MDB_SAVE_DIR</code>)</td></tr>
 <tr><td><code>save_test.lua</code></td><td>Saves, loads, level changes, restart (46)</td></tr>
+<tr><td><code>prefab_stage_test.lua</code></td><td>The editor's prefab mode: a post prefab and its nested lamp edited on their own, saved, instances brought up to date with their overrides, the scene's history / selection / unsaved state kept, a given-up edit dropped (14 in Play + 26 from the editor; <code>MDB_SCENE=demo.json MDB_PREFAB_STAGE_TEST=1</code>; writes <code>Prefabs/_test</code>)</td></tr>
 <tr><td><code>prefab_nest_test.lua</code></td><td>Nested prefabs: a house nesting two doors, overrides inside nested parts, door edits reaching every house, apply from a nested part, loops refused, three levels (21; <code>MDB_SCENE=demo.json</code>; writes <code>Prefabs/_test</code>)</td></tr>
 <tr><td><code>rumble_test.lua</code></td><td>Gamepad rumble: the strongest effect per motor, effects ending on time, stopping one or all, the setting off, wrong arguments (13; <code>MDB_SCENE=demo.json</code>)</td></tr>
 <tr><td><code>ssr_test.lua</code></td><td>Screen-space reflections: settings (defaults, set, clamped, wrong keys) and the lit pass tracing them while on and only then (7; <code>MDB_SCENE=demo.json</code>)</td></tr>
@@ -1306,6 +1307,15 @@ MDBEditor.exe &gt; log.txt</code></pre>
   <li>Edit an instance; its overrides are listed in the Inspector. <b>Apply to prefab</b> updates the prefab and every other instance (they keep their own overrides), and every instance of a prefab that nests it.</li>
   <li>To nest, place instances of other prefabs under an entity and save it as a prefab. A part that comes from a nested prefab says <i>from nested door.json</i> in the Inspector.</li>
 </ol>
+<h3>Prefab mode</h3>
+<p>Edit a prefab on its own instead of through an instance: <b>double-click it in Assets</b> (right-click &gt; Place in Scene still places it; dragging does too), or click <b>Open Prefab</b> in the Inspector of any instance. The scene is put away (with its undo history, selection, hidden entities and camera) and the Viewport shows one instance of the prefab at the origin, with a bar above it: <b>&lt; Back</b>, the breadcrumb (<i>village.json &gt; house.json &gt; door.json</i>) and <b>Save prefab</b>.</p>
+<ul>
+  <li>Edit it like any scene: move, add children, add or remove components. Undo reaches back to the prefab as it was opened. <b>Ctrl+S</b> (or File &gt; Save Prefab) writes it; only the root and its children are saved (other top-level entities are warned about).</li>
+  <li>A part from a nested prefab has <b>Open door.json</b> in the Inspector: that opens the nested prefab as one more level. Going back, the prefab below shows the change at once (it nests the file, so nothing there needs saving).</li>
+  <li><b>Back</b> (or <b>Esc</b>, or a name in the breadcrumb) asks about unsaved changes (Save / Don't save / Cancel), then brings back the level below. Every instance there of a prefab saved meanwhile, or of one nesting it, is brought up to date and keeps its own overrides, so the scene doesn't count as changed.</li>
+  <li>While in prefab mode, Play, opening another scene, New Scene and moving assets wait until you are back in the scene; quitting goes back level by level first.</li>
+</ul>
+<p>Checked by <code>Scripts/prefab_stage_test.lua</code> with the editor's <code>MDB_PREFAB_STAGE_TEST=1</code> hook (a post nesting a lamp, edited at both levels); <code>MDB_OPEN_PREFAB=Prefabs/x.json</code> starts the editor in prefab mode.</p>
 </section>
 
 <section class="doc" data-group="Editor" id="editor-terrain">

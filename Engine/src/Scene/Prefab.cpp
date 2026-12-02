@@ -585,42 +585,68 @@ namespace Engine {
         return NodeOf(e) == 0 ? e : Entity{};
     }
 
+    // Every instance root (of `only` and of every prefab nesting it, or of any prefab when empty): each part's
+    // overrides and whether it was moved, plus the child nodes it deleted, all measured against the prefab as it is
+    json PrefabLibrary::RememberInstances(Scene& scene, const std::string& only) {
+        json list = json::array();
+        std::vector<entt::entity> roots;
+        for (auto [h, pc] : scene.Registry().view<PrefabComponent>().each())
+            if (pc.Node == 0 && (only.empty() || pc.Path == only || m_Impl->DependsOn(pc.Path, only))) roots.push_back(h);
+        for (auto h : roots) {
+            Entity root(h, &scene);
+            const std::string path = root.Get<PrefabComponent>().Path;
+            json o = { { "root", scene.GetID(h) }, { "path", path }, { "missing", MissingNodes(scene, root) }, { "parts", json::array() } };
+            std::vector<entt::entity> parts;
+            CollectParts(scene, h, path, parts);
+            for (auto ph : parts) {
+                Entity pe(ph, &scene);
+                o["parts"].push_back({ { "id", scene.GetID(ph) }, { "node", NodeOf(pe) }, { "overrides", m_Impl->OverridesOf(pe) },
+                                       { "keep", m_Impl->TransformOverridden(pe) } });
+            }
+            list.push_back(std::move(o));
+        }
+        return { { "instances", std::move(list) } };
+    }
+
+    int PrefabLibrary::RefreshInstances(Scene& scene, const json& memo, const std::vector<std::string>& changed) {
+        if (!memo.contains("instances") || changed.empty()) return 0;
+        int count = 0;
+        for (const auto& o : memo["instances"]) {
+            const std::string path = o.value("path", std::string());
+            bool hit = false;
+            for (const auto& c : changed) if (path == c || m_Impl->DependsOn(path, c)) { hit = true; break; }
+            if (!hit) continue;
+            const entt::entity rh = scene.FindByID(o.value("root", uint64_t(0)));
+            if (rh == entt::null || !scene.Registry().all_of<PrefabComponent>(rh)) continue;
+            for (const auto& pt : o["parts"]) {
+                const entt::entity ph = scene.FindByID(pt.value("id", uint64_t(0)));
+                if (ph == entt::null || !scene.Registry().all_of<PrefabComponent>(ph)) continue;
+                const uint64_t node = pt.value("node", uint64_t(0));
+                // (a part whose node is gone is unlinked by SyncInstance below)
+                if (m_Impl->Node(path, node)) m_Impl->Fill(Entity(ph, &scene), path, node, pt["overrides"], !pt.value("keep", false));
+            }
+            SyncInstance(scene, Entity(rh, &scene), o.value("missing", std::vector<uint64_t>()));
+            count++;
+        }
+        return count;
+    }
+
     int PrefabLibrary::Apply(Scene& scene, Entity part) {
         Entity root = InstanceRoot(part);
         if (!root) { ENGINE_WARN("Apply: this entity's instance has no root"); return -1; }
         const std::string path = root.Get<PrefabComponent>().Path;
 
-        // Every other instance: remember each part's overrides and whether it was moved, plus the
-        // child nodes it deleted, all measured against the old prefab
-        struct Part { entt::entity H; uint64_t Node; json Overrides; bool KeepTransform; };
-        struct Other { entt::entity Root; std::string Path; std::vector<Part> Parts; std::vector<uint64_t> Missing; };
-        std::vector<Other> others;
-        for (auto [h, pc] : scene.Registry().view<PrefabComponent>().each()) {
-            // instances of this prefab, and of every prefab that nests it
-            if (h == root.GetHandle() || pc.Node != 0 || (pc.Path != path && !m_Impl->DependsOn(pc.Path, path))) continue;
-            Other o{ h, pc.Path, {}, MissingNodes(scene, Entity(h, &scene)) };
-            std::vector<entt::entity> parts;
-            CollectParts(scene, h, pc.Path, parts);
-            for (auto ph : parts) {
-                Entity pe(ph, &scene);
-                o.Parts.push_back({ ph, NodeOf(pe), m_Impl->OverridesOf(pe), m_Impl->TransformOverridden(pe) });
-            }
-            others.push_back(std::move(o));
-        }
+        // Every other instance (of this prefab, and of every prefab that nests it), measured against the old prefab
+        json memo = RememberInstances(scene, path);
+        const uint64_t self = scene.GetID(root.GetHandle());
+        auto& list = memo["instances"];
+        for (size_t i = 0; i < list.size(); i++)
+            if (list[i].value("root", uint64_t(0)) == self) { list.erase(i); break; }
 
         if (!Save(root, path)) return -1;
-
-        for (auto& o : others) {
-            for (auto& pt : o.Parts) {
-                Entity pe(pt.H, &scene);
-                if (!scene.Registry().valid(pt.H)) continue;
-                if (m_Impl->Node(o.Path, pt.Node)) m_Impl->Fill(pe, o.Path, pt.Node, pt.Overrides, !pt.KeepTransform);
-                // (a part whose node is gone is unlinked by SyncInstance below)
-            }
-            SyncInstance(scene, Entity(o.Root, &scene), o.Missing);
-        }
-        ENGINE_INFO("Applied to prefab {}: {} other instance(s) updated", path, others.size());
-        return (int)others.size();
+        const int n = RefreshInstances(scene, memo, { path });
+        ENGINE_INFO("Applied to prefab {}: {} other instance(s) updated", path, n);
+        return n;
     }
 
     bool PrefabLibrary::Revert(Entity part) {

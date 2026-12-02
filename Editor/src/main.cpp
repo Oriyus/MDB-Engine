@@ -440,6 +440,9 @@ public:
         if (auto te = EnvVar("MDB_TERRAIN_LOD_ERROR"); !te.empty()) m_Scene.Lod.TerrainError = std::max(0.0f, std::strtof(te.c_str(), nullptr));
         if (EnvVar("MDB_SHADOW_ATLAS") == "1") m_ShowShadowAtlas = true;                    // Viewport > Debug > Shadow Atlas
         if (auto p = EnvVar("MDB_PREVIEW_ASSET"); !p.empty()) m_Preview.SetAsset(p);   // the Inspector's model preview
+        m_History.Reset(m_Scene, m_Selected, m_Resources->Registry());
+        if (EnvVar("MDB_PREFAB_STAGE_TEST") == "1") RunPrefabStageTest();   // before Play (Scripts/prefab_stage_test.lua)
+        if (auto p = EnvVar("MDB_OPEN_PREFAB"); !p.empty()) OpenPrefabStage(p);   // prefab mode on that prefab
         // (with MDB_SCATTER_FILL, Play starts after the fill)
         if (EnvVar("MDB_AUTOPLAY") == "1" && EnvVar("MDB_SCATTER_FILL") != "1") m_PlayCmd = PlayCmd::Play;
         if (auto q = EnvVar("MDB_QUIT_AFTER"); !q.empty()) m_QuitAfter = std::strtof(q.c_str(), nullptr);
@@ -473,6 +476,7 @@ public:
             m_History.Track(m_Scene, m_Selected, m_Resources->Registry());
             m_MaybeChanged = false;
         }
+        if (m_PlayState == PlayState::Edit && !interacting) UpdatePrefabStages();
         UpdateTitle();
 
         dt = std::min(dt, 0.1f);   // a long hitch (like baking an environment) shouldn't fling the simulation
@@ -483,7 +487,8 @@ public:
 
         switch (m_PlayCmd) {
         case PlayCmd::Play:
-            if (m_PlayState == PlayState::Edit) { StartPlay(); m_Session->NewGame(m_SceneFile); m_Session->Start(); }
+            if (m_PlayState == PlayState::Edit && !m_Stages.empty()) LOG_WARN("Leave prefab mode before playing (the scene is put away)");
+            else if (m_PlayState == PlayState::Edit) { StartPlay(); m_Session->NewGame(m_SceneFile); m_Session->Start(); }
             break;
         case PlayCmd::Stop:   // the session first: Restore invalidates every entity handle
             if (m_PlayState != PlayState::Edit) {
@@ -527,6 +532,7 @@ public:
         const bool gameBack = m_PlayState == PlayState::Play && m_ViewingGame && m_Session->Scripts().WantsBack();
         if (!typing && kesc && !dialogueKeys && !gameBack) {
             if (m_PlayState != PlayState::Edit) m_PlayCmd = PlayCmd::Stop;
+            else if (!m_Stages.empty()) RequestStageBack(m_Stages.size() - 1);   // prefab mode: Esc goes back one level
             else RequestQuit();
         }
 
@@ -543,7 +549,8 @@ public:
             if (kz && !shift) UndoStep();
             if (ky || (kz && shift)) RedoStep();
             if (kd) DuplicateSelected();
-            if (ks && shift) m_OpenSaveAs = true;
+            if (!m_Stages.empty()) { if (ks && !shift) SavePrefabStage(); }   // prefab mode: Ctrl+S writes the prefab
+            else if (ks && shift) m_OpenSaveAs = true;
             else if (ks) SaveScene(m_SceneFile);
             if (kn && !shift) RequestNewScene();
             if (kgGroup && !m_ViewingGame) GroupSelected();
@@ -826,6 +833,7 @@ public:
         DrawGraphQuitModal();
         DrawDialogueQuitModal();
         DrawUnsavedChangesModal();
+        DrawPrefabStageModal();
         DrawBuildGameWindow();
         DrawDialogs();
 
@@ -880,7 +888,8 @@ public:
 
     // "MDB Editor - My Game - level.json *": the project, the scene, and a star for unsaved changes
     void UpdateTitle() {
-        std::string title = "MDB Editor - " + Projects::Current().Title + " - " + m_SceneFile + (m_History.IsDirty() ? " *" : "");
+        std::string title = "MDB Editor - " + Projects::Current().Title + " - " +
+            (m_Stages.empty() ? m_SceneFile : "Prefab " + m_Stages.back().Path) + (m_History.IsDirty() ? " *" : "");
         if (title != m_Title) { m_Title = title; SetTitle(title); }
     }
 
@@ -893,6 +902,7 @@ public:
         if (m_ShaderGraph.IsDirty() && !m_GraphEditorDiscarded) { m_AskGraphEditorQuit = true; m_ShowShaderGraph = true; return; }
         if (m_AnimGraph.IsDirty() && !m_GraphDiscarded) { m_AskGraphQuit = true; m_ShowAnimGraph = true; return; }
         if (m_Dialogue.IsDirty() && !m_DialogueDiscarded) { m_AskDialogueQuit = true; m_ShowDialogue = true; return; }
+        if (!m_Stages.empty()) { RequestStageBack(0, true); return; }   // leave prefab mode (asking about each level), then quit
         if (m_History.IsDirty()) m_Confirm = ConfirmAction::Quit;
         else Close();
     }
@@ -1236,6 +1246,7 @@ public:
         if (m_ShaderGraph.IsDirty() && !m_GraphEditorDiscarded && !m_QuitConfirmed) { m_AskGraphEditorQuit = true; m_ShowShaderGraph = true; return false; }
         if (m_AnimGraph.IsDirty() && !m_GraphDiscarded && !m_QuitConfirmed) { m_AskGraphQuit = true; m_ShowAnimGraph = true; return false; }
         if (m_Dialogue.IsDirty() && !m_DialogueDiscarded && !m_QuitConfirmed) { m_AskDialogueQuit = true; m_ShowDialogue = true; return false; }
+        if (!m_Stages.empty() && !m_QuitConfirmed) { RequestStageBack(0, true); return false; }   // back to the scene first
         if (m_QuitConfirmed || !m_History.IsDirty()) return true;
         m_Confirm = ConfirmAction::Quit;
         return false;
@@ -1475,6 +1486,7 @@ public:
     }
 
     void RequestLoad(const std::string& file) {
+        if (!m_Stages.empty()) { LOG_WARN("Leave prefab mode before opening another scene"); return; }
         if (m_History.IsDirty()) { m_Confirm = ConfirmAction::Load; m_ConfirmFile = file; }
         else m_PendingSceneLoad = file;
     }
@@ -2683,7 +2695,12 @@ private:
         if (!ImGui::BeginMainMenuBar()) return;
 
         if (ImGui::BeginMenu("File")) {
-            ImGui::BeginDisabled(playing);
+            if (!m_Stages.empty()) {      // prefab mode: the scene is put away
+                if (ImGui::MenuItem("Save Prefab", "Ctrl+S")) SavePrefabStage();
+                if (ImGui::MenuItem("Back to the Scene", nullptr)) RequestStageBack(0);
+                ImGui::Separator();
+            }
+            ImGui::BeginDisabled(playing || !m_Stages.empty());
             if (ImGui::MenuItem("New Scene", "Ctrl+N")) RequestNewScene();
             if (ImGui::BeginMenu("Open Scene")) {
                 for (const auto& f : ListSceneFiles())       // rescanned while open: new files show up
@@ -2818,7 +2835,8 @@ private:
 
         // Right side: the scene file (with * for unsaved changes) and the frame rate
         char right[160];
-        std::snprintf(right, sizeof(right), "%s%s    %.0f FPS", m_SceneFile.c_str(), m_History.IsDirty() ? " *" : "",
+        std::snprintf(right, sizeof(right), "%s%s    %.0f FPS",
+            m_Stages.empty() ? m_SceneFile.c_str() : std::filesystem::path(m_Stages.back().Path).filename().string().c_str(), m_History.IsDirty() ? " *" : "",
             ImGui::GetIO().Framerate);
         const float w = ImGui::CalcTextSize(right).x + ImGui::GetStyle().ItemSpacing.x * 2.0f;
         ImGui::SameLine(ImGui::GetWindowWidth() - w);
@@ -3464,6 +3482,7 @@ private:
 
     // ------------------------------------------------------------------ new scene
     void RequestNewScene() {
+        if (!m_Stages.empty()) { LOG_WARN("Leave prefab mode before starting a new scene"); return; }
         if (m_History.IsDirty()) m_Confirm = ConfirmAction::New;
         else m_PendingNewScene = true;
     }
@@ -3916,6 +3935,7 @@ private:
     // "" if the files may move now, else why not
     std::string CanMoveAssets(const AssetRefs::Plan& plan) {
         if (m_PlayState != PlayState::Edit) return "Stop Play first: the running game is using these files.";
+        if (!m_Stages.empty()) return "Leave prefab mode first (the breadcrumb above the Viewport): the scene below it is put away.";
         const auto& moves = plan.Moves;
         auto touched = [&](const std::string& path) {                 // moved, or its contents rewritten
             if (path.empty()) return false;
@@ -4008,6 +4028,9 @@ private:
                 break;
             case AssetBrowser::Action::Place:
                 PlaceAsset(a.Path, m_Camera->Position + m_Camera->GetFront() * 4.0f);
+                break;
+            case AssetBrowser::Action::OpenPrefab:
+                OpenPrefabStage(a.Path);
                 break;
             case AssetBrowser::Action::PlaySound:
                 m_Session->Audio().Play(a.Path);
@@ -4656,6 +4679,336 @@ private:
 
     static constexpr ImVec4 kPrefabColor{ 0.45f, 0.75f, 1.0f, 1.0f };   // prefab instances in the UI
 
+    // ------------------------------------------------------------ prefab mode
+    // A prefab opened on its own (double-click it in Assets, Inspector > Open Prefab, or Open <nested> on a part
+    // from a nested prefab): what the Viewport showed (the scene, or the prefab mode below) is put away in a level
+    // of m_Stages, with its undo history, selection, hidden entities and camera, and the scene holds one instance of
+    // the prefab at the origin. Save writes it (PrefabLibrary::Apply). Going back restores the level below and brings
+    // its instances of every prefab saved meanwhile up to date: each keeps its overrides, as noted when the level was
+    // put away (RememberInstances / RefreshInstances). Levels stack for nested prefabs (a breadcrumb above the Viewport).
+    struct PrefabStage {
+        std::string Path;                       // the prefab this level edits
+        Engine::SceneSnapshot Below;            // what was shown before it
+        int BelowSelected = -1;
+        EditorHistory BelowHistory;
+        std::unordered_set<uint64_t> BelowHidden, BelowExpanded;
+        std::vector<uint64_t> BelowSelection;   // entity IDs, the active one last
+        glm::vec3 CamPos{ 0.0f };
+        float CamYaw = 0.0f, CamPitch = 0.0f, CamFocus = 0.0f;
+        nlohmann::json Memo;                    // the instances below, against the prefabs as they were
+        std::vector<std::string> Saved;         // prefabs written while this level (or one above it) was open
+        uint64_t Root = 0;                      // the instance's root (entity ID) in this level
+    };
+    std::vector<PrefabStage> m_Stages;
+    int  m_StageTarget = -1;                    // going back until this many levels are left (-1: not going back)
+    bool m_StageQuit = false;                   // ... then quit
+    bool m_StageAsking = false;                 // the "unsaved prefab" question is up
+    std::string m_StageOpenLater;               // the Inspector asked to open this (done outside its drawing)
+
+    bool OpenPrefabStage(const std::string& path) {
+        using namespace Engine;
+        if (m_PlayState != PlayState::Edit) { LOG_WARN("Stop Play before opening a prefab"); return false; }
+        if (m_StageTarget >= 0) return false;                    // going back right now
+        auto& prefabs = m_Session->Prefabs();
+        if (!prefabs.CanLoad(path)) { LOG_WARN("Can't read the prefab {}", path); return false; }
+        for (const auto& s : m_Stages)
+            if (s.Path == path) { LOG_WARN("{} is open already (see the breadcrumb above the Viewport)", path); return false; }
+        m_Sequencer.EndPreview(m_Scene);
+        SyncSelection();
+        m_History.Track(m_Scene, m_Selected, m_Resources->Registry());   // an edit not recorded yet stays with the level below
+
+        PrefabStage st;
+        st.Path = path;
+        st.Memo = prefabs.RememberInstances(m_Scene);
+        for (auto h : m_Selection) if (m_Scene.Registry().valid(h)) st.BelowSelection.push_back(m_Scene.GetID(h));
+        st.Below = m_Scene.Capture(m_Selected, st.BelowSelected);
+        st.BelowHistory = std::move(m_History);
+        st.BelowHidden = std::move(m_HiddenIDs);
+        st.BelowExpanded = std::move(m_HierarchyExpanded);
+        st.CamPos = m_Camera->Position;
+        st.CamYaw = m_Camera->GetYaw();
+        st.CamPitch = m_Camera->GetPitch();
+        st.CamFocus = m_Camera->FocusDistance;
+
+        ClearSelection();
+        m_Spawned.clear();
+        m_HiddenIDs.clear();
+        m_HierarchyExpanded.clear();
+        m_Scene.Clear();
+        Entity root = prefabs.Instantiate(m_Scene, path);
+        st.Root = root ? m_Scene.GetID(root.GetHandle()) : 0;
+        m_Stages.push_back(std::move(st));
+        m_History = EditorHistory();
+        if (root) m_Selected = root.GetHandle();
+        m_History.Reset(m_Scene, m_Selected, m_Resources->Registry());   // undo reaches back to the prefab as it is
+        if (root) FrameSelected();
+        m_Renderer->ResetTemporalHistory();
+        m_MaybeChanged = false;
+        LOG_INFO("Prefab mode: {} (level {})", path, m_Stages.size());
+        return true;
+    }
+
+    // The root of the prefab this level edits: the instance made on opening, else any root linked to the file
+    Engine::Entity PrefabStageRoot() {
+        using namespace Engine;
+        if (m_Stages.empty()) return {};
+        const auto& st = m_Stages.back();
+        const entt::entity h = m_Scene.FindByID(st.Root);
+        auto isRoot = [&](entt::entity e) {
+            if (e == entt::null || !m_Scene.Registry().all_of<PrefabComponent>(e)) return false;
+            const auto& pc = m_Scene.Registry().get<PrefabComponent>(e);
+            return pc.Path == st.Path && pc.Node == 0;
+        };
+        if (isRoot(h)) return Entity(h, &m_Scene);
+        for (auto [e, pc] : m_Scene.Registry().view<PrefabComponent>().each())
+            if (isRoot(e)) return Entity(e, &m_Scene);
+        return {};
+    }
+
+    bool SavePrefabStage() {
+        using namespace Engine;
+        if (m_Stages.empty() || m_PlayState != PlayState::Edit) return false;
+        auto& st = m_Stages.back();
+        Entity root = PrefabStageRoot();
+        if (!root) { LOG_ERROR("Prefab mode: {} has no root here any more (undo the delete): not saved", st.Path); return false; }
+        int outside = 0;     // top-level entities beside the root are not part of it
+        for (auto [e, tag] : m_Scene.Registry().view<TagComponent>().each())
+            if (e != root.GetHandle() && m_Scene.GetParent(e) == entt::null) outside++;
+        if (outside) LOG_WARN("Prefab mode: {} entit{} beside '{}' not saved (make them its children to keep them)",
+                              outside, outside == 1 ? "y is" : "ies are", root.Get<TagComponent>().Tag);
+        m_History.Track(m_Scene, m_Selected, m_Resources->Registry());
+        if (m_Session->Prefabs().Apply(m_Scene, root) < 0) { LOG_ERROR("Could not write the prefab {}", st.Path); return false; }
+        NotePrefabSaved(st.Path);
+        m_History.Track(m_Scene, m_Selected, m_Resources->Registry());   // saving links new parts to the file
+        m_History.MarkSaved();
+        m_PrefabStatus = "Saved " + st.Path;
+        m_PrefabStatusUntil = m_RunTime + 4.0f;
+        return true;
+    }
+
+    // A prefab file was written while in prefab mode: the levels below must bring their instances up to date
+    void NotePrefabSaved(const std::string& path) {
+        if (m_Stages.empty()) return;
+        auto& saved = m_Stages.back().Saved;
+        if (std::find(saved.begin(), saved.end(), path) == saved.end()) saved.push_back(path);
+    }
+
+    // Go back until `keep` levels are left (0 = the scene), asking about each level's unsaved changes on the way
+    void RequestStageBack(size_t keep, bool thenQuit = false) {
+        if (keep >= m_Stages.size()) return;
+        m_StageTarget = (int)keep;
+        m_StageQuit = m_StageQuit || thenQuit;
+    }
+
+    // Close the top level (its changes saved or given up): the level below comes back, its instances refreshed
+    void CloseTopPrefabStage() {
+        if (m_Stages.empty()) return;
+        PrefabStage st = std::move(m_Stages.back());
+        m_Stages.pop_back();
+        m_Sequencer.EndPreview(m_Scene);
+        m_Selection.clear();
+        m_Spawned.clear();
+        m_Selected = m_Scene.Restore(st.Below, st.BelowSelected);
+        m_History = std::move(st.BelowHistory);
+        m_HiddenIDs = std::move(st.BelowHidden);
+        m_HierarchyExpanded = std::move(st.BelowExpanded);
+        m_Camera->Position = st.CamPos;
+        m_Camera->FocusDistance = st.CamFocus;
+        m_Camera->SetOrientation(st.CamYaw, st.CamPitch);
+        for (uint64_t id : st.BelowSelection)
+            if (const entt::entity h = m_Scene.FindByID(id); h != entt::null && h != m_Selected) m_Selection.push_back(h);
+        if (m_Selected != entt::null) m_Selection.push_back(m_Selected);
+        if (!st.Saved.empty()) {
+            const bool wasDirty = m_History.IsDirty();
+            const int n = m_Session->Prefabs().RefreshInstances(m_Scene, st.Memo, st.Saved);
+            // An instance is stored as its overrides, so following the prefab changes nothing to save
+            if (m_History.Track(m_Scene, m_Selected, m_Resources->Registry(), "Prefab " + std::filesystem::path(st.Path).filename().string() + " changed")
+                && !wasDirty) m_History.MarkSaved();
+            for (const auto& p : st.Saved) NotePrefabSaved(p);    // a level below may hold instances of them too
+            LOG_INFO("Back from prefab {}: {} instance(s) brought up to date", st.Path, n);
+        }
+        m_Renderer->ResetTemporalHistory();
+        m_MaybeChanged = false;
+    }
+
+    // Every frame (Edit mode, nothing held): carry out a pending Open, and going back level by level
+    void UpdatePrefabStages() {
+        if (!m_StageOpenLater.empty()) { const std::string p = std::move(m_StageOpenLater); m_StageOpenLater.clear(); OpenPrefabStage(p); }
+        if (m_StageTarget < 0 || m_StageAsking) return;
+        while ((int)m_Stages.size() > m_StageTarget) {
+            if (m_History.IsDirty()) { m_StageAsking = true; return; }   // DrawPrefabStageModal answers
+            CloseTopPrefabStage();
+        }
+        m_StageTarget = -1;
+        if (m_StageQuit) { m_StageQuit = false; RequestQuit(); }
+    }
+
+    void DrawPrefabStageModal() {
+        if (m_StageAsking && !ImGui::IsPopupOpen("Unsaved prefab")) ImGui::OpenPopup("Unsaved prefab");
+        ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+        if (!ImGui::BeginPopupModal("Unsaved prefab", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
+        const std::string path = m_Stages.empty() ? std::string() : m_Stages.back().Path;
+        ImGui::Text("%s has unsaved changes.", path.c_str());
+        ImGui::TextDisabled("Save them before going back?");
+        ImGui::Spacing();
+        auto done = [this] { m_StageAsking = false; ImGui::CloseCurrentPopup(); };
+        if (ImGui::Button("Save", ImVec2(110, 0))) {
+            if (SavePrefabStage()) { CloseTopPrefabStage(); done(); }
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Don't save", ImVec2(110, 0))) { CloseTopPrefabStage(); done(); }
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel", ImVec2(110, 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+            m_StageTarget = -1;
+            m_StageQuit = false;
+            m_SwitchProject.clear();
+            done();
+        }
+        ImGui::EndPopup();
+    }
+
+    // Above the Viewport in prefab mode: Back, the breadcrumb (scene > prefab > nested prefab), Save
+    void DrawPrefabStageBar() {
+        const float h = ImGui::GetFrameHeight() + 8.0f;
+        ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.11f, 0.20f, 0.33f, 1.0f));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(6.0f, 4.0f));
+        ImGui::BeginChild("##prefabstage", ImVec2(0.0f, h), ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_NoScrollbar);
+        if (ImGui::Button("< Back")) RequestStageBack(m_Stages.size() - 1);
+        ImGui::SetItemTooltip("Back to %s (Esc)", m_Stages.size() > 1 ? m_Stages[m_Stages.size() - 2].Path.c_str() : m_SceneFile.c_str());
+        ImGui::SameLine();
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextDisabled("Prefab mode:");
+        for (size_t i = 0; i <= m_Stages.size(); i++) {
+            ImGui::SameLine();
+            const std::string label = i == 0 ? m_SceneFile : std::filesystem::path(m_Stages[i - 1].Path).filename().string();
+            ImGui::PushID((int)i);
+            if (i == m_Stages.size()) {
+                ImGui::TextColored(kPrefabColor, "%s%s", label.c_str(), m_History.IsDirty() ? " *" : "");
+            }
+            else {
+                if (ImGui::SmallButton(label.c_str())) RequestStageBack(i);
+                ImGui::SetItemTooltip(i == 0 ? "Back to the scene" : "Back to this prefab");
+                ImGui::SameLine();
+                ImGui::TextDisabled(">");
+            }
+            ImGui::PopID();
+        }
+        const float saveW = ImGui::CalcTextSize("Save prefab").x + ImGui::GetStyle().FramePadding.x * 2.0f;
+        ImGui::SameLine(std::max(ImGui::GetCursorPosX() + 12.0f, ImGui::GetWindowContentRegionMax().x - saveW));
+        if (ImGui::Button("Save prefab")) SavePrefabStage();
+        ImGui::SetItemTooltip("Write %s (Ctrl+S); instances follow when you go back", m_Stages.back().Path.c_str());
+        ImGui::EndChild();
+        ImGui::PopStyleVar();
+        ImGui::PopStyleColor();
+    }
+
+    entt::entity FindNamed(const std::string& name) {   // the first entity of that name
+        for (auto [e, tag] : m_Scene.Registry().view<Engine::TagComponent>().each()) if (tag.Tag == name) return e;
+        return entt::null;
+    }
+
+    // Test hook MDB_PREFAB_STAGE_TEST=1 (Scripts/prefab_stage_test.lua checks the result in Play): makes
+    // Prefabs/_test/stage_lamp.json (a lamp with a bulb light) and stage_post.json (a post nesting the lamp), two posts
+    // and a lamp in the scene (Post A with an added Spin override), then edits the post in prefab mode (adds a Flag
+    // child, saves), opens the nested lamp from there (bulb intensity 7, saves), and goes back level by level.
+    // Logs prefab_stage_test: PASS / FAIL lines of its own for what only the editor can see.
+    void RunPrefabStageTest() {
+        using namespace Engine;
+        auto check = [](const char* name, bool ok) { LOG_INFO("prefab_stage_test: {} {}", ok ? "PASS" : "FAIL", name); };
+        auto& prefabs = m_Session->Prefabs();
+        const std::string lampPath = "Prefabs/_test/stage_lamp.json", postPath = "Prefabs/_test/stage_post.json";
+        std::error_code ec;
+        std::filesystem::create_directories(std::filesystem::u8path(Projects::Current().AssetDir() + "Prefabs/_test"), ec);
+        auto makeCube = [&](const char* name, const glm::vec3& pos, const glm::vec3& scale) {
+            Entity e = m_Scene.CreateEntity(name);
+            e.Get<TransformComponent>().Position = pos;
+            e.Get<TransformComponent>().Scale = scale;
+            e.Add<MeshRendererComponent>().Geometry = m_Cube;
+            return e;
+        };
+        {   // the prefabs, made from scratch entities
+            Entity lamp = makeCube("Lamp", glm::vec3(0.0f), glm::vec3(0.4f));
+            Entity bulb = m_Scene.CreateEntity("Bulb");
+            bulb.Get<TransformComponent>().Position = glm::vec3(0.0f, 0.5f, 0.0f);
+            bulb.Add<PointLightComponent>().Intensity = 2.0f;
+            m_Scene.SetParent(bulb.GetHandle(), lamp.GetHandle(), false);
+            check("lamp prefab written", prefabs.Save(lamp, lampPath));
+            m_Scene.DestroyEntity(lamp);
+            Entity post = makeCube("Post", glm::vec3(0.0f), glm::vec3(0.3f, 3.0f, 0.3f));
+            Entity inner = prefabs.Instantiate(m_Scene, lampPath);
+            inner.Get<TransformComponent>().Position = glm::vec3(0.0f, 0.6f, 0.0f);
+            m_Scene.SetParent(inner.GetHandle(), post.GetHandle(), false);
+            check("post prefab written (nesting the lamp)", prefabs.Save(post, postPath));
+            m_Scene.DestroyEntity(post);
+        }
+        Entity a = prefabs.Instantiate(m_Scene, postPath);
+        a.Get<TagComponent>().Tag = "Post A";
+        a.Get<TransformComponent>().Position = glm::vec3(-3.0f, 0.0f, -6.0f);
+        a.Add<SpinComponent>();                               // an override that must survive
+        Entity b = prefabs.Instantiate(m_Scene, postPath);
+        b.Get<TagComponent>().Tag = "Post B";
+        b.Get<TransformComponent>().Position = glm::vec3(3.0f, 0.0f, -6.0f);
+        Entity l = prefabs.Instantiate(m_Scene, lampPath);
+        l.Get<TagComponent>().Tag = "Lone Lamp";
+        l.Get<TransformComponent>().Position = glm::vec3(0.0f, 1.0f, -6.0f);
+        m_Selected = b.GetHandle();
+        m_History.Track(m_Scene, m_Selected, m_Resources->Registry(), "Prefab stage test");
+        const bool dirtyBefore = m_History.IsDirty();
+        const size_t countBefore = m_Scene.Registry().view<TagComponent>().size();
+        const std::string sceneBefore = EditorHistory::MakeKey(m_Scene, m_Resources->Registry());
+
+        // Level 1: the post
+        check("post opens", OpenPrefabStage(postPath));
+        check("level 1: only the post (post, lamp, bulb)", m_Stages.size() == 1 && m_Scene.Registry().view<TagComponent>().size() == 3);
+        check("level 1: a fresh undo history", !m_History.IsDirty() && !m_History.CanUndo());
+        Entity root = PrefabStageRoot();
+        check("level 1: the root is selected", root && m_Selected == root.GetHandle());
+        Entity flag = makeCube("Flag", glm::vec3(0.0f, 1.6f, 0.3f), glm::vec3(0.6f, 0.4f, 0.05f));
+        m_Scene.SetParent(flag.GetHandle(), root.GetHandle(), false);
+        m_History.Track(m_Scene, m_Selected, m_Resources->Registry());
+        check("level 1: edited = unsaved", m_History.IsDirty());
+        check("level 1: saved", SavePrefabStage() && !m_History.IsDirty());
+        check("no second level of the same prefab", !OpenPrefabStage(postPath));
+
+        // Level 2: the nested lamp, opened from its part
+        entt::entity lampPart = FindNamed("Lamp");
+        const auto nested = lampPart != entt::null ? prefabs.NestedInfo(Entity(lampPart, &m_Scene)) : nlohmann::json();
+        check("the lamp part is from a nested prefab", nested.is_object() && nested.value("prefab", std::string()) == lampPath);
+        check("lamp opens from the post", OpenPrefabStage(lampPath) && m_Stages.size() == 2);
+        entt::entity bulb = FindNamed("Bulb");
+        check("level 2: the bulb is there", bulb != entt::null && m_Scene.Registry().all_of<PointLightComponent>(bulb));
+        if (bulb != entt::null) m_Scene.Registry().get<PointLightComponent>(bulb).Intensity = 7.0f;
+        m_History.Track(m_Scene, m_Selected, m_Resources->Registry());
+        check("level 2: saved", SavePrefabStage());
+
+        // Back to the post: its lamp follows, and nothing there needs saving
+        RequestStageBack(1);
+        UpdatePrefabStages();
+        check("back to level 1", m_Stages.size() == 1 && m_Stages.back().Path == postPath);
+        bulb = FindNamed("Bulb");
+        check("level 1: the nested lamp's bulb followed",
+              bulb != entt::null && m_Scene.Registry().get<PointLightComponent>(bulb).Intensity == 7.0f);
+        check("level 1: following it is not an unsaved change", !m_History.IsDirty());
+        check("level 1: the Flag is still there", FindNamed("Flag") != entt::null);
+
+        // An unsaved edit, given up on the way back (as Don't save does)
+        if (entt::entity f = FindNamed("Flag"); f != entt::null) m_Scene.Registry().get<TagComponent>(f).Tag = "Banner";
+        m_History.Track(m_Scene, m_Selected, m_Resources->Registry());
+        RequestStageBack(0);
+        UpdatePrefabStages();
+        check("an unsaved level asks before going back", m_StageAsking && m_Stages.size() == 1);
+        CloseTopPrefabStage();
+        m_StageAsking = false;
+        UpdatePrefabStages();
+        check("back in the scene", m_Stages.empty() && m_StageTarget == -1);
+        check("the scene's entities came back (+1 Flag per post)", m_Scene.Registry().view<TagComponent>().size() == countBefore + 2);
+        check("the scene's selection came back", m_Selected != entt::null && m_Scene.Registry().get<TagComponent>(m_Selected).Tag == "Post B");
+        check("the scene's unsaved state is as it was", m_History.IsDirty() == dirtyBefore);
+        check("the scene changed only by the prefabs", EditorHistory::MakeKey(m_Scene, m_Resources->Registry()) != sceneBefore);
+        check("undo in the scene still works", m_History.CanUndo());
+        check("the given-up rename was not saved", FindNamed("Banner") == entt::null);
+    }
+
     // Inspector block: the prefab link (Apply / Revert / Unpack) or "Save as prefab"
     void DrawPrefabSection(Engine::Entity e) {
         using namespace Engine;
@@ -4690,6 +5043,7 @@ private:
             ImGui::BeginDisabled(playing || !loadable);
             if (ImGui::Button("Apply to prefab")) {
                 const int n = prefabs.Apply(m_Scene, e);
+                if (n >= 0) NotePrefabSaved(path);   // in prefab mode: instances below follow when it closes
                 m_PrefabStatus = n < 0 ? "Could not write the prefab" : "Applied: " + std::to_string(n) + " other instance(s) updated";
                 m_PrefabStatusUntil = m_RunTime + 4.0f;
             }
@@ -4706,6 +5060,26 @@ private:
             ImGui::SameLine();
             if (ImGui::Button("Unpack")) e.Remove<PrefabComponent>();
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Keep the components, drop the link to the prefab");
+
+            // Prefab mode: this prefab on its own, and the one a nested part comes from
+            ImGui::BeginDisabled(playing || !loadable);
+            const bool openHere = !m_Stages.empty() && m_Stages.back().Path == path;   // the prefab being edited
+            if (!openHere) {
+                if (ImGui::Button("Open Prefab")) m_StageOpenLater = path;
+                if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                    ImGui::SetTooltip("Edit %s on its own (prefab mode); Back brings every instance up to date", path.c_str());
+            }
+            if (loadable) {
+                const auto nested = prefabs.NestedInfo(e);
+                const std::string inner = nested.is_object() ? nested.value("prefab", std::string()) : std::string();
+                if (!inner.empty()) {
+                    if (!openHere) ImGui::SameLine();
+                    if (ImGui::Button(("Open " + std::filesystem::path(inner).filename().string()).c_str())) m_StageOpenLater = inner;
+                    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                        ImGui::SetTooltip("Edit the nested prefab %s on its own: every prefab nesting it follows", inner.c_str());
+                }
+            }
+            ImGui::EndDisabled();
 
             // Each override, readable, with its own revert
             if (modified && ImGui::TreeNodeEx("Overrides", ImGuiTreeNodeFlags_DefaultOpen)) {
@@ -4748,6 +5122,7 @@ private:
                 ImGui::BeginDisabled(m_PrefabName[0] == '\0');
                 if (ImGui::Button(exists ? "Overwrite" : "Save")) {
                     if (m_Session->Prefabs().Save(e, path)) {
+                        NotePrefabSaved(path);
                         m_PrefabStatus = "Saved " + path;
                         m_PrefabStatusUntil = m_RunTime + 4.0f;
                     }
@@ -4926,6 +5301,7 @@ private:
             }
             ImGui::EndMenuBar();
         }
+        if (!m_Stages.empty()) DrawPrefabStageBar();   // prefab mode: where we are, Save, Back
 
         ImVec2 avail = ImGui::GetContentRegionAvail();
         m_ViewportSize = avail;

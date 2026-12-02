@@ -445,7 +445,8 @@ void AssetBrowser::HandleItem(const Entry& e) {
         switch (e.Type) {
         case Kind::Folder: m_Folder = e.Path; m_Search[0] = '\0'; m_ForceScan = true; break;
         case Kind::Scene: m_Actions.push_back({ Action::OpenScene, e.Path }); break;
-        case Kind::Model: case Kind::Prefab: m_Actions.push_back({ Action::Place, e.Path }); break;
+        case Kind::Model: m_Actions.push_back({ Action::Place, e.Path }); break;
+        case Kind::Prefab: m_Actions.push_back({ Action::OpenPrefab, e.Path }); break;   // prefab mode (drag it to place it)
         case Kind::Sound: m_Actions.push_back({ Action::PlaySound, e.Path }); break;
         case Kind::Environment: m_Actions.push_back({ Action::SetSky, e.Path }); break;
         case Kind::Dialogue: m_Actions.push_back({ Action::OpenDialogue, e.Path }); break;
@@ -475,10 +476,11 @@ void AssetBrowser::HandleItem(const Entry& e) {
     if (ImGui::BeginPopupContextItem("##item")) {
         m_Selected = e.Path;
         const char* openLabel = e.Type == Kind::Folder ? "Open" : e.Type == Kind::Scene ? "Open Scene"
-            : (e.Type == Kind::Model || e.Type == Kind::Prefab) ? "Place in Scene" : e.Type == Kind::Sound ? "Play"
+            : e.Type == Kind::Model ? "Place in Scene" : e.Type == Kind::Prefab ? "Open Prefab" : e.Type == Kind::Sound ? "Play"
             : e.Type == Kind::Environment ? "Use as Sky" : e.Type == Kind::Dialogue ? "Edit Dialogue"
             : e.Type == Kind::Material ? "Edit Material" : e.Type == Kind::ShaderGraph ? "Edit Shader Graph" : "Open";
         if (ImGui::MenuItem(openLabel)) open();
+        if (e.Type == Kind::Prefab && ImGui::MenuItem("Place in Scene")) m_Actions.push_back({ Action::Place, e.Path });
         if (e.Type == Kind::ShaderGraph && ImGui::MenuItem("New Material from Graph")) {
             // A material using this graph (its params at their defaults), in the same folder
             const std::string folder = FolderOf(e.Path);
