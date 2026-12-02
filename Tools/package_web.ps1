@@ -53,6 +53,16 @@ $cacheDir = Join-Path $Project "Library/TextureCache"
 if ((Test-Path $cacheDir) -and $settings.webTextures -ne $false) {
     Get-ChildItem $cacheDir -Filter *.mdbtex -File | Sort-Object Name | ForEach-Object { $files.Add(@("Library/TextureCache/$($_.Name)", $_.FullName)) }
 }
+# Saved reflection probe captures (Library/ProbeCache, Renderer/ReflectionProbes): the web player loads them (it can't save its own)
+$probeDir = Join-Path $Project "Library/ProbeCache"
+if (Test-Path $probeDir) {
+    # only the entities of the scene files (probes spawned by scripts or tests have ids of their own)
+    $ids = @{}
+    Get-ChildItem (Join-Path $Project "Assets/Scenes") -Filter *.json -File -ErrorAction SilentlyContinue | ForEach-Object {
+        foreach ($m in [regex]::Matches([IO.File]::ReadAllText($_.FullName), '"id":\s*(\d+)')) { $ids[([UInt64]::Parse($m.Groups[1].Value)).ToString("x16")] = $true }
+    }
+    Get-ChildItem $probeDir -Filter *.mdbprobe -File | Where-Object { $ids.ContainsKey($_.BaseName) } | Sort-Object Name | ForEach-Object { $files.Add(@("Library/ProbeCache/$($_.Name)", $_.FullName)) }
+}
 $files.Add(@("project.json", $projectFile))
 
 # game.pak: "MDBPAK01", uint32 index length, the JSON index [[path, offset, size], ...], then the bytes

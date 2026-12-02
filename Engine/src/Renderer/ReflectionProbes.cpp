@@ -6,6 +6,8 @@
 #include "Renderer/RenderStats.h"
 #include "Scene/Scene.h"
 #include "Scene/Components.h"
+#include "Scene/Terrain.h"
+#include "Renderer/Renderable.h"
 #include "Core/Log.h"
 #include "Core/Profiler.h"
 
@@ -16,9 +18,10 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <vector>
 
-#ifndef __EMSCRIPTEN__
 namespace Engine {
 
     namespace {
@@ -37,6 +40,145 @@ namespace Engine {
         }
     }
 
+    // ---- saved captures
+    namespace {
+        constexpr char kProbeMagic[8] = { 'M', 'D', 'B', 'P', 'R', 'B', '0', '1' };
+        constexpr uint64_t kProbeVersion = 1;    // bump when captures change (shaders, sizes, passes)
+        uint64_t HashBytes(uint64_t h, const void* p, size_t n) {
+            const unsigned char* b = (const unsigned char*)p;
+            for (size_t i = 0; i < n; i++) h = (h ^ b[i]) * 1099511628211ull;
+            return h;
+        }
+        uint64_t HashString(uint64_t h, const std::string& s) { return HashBytes(h, s.data(), s.size() + 1); }
+        size_t LevelBytes(uint32_t level) {
+            const size_t s = std::max(ReflectionProbes::Size >> level, 1u);
+            return s * s * 6 * 8;                 // RGBA16F, six faces
+        }
+        std::string IdName(uint64_t id) {
+            char buf[17];
+            std::snprintf(buf, sizeof(buf), "%016llx", (unsigned long long)id);
+            return buf;
+        }
+    }
+
+    uint64_t ReflectionProbes::WorldHash(Scene& scene, const Environment* env) {
+        auto& reg = scene.Registry();
+        uint64_t h = HashBytes(1469598103934665603ull, &kProbeVersion, sizeof(kProbeVersion));
+        // Meshes that hold still (Static), in entity order is not stable across loads: hash each, then combine
+        // order-free (sum of per-entity hashes)
+        uint64_t sum = 0;
+        for (auto [e, mr] : reg.view<MeshRendererComponent>().each()) {
+            if (!mr.Static || !mr.Geometry) continue;
+            uint64_t eh = 1469598103934665603ull;
+            const glm::mat4 w = scene.GetWorldMatrix(e) * mr.LocalOffset;
+            eh = HashFloats(eh, &w[0][0], 16);
+            glm::vec3 mn, mx;
+            mr.Geometry->GetLocalBounds(mn, mx);
+            eh = HashFloats(eh, &mn.x, 3);
+            eh = HashFloats(eh, &mx.x, 3);
+            for (const MaterialSlot& s : mr.Materials) eh = HashString(eh, s.Path);
+            const float look[4] = { mr.Opacity, mr.UseModelMaterials ? 1.0f : 0.0f, mr.Hidden ? 1.0f : 0.0f, (float)mr.Alpha };
+            eh = HashFloats(eh, look, 4);
+            if (mr.Overrides.Color) eh = HashFloats(eh, &mr.Overrides.Color->x, 3);
+            if (mr.Overrides.Emissive) eh = HashFloats(eh, &mr.Overrides.Emissive->x, 3);
+            sum += eh;
+        }
+        for (auto [e, l] : reg.view<PointLightComponent>().each()) {
+            uint64_t eh = 7;
+            const glm::mat4 w = scene.GetWorldMatrix(e);
+            eh = HashFloats(eh, &w[0][0], 16);
+            const float v[10] = { l.Color.r, l.Color.g, l.Color.b, l.Intensity, l.Range, l.SpotAngle, l.SpotBlend,
+                                  (float)l.Shape, l.CastShadows ? 1.0f : 0.0f, l.Radius };
+            eh = HashFloats(eh, v, 10);
+            sum += eh;
+        }
+        for (auto [e, l] : reg.view<DirectionalLightComponent>().each()) {
+            uint64_t eh = 11;
+            const glm::mat4 w = scene.GetWorldMatrix(e);
+            eh = HashFloats(eh, &w[0][0], 16);
+            const float v[5] = { l.Color.r, l.Color.g, l.Color.b, l.Intensity, l.CastShadows ? 1.0f : 0.0f };
+            eh = HashFloats(eh, v, 5);
+            sum += eh;
+        }
+        for (auto [e, t] : reg.view<TerrainComponent>().each()) {
+            uint64_t eh = 13;
+            const glm::mat4 w = scene.GetWorldMatrix(e);
+            eh = HashFloats(eh, &w[0][0], 16);
+            eh = HashFloats(eh, &t.Size.x, 2);
+            if (t.Data) { const uint64_t d = t.Data->Hash(); eh = HashBytes(eh, &d, sizeof(d)); }
+            sum += eh;
+        }
+        h = HashBytes(h, &sum, sizeof(sum));
+        const float sky[3] = { env ? env->RotationDegrees : 0.0f, scene.AmbientIntensity, (env && env->Show) ? 1.0f : 0.0f };
+        h = HashFloats(h, sky, 3);
+        h = HashString(h, env ? env->Name : std::string());
+        return h;
+    }
+
+    bool ReflectionProbes::LoadCached(uint64_t id, uint64_t key, uint32_t layer) {
+        if (m_CacheDir.empty()) return false;
+        std::ifstream f(m_CacheDir + IdName(id) + ".mdbprobe", std::ios::binary);
+        if (!f) return false;
+        char magic[8];
+        uint64_t k = 0;
+        uint32_t size = 0, levels = 0;
+        f.read(magic, 8);
+        f.read((char*)&k, 8);
+        f.read((char*)&size, 4);
+        f.read((char*)&levels, 4);
+        if (!f || std::memcmp(magic, kProbeMagic, 8) != 0 || k != key || size != Size || levels != Levels) return false;
+        std::vector<std::vector<char>> all(Levels);
+        for (uint32_t l = 0; l < Levels; l++) {
+            all[l].resize(LevelBytes(l));
+            f.read(all[l].data(), (std::streamsize)all[l].size());
+            if (!f) return false;
+        }
+        for (uint32_t l = 0; l < Levels; l++) {
+            const GLsizei s = (GLsizei)std::max(Size >> l, 1u);
+            glTextureSubImage3D(m_Array, (GLint)l, 0, 0, (GLint)(layer * 6), s, s, 6, GL_RGBA, GL_HALF_FLOAT, all[l].data());
+        }
+        return true;
+    }
+
+    void ReflectionProbes::SaveCached(uint64_t id, uint64_t key, uint32_t layer) {
+#ifndef __EMSCRIPTEN__
+        if (m_CacheDir.empty()) return;
+        std::error_code ec;
+        std::filesystem::create_directories(m_CacheDir, ec);
+        const std::string path = m_CacheDir + IdName(id) + ".mdbprobe", tmp = path + ".tmp";
+        {
+            std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+            if (!f) return;
+            const uint32_t size = Size, levels = Levels;
+            f.write(kProbeMagic, 8);
+            f.write((const char*)&key, 8);
+            f.write((const char*)&size, 4);
+            f.write((const char*)&levels, 4);
+            std::vector<char> buf;
+            for (uint32_t l = 0; l < Levels; l++) {
+                const GLsizei s = (GLsizei)std::max(Size >> l, 1u);
+                buf.resize(LevelBytes(l));
+                glGetTextureSubImage(m_Array, (GLint)l, 0, 0, (GLint)(layer * 6), s, s, 6, GL_RGBA, GL_HALF_FLOAT, (GLsizei)buf.size(), buf.data());
+                f.write(buf.data(), (std::streamsize)buf.size());
+            }
+            if (!f) { f.close(); std::filesystem::remove(tmp, ec); return; }
+        }
+        std::filesystem::rename(tmp, path, ec);
+        if (ec) std::filesystem::remove(tmp, ec);
+        // At most kMaxSaved files (probes spawned by scripts get new ids every run): the oldest go
+        std::vector<std::pair<std::filesystem::file_time_type, std::filesystem::path>> files;
+        for (const auto& f : std::filesystem::directory_iterator(m_CacheDir, ec))
+            if (f.path().extension() == ".mdbprobe") files.push_back({ f.last_write_time(ec), f.path() });
+        constexpr size_t kMaxSaved = 64;
+        if (files.size() > kMaxSaved) {
+            std::sort(files.begin(), files.end());
+            for (size_t i = 0; i + kMaxSaved < files.size(); i++) std::filesystem::remove(files[i].second, ec);
+        }
+#else
+        (void)id; (void)key; (void)layer;
+#endif
+    }
+
     ReflectionProbes::ReflectionProbes(const std::string& shaderDir) : m_ShaderDir(shaderDir) {
         m_Draws = std::make_unique<DrawList>();
     }
@@ -44,7 +186,7 @@ namespace Engine {
     ReflectionProbes::~ReflectionProbes() {
         if (m_Array) glDeleteTextures(1, &m_Array);
         if (m_Capture) glDeleteTextures(1, &m_Capture);
-        if (m_Depth) glDeleteRenderbuffers(1, &m_Depth);
+        if (m_Depth) glDeleteTextures(1, &m_Depth);
         if (m_FBO) glDeleteFramebuffers(1, &m_FBO);
         if (m_VAO) glDeleteVertexArrays(1, &m_VAO);
     }
@@ -57,7 +199,11 @@ namespace Engine {
 
     void ReflectionProbes::Allocate() {
         if (m_Array) return;
+#ifdef __EMSCRIPTEN__
+        glCreateTextures(GL_TEXTURE_2D_ARRAY, 1, &m_Array);      // no cube arrays in WebGL2: six layers per probe
+#else
         glCreateTextures(GL_TEXTURE_CUBE_MAP_ARRAY, 1, &m_Array);
+#endif
         glTextureStorage3D(m_Array, (GLsizei)Levels, GL_RGBA16F, (GLsizei)Size, (GLsizei)Size, (GLsizei)(6 * Capacity));
         glTextureParameteri(m_Array, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
         glTextureParameteri(m_Array, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
@@ -76,8 +222,8 @@ namespace Engine {
         glTextureParameteri(m_Capture, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
         glTextureParameteri(m_Capture, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
         glTextureParameteri(m_Capture, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
-        glCreateRenderbuffers(1, &m_Depth);
-        glNamedRenderbufferStorage(m_Depth, GL_DEPTH_COMPONENT32F, (GLsizei)CaptureSize, (GLsizei)CaptureSize);
+        glCreateTextures(GL_TEXTURE_2D, 1, &m_Depth);       // (a texture: the web build has no renderbuffers)
+        glTextureStorage2D(m_Depth, 1, GL_DEPTH_COMPONENT32F, (GLsizei)CaptureSize, (GLsizei)CaptureSize);
         glCreateFramebuffers(1, &m_FBO);
         glNamedFramebufferDrawBuffer(m_FBO, GL_COLOR_ATTACHMENT0);
         glCreateVertexArrays(1, &m_VAO);
@@ -106,7 +252,7 @@ namespace Engine {
             const uint64_t h = HashFloats(1469598103934665603ull, sky, 3);
             if (h != m_SkyHash) { m_SkyHash = h; m_BakeAll = true; }
         }
-        struct Pending { glm::vec3 Pos; uint32_t Layer; Slot* S; uint64_t Hash; };
+        struct Pending { glm::vec3 Pos; uint32_t Layer; Slot* S; uint64_t Hash; uint64_t Id; bool Asked; };
         std::vector<Pending> pending;
         for (auto e : view) {
             const auto* idc = reg.try_get<IDComponent>(e);
@@ -132,7 +278,10 @@ namespace Engine {
             }
             Slot& s = it->second;
             s.Seen = true;
-            if (!s.Baked || s.Hash != h || m_BakeAll) pending.push_back({ pos, s.Layer, &s, h });
+            // Bake asked for (BakeRequest changed on a captured probe): always a new capture, never the saved one
+            const bool asked = s.Baked && s.Request != p.BakeRequest;
+            s.Request = p.BakeRequest;
+            if (!s.Baked || s.Hash != h || m_BakeAll || asked) pending.push_back({ pos, s.Layer, &s, h, idc->ID, asked });
         }
         for (auto it = m_Slots.begin(); it != m_Slots.end();) {
             if (!it->second.Seen) it = m_Slots.erase(it);
@@ -144,6 +293,27 @@ namespace Engine {
         PROFILE_SCOPE("Reflection probe bakes");
         const auto bakeStart = std::chrono::steady_clock::now();
         Allocate();
+        // Saved captures first: a probe whose key (position + the still world) matches its file needs no capture
+        uint64_t world = 0;
+        bool worldDone = false;
+        auto keyOf = [&](const Pending& p) {
+            if (!worldDone) { world = WorldHash(scene, env); worldDone = true; }
+            return HashFloats(world, &p.Pos.x, 3);
+        };
+        size_t loaded = 0;
+        for (auto it = pending.begin(); it != pending.end();) {
+            if (!it->Asked && LoadCached(it->Id, keyOf(*it), it->Layer)) {
+                it->S->Hash = it->Hash;
+                it->S->Baked = true;
+                loaded++;
+                m_CacheLoads++;
+                RenderStats::ProbeCacheLoads++;
+                it = pending.erase(it);
+            }
+            else ++it;
+        }
+        if (loaded) ENGINE_INFO("Reflection probes: {} from saved captures", loaded);
+        if (pending.empty()) return;
         // Captures use a cheaper copy of the level's shadows (no caching across frames, no contact shadows)
         m_Shadows.Settings = settings;
         m_Shadows.Settings.AtlasSize = 2048;
@@ -168,6 +338,7 @@ namespace Engine {
                 p.S->Baked = true;
             }
         }
+        for (const Pending& p : pending) SaveCached(p.Id, keyOf(p), p.Layer);
         if (Profiler::Enabled()) {          // MDB_PROFILE=1: how long the captures took (glFinish: the GPU work counts too)
             glFinish();
             ENGINE_INFO("Reflection probes: {} captured in {:.1f} ms", pending.size(),
@@ -193,7 +364,7 @@ namespace Engine {
             if (shadowsOn) scene.RenderShadows(m_Shadows, *m_Draws);
 
             glNamedFramebufferTextureLayer(m_FBO, GL_COLOR_ATTACHMENT0, m_Capture, 0, face);
-            glNamedFramebufferRenderbuffer(m_FBO, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, m_Depth);
+            glNamedFramebufferTexture(m_FBO, GL_DEPTH_ATTACHMENT, m_Depth, 0);
             glBindFramebuffer(GL_FRAMEBUFFER, m_FBO);
             glViewport(0, 0, (GLsizei)CaptureSize, (GLsizei)CaptureSize);
             glDisable(GL_SCISSOR_TEST);
@@ -220,7 +391,7 @@ namespace Engine {
         glDisable(GL_DEPTH_TEST);
         glDisable(GL_CULL_FACE);
         glDisable(GL_BLEND);
-        glNamedFramebufferRenderbuffer(m_FBO, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, 0);
+        glNamedFramebufferTexture(m_FBO, GL_DEPTH_ATTACHMENT, 0, 0);
         glBindFramebuffer(GL_FRAMEBUFFER, m_FBO);
         glBindVertexArray(m_VAO);
         glBindTextureUnit(0, m_Capture);
@@ -293,13 +464,3 @@ namespace Engine {
     }
 
 } // namespace Engine
-#else
-// The web build (WebGL2) has no cubemap arrays: no probes, the sky lights everything
-namespace Engine {
-    ReflectionProbes::ReflectionProbes(const std::string& shaderDir) : m_ShaderDir(shaderDir) {}
-    ReflectionProbes::~ReflectionProbes() = default;
-    void ReflectionProbes::ReloadShaders() {}
-    void ReflectionProbes::Update(Scene&, const Shaders&, const Environment*, const ShadowSettings&) {}
-    void ReflectionProbes::Fill(Scene&, const Camera&, DrawList& list) { list.Probes.clear(); list.ProbeTexture = 0; }
-}
-#endif

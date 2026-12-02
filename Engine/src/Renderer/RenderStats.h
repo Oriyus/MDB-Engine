@@ -7,7 +7,7 @@ namespace Engine {
     // finished frame's numbers in LastFrame (what scripts and the game read).
     // The finished frame's numbers (RenderStats::LastFrame). Outside RenderStats: clang won't use a nested type's
     // default member initializers in a static member of the enclosing class
-    struct RenderCounts { uint32_t DrawCalls = 0, Triangles = 0, Instances = 0, Culled = 0, ShadowSkipped = 0, StaticBatches = 0, StaticMerged = 0, Particles = 0, Decals = 0, Foliage = 0, LodReduced = 0, LodCulled = 0, TerrainLodReduced = 0, Lights = 0, LightsVisible = 0, LightsPerCluster = 0, ShadowedLights = 0, AtlasLights = 0, AtlasSmallest = 0, AtlasLargest = 0, AtlasUsed = 0, SunCascades = 0, SunCascadesDrawn = 0, Probes = 0, ProbeBakes = 0; };
+    struct RenderCounts { uint32_t DrawCalls = 0, Triangles = 0, Instances = 0, Culled = 0, ShadowSkipped = 0, StaticBatches = 0, StaticMerged = 0, Particles = 0, Decals = 0, Foliage = 0, LodReduced = 0, LodCulled = 0, TerrainLodReduced = 0, Lights = 0, LightsVisible = 0, LightsPerCluster = 0, ShadowedLights = 0, AtlasLights = 0, AtlasSmallest = 0, AtlasLargest = 0, AtlasUsed = 0, SunCascades = 0, SunCascadesDrawn = 0, Probes = 0, ProbeBakes = 0, ProbeCacheLoads = 0; };
 
     struct RenderStats {
         using Counts = RenderCounts;
@@ -34,12 +34,13 @@ namespace Engine {
         static inline uint32_t AtlasUsed = 0;        // share of the atlas handed out, per mille
         static inline uint32_t SunCascades = 0, SunCascadesDrawn = 0;   // sun cascades in use, and redrawn (the rest were cached)
         static inline uint32_t Probes = 0, ProbeBakes = 0;   // reflection probes the camera uses, and probes captured this frame
+        static inline uint32_t ProbeCacheLoads = 0;          // probes taken from saved captures this frame
         static inline Counts LastFrame;
 
         static void Reset() {
-            LastFrame = { DrawCalls, Triangles, Instances, Culled, ShadowSkipped, StaticBatches, StaticMerged, Particles, Decals, Foliage, LodReduced, LodCulled, TerrainLodReduced, Lights, LightsVisible, LightsPerCluster, ShadowedLights, AtlasLights, AtlasSmallest, AtlasLargest, AtlasUsed, SunCascades, SunCascadesDrawn, Probes, ProbeBakes };
+            LastFrame = { DrawCalls, Triangles, Instances, Culled, ShadowSkipped, StaticBatches, StaticMerged, Particles, Decals, Foliage, LodReduced, LodCulled, TerrainLodReduced, Lights, LightsVisible, LightsPerCluster, ShadowedLights, AtlasLights, AtlasSmallest, AtlasLargest, AtlasUsed, SunCascades, SunCascadesDrawn, Probes, ProbeBakes, ProbeCacheLoads };
             DrawCalls = 0; Triangles = 0; Instances = 0; Culled = 0; ShadowSkipped = 0; StaticBatches = 0; StaticMerged = 0; Particles = 0; Decals = 0; Foliage = 0; LodReduced = 0; LodCulled = 0; TerrainLodReduced = 0; Lights = 0; LightsVisible = 0; LightsPerCluster = 0;
-            ShadowedLights = 0; AtlasLights = 0; AtlasSmallest = 0; AtlasLargest = 0; AtlasUsed = 0; SunCascades = 0; SunCascadesDrawn = 0; Probes = 0; ProbeBakes = 0;
+            ShadowedLights = 0; AtlasLights = 0; AtlasSmallest = 0; AtlasLargest = 0; AtlasUsed = 0; SunCascades = 0; SunCascadesDrawn = 0; Probes = 0; ProbeBakes = 0; ProbeCacheLoads = 0;
         }
     };
 

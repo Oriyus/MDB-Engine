@@ -16,6 +16,7 @@
 #include "Renderer/Bloom.h"
 #include "Renderer/ReflectionProbes.h"
 #include "Scene/Scene.h"
+#include "Scene/Components.h"
 #include "Scene/SceneSerializer.h"
 #include "Core/Log.h"
 #include "Core/Profiler.h"
@@ -427,6 +428,7 @@ namespace Engine {
         std::unique_ptr<DrawList> Draws = std::make_unique<DrawList>();   // this frame's batches and instances
         std::unique_ptr<Environment> Env;
         std::unique_ptr<ReflectionProbes> Probes;   // reflection probes: captured scene cubemaps (ReflectionProbeComponent)
+        bool WebProbes = false;                  // the web build: Lit / LitArea are lit.frag's MDB_WEB_PROBES variant (the level has probes)
         std::unique_ptr<ShadowAtlas> Atlas;
         std::unique_ptr<DirectionalShadowMap> SunShadow;
         ShadowContext Shadows;
@@ -513,6 +515,7 @@ namespace Engine {
 
         I.Env = std::make_unique<Environment>(engineDir + "Shaders/");
         I.Probes = std::make_unique<ReflectionProbes>(engineDir + "Shaders/");
+        I.Probes->SetCacheDir(assetDir.empty() ? std::string() : assetDir + "../Library/ProbeCache/");   // saved captures (Library is git-ignored)
         I.EnvPending = true;      // the procedural sky, baked by the first Render, unless a scene asks for another first
                                   // (baking it here was thrown away by every scene with a sky map: about 35 ms at start)
 
@@ -579,6 +582,21 @@ namespace Engine {
         // 1) Depth passes (all point lights + sun)
         I.Draws->WantBoxes = I.Oracle != nullptr;   // the boxes only the occlusion oracle reads
         // Reflection probes first: a capture draws the scene with the same shaders and its own draw list (Rendered only)
+#ifdef __EMSCRIPTEN__
+        {   // WebGL2: probes need the lit shaders' MDB_WEB_PROBES variant (no texture unit to spare otherwise): switch while the
+            // level has probes (a recompile, about a second in a browser)
+            auto pv = scene.Registry().view<ReflectionProbeComponent>();
+            const bool want = pv.begin() != pv.end();
+            if (want != I.WebProbes) {
+                I.WebProbes = want;
+                const std::string probes = want ? "#define MDB_WEB_PROBES 1\n" : "";
+                I.Lit->SetInjection(Shader::Injection{ probes, "", "", "" });
+                I.LitArea->SetInjection(Shader::Injection{ "#define MDB_AREA_LIGHTS 1\n" + probes, "", "", "" });
+                I.Lit->Reload();
+                I.LitArea->Reload();
+            }
+        }
+#endif
         if (rendered) I.Probes->Update(scene, { I.Lit.get(), I.LitArea.get(), I.PointDepth.get(), I.SunDepth.get() }, I.Env.get(), I.Shadows.Settings);
         { PROFILE_SCOPE("Build draw list"); scene.BuildDrawList(*I.Draws, view, shadows); }
         if (rendered) I.Probes->Fill(scene, camera, *I.Draws);

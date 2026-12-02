@@ -401,9 +401,24 @@ vec3 EnvDir(vec3 d) {
 // Each probe covers a box (u_ProbeInv: world -> box space in metres, u_ProbeHalf.xyz: half size, w: blend distance);
 // they come most specific (smallest) first, each taking its share of what the ones before left, and the sky gets the
 // rest. Captures are what the scene looked like, ambient intensity included, so they are divided by u_Ambient here
-// (the caller multiplies the ambient term by it). Desktop only (WebGL2 has no cubemap arrays).
-#ifndef MDB_WEB
+// (the caller multiplies the ambient term by it). The web build (no cubemap arrays) keeps six 2D array layers per probe
+// and picks the face itself, in the MDB_WEB_PROBES variant only (16 textures a shader: it gives up the grass shade's).
+#if !defined(MDB_WEB) || defined(MDB_WEB_PROBES)
+#ifdef MDB_WEB
+uniform highp sampler2DArray u_ProbeMaps;   // unit 30: layer = probe x 6 + cube face
+vec4 ProbeLod(vec3 d, float layer, float lod) {
+    vec3 a = abs(d);
+    float face, sc, tc, ma;
+    if (a.x >= a.y && a.x >= a.z) { ma = a.x; face = d.x > 0.0 ? 0.0 : 1.0; sc = d.x > 0.0 ? -d.z : d.z; tc = -d.y; }
+    else if (a.y >= a.z)          { ma = a.y; face = d.y > 0.0 ? 2.0 : 3.0; sc = d.x; tc = d.y > 0.0 ? d.z : -d.z; }
+    else                          { ma = a.z; face = d.z > 0.0 ? 4.0 : 5.0; sc = d.z > 0.0 ? d.x : -d.x; tc = -d.y; }
+    vec2 uv = vec2(sc, tc) / max(ma, 1e-6) * 0.5 + 0.5;
+    return textureLod(u_ProbeMaps, vec3(uv, layer * 6.0 + face), lod);
+}
+#else
 uniform samplerCubeArray u_ProbeMaps;   // unit 32
+vec4 ProbeLod(vec3 d, float layer, float lod) { return textureLod(u_ProbeMaps, vec4(d, layer), lod); }
+#endif
 uniform int  u_ProbeCount;
 uniform mat4 u_ProbeInv[8];
 uniform vec4 u_ProbeCenter[8];          // xyz: capture point, w: layer
@@ -444,8 +459,8 @@ void ProbeLighting(vec3 P, vec3 N, vec3 R, float rough, float ambient, inout vec
         }
         float layer = u_ProbeCenter[i].w;
         float scale = u_ProbeParams[i].x / max(ambient, 1e-3);
-        spec += w * textureLod(u_ProbeMaps, vec4(dir, layer), rough * kProbeSpecLod).rgb * scale;
-        diff += w * (u_ProbeParams[i].z > 0.5 ? textureLod(u_ProbeMaps, vec4(N, layer), kProbeDiffuseLod).rgb * scale : diffuseLight);
+        spec += w * ProbeLod(dir, layer, rough * kProbeSpecLod).rgb * scale;
+        diff += w * (u_ProbeParams[i].z > 0.5 ? ProbeLod(N, layer, kProbeDiffuseLod).rgb * scale : diffuseLight);
         left -= w;
         if (left < 0.005) break;
     }
@@ -489,7 +504,12 @@ struct GrassShadeField {
     vec4 Params;        // strength, fade start, fade end (metres from the camera), height band (metres)
     vec4 Range;         // lowest and highest ground height in the field's space, cell data offset, 0
 };
-#ifdef MDB_WEB
+#if defined(MDB_WEB) && defined(MDB_WEB_PROBES)
+// (the probe variant on the web: no texture left for the grass shade)
+uint ShadeFieldCount() { return 0u; }
+GrassShadeField ShadeField(uint i) { GrassShadeField f; f.InvWorld = mat4(1.0); f.Area = vec4(1.0); f.Params = vec4(0.0); f.Range = vec4(0.0); return f; }
+uint ShadeCellWord(uint i) { return 0u; }
+#elif defined(MDB_WEB)
 #include "web_storage.glsl"
 uniform highp usampler2D u_SB10;          // the same layout as below: header texel, 8 fields of 7 texels, cells from word 228
 uint ShadeFieldCount() { return SB_Texel(u_SB10, 0).x; }
@@ -761,7 +781,7 @@ void main() {
         diffuseLight  = Env(N);
         specularLight = Env(normalize(mix(R, N, roughness * roughness)));
     }
-#ifndef MDB_WEB
+#if !defined(MDB_WEB) || defined(MDB_WEB_PROBES)
     ProbeLighting(v_WorldPos, N, R, roughness, u_Ambient, diffuseLight, specularLight);
 #endif
     color += ((1.0 - metallic) * diffuse * (1.0 - specAmb) * diffuseLight + specAmb * specularLight) * u_Ambient * AmbientOcclusion() * (1.0 - 0.5 * grassShade);

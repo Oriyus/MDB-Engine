@@ -1254,7 +1254,7 @@ namespace Engine {
                 "shadowed_lights", c.ShadowedLights, "atlas_lights", c.AtlasLights, "atlas_smallest", c.AtlasSmallest,
                 "atlas_largest", c.AtlasLargest, "atlas_used", c.AtlasUsed / 1000.0,
                 "sun_cascades", c.SunCascades, "sun_cascades_drawn", c.SunCascadesDrawn,
-                "probes", c.Probes, "probe_bakes", c.ProbeBakes);
+                "probes", c.Probes, "probe_bakes", c.ProbeBakes, "probe_cache_loads", c.ProbeCacheLoads);
         });
         // Where point lights are sorted into clusters (Scene::GpuLightBinning): "gpu" (a compute shader, the default)
         // or "cpu"; sets it first if given, returns the one in use

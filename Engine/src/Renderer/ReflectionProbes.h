@@ -25,7 +25,17 @@ namespace Engine {
     // No grass, decals, particles, fog or post-processing.
     //
     // A probe is (re)baked when it first appears, when its position changes, when its BakeRequest changes, and every
-    // probe when the sky changes (RequestBakeAll). The textures are made when the first probe appears. Desktop only.
+    // probe when the sky changes (RequestBakeAll). The textures are made when the first probe appears.
+    //
+    // **Saved captures** (SetCacheDir: <project>/Library/ProbeCache/<probe id>.mdbprobe): every capture is written to
+    // disk with a key = the probe's position + a hash of what it sees that doesn't move (Static meshes, lights, terrains,
+    // the sky: WorldHash). A probe that needs a capture first looks there and takes the saved one if the key matches,
+    // so loading a level costs no captures; Bake (BakeRequest) always captures anew.
+    //
+    // **Web** (WebGL2 has no cubemap arrays): the layers are a 2D array, 6 per probe (the cube's faces in GL order),
+    // and lit.frag's MDB_WEB_PROBES variant picks the face itself (SceneRenderer switches the lit shaders to it while
+    // a level has probes; it gives up the grass's ground shade for the sampler). Captures can't be read back there, so
+    // nothing is saved; saved captures packed with the game are loaded.
     class ReflectionProbes {
     public:
         static constexpr uint32_t Size = 128;        // face size of a probe (mip 0)
@@ -51,9 +61,16 @@ namespace Engine {
         uint32_t Texture() const { return m_Array; }
         uint32_t Baked() const { return (uint32_t)m_Slots.size(); }     // probes with a layer
         uint64_t BakeCount() const { return m_BakeCount; }             // captures done since start (tests)
+        uint64_t CacheLoads() const { return m_CacheLoads; }           // probes taken from saved captures since start
+        // Where captures are saved and looked for ("" = nowhere), trailing slash
+        void SetCacheDir(const std::string& dir) { m_CacheDir = dir; }
+        // Hash of what a capture shows that holds still (the cache key's world part)
+        static uint64_t WorldHash(Scene& scene, const Environment* env);
 
     private:
-        struct Slot { uint32_t Layer = 0; uint64_t Hash = 0; bool Baked = false; bool Seen = false; };
+        struct Slot { uint32_t Layer = 0; uint64_t Hash = 0; uint32_t Request = 0; bool Baked = false; bool Seen = false; };
+        bool LoadCached(uint64_t id, uint64_t key, uint32_t layer);
+        void SaveCached(uint64_t id, uint64_t key, uint32_t layer);
         void Allocate();
         void Bake(Scene& scene, const Shaders& shaders, const Environment* env, const glm::vec3& pos, uint32_t layer);
 
@@ -66,7 +83,8 @@ namespace Engine {
         std::unordered_map<uint64_t, Slot> m_Slots;   // by IDComponent (kept across Play / Stop and undo)
         uint32_t m_Array = 0, m_Capture = 0, m_Depth = 0, m_FBO = 0, m_VAO = 0;
         bool m_BakeAll = false, m_WarnedFull = false;
-        uint64_t m_BakeCount = 0, m_SkyHash = 0;
+        uint64_t m_BakeCount = 0, m_SkyHash = 0, m_CacheLoads = 0;
+        std::string m_CacheDir;
     };
 
 } // namespace Engine

@@ -39,6 +39,8 @@ namespace Engine {
         // Generated code put into the fragment shader (shader graphs): Defines go right after the #version line,
         // Code replaces the line holding "// @GRAPH_CODE" (if the file has none, after the defines)
         struct Injection { std::string Defines, Code, VertexDefines, VertexCode; };   // Vertex*: the same into the vertex shader
+        // Change what is injected (takes effect at the next Reload, or the first Bind of a lazy shader)
+        void SetInjection(Injection injection) { m_Injection = std::move(injection); }
         Shader(const std::string& vertexPath, const std::string& fragmentPath, Injection injection);
         // A compute program from one file (glDispatchCompute after Bind); Reload works the same
         static std::unique_ptr<Shader> CreateCompute(const std::string& computePath);

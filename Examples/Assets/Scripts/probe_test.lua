@@ -1,7 +1,7 @@
 -- Checks reflection probes (ReflectionProbeComponent, Renderer/ReflectionProbes): a new probe is captured once and then
 -- left alone while nothing about it changes, bake() and scene.bake_probes() capture again, moving it captures again,
 -- settings that only change how it is used (size, intensity, blend) don't, the camera uses at most 8, and removing one
--- frees it. Also the Lua side: add_probe options, e.probe properties, has / remove("probe").
+-- frees it; a probe that comes back where it was captured takes its saved capture (Library/ProbeCache), bake() never does. Also the Lua side: add_probe options, e.probe properties, has / remove("probe").
 -- Run unattended: MDB_SCENE=demo.json MDB_AUTOPLAY=1 MDB_TEST_SCRIPT=Scripts/probe_test.lua
 -- Prints "probe_test: PASS ..." / "FAIL ..." lines and a summary.
 
@@ -14,9 +14,9 @@ end
 local cam, a, b
 local extra = {}
 local frame, phase = 0, 1
-local bakes, used = 0, 0                -- captures counted since the phase began, probes in use last frame
-local function count() local s = scene.render_stats(); bakes = bakes + s.probe_bakes; used = s.probes end
-local function next_phase(p) phase, frame, bakes = p, 0, 0 end
+local bakes, used, loads = 0, 0, 0       -- captures and saved captures taken since the phase began, probes in use last frame
+local function count() local s = scene.render_stats(); bakes = bakes + s.probe_bakes; loads = loads + s.probe_cache_loads; used = s.probes end
+local function next_phase(p) phase, frame, bakes, loads = p, 0, 0, 0 end
 
 function on_update(self, dt)
     frame = frame + 1
@@ -49,7 +49,7 @@ function on_update(self, dt)
         a.probe:bake()
         next_phase(5)
     elseif phase == 5 and frame == 6 then
-        check("bake() captures it again", bakes == 1, bakes .. " captures")
+        check("bake() captures it again (never the saved capture)", bakes == 1 and loads == 0, bakes .. " captures, " .. loads .. " loads")
         a.position = vec3(1, 2, 0)
         next_phase(6)
     elseif phase == 6 and frame == 6 then
@@ -68,6 +68,15 @@ function on_update(self, dt)
         next_phase(9)
     elseif phase == 9 and frame == 4 then
         check("remove('probe'): no longer used", used == 1 and not b:has("probe") and b.probe == nil, tostring(used))
+        b:add_probe({})
+        next_phase(95)
+    elseif phase == 95 and frame == 6 then
+        check("the same probe back: its saved capture, no new one", bakes == 0 and loads == 1 and used == 2, bakes .. " captures, " .. loads .. " loads")
+        b.position = vec3(-6, 2.5, 0)
+        next_phase(96)
+    elseif phase == 96 and frame == 6 then
+        check("moved: the saved one doesn't match, a new capture", bakes == 1 and loads == 0, bakes .. " captures, " .. loads .. " loads")
+        b:destroy()
         for i = 1, 12 do
             local e = scene.spawn("Probe extra " .. i, vec3(i * 3, 2, -10))
             e:add_probe({ size = vec3(2, 2, 2) })

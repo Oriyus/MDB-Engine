@@ -2350,14 +2350,19 @@ namespace Engine {
             shader.SetFloat("u_PrefilterMaxLod", env->PrefilterMaxLod());
             shader.SetFloat("u_EnvRot", glm::radians(env->RotationDegrees));
         }
-#ifndef __EMSCRIPTEN__
-        // Reflection probes (unit 32: a cubemap array; WebGL2 has no cube arrays, so the web build has none). Only with
-        // the environment on (the editor's simple views have neither)
-        shader.SetInt("u_ProbeMaps", 32);
+        // Reflection probes (unit 32: a cubemap array; the web build: unit 30, a 2D array of faces, read only by lit.frag's
+        // MDB_WEB_PROBES variant, which SceneRenderer uses while the level has probes). Only with the environment on (the
+        // editor's simple views have neither)
+#ifdef __EMSCRIPTEN__
+        constexpr int kProbeUnit = 30;
+#else
+        constexpr int kProbeUnit = 32;
+#endif
+        shader.SetInt("u_ProbeMaps", kProbeUnit);
         const int probes = (env && list.ProbeTexture) ? (int)std::min<size_t>(list.Probes.size(), DrawList::MaxProbes) : 0;
         shader.SetInt("u_ProbeCount", probes);
         if (probes > 0) {
-            glBindTextureUnit(32, list.ProbeTexture);
+            glBindTextureUnit(kProbeUnit, list.ProbeTexture);
             for (int i = 0; i < probes; i++) {
                 const std::string idx = "[" + std::to_string(i) + "]";
                 const DrawList::Probe& p = list.Probes[i];
@@ -2367,7 +2372,6 @@ namespace Engine {
                 shader.SetVec4("u_ProbeParams" + idx, p.Params);
             }
         }
-#endif
 
         // Point lights, built with the draw list. The direct slots (at most MaxDirect, the first entries of the list:
         // the most useful shadowed lights) are shaded from uniforms; every other light through the clusters (lights.glsl).

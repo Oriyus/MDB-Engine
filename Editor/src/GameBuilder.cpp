@@ -262,6 +262,16 @@ void GameBuilder::Run(Engine::Project project, std::string engineDir, std::strin
             " images have none yet, or are only used for UI: the game compresses what it needs on its first start)" : std::string()));
     }
 
+    // 4. The saved reflection probe captures of the shipped scenes (Library/ProbeCache): the game loads them instead of
+    // capturing at start, as long as the level looks as it did when they were made
+    {
+        const std::vector<std::string> probes = SavedProbes(project, assets);
+        const fs::path projectDir = fs::u8path(project.AssetDir()) / "..";
+        for (const std::string& p : probes)
+            if (!copyOne(projectDir / fs::u8path(p), out / fs::u8path(p), p)) return;
+        if (!probes.empty()) Add("Copied " + std::to_string(probes.size()) + " saved reflection probe captures");
+    }
+
     char size[64];
     std::snprintf(size, sizeof(size), "%.1f MB", double(bytes) / (1024.0 * 1024.0));
     Add("Done: " + std::to_string(files) + " files, " + size + (leftOut ? ", " + std::to_string(leftOut) + " unused or excluded assets left out" : std::string()));
@@ -270,6 +280,27 @@ void GameBuilder::Run(Engine::Project project, std::string engineDir, std::strin
     m_Succeeded = true;
     m_Done = true;
     m_Running = false;
+}
+
+std::vector<std::string> GameBuilder::SavedProbes(const Engine::Project& project, const std::vector<std::string>& assets) {
+    std::vector<std::string> out;
+    const fs::path cache = fs::u8path(project.AssetDir()) / ".." / "Library" / "ProbeCache";
+    std::set<std::string> seen;
+    for (const std::string& rel : assets) {
+        if (rel.rfind("Scenes/", 0) != 0 || rel.size() < 5 || rel.compare(rel.size() - 5, 5, ".json") != 0) continue;
+        std::ifstream f(fs::u8path(project.AssetDir() + rel));
+        nlohmann::json j = nlohmann::json::parse(f, nullptr, false);
+        if (j.is_discarded() || !j.contains("entities") || !j["entities"].is_array()) continue;
+        for (const auto& e : j["entities"]) {
+            if (!e.is_object() || !e.contains("reflectionProbe") || !e.contains("id") || !e["id"].is_number_unsigned()) continue;
+            char name[32];
+            std::snprintf(name, sizeof(name), "%016llx.mdbprobe", (unsigned long long)e["id"].get<uint64_t>());
+            std::error_code ec;
+            if (!fs::exists(cache / name, ec) || !seen.insert(name).second) continue;
+            out.push_back(std::string("Library/ProbeCache/") + name);
+        }
+    }
+    return out;
 }
 
 std::vector<std::string> GameBuilder::CachedTextures(const Engine::Project& project, const std::string& engineDir,
@@ -445,6 +476,12 @@ void GameBuilder::RunWeb(Engine::Project project, std::string engineDir, std::st
         std::snprintf(mb, sizeof(mb), "%.1f MB", double(cacheBytes) / (1024.0 * 1024.0));
         Add("Packing " + std::to_string(entries.size()) + " compressed textures (" + mb + ")" + (missing ? ", " +
             std::to_string(missing) + " images have none (UI images, or not loaded in the editor yet): RGBA8 in the browser" : std::string()));
+    }
+    // Saved reflection probe captures: the web player can't capture-and-save, so these are what it loads
+    {
+        const std::vector<std::string> probes = SavedProbes(project, assets);
+        for (const std::string& p : probes) files.emplace_back(p, Engine::Project::Normalize(project.AssetDir() + "../") + p);
+        if (!probes.empty()) Add("Packing " + std::to_string(probes.size()) + " saved reflection probe captures");
     }
     uintmax_t bytes = 0;
     std::string error;
