@@ -388,6 +388,11 @@ namespace Engine {
                     o.Focus = Bool(n, "focus", false);
                     o.KeepFocus = Bool(n, "keep_focus", false);
                     o.DefaultFocus = Bool(n, "default_focus", false);
+                    o.Multiline = Bool(n, "multiline", false);
+                    o.Lines = std::max(1, (int)Num(n, "lines", 4.0f));
+                    o.Wrap = Bool(n, "wrap", true);
+                    const std::string kb = Raw(n, "keyboard");
+                    o.Keyboard = kb == "always" ? 1 : kb == "never" ? 2 : 0;
                     o.Tooltip = Text(n, "tooltip");
                     tooltip = false;
                     const std::string bind = Raw(n, "bind");

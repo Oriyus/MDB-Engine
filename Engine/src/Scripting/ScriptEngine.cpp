@@ -1545,7 +1545,7 @@ namespace Engine {
         ui.set_function("separator", [this]() { UIC.Separator(); });
         ui.set_function("tooltip", [this](const std::string& text) { UIC.Tooltip(text); });
         // input(id, text, { w, h, size, hint, max, password, filter = "integer"|"decimal"|"name", disabled, focus,
-        //   select_all, keep_focus, tooltip }) -> text, submitted, focused
+        //   select_all, keep_focus, tooltip, multiline, lines, wrap, keyboard = "auto"|"always"|"never" }) -> text, submitted, focused
         ui.set_function("input", [this, optF, optB, optS](const std::string& id, sol::optional<std::string> text, sol::optional<sol::table> opts) {
             UIInputOptions o;
             o.W = optF(opts, "w", 0.0f);
@@ -1565,6 +1565,12 @@ namespace Engine {
             o.KeepFocus = optB(opts, "keep_focus", false);
             o.Tooltip = optS(opts, "tooltip", "");
             o.DefaultFocus = optB(opts, "default_focus", false);
+            o.Multiline = optB(opts, "multiline", false);
+            o.Lines = std::max(1, (int)optF(opts, "lines", 4.0f));
+            o.Wrap = optB(opts, "wrap", true);
+            const std::string kb = optS(opts, "keyboard", "auto");
+            if (kb == "auto") o.Keyboard = 0; else if (kb == "always") o.Keyboard = 1; else if (kb == "never") o.Keyboard = 2;
+            else throw std::runtime_error("ui.input keyboard must be \"auto\", \"always\" or \"never\"");
             const UIInputResult r = UIC.Input(id, text.value_or(std::string()), o);
             return std::make_tuple(r.Text, r.Submitted, r.Focused);
         });
@@ -1604,7 +1610,7 @@ namespace Engine {
         });
         ui.set_function("simulate_key", [this](const std::string& spec) {
             static const std::unordered_map<std::string, int> keys = {
-                { "backspace", 259 }, { "delete", 261 }, { "left", 263 }, { "right", 262 }, { "home", 268 }, { "end", 269 },
+                { "backspace", 259 }, { "delete", 261 }, { "left", 263 }, { "right", 262 }, { "home", 268 }, { "end", 269 }, { "up", 265 }, { "down", 264 },
                 { "enter", 257 }, { "escape", 256 }, { "tab", 258 }, { "a", 65 }, { "c", 67 }, { "v", 86 }, { "x", 88 } };
             int mods = 0;
             std::string rest = spec;
@@ -1620,6 +1626,12 @@ namespace Engine {
             SimText.push_back(TextEvent{ 0, it->second, mods });
         });
         ui.set_function("wants_mouse", [this]() { return UIC.WantsMouse(); });
+        // on_screen_keyboard() -> x, y, w, h (0..1 of the view) while the focused field has its on-screen keyboard open, else nil
+        ui.set_function("on_screen_keyboard", [this]() -> sol::object {
+            float x, y, w, h;
+            if (!UIC.OnScreenKeyboard(x, y, w, h)) return sol::make_object(*Lua, sol::lua_nil);
+            return sol::make_object(*Lua, Lua->create_table_with(1, x, 2, y, 3, w, 4, h));
+        });
         ui.set_function("dragging", [this]() -> sol::object {
             return UIC.Dragging() && DragPayload.valid() ? DragPayload : sol::make_object(*Lua, sol::lua_nil);
         });

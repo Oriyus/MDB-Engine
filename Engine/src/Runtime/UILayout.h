@@ -126,6 +126,13 @@ namespace Engine {
         bool KeepFocus = false;                  // Enter submits and keeps typing (a chat line)
         std::string Tooltip;
         bool DefaultFocus = false;
+        // Multi-line: Enter starts a new line (Ctrl+Enter submits), Up / Down move by line, the text wraps at the width
+        // (Wrap) and scrolls (wheel, caret); H defaults to Lines lines. Not with Password.
+        bool Multiline = false;
+        int Lines = 4;
+        bool Wrap = true;
+        // The on-screen keyboard (for gamepads): 0 = when the field is opened with the pad, 1 = always, 2 = never
+        int Keyboard = 0;
     };
     struct UIInputResult {
         std::string Text;                        // the text now (edits included)
@@ -309,6 +316,28 @@ namespace Engine {
         std::vector<std::string> m_InputOrder;   // fields this frame, in order (Tab)
         std::unordered_set<std::string> m_FocusAsks, m_PrevFocusAsks;
         void TakeFocus(const std::string& id, const std::string& text, bool selectAll);
+        std::unordered_map<std::string, float> m_InputScrollY;   // multi-line fields: how far each is scrolled
+        float m_CaretPx = -1.0f;                 // Up / Down keep this x (-1: take the caret's)
+        float m_Time = 0.0f;                     // since the context began (double-clicks)
+        std::string m_LastClickId;
+        float m_LastClickTime = -10.0f, m_LastClickX = 0.0f, m_LastClickY = 0.0f;
+        bool m_WordDrag = false;                 // a double-click selected a word: dragging doesn't move the caret
+
+        // the on-screen keyboard of the focused field (gamepads): drawn on top at EndFrame, moved by the pad's
+        // directions, A presses the key under the cursor, X = Backspace, B cancels
+        std::string m_OskId;                     // the field it types into ("" = closed)
+        int m_OskRow = 1, m_OskCol = 0;          // the cursor
+        bool m_OskShift = false, m_OskNav = false, m_OskConfirm = false;
+        Rect m_OskPanel;
+        void OpenOsk(const std::string& id, bool byPad) { m_OskId = id; m_OskNav = byPad; m_OskShift = false; m_OskRow = 1; m_OskCol = 0; }
+        Rect OskKeyRect(int key) const;
+        void OskMove(int dx, int dy);
+        void OskPress(int key, bool multiline, std::vector<TextEvent>& out);
+        void DrawOsk();
+    public:
+        // The on-screen keyboard while it is open (0..1 of the view)
+        bool OnScreenKeyboard(float& x, float& y, float& w, float& h) const;
+    private:
 
         // navigation: last frame's focusable widgets (in draw order) decide where a move goes
         enum class NavKind : uint8_t { Button, Slot, Input, Slider };

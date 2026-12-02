@@ -1054,6 +1054,12 @@ void UIEditor::DrawWidget(UINode& n) {
         PropCombo(n, "Filter", "filter", { "any", "integer", "decimal", "name" });
         PropBool(n, "Password", "password", false, "Shown as *");
         PropBool(n, "Keep focus", "keep_focus", false, "Enter submits and keeps typing (a chat line)");
+        PropBool(n, "Multi-line", "multiline", false, "Enter starts a new line (Ctrl+Enter submits); the text wraps and scrolls");
+        if (auto ml = n.Props.find("multiline"); ml != n.Props.end() && (ml->is_string() || (ml->is_boolean() && ml->get<bool>()))) {
+            PropNumber(n, "Lines", "lines", 4.0f, 1.0f, 1.0f, 40.0f, "How many lines tall (when Height is 0)");
+            PropBool(n, "Wrap", "wrap", true, "Break lines at the width");
+        }
+        PropCombo(n, "On-screen keyboard", "keyboard", { "auto", "always", "never" });
         PropBool(n, "Disabled", "disabled", false);
         PropBool(n, "Focus", "focus", false, "Takes the keyboard when this turns true (f: a condition, e.g. naming)");
         PropExpr(n, "On submit", "on_submit", "Lua", "Lua statements run when Enter is pressed in it (ui.show also returns its name)");

@@ -333,14 +333,20 @@ namespace Engine {
     //   ui.tabs(id, { "A", "B" }, current) -> index, ui.space([units]), ui.separator()
     //   ui.tooltip(text)                     for the widget just placed (widgets also take tooltip = ...)
     //   ui.input(id, text [, { w, h, size, hint, max = chars, password, filter = "integer"|"decimal"|"name", disabled,
-    //       focus, select_all = true, keep_focus, tooltip }]) -> text, submitted, focused
+    //       focus, select_all = true, keep_focus, tooltip, multiline, lines = 4, wrap = true,
+    //       keyboard = "auto"|"always"|"never" }]) -> text, submitted, focused
     //       A one-line text field: keep the returned text and pass it back next frame. A click (or Tab / Shift+Tab, or
     //       focus turning true) gives it the keyboard; caret, selection (drag, Shift, Ctrl+A), Ctrl+arrows,
     //       Ctrl+C / X / V. Enter: submitted (and it lets go, unless keep_focus), Escape: back to the text it had when
     //       focused. Changing the text you pass in while it is focused (clearing it after Enter) is taken over.
+    //       A double-click selects a word. multiline: Enter starts a line (Ctrl+Enter submits), Up / Down by line, Home /
+    //       End on the line (Ctrl: the text), wraps at the width (wrap), scrolls (wheel); h defaults to `lines` lines.
+    //       keyboard: the on-screen keyboard (auto = when the gamepad opens the field): the pad's directions move on it,
+    //       A presses a key, X = Backspace, B cancels, Done submits; its keys take clicks too.
+    //   ui.on_screen_keyboard() -> { x, y, w, h } (0..1 of the view) while one is open, else nil
     //   ui.typing() -> a text field has the keyboard: game keys and input actions read as up meanwhile (and keys
     //       held when it lets go stay up until released); ui.unfocus() takes the keyboard back
-    //   ui.simulate_type(text), ui.simulate_key("ctrl+a" | "shift+left" | "backspace" | "enter" ...)   test hooks:
+    //   ui.simulate_type(text), ui.simulate_key("ctrl+a" | "shift+left" | "backspace" | "enter" | "up" ...)   test hooks:
     //       typing for the next frame
     //   ui.slider(id, value [, { min = 0, max = 1, step, w, h = 24, text, color, disabled, tooltip }]) -> value, changed
     //   Gamepad / keyboard navigation (input actions ui_up / ui_down / ui_left / ui_right / ui_confirm / ui_back /

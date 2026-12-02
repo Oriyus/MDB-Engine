@@ -3,6 +3,8 @@
 
 #include <imgui.h>
 #include <algorithm>
+#include <cctype>
+#include <iterator>
 #include <cfloat>
 #include <cmath>
 #include <stdexcept>
@@ -128,7 +130,7 @@ namespace Engine {
             for (size_t k = i + 1; k < end; k++) cp = (cp << 6) | ((unsigned char)s[k] & 0x3F);
             return cp;
         }
-        bool IsSpaceCp(const std::string& s, size_t i) { return i < s.size() && (s[i] == ' ' || s[i] == '\t'); }
+        bool IsSpaceCp(const std::string& s, size_t i) { return i < s.size() && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n'); }
         // Ctrl+Left / Ctrl+Right: to the start of this or the previous word / past the end of this or the next one
         size_t WordLeft(const std::string& s, size_t i) {
             while (i > 0 && IsSpaceCp(s, PrevCp(s, i))) i = PrevCp(s, i);
@@ -193,6 +195,7 @@ namespace Engine {
         m_Out = &out;
         m_VW = kUnitH * std::max(aspect, 0.1f);
         m_Dt = dt;
+        m_Time += dt;
         m_PX = p.X * m_VW;
         m_PY = p.Y * kUnitH;
         m_Inside = p.Inside;
@@ -284,6 +287,10 @@ namespace Engine {
         }
         m_TabMove = 0;
         m_TextEvents.clear();
+        // The on-screen keyboard goes with its field's focus; drawn last, over everything
+        if (m_OskId != m_FocusId) { m_OskId.clear(); m_OskShift = false; }
+        DrawOsk();
+        m_OskConfirm = false;
 
         // The dragged icon follows the pointer (carried by navigation: it sits on the focused widget's corner)
         if (m_Dragging && !m_DragIcon.empty() && m_Out) {
@@ -988,22 +995,128 @@ namespace Engine {
         m_Caret = text.size();
         m_Anchor = selectAll ? 0 : m_Caret;
         m_ScrollX = 0.0f;
+        m_CaretPx = -1.0f;
         m_Blink = 0.0f;
         m_NavId = id;                            // navigation goes on from the field being typed in
     }
 
+    // ------------------------------------------------------------------ on-screen keyboard
+    namespace {
+        // Kind: 0 a character, 1 Backspace, 2 Enter, 3 Shift, 4 Space, 5 caret left, 6 caret right, 7 Done
+        struct OskKey { const char* Lower; const char* Upper; int Row, Col, Span, Kind; };
+        const OskKey kOskKeys[] = {
+            { "1", "!", 0, 0, 1, 0 }, { "2", "@", 0, 1, 1, 0 }, { "3", "#", 0, 2, 1, 0 }, { "4", "$", 0, 3, 1, 0 }, { "5", "%", 0, 4, 1, 0 },
+            { "6", "^", 0, 5, 1, 0 }, { "7", "&", 0, 6, 1, 0 }, { "8", "*", 0, 7, 1, 0 }, { "9", "(", 0, 8, 1, 0 }, { "0", ")", 0, 9, 1, 0 },
+            { "Bksp", "Bksp", 0, 10, 1, 1 },
+            { "q", "Q", 1, 0, 1, 0 }, { "w", "W", 1, 1, 1, 0 }, { "e", "E", 1, 2, 1, 0 }, { "r", "R", 1, 3, 1, 0 }, { "t", "T", 1, 4, 1, 0 },
+            { "y", "Y", 1, 5, 1, 0 }, { "u", "U", 1, 6, 1, 0 }, { "i", "I", 1, 7, 1, 0 }, { "o", "O", 1, 8, 1, 0 }, { "p", "P", 1, 9, 1, 0 },
+            { "-", "_", 1, 10, 1, 0 },
+            { "a", "A", 2, 0, 1, 0 }, { "s", "S", 2, 1, 1, 0 }, { "d", "D", 2, 2, 1, 0 }, { "f", "F", 2, 3, 1, 0 }, { "g", "G", 2, 4, 1, 0 },
+            { "h", "H", 2, 5, 1, 0 }, { "j", "J", 2, 6, 1, 0 }, { "k", "K", 2, 7, 1, 0 }, { "l", "L", 2, 8, 1, 0 }, { "'", "\"", 2, 9, 1, 0 },
+            { "Enter", "Enter", 2, 10, 1, 2 },
+            { "Shift", "Shift", 3, 0, 1, 3 }, { "z", "Z", 3, 1, 1, 0 }, { "x", "X", 3, 2, 1, 0 }, { "c", "C", 3, 3, 1, 0 }, { "v", "V", 3, 4, 1, 0 },
+            { "b", "B", 3, 5, 1, 0 }, { "n", "N", 3, 6, 1, 0 }, { "m", "M", 3, 7, 1, 0 }, { ",", ";", 3, 8, 1, 0 }, { ".", ":", 3, 9, 1, 0 },
+            { "?", "/", 3, 10, 1, 0 },
+            { "<", "<", 4, 0, 1, 5 }, { ">", ">", 4, 1, 1, 6 }, { "Space", "Space", 4, 2, 7, 4 }, { "Done", "Done", 4, 9, 2, 7 },
+        };
+        constexpr int kOskCols = 11, kOskRows = 5;
+        constexpr float kOskKeyW = 44.0f, kOskKeyH = 40.0f, kOskGap = 4.0f, kOskPad = 10.0f;
+        constexpr float kOskW = kOskCols * (kOskKeyW + kOskGap) - kOskGap + 2 * kOskPad;
+        constexpr float kOskH = kOskRows * (kOskKeyH + kOskGap) - kOskGap + 2 * kOskPad;
+        // The key at a row covering a column (every row covers every column)
+        int OskKeyAt(int row, int col) {
+            for (int i = 0; i < (int)std::size(kOskKeys); i++) {
+                const OskKey& k = kOskKeys[i];
+                if (k.Row == row && col >= k.Col && col < k.Col + k.Span) return i;
+            }
+            return 0;
+        }
+    }
+
+    UIContext::Rect UIContext::OskKeyRect(int key) const {
+        const OskKey& k = kOskKeys[key];
+        return Rect{ m_OskPanel.X + kOskPad + k.Col * (kOskKeyW + kOskGap), m_OskPanel.Y + kOskPad + k.Row * (kOskKeyH + kOskGap),
+                     k.Span * (kOskKeyW + kOskGap) - kOskGap, kOskKeyH };
+    }
+
+    void UIContext::OskMove(int dx, int dy) {
+        if (dy != 0) m_OskRow = std::clamp(m_OskRow + dy, 0, kOskRows - 1);
+        if (dx != 0) {
+            const OskKey& k = kOskKeys[OskKeyAt(m_OskRow, m_OskCol)];
+            const int col = dx > 0 ? k.Col + k.Span : k.Col - 1;
+            if (col >= 0 && col < kOskCols) m_OskCol = kOskKeys[OskKeyAt(m_OskRow, col)].Col;
+        }
+    }
+
+    // What a key does, as text events for the focused field (Done in a multi-line field = Ctrl+Enter)
+    void UIContext::OskPress(int key, bool multiline, std::vector<TextEvent>& out) {
+        const OskKey& k = kOskKeys[key];
+        switch (k.Kind) {
+        case 0: {
+            const std::string s = m_OskShift ? k.Upper : k.Lower;
+            out.push_back(TextEvent{ DecodeCp(s, 0), 0, 0 });
+            m_OskShift = false;
+            break;
+        }
+        case 1: out.push_back(TextEvent{ 0, K::Backspace, 0 }); break;
+        case 2: out.push_back(TextEvent{ 0, K::Enter, 0 }); break;
+        case 3: m_OskShift = !m_OskShift; break;
+        case 4: out.push_back(TextEvent{ ' ', 0, 0 }); break;
+        case 5: out.push_back(TextEvent{ 0, K::Left, 0 }); break;
+        case 6: out.push_back(TextEvent{ 0, K::Right, 0 }); break;
+        case 7: out.push_back(TextEvent{ 0, K::Enter, multiline ? (int)Mod::Control : 0 }); break;
+        }
+    }
+
+    bool UIContext::OnScreenKeyboard(float& x, float& y, float& w, float& h) const {
+        if (m_OskId.empty() || m_OskId != m_FocusId) return false;
+        x = m_OskPanel.X / m_VW; y = m_OskPanel.Y / kUnitH; w = m_OskPanel.W / m_VW; h = m_OskPanel.H / kUnitH;
+        return true;
+    }
+
+    void UIContext::DrawOsk() {
+        if (m_OskId.empty() || m_OskId != m_FocusId || !m_Out) return;
+        const Rect& p = m_OskPanel;
+        if (!Theme.PanelImage.empty()) EmitFrame(p, glm::vec3(0.85f), 0.98f, Theme.PanelImage, Theme.PanelSlice, 0.0f);
+        else EmitFrame(p, Theme.PanelColor * 0.85f, 0.97f, std::string(), 0.0f, std::min(8.0f, Theme.Rounding));
+        const int cursor = OskKeyAt(m_OskRow, m_OskCol);
+        for (int i = 0; i < (int)std::size(kOskKeys); i++) {
+            const OskKey& k = kOskKeys[i];
+            const Rect r = OskKeyRect(i);
+            const bool hot = (m_OskNav && i == cursor) || (m_Inside && m_HoverPanel == "#osk" && r.Contains(m_PX, m_PY));
+            const bool on = k.Kind == 3 && m_OskShift;
+            ScriptUIItem& bg = Emit(ScriptUIItem::Type::Rect, r.X, r.Y, r.W, r.H);
+            bg.Color = on ? Theme.AccentColor : hot ? glm::mix(Theme.SlotColor, glm::vec3(1.0f), 0.18f) : Theme.SlotColor;
+            bg.Alpha = 0.97f;
+            bg.Rounding = std::min(5.0f, Theme.Rounding);
+            ScriptUIItem& b = Emit(ScriptUIItem::Type::Border, r.X, r.Y, r.W, r.H);
+            b.Rounding = bg.Rounding;
+            b.Color = hot ? Theme.AccentColor : Theme.BorderColor;
+            b.Alpha = hot ? 1.0f : Theme.BorderAlpha + 0.1f;
+            b.Thickness = hot ? 2.0f : 1.0f;
+            const std::string label = m_OskShift ? k.Upper : k.Lower;
+            const float size = k.Kind == 0 ? Theme.TextSize : Theme.TextSize * 0.8f;
+            EmitText(label, r.X + r.W * 0.5f, r.Y + (r.H - size) * 0.5f, size, Theme.TextColor, 1.0f, k.Kind == 0, false, 1);
+        }
+        m_Panels.push_back({ "#osk", p });       // on top: hover goes to it next frame, not to what lies under it
+    }
+
     UIInputResult UIContext::Input(const std::string& fieldId, const std::string& text, const UIInputOptions& o) {
+        const bool multi = o.Multiline && !o.Password;
         const float size = o.Size > 0.0f ? o.Size : Theme.TextSize;
+        const float lineH = size * 1.2f;
         const float w = o.W > 0.0f ? o.W : Avail();
-        const float h = o.H > 0.0f ? o.H : Theme.ButtonHeight;
+        const float padY = multi ? 5.0f : 0.0f;
+        const float h = o.H > 0.0f ? o.H : multi ? std::max(1, o.Lines) * lineH + 2.0f * padY : Theme.ButtonHeight;
         const Rect r = Place(w, h);
         const std::string id = MakeId(fieldId);
         if (!o.Disabled) m_InputOrder.push_back(id);
         const float padX = 8.0f;
-        const Rect inner{ r.X + padX, r.Y, std::max(0.0f, r.W - 2.0f * padX), r.H };
+        const Rect inner{ r.X + padX, r.Y + padY, std::max(0.0f, r.W - 2.0f * padX), std::max(0.0f, r.H - 2.0f * padY) };
 
         const bool nav = !o.Disabled && NavItemHere(id, r, NavKind::Input, o.DefaultFocus);
-        const bool hovered = !o.Disabled && !m_Dragging && Hover(r);
+        const bool overOsk = m_HoverPanel == "#osk";
+        const bool hovered = !o.Disabled && !m_Dragging && !overOsk && Hover(r);
         if (hovered) SetHot(id);
         UIInputResult res;
 
@@ -1019,6 +1132,8 @@ namespace Engine {
             TakeFocus(id, text, o.SelectAll);
             m_FocusRequest.clear();
             focused = true;
+            // The on-screen keyboard: always, never, or when the focus came from the gamepad
+            if (o.Keyboard == 1 || (o.Keyboard == 0 && byNav && m_NavIn.Gamepad)) OpenOsk(id, byNav && m_NavIn.Gamepad);
         }
         // The script changed the value under the field (cleared it after Enter, say): take its text
         if (focused && text != m_EditReturned) {
@@ -1027,30 +1142,121 @@ namespace Engine {
         }
 
         std::string& s = m_EditText;
+        const std::string& cur = focused ? s : text;
         auto display = [&](size_t upTo) {         // what is drawn for s[0, upTo)
-            const std::string part = (focused ? s : text).substr(0, upTo);
+            const std::string part = cur.substr(0, upTo);
             return o.Password ? std::string(CountCp(part), '*') : part;
         };
-        auto caretAt = [&](float px) {            // the code point boundary nearest to px
-            const std::string& t = focused ? s : text;
-            size_t best = 0;
+
+        // Lines (multi-line): byte ranges [first, second) of the text, split at newlines and, with Wrap, after the last
+        // space that fits the width (a word longer than the width breaks anywhere)
+        auto layoutLines = [&](const std::string& t) {
+            std::vector<std::pair<size_t, size_t>> lines;
+            if (!multi) { lines.push_back({ 0, t.size() }); return lines; }
+            const float maxW = inner.W - 2.0f;
+            size_t start = 0;
+            for (;;) {
+                const size_t nl = t.find('\n', start);
+                const size_t end = nl == std::string::npos ? t.size() : nl;
+                size_t ls = start;
+                do {
+                    size_t cut = end;
+                    if (o.Wrap && maxW > 1.0f) {
+                        size_t lastBreak = std::string::npos;
+                        for (size_t j = ls; j < end;) {
+                            const size_t nj = NextCp(t, j);
+                            if (j > ls && Measure(t.substr(ls, nj - ls), size, false) > maxW) {
+                                cut = lastBreak != std::string::npos ? lastBreak : j;
+                                break;
+                            }
+                            if (t[j] == ' ') lastBreak = nj;
+                            j = nj;
+                        }
+                    }
+                    lines.push_back({ ls, cut });
+                    ls = cut;
+                } while (ls < end);
+                if (nl == std::string::npos) break;
+                start = nl + 1;
+            }
+            return lines;
+        };
+        auto lineOf = [](const std::vector<std::pair<size_t, size_t>>& lines, size_t c) {
+            for (size_t i = 0; i < lines.size(); i++) {
+                if (c < lines[i].first || c > lines[i].second) continue;
+                if (c == lines[i].second && i + 1 < lines.size() && lines[i + 1].first == c) continue;   // a soft wrap: the next line
+                return i;
+            }
+            return lines.empty() ? size_t(0) : lines.size() - 1;
+        };
+        // The code point boundary of a line nearest to x (relative to the text's left edge)
+        auto nearestIn = [&](const std::string& t, size_t from, size_t to, float x) {
+            size_t best = from;
             float bestD = FLT_MAX;
-            for (size_t i = 0;; i = NextCp(t, i)) {
-                const float d = std::abs(inner.X - m_ScrollX + Measure(display(i), size, false) - px);
+            for (size_t i = from;; i = NextCp(t, i)) {
+                const float d = std::abs((o.Password ? Measure(std::string(CountCp(t.substr(0, i)), '*'), size, false)
+                                                     : Measure(t.substr(from, i - from), size, false)) - x);
                 if (d < bestD) { bestD = d; best = i; }
-                if (i >= t.size()) break;
+                if (i >= to) break;
             }
             return best;
         };
+        float& scrollY = m_InputScrollY[id];
+        auto caretAt = [&](float px, float py) {  // the boundary nearest to the pointer
+            const std::string& t = focused ? s : text;
+            if (!multi) return nearestIn(t, 0, t.size(), px - inner.X + m_ScrollX);
+            const auto lines = layoutLines(t);
+            const int li = std::clamp((int)std::floor((py - inner.Y + scrollY) / lineH), 0, (int)lines.size() - 1);
+            return nearestIn(t, lines[(size_t)li].first, lines[(size_t)li].second, px - inner.X);
+        };
+        auto wordAround = [&](const std::string& t, size_t c, size_t& lo, size_t& hi) {
+            auto isWord = [&](size_t i) {
+                const uint32_t cp = DecodeCp(t, i);
+                return cp == '_' || cp >= 128 || (cp < 128 && std::isalnum((int)cp));
+            };
+            lo = hi = std::min(c, t.size());
+            if ((hi < t.size() && isWord(hi)) || (lo > 0 && isWord(PrevCp(t, lo)))) {
+                while (lo > 0 && isWord(PrevCp(t, lo))) lo = PrevCp(t, lo);
+                while (hi < t.size() && isWord(hi)) hi = NextCp(t, hi);
+            }
+            else if (hi < t.size()) hi = NextCp(t, hi);   // a space or a sign: just that one
+        };
         if (hovered && m_Pressed) {
-            if (!focused) { TakeFocus(id, text, false); focused = true; }
+            const bool again = focused && m_LastClickId == id && m_Time - m_LastClickTime < 0.4f
+                && std::abs(m_PX - m_LastClickX) < 5.0f && std::abs(m_PY - m_LastClickY) < 5.0f;
+            if (!focused) { TakeFocus(id, text, false); focused = true; if (o.Keyboard == 1) OpenOsk(id, false); }
             m_PressOnFocus = true;
             m_ActiveId = id;
-            m_Caret = m_Anchor = caretAt(m_PX);
+            m_Caret = m_Anchor = caretAt(m_PX, m_PY);
+            m_CaretPx = -1.0f;
             m_Blink = 0.0f;
+            m_WordDrag = false;
+            if (again && !o.Password) {          // double-click: the word under the pointer
+                wordAround(s, m_Caret, m_Anchor, m_Caret);
+                m_WordDrag = true;
+                m_LastClickTime = -10.0f;         // a third click starts over
+            }
+            else { m_LastClickId = id; m_LastClickTime = m_Time; m_LastClickX = m_PX; m_LastClickY = m_PY; }
         }
-        else if (focused && m_ActiveId == id && m_Down) {   // dragging selects
-            m_Caret = caretAt(m_PX);
+        else if (focused && m_ActiveId == id && m_Down && !m_WordDrag) {   // dragging selects
+            m_Caret = caretAt(m_PX, m_PY);
+        }
+
+        // The on-screen keyboard: where it goes (under the field, else above it), presses by pointer and by pad
+        std::vector<TextEvent> events = focused ? m_TextEvents : std::vector<TextEvent>();
+        if (focused && m_OskId == id) {
+            float y = r.Y + r.H + 8.0f;
+            if (y + kOskH > kUnitH - 4.0f) y = std::max(4.0f, r.Y - kOskH - 8.0f);
+            const float x = std::clamp(r.X + r.W * 0.5f - kOskW * 0.5f, 4.0f, std::max(4.0f, m_VW - kOskW - 4.0f));
+            m_OskPanel = Rect{ x, y, kOskW, kOskH };
+            if (m_Pressed && m_Inside && m_OskPanel.Contains(m_PX, m_PY)) {
+                m_PressOnFocus = true;            // a press on the keyboard keeps the field typing
+                m_OskNav = false;
+                for (int i = 0; i < (int)std::size(kOskKeys); i++)
+                    if (OskKeyRect(i).Contains(m_PX, m_PY)) { OskPress(i, multi, events); break; }
+            }
+            if (m_OskConfirm) { m_OskNav = true; OskPress(OskKeyAt(m_OskRow, m_OskCol), multi, events); }
+            m_OskConfirm = false;
         }
 
         bool wasFocused = focused;
@@ -1065,26 +1271,42 @@ namespace Engine {
                 m_Caret = m_Anchor = selLo();
                 return true;
             };
-            auto insert = [&](const std::string& in) {   // filtered, one line, up to MaxLength
+            auto insert = [&](const std::string& in) {   // filtered, newlines only in multi-line fields, up to MaxLength
                 deleteSel();
                 std::string add;
                 size_t count = CountCp(s);
                 for (size_t i = 0; i < in.size() && count < maxLen; i = NextCp(in, i)) {
                     const uint32_t cp = DecodeCp(in, i);
-                    if (cp == '\n' || cp == '\r' || !FilterAllows(o.Filter, cp)) continue;
+                    if (cp == '\r') continue;
+                    if (cp == '\n') { if (!multi) continue; add += '\n'; count++; continue; }
+                    if (!FilterAllows(o.Filter, cp)) continue;
                     add += cp == '\t' ? std::string(" ") : in.substr(i, NextCp(in, i) - i);
                     count++;
                 }
                 s.insert(m_Caret, add);
                 m_Caret = m_Anchor = m_Caret + add.size();
             };
-            auto moveTo = [&](size_t to, bool extend) { m_Caret = to; if (!extend) m_Anchor = to; };
+            auto moveTo = [&](size_t to, bool extend) { m_Caret = to; if (!extend) m_Anchor = to; m_CaretPx = -1.0f; };
+            // Up / Down in a multi-line field: the same x (kept across moves) on the line above / below
+            auto moveLine = [&](int dir, bool extend) {
+                const auto lines = layoutLines(s);
+                const size_t li = lineOf(lines, m_Caret);
+                if (m_CaretPx < 0.0f) m_CaretPx = Measure(s.substr(lines[li].first, m_Caret - lines[li].first), size, false);
+                const float keep = m_CaretPx;
+                if (dir < 0 && li == 0) moveTo(0, extend);
+                else if (dir > 0 && li + 1 >= lines.size()) moveTo(s.size(), extend);
+                else {
+                    const auto& to = lines[li + dir];
+                    moveTo(nearestIn(s, to.first, to.second, keep), extend);
+                }
+                m_CaretPx = keep;
+            };
 
-            for (const TextEvent& e : m_TextEvents) {
+            for (const TextEvent& e : events) {
                 if (m_FocusId != id) break;           // Enter / Escape / Tab let go: the rest isn't ours
                 m_Blink = 0.0f;
                 if (e.Char != 0) {
-                    if (!(e.Mods & (Mod::Control | Mod::Super))) insert(EncodeCp(e.Char));
+                    if (!(e.Mods & (Mod::Control | Mod::Super))) { insert(EncodeCp(e.Char)); m_CaretPx = -1.0f; }
                     continue;
                 }
                 const bool shift = (e.Mods & Mod::Shift) != 0, ctrl = (e.Mods & Mod::Control) != 0;
@@ -1095,12 +1317,14 @@ namespace Engine {
                         s.erase(from, m_Caret - from);
                         m_Caret = m_Anchor = from;
                     }
+                    m_CaretPx = -1.0f;
                     break;
                 case K::Delete:
                     if (!deleteSel() && m_Caret < s.size()) {
                         const size_t to = ctrl ? WordRight(s, m_Caret) : NextCp(s, m_Caret);
                         s.erase(m_Caret, to - m_Caret);
                     }
+                    m_CaretPx = -1.0f;
                     break;
                 case K::Left:
                     if (!shift && m_Caret != m_Anchor && !ctrl) moveTo(selLo(), false);
@@ -1110,8 +1334,16 @@ namespace Engine {
                     if (!shift && m_Caret != m_Anchor && !ctrl) moveTo(selHi(), false);
                     else moveTo(ctrl ? WordRight(s, m_Caret) : NextCp(s, m_Caret), shift);
                     break;
-                case K::Home: moveTo(0, shift); break;
-                case K::End:  moveTo(s.size(), shift); break;
+                case K::Up:   if (multi) moveLine(-1, shift); break;
+                case K::Down: if (multi) moveLine(1, shift); break;
+                case K::Home:
+                    if (multi && !ctrl) { const auto lines = layoutLines(s); moveTo(lines[lineOf(lines, m_Caret)].first, shift); }
+                    else moveTo(0, shift);
+                    break;
+                case K::End:
+                    if (multi && !ctrl) { const auto lines = layoutLines(s); moveTo(lines[lineOf(lines, m_Caret)].second, shift); }
+                    else moveTo(s.size(), shift);
+                    break;
                 case K::A: if (ctrl) { m_Anchor = 0; m_Caret = s.size(); } break;
                 case K::C:
                 case K::X:
@@ -1127,6 +1359,7 @@ namespace Engine {
                 case K::Enter:
                 case K::KeypadEnter:
                     if (byNav) break;
+                    if (multi && !ctrl) { insert("\n"); m_CaretPx = -1.0f; break; }   // Ctrl+Enter submits a multi-line field
                     res.Submitted = true;
                     if (!o.KeepFocus) m_FocusId.clear();
                     break;
@@ -1165,43 +1398,94 @@ namespace Engine {
             m_Caret = std::min(m_Caret, s.size());
             m_Anchor = std::min(m_Anchor, s.size());
         }
-        const std::string full = o.Password ? std::string(CountCp(shown), '*') : shown;
-        const float fullW = Measure(full, size, false);
-        float scroll = 0.0f;
-        float caretX = 0.0f;
-        if (focused) {                            // keep the caret in view
-            caretX = Measure(display(m_Caret), size, false);
-            if (caretX - m_ScrollX > inner.W - 2.0f) m_ScrollX = caretX - inner.W + 2.0f;
-            if (caretX - m_ScrollX < 0.0f) m_ScrollX = caretX;
-            m_ScrollX = std::clamp(m_ScrollX, 0.0f, std::max(0.0f, fullW - inner.W + 2.0f));
-            scroll = m_ScrollX;
-        }
         const Rect clip = Clip();
         const float x0 = std::max(clip.X, inner.X), y0 = std::max(clip.Y, inner.Y);
         const float x1 = std::min(clip.X + clip.W, inner.X + inner.W), y1 = std::min(clip.Y + clip.H, inner.Y + inner.H);
         const Rect in{ x0, y0, std::max(0.0f, x1 - x0), std::max(0.0f, y1 - y0) };
-        Emit(ScriptUIItem::Type::ClipPush, in.X, in.Y, in.W, in.H);
-        m_Clips.push_back(in);
+        const bool blink = focused && std::fmod(m_Blink, 1.06f) < 0.53f;
 
-        const float lineH = size * 1.2f;
-        const float textY = r.Y + (h - size) * 0.5f;
-        if (focused && m_Caret != m_Anchor) {
-            const float a = Measure(display(std::min(m_Caret, m_Anchor)), size, false);
-            const float c = Measure(display(std::max(m_Caret, m_Anchor)), size, false);
-            ScriptUIItem& sel = Emit(ScriptUIItem::Type::Rect, inner.X - scroll + a, r.Y + (h - lineH) * 0.5f, c - a, lineH);
-            sel.Color = Theme.AccentColor;
-            sel.Alpha = 0.55f;
+        if (multi) {
+            const auto lines = layoutLines(shown);
+            const float contentH = lines.size() * lineH;
+            const size_t caretLine = focused ? lineOf(lines, m_Caret) : 0;
+            if (hovered && m_Wheel != 0.0f && contentH > inner.H) { scrollY -= m_Wheel * lineH * 3.0f; m_Wheel = 0.0f; }
+            if (focused && (!events.empty() || m_Pressed || m_Down)) {   // keep the caret's line in view after typing / clicks
+                const float top = caretLine * lineH;
+                if (top - scrollY > inner.H - lineH) scrollY = top - inner.H + lineH;
+                if (top - scrollY < 0.0f) scrollY = top;
+            }
+            scrollY = std::clamp(scrollY, 0.0f, std::max(0.0f, contentH - inner.H));
+            Emit(ScriptUIItem::Type::ClipPush, in.X, in.Y, in.W, in.H);
+            m_Clips.push_back(in);
+            const size_t lo = focused ? std::min(m_Caret, m_Anchor) : 0, hi = focused ? std::max(m_Caret, m_Anchor) : 0;
+            for (size_t i = 0; i < lines.size(); i++) {
+                const float ly = inner.Y + i * lineH - scrollY;
+                if (ly + lineH < in.Y || ly > in.Y + in.H) continue;
+                const auto [a, z] = lines[i];
+                if (lo < hi && hi > a && lo <= z) {   // the selected part of this line (a newline inside it shows as a sliver)
+                    const size_t sa = std::max(lo, a), sz = std::min(hi, z);
+                    const float xa = Measure(shown.substr(a, sa - a), size, false);
+                    float xz = Measure(shown.substr(a, sz - a), size, false);
+                    if (hi > z && z < shown.size() && shown[z] == '\n') xz += size * 0.3f;
+                    ScriptUIItem& sel = Emit(ScriptUIItem::Type::Rect, inner.X + xa, ly, std::max(0.0f, xz - xa), lineH);
+                    sel.Color = Theme.AccentColor;
+                    sel.Alpha = 0.55f;
+                }
+                if (z > a) EmitText(shown.substr(a, z - a), inner.X, ly + (lineH - size) * 0.5f, size, Theme.TextColor, o.Disabled ? 0.6f : 1.0f, false, false);
+            }
+            if (shown.empty() && !o.Hint.empty())
+                EmitText(o.Hint, inner.X, inner.Y + (lineH - size) * 0.5f, size, Theme.MutedColor, 0.8f, false, false);
+            if (blink) {
+                const auto& L = lines[caretLine];
+                const float cx = Measure(s.substr(L.first, m_Caret - L.first), size, false);
+                ScriptUIItem& caret = Emit(ScriptUIItem::Type::Rect, inner.X + cx, inner.Y + caretLine * lineH - scrollY, 1.5f, lineH);
+                caret.Color = Theme.TextColor;
+            }
+            // a scroll bar when the text is taller than the box
+            if (contentH > inner.H + 0.5f) {
+                const float barH = std::max(16.0f, r.H * inner.H / contentH);
+                const float barY = r.Y + (r.H - barH) * (scrollY / std::max(1.0f, contentH - inner.H));
+                ScriptUIItem& bar = Emit(ScriptUIItem::Type::Rect, r.X + r.W - 5.0f, barY, 3.0f, barH);
+                bar.Color = Theme.MutedColor;
+                bar.Alpha = 0.6f;
+                bar.Rounding = 1.5f;
+            }
+            Emit(ScriptUIItem::Type::ClipPop, 0, 0, 0, 0);
+            m_Clips.pop_back();
         }
-        if (!full.empty())
-            EmitText(full, inner.X - scroll, textY, size, Theme.TextColor, o.Disabled ? 0.6f : 1.0f, false, false);
-        else if (!o.Hint.empty())
-            EmitText(o.Hint, inner.X, textY, size, Theme.MutedColor, 0.8f, false, false);
-        if (focused && std::fmod(m_Blink, 1.06f) < 0.53f) {
-            ScriptUIItem& caret = Emit(ScriptUIItem::Type::Rect, inner.X - scroll + caretX, r.Y + (h - lineH) * 0.5f, 1.5f, lineH);
-            caret.Color = Theme.TextColor;
+        else {
+            const std::string full = o.Password ? std::string(CountCp(shown), '*') : shown;
+            const float fullW = Measure(full, size, false);
+            float scroll = 0.0f;
+            float caretX = 0.0f;
+            if (focused) {                            // keep the caret in view
+                caretX = Measure(display(m_Caret), size, false);
+                if (caretX - m_ScrollX > inner.W - 2.0f) m_ScrollX = caretX - inner.W + 2.0f;
+                if (caretX - m_ScrollX < 0.0f) m_ScrollX = caretX;
+                m_ScrollX = std::clamp(m_ScrollX, 0.0f, std::max(0.0f, fullW - inner.W + 2.0f));
+                scroll = m_ScrollX;
+            }
+            Emit(ScriptUIItem::Type::ClipPush, in.X, in.Y, in.W, in.H);
+            m_Clips.push_back(in);
+            const float textY = r.Y + (h - size) * 0.5f;
+            if (focused && m_Caret != m_Anchor) {
+                const float a = Measure(display(std::min(m_Caret, m_Anchor)), size, false);
+                const float c = Measure(display(std::max(m_Caret, m_Anchor)), size, false);
+                ScriptUIItem& sel = Emit(ScriptUIItem::Type::Rect, inner.X - scroll + a, r.Y + (h - lineH) * 0.5f, c - a, lineH);
+                sel.Color = Theme.AccentColor;
+                sel.Alpha = 0.55f;
+            }
+            if (!full.empty())
+                EmitText(full, inner.X - scroll, textY, size, Theme.TextColor, o.Disabled ? 0.6f : 1.0f, false, false);
+            else if (!o.Hint.empty())
+                EmitText(o.Hint, inner.X, textY, size, Theme.MutedColor, 0.8f, false, false);
+            if (blink) {
+                ScriptUIItem& caret = Emit(ScriptUIItem::Type::Rect, inner.X - scroll + caretX, r.Y + (h - lineH) * 0.5f, 1.5f, lineH);
+                caret.Color = Theme.TextColor;
+            }
+            Emit(ScriptUIItem::Type::ClipPop, 0, 0, 0, 0);
+            m_Clips.pop_back();
         }
-        Emit(ScriptUIItem::Type::ClipPop, 0, 0, 0, 0);
-        m_Clips.pop_back();
         if (nav && !focused) NavRing(r);
 
         m_Last = r;
@@ -1434,7 +1718,18 @@ namespace Engine {
 
         // Typing in a field: the keyboard's keys are the field's (and masked from the actions), so these come
         // from the pad: Back cancels the typing, Confirm submits it, a direction leaves the field and moves
-        if (!m_FocusId.empty()) {
+        if (!m_FocusId.empty() && m_OskId == m_FocusId) {
+            // ...or, with the on-screen keyboard open, the pad works it: directions move its cursor, Confirm presses
+            // the key, Secondary is Backspace, Back cancels
+            if (back) m_TextEvents.push_back(TextEvent{ 0, K::Escape, 0 });
+            if (secondary) m_TextEvents.push_back(TextEvent{ 0, K::Backspace, 0 });
+            if (confirm) m_OskConfirm = true;
+            const int dx = (press[3] ? 1 : 0) - (press[2] ? 1 : 0), dy = (press[1] ? 1 : 0) - (press[0] ? 1 : 0);
+            if (dx != 0 || dy != 0) { OskMove(dx, dy); m_OskNav = true; }
+            back = confirm = secondary = false;
+            press[0] = press[1] = press[2] = press[3] = false;
+        }
+        else if (!m_FocusId.empty()) {
             if (back) { m_TextEvents.push_back(TextEvent{ 0, K::Escape, 0 }); back = false; }
             if (confirm) { m_TextEvents.push_back(TextEvent{ 0, K::Enter, 0 }); confirm = false; }
             if (press[0] || press[1] || press[2] || press[3]) m_FocusId.clear();
