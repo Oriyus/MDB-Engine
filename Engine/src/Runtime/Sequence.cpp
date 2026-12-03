@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 
 namespace fs = std::filesystem;
 using json = nlohmann::json;
@@ -16,8 +17,8 @@ using json = nlohmann::json;
 namespace Engine {
 
     namespace {
-        const char* kKinds[] = { "transform", "camera", "animation", "audio", "event", "visibility" };
-        const char* kEases[] = { "linear", "smooth", "step", "in", "out" };
+        const char* kKinds[] = { "transform", "camera", "animation", "audio", "event", "visibility", "sequence" };
+        const char* kEases[] = { "linear", "smooth", "step", "in", "out", "bezier" };
         const char* kValues[] = { "position", "rotation", "scale", "fov" };
 
         double R(float v) { return std::round((double)v * 1e4) / 1e4; }   // clean numbers in files (no float noise)
@@ -60,12 +61,11 @@ namespace Engine {
                 if (auto* c = scene.Registry().try_get<CameraComponent>(e)) c->FOV = p.Fov;
         }
 
-        float Ease(SeqEase e, float s) { return SeqEaseCurve(e, s); }
     }
 
     const char* SeqTrackKindName(SeqTrackKind kind) { return kKinds[(int)kind]; }
     bool SeqTrackKindFromName(const std::string& name, SeqTrackKind& out) {
-        for (int i = 0; i < 6; i++) if (name == kKinds[i]) { out = (SeqTrackKind)i; return true; }
+        for (int i = 0; i < kSeqKinds; i++) if (name == kKinds[i]) { out = (SeqTrackKind)i; return true; }
         return false;
     }
     const char* SeqEaseName(SeqEase ease) { return kEases[(int)ease]; }
@@ -80,9 +80,41 @@ namespace Engine {
         case SeqEase::Smooth: return s * s * (3.0f - 2.0f * s);
         case SeqEase::In:     return s * s;
         case SeqEase::Out:    return 1.0f - (1.0f - s) * (1.0f - s);
+        case SeqEase::Bezier: return SeqBezier(glm::vec4(0.42f, 0.0f, 0.58f, 1.0f), s);
         default:              return s;
         }
     }
+    float SeqBezier(const glm::vec4& h, float s) {
+        s = std::clamp(s, 0.0f, 1.0f);
+        const float x1 = std::clamp(h.x, 0.0f, 1.0f), x2 = std::clamp(h.z, 0.0f, 1.0f);   // x must rise: time only goes on
+        auto bez = [](float a, float b, float u) { const float v = 1.0f - u; return 3.0f * v * v * u * a + 3.0f * v * u * u * b + u * u * u; };
+        auto dbez = [](float a, float b, float u) { const float v = 1.0f - u; return 3.0f * v * v * a + 6.0f * v * u * (b - a) + 3.0f * u * u * (1.0f - b); };
+        float u = s;                                       // Newton on x(u) = s, then bisection if it strays
+        for (int i = 0; i < 6; i++) {
+            const float d = dbez(x1, x2, u);
+            if (std::fabs(d) < 1e-6f) break;
+            u = std::clamp(u - (bez(x1, x2, u) - s) / d, 0.0f, 1.0f);
+        }
+        if (std::fabs(bez(x1, x2, u) - s) > 1e-4f) {
+            float lo = 0.0f, hi = 1.0f;
+            for (int i = 0; i < 30; i++) { u = 0.5f * (lo + hi); (bez(x1, x2, u) < s ? lo : hi) = u; }
+        }
+        return bez(h.y, h.w, u);
+    }
+    float SeqSubTime(const SeqKey& k, float t, float L) {
+        float local = k.Start + std::max(t - k.Time, 0.0f) * std::max(k.Value, 0.0f);
+        if (k.Flag && L > 1e-4f) { local = std::fmod(local, L); if (local < 0.0f) local += L; }
+        else local = std::clamp(local, 0.0f, std::max(L, 0.0f));
+        return local;
+    }
+    SeqResolve SeqSubResolve(const SeqResolve& outside, const json& bindings) {
+        if (!bindings.is_object() || bindings.empty()) return outside;
+        return [outside, bindings](const std::string& name) -> entt::entity {
+            auto it = bindings.find(name);
+            return outside(it != bindings.end() && it->is_string() ? it->get<std::string>() : name);
+        };
+    }
+
     bool SeqTrackHasTarget(SeqTrackKind k) {
         return k == SeqTrackKind::Transform || k == SeqTrackKind::Animation || k == SeqTrackKind::Visibility;
     }
@@ -134,6 +166,8 @@ namespace Engine {
                                         if (jk["eases"].contains(kValues[v]) && jk["eases"][kValues[v]].is_string() &&
                                             SeqEaseFromName(jk["eases"][kValues[v]].get<std::string>(), e)) k.Eases[v] = (int8_t)e;
                                     }
+                                if (jk.contains("bezier") && jk["bezier"].is_array() && jk["bezier"].size() == 4)
+                                    for (int c = 0; c < 4; c++) k.Bezier[c] = jk["bezier"][c].get<float>();
                                 break;
                             }
                             case SeqTrackKind::Camera: k.Text = jk.value("camera", std::string()); break;
@@ -154,6 +188,13 @@ namespace Engine {
                                 if (jk.contains("data") && jk["data"].is_object()) k.Data = jk["data"];
                                 break;
                             case SeqTrackKind::Visibility: k.Flag = jk.value("visible", true); break;
+                            case SeqTrackKind::Sub:
+                                k.Text = jk.value("sequence", std::string());
+                                k.Start = std::max(jk.value("start", 0.0f), 0.0f);
+                                k.Value = std::max(jk.value("speed", 1.0f), 0.0f);
+                                k.Flag = jk.value("loop", false);
+                                if (jk.contains("bindings") && jk["bindings"].is_object()) k.Data = jk["bindings"];
+                                break;
                             }
                             t.Keys.push_back(std::move(k));
                         }
@@ -190,6 +231,11 @@ namespace Engine {
                     if (k.Ease != SeqEase::Smooth) jk["ease"] = SeqEaseName(k.Ease);
                     for (int v = 0; v < kSeqValues; v++)
                         if (k.Eases[v] >= 0 && (SeqEase)k.Eases[v] != k.Ease) jk["eases"][kValues[v]] = SeqEaseName((SeqEase)k.Eases[v]);
+                    {
+                        bool bez = k.Ease == SeqEase::Bezier;
+                        for (int v = 0; v < kSeqValues; v++) bez = bez || k.EaseOf((SeqValue)v) == SeqEase::Bezier;
+                        if (bez) jk["bezier"] = json::array({ R(k.Bezier.x), R(k.Bezier.y), R(k.Bezier.z), R(k.Bezier.w) });
+                    }
                     break;
                 case SeqTrackKind::Camera: jk["camera"] = k.Text; break;
                 case SeqTrackKind::Animation:
@@ -209,6 +255,13 @@ namespace Engine {
                     if (k.Data.is_object() && !k.Data.empty()) jk["data"] = k.Data;
                     break;
                 case SeqTrackKind::Visibility: jk["visible"] = k.Flag; break;
+                case SeqTrackKind::Sub:
+                    jk["sequence"] = k.Text;
+                    if (k.Start != 0.0f) jk["start"] = R(k.Start);
+                    if (k.Value != 1.0f) jk["speed"] = R(k.Value);
+                    if (k.Flag) jk["loop"] = true;
+                    if (k.Data.is_object() && !k.Data.empty()) jk["bindings"] = k.Data;
+                    break;
                 }
                 keys.push_back(std::move(jk));
             }
@@ -273,8 +326,8 @@ namespace Engine {
         const float d = std::max(b.Time - a.Time, 1e-6f);
         const float u = std::clamp((t - a.Time) / d, 0.0f, 1.0f);
         // each value goes on with its own ease (the key's, unless it has one of its own)
-        const float s = Ease(a.EaseOf(SeqValue::Position), u);
-        const float sr = Ease(a.EaseOf(SeqValue::Rotation), u), ss = Ease(a.EaseOf(SeqValue::Scale), u), sf = Ease(a.EaseOf(SeqValue::Fov), u);
+        const float s = a.Curve(SeqValue::Position, u);
+        const float sr = a.Curve(SeqValue::Rotation, u), ss = a.Curve(SeqValue::Scale, u), sf = a.Curve(SeqValue::Fov, u);
 
         if (track.Spline && K.size() > 2 && a.EaseOf(SeqValue::Position) != SeqEase::Step) {
             // Hermite with Catmull-Rom tangents that follow the keys' times (one-sided at the ends)
@@ -417,7 +470,8 @@ namespace Engine {
         if (!already) scene.CameraCuts++;
     }
 
-    entt::entity ApplySequenceState(const Sequence& s, float t, Scene& scene, const SeqResolve& resolve, bool animations) {
+    entt::entity ApplySequenceState(const Sequence& s, float t, Scene& scene, const SeqResolve& resolve, bool animations,
+        const SeqLoad* load, int depth) {
         entt::entity cam = entt::null;
         for (const auto& track : s.Tracks) {
             if (track.Muted || track.Keys.empty()) continue;
@@ -447,11 +501,40 @@ namespace Engine {
                 if (e != entt::null && k >= 0) ApplyAnimationKey(scene, e, track.Keys[k]);
                 break;
             }
+            case SeqTrackKind::Sub: {                       // the sub-sequence playing at t, in its own state
+                const int k = KeyAtOrBefore(track, t);
+                if (k < 0 || !load || !*load || depth + 1 >= kSeqMaxDepth || track.Keys[k].Text.empty()) break;
+                auto sub = (*load)(track.Keys[k].Text);
+                if (!sub) break;
+                // its camera cut wins over earlier tracks' (a sub-sequence made primary inside: counted once, here)
+                const SeqResolve inner = SeqSubResolve(resolve, track.Keys[k].Data);
+
+                const entt::entity c = ApplySequenceState(*sub, SeqSubTime(track.Keys[k], t, sub->Length), scene, inner, animations, load, depth + 1);
+                if (c != entt::null) cam = c;
+                break;
+            }
             default: break;
             }
         }
-        if (cam != entt::null) MakePrimaryCamera(scene, cam);
+        if (cam != entt::null && depth == 0) MakePrimaryCamera(scene, cam);
         return cam;
+    }
+
+    void SequenceTargets(const Sequence& s, const SeqLoad* load, std::vector<std::string>& out, int depth) {
+        for (const auto& track : s.Tracks) {
+            if (SeqTrackHasTarget(track.Kind) && !track.Target.empty()) out.push_back(track.Target);
+            if (track.Kind != SeqTrackKind::Sub || !load || !*load || depth + 1 >= kSeqMaxDepth) continue;
+            for (const auto& k : track.Keys) {
+                auto sub = k.Text.empty() ? nullptr : (*load)(k.Text);
+                if (!sub) continue;
+                std::vector<std::string> inner;
+                SequenceTargets(*sub, load, inner, depth + 1);
+                for (auto& n : inner) {
+                    auto it = k.Data.is_object() ? k.Data.find(n) : k.Data.end();
+                    out.push_back(k.Data.is_object() && it != k.Data.end() && it->is_string() ? it->get<std::string>() : n);
+                }
+            }
+        }
     }
 
     // ---- player
@@ -510,7 +593,7 @@ namespace Engine {
         if (!p) return false;
         p->Time = std::clamp(t, 0.0f, p->Seq->Length);
         p->Fresh = false;
-        if (ApplySequenceState(*p->Seq, p->Time, scene, SeqResolveByName(scene, &p->Opts.Bindings), true) != entt::null)
+        if (ApplySequenceState(*p->Seq, p->Time, scene, SeqResolveByName(scene, &p->Opts.Bindings), true, &m_Load) != entt::null)
             p->CameraChanged = true;
         return true;
     }
@@ -528,12 +611,21 @@ namespace Engine {
     }
 
     void SequencePlayer::Advance(Play_& p, Scene& scene, float from, float to, bool inclusiveFrom, const SequenceHooks& hooks) {
-        const SeqResolve resolve = SeqResolveByName(scene, &p.Opts.Bindings);
+        m_Load = hooks.Load;
+        const auto seq = p.Seq;                            // kept alive: hooks may stop the play
+        const std::string name = p.Name;
+        bool camera = false;
+        AdvanceSeq(*seq, name, SeqResolveByName(scene, &p.Opts.Bindings), scene, from, to, inclusiveFrom, hooks, camera, 0);
+        if (camera) p.CameraChanged = true;
+    }
+
+    void SequencePlayer::AdvanceSeq(const Sequence& seq, const std::string& name, const SeqResolve& resolve, Scene& scene,
+        float from, float to, bool inclusiveFrom, const SequenceHooks& hooks, bool& cameraChanged, int depth) {
         // Every discrete key crossed, in time order (ties: track order)
         struct Hit { float T; const SeqTrack* Track; const SeqKey* Key; };
         std::vector<Hit> hits;
-        for (const auto& track : p.Seq->Tracks) {
-            if (track.Muted || track.Kind == SeqTrackKind::Transform) continue;
+        for (const auto& track : seq.Tracks) {
+            if (track.Muted || track.Kind == SeqTrackKind::Transform || track.Kind == SeqTrackKind::Sub) continue;
             for (const auto& k : track.Keys) {
                 const bool after = inclusiveFrom ? k.Time >= from - 1e-5f : k.Time > from;
                 if (after && k.Time <= to + 1e-6f) hits.push_back({ k.Time, &track, &k });
@@ -545,8 +637,8 @@ namespace Engine {
             switch (h.Track->Kind) {
             case SeqTrackKind::Camera: {
                 const entt::entity c = resolve(k.Text);
-                if (c != entt::null) { MakePrimaryCamera(scene, c); p.CameraChanged = true; }
-                else ENGINE_WARN("Sequence {}: no camera named \"{}\"", p.Name, k.Text);
+                if (c != entt::null) { MakePrimaryCamera(scene, c); cameraChanged = true; }
+                else ENGINE_WARN("Sequence {}: no camera named \"{}\"", name, k.Text);
                 break;
             }
             case SeqTrackKind::Visibility: {
@@ -563,13 +655,44 @@ namespace Engine {
                 if (hooks.Sound && !k.Text.empty()) hooks.Sound(k, k.At.empty() ? entt::null : resolve(k.At));
                 break;
             case SeqTrackKind::Event:
-                if (hooks.Event && !k.Text.empty()) hooks.Event(p.Name, k);
+                if (hooks.Event && !k.Text.empty()) hooks.Event(name, k);
                 break;
             default: break;
             }
         }
+        // Sub-sequences: each key plays its sequence until the next key; the part of (from, to] it covers, mapped into it
+        if (depth + 1 < kSeqMaxDepth && hooks.Load)
+            for (const auto& track : seq.Tracks) {
+                if (track.Muted || track.Kind != SeqTrackKind::Sub) continue;
+                const auto& K = track.Keys;
+                for (size_t i = 0; i < K.size(); i++) {
+                    const float start = K[i].Time;
+                    const float end = i + 1 < K.size() ? K[i + 1].Time : std::numeric_limits<float>::infinity();
+                    if (start > to + 1e-6f || end <= from + 1e-6f) continue;        // not begun yet / over before this step
+                    const bool entered = inclusiveFrom ? start >= from - 1e-5f : start > from;   // begins in this step
+                    const float lo = entered ? start : from, hi = std::min(to, end - 1e-5f);
+                    if (hi < lo - 1e-6f) continue;
+                    auto sub = K[i].Text.empty() ? nullptr : hooks.Load(K[i].Text);
+                    if (!sub) continue;
+                    const SeqResolve inner = SeqSubResolve(resolve, K[i].Data);
+                    const float L = sub->Length, speed = std::max(K[i].Value, 0.0f);
+                    float a = K[i].Start + (lo - start) * speed, b = K[i].Start + (hi - start) * speed;
+                    bool incl = entered;
+                    if (K[i].Flag && L > 1e-4f) {           // looping: wrap round the end as often as it passes it
+                        const float wraps = std::floor(a / L);
+                        a -= wraps * L; b -= wraps * L;
+                        int guard = 0;
+                        while (b > L && guard++ < 64) {
+                            AdvanceSeq(*sub, name, inner, scene, a, L, incl, hooks, cameraChanged, depth + 1);
+                            a = 0.0f; b -= L; incl = true;
+                        }
+                    }
+                    else { a = std::min(a, L); b = std::min(b, L); }
+                    AdvanceSeq(*sub, name, inner, scene, a, b, incl, hooks, cameraChanged, depth + 1);
+                }
+            }
         // Transforms where the play has got to
-        for (const auto& track : p.Seq->Tracks) {
+        for (const auto& track : seq.Tracks) {
             if (track.Muted || track.Kind != SeqTrackKind::Transform) continue;
             const entt::entity e = resolve(track.Target);
             SeqPose pose;
@@ -578,6 +701,7 @@ namespace Engine {
     }
 
     void SequencePlayer::Update(Scene& scene, float dt, const SequenceHooks& hooks, std::vector<Ended>& ended) {
+        m_Load = hooks.Load;
         // Plays may be started or stopped by the hooks (events reach scripts later, but be safe): work on ids
         std::vector<int> ids;
         for (const auto& p : m_Plays) ids.push_back(p.Id);

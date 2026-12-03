@@ -27,6 +27,7 @@ namespace {
         case SeqTrackKind::Audio:      return IM_COL32(220, 130, 230, 255);
         case SeqTrackKind::Event:      return IM_COL32(240, 110, 110, 255);
         case SeqTrackKind::Visibility: return IM_COL32(200, 200, 200, 255);
+        case SeqTrackKind::Sub:        return IM_COL32(120, 220, 210, 255);
         }
         return IM_COL32_WHITE;
     }
@@ -51,6 +52,22 @@ namespace {
 SequenceEditor::SequenceEditor(std::string assetDir) : m_AssetDir(std::move(assetDir)) {
     m_SavedText = Text();
     ResetHistory();
+    m_Load = [this](const std::string& path) { return LoadSub(path); };
+}
+
+std::shared_ptr<const Sequence> SequenceEditor::LoadSub(const std::string& path) {
+    if (path.empty() || path == m_Path) return nullptr;     // itself: no
+    std::error_code ec;
+    const auto time = fs::last_write_time(m_AssetDir + path, ec);
+    if (ec) return nullptr;
+    auto& c = m_Subs[path];
+    if (!c.Seq || c.Time != time) {
+        auto s = std::make_shared<Sequence>();
+        if (!LoadSequenceFile(m_AssetDir + path, *s)) { c.Seq = nullptr; return nullptr; }
+        c.Seq = std::move(s);
+        c.Time = time;
+    }
+    return c.Seq;
 }
 
 // ------------------------------------------------------------------ file
@@ -165,19 +182,32 @@ void SequenceEditor::BeginPreview(Scene& scene) {
         m_Saved[id] = s;
     };
     for (auto [e, c] : reg.view<CameraComponent>().each()) keep(e);
+    m_Previewing = true;
+    m_AppliedRevision = -1;
+    KeepTargets(scene);
+}
+
+void SequenceEditor::KeepTargets(Scene& scene) {
+    // Every track target (sub-sequences' too) and its subtree (visibility reaches it), unless kept already
     const SeqResolve resolve = SeqResolveByName(scene);
-    for (const auto& t : m_Seq.Tracks) {
-        if (!SeqTrackHasTarget(t.Kind)) continue;
-        const entt::entity e = resolve(t.Target);
+    auto& reg = scene.Registry();
+    std::vector<std::string> names;
+    SequenceTargets(m_Seq, &m_Load, names);
+    for (const auto& name : names) {
+        const entt::entity e = resolve(name);
         if (e == entt::null) continue;
-        std::vector<entt::entity> todo{ e };   // visibility reaches the whole subtree
+        std::vector<entt::entity> todo{ e };
         for (size_t i = 0; i < todo.size(); i++) {
-            keep(todo[i]);
+            if (reg.all_of<IDComponent>(todo[i]) && !m_Saved.count(reg.get<IDComponent>(todo[i]).ID)) {
+                const auto& tc = reg.get<TransformComponent>(todo[i]);
+                Saved s{ tc.Position, tc.Rotation, tc.Scale };
+                if (auto* c = reg.try_get<CameraComponent>(todo[i])) { s.HasCamera = true; s.Primary = c->Primary; s.Fov = c->FOV; }
+                if (auto* m = reg.try_get<MeshRendererComponent>(todo[i])) { s.HasMesh = true; s.Hidden = m->Hidden; }
+                m_Saved[reg.get<IDComponent>(todo[i]).ID] = s;
+            }
             for (auto c : scene.GetChildren(todo[i])) todo.push_back(c);
         }
     }
-    m_Previewing = true;
-    m_AppliedRevision = -1;
 }
 
 void SequenceEditor::EndPreview(Scene& scene) {
@@ -200,24 +230,8 @@ void SequenceEditor::EndPreview(Scene& scene) {
 void SequenceEditor::ApplyPreview(Scene& scene) {
     if (m_AppliedRevision == m_Revision && m_AppliedTime == m_Time) return;
     // Targets added since the preview began are kept too, so they go back as well
-    const SeqResolve resolve = SeqResolveByName(scene);
-    auto& reg = scene.Registry();
-    for (const auto& t : m_Seq.Tracks) {
-        if (!SeqTrackHasTarget(t.Kind)) continue;
-        const entt::entity e = resolve(t.Target);
-        if (e == entt::null || !reg.all_of<IDComponent>(e) || m_Saved.count(reg.get<IDComponent>(e).ID)) continue;
-        std::vector<entt::entity> todo{ e };
-        for (size_t i = 0; i < todo.size(); i++) {
-            if (reg.all_of<IDComponent>(todo[i]) && !m_Saved.count(reg.get<IDComponent>(todo[i]).ID)) {
-                const auto& tc = reg.get<TransformComponent>(todo[i]);
-                Saved s{ tc.Position, tc.Rotation, tc.Scale };
-                if (auto* m = reg.try_get<MeshRendererComponent>(todo[i])) { s.HasMesh = true; s.Hidden = m->Hidden; }
-                m_Saved[reg.get<IDComponent>(todo[i]).ID] = s;
-            }
-            for (auto c : scene.GetChildren(todo[i])) todo.push_back(c);
-        }
-    }
-    ApplySequenceState(m_Seq, m_Time, scene, resolve, false);
+    KeepTargets(scene);
+    ApplySequenceState(m_Seq, m_Time, scene, SeqResolveByName(scene), false, &m_Load);
     m_AppliedRevision = m_Revision;
     m_AppliedTime = m_Time;
 }
@@ -264,6 +278,13 @@ void SequenceEditor::FillKey(const SeqTrack& track, SeqKey& k, const Context& ct
         if (fresh) {
             const int before = KeyAtOrBefore(track, k.Time - 1e-4f);
             k.Flag = before >= 0 ? !track.Keys[before].Flag : false;
+        }
+        break;
+    case SeqTrackKind::Sub:
+        if (fresh) {                                          // the first other sequence file, not looping
+            k.Flag = false;
+            k.Value = 1.0f;
+            for (const auto& f : ListFiles()) if (f != m_Path) { k.Text = f; break; }
         }
         break;
     default: break;
@@ -396,6 +417,56 @@ void SequenceEditor::DeleteSelectedKey() {
 }
 
 // ------------------------------------------------------------------ drawing
+bool SequenceEditor::BezierEditor(glm::vec4& h) {
+    // A square graph: time across, progress up (room above and below for overshoot); the handles are the two dots
+    bool changed = false;
+    ImGui::TextDisabled("Bezier: drag the handles");
+    const float W = std::min(ImGui::GetContentRegionAvail().x, 220.0f), H = W;
+    const ImVec2 p0 = ImGui::GetCursorScreenPos();
+    ImGui::InvisibleButton("##bezier", ImVec2(W, H));
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const float m = 0.25f;                                    // the square sits between -0.25 and 1.25 in progress
+    auto toS = [&](float x, float y) { return ImVec2(p0.x + x * W, p0.y + (1.0f + m - y) / (1.0f + 2.0f * m) * H); };
+    auto toC = [&](const ImVec2& s) { return glm::vec2((s.x - p0.x) / W, 1.0f + m - (s.y - p0.y) / H * (1.0f + 2.0f * m)); };
+    dl->AddRectFilled(p0, ImVec2(p0.x + W, p0.y + H), IM_COL32(25, 25, 30, 255));
+    dl->AddRect(toS(0, 0), toS(1, 1), IM_COL32(80, 80, 90, 255));
+    for (int i = 1; i < 4; i++) {
+        dl->AddLine(toS(i / 4.0f, 0), toS(i / 4.0f, 1), IM_COL32(50, 50, 58, 255));
+        dl->AddLine(toS(0, i / 4.0f), toS(1, i / 4.0f), IM_COL32(50, 50, 58, 255));
+    }
+    ImVec2 pts[49];
+    for (int i = 0; i <= 48; i++) { const float s = i / 48.0f; pts[i] = toS(s, SeqBezier(h, s)); }
+    dl->AddPolyline(pts, 49, IM_COL32(120, 200, 255, 255), 0, 2.0f);
+    const ImVec2 a = toS(h.x, h.y), b = toS(h.z, h.w);
+    dl->AddLine(toS(0, 0), a, IM_COL32(255, 200, 90, 200), 1.0f);
+    dl->AddLine(toS(1, 1), b, IM_COL32(255, 200, 90, 200), 1.0f);
+    static int dragging = -1;
+    const ImVec2 mouse = ImGui::GetIO().MousePos;
+    auto near = [&](const ImVec2& q) { return (mouse.x - q.x) * (mouse.x - q.x) + (mouse.y - q.y) * (mouse.y - q.y) < 64.0f; };
+    if (ImGui::IsItemActivated()) dragging = near(a) ? 0 : near(b) ? 1 : -1;
+    if (!ImGui::IsItemActive()) dragging = -1;
+    if (dragging >= 0) {
+        glm::vec2 c = toC(mouse);
+        c.x = std::clamp(c.x, 0.0f, 1.0f);
+        c.y = std::clamp(c.y, -m, 1.0f + m);
+        if (dragging == 0) { h.x = c.x; h.y = c.y; } else { h.z = c.x; h.w = c.y; }
+        changed = true;
+    }
+    dl->AddCircleFilled(a, dragging == 0 || near(a) ? 6.0f : 5.0f, IM_COL32(255, 200, 90, 255));
+    dl->AddCircleFilled(b, dragging == 1 || near(b) ? 6.0f : 5.0f, IM_COL32(255, 200, 90, 255));
+    changed |= ImGui::DragFloat4("Handles", &h.x, 0.005f);
+    h.x = std::clamp(h.x, 0.0f, 1.0f); h.z = std::clamp(h.z, 0.0f, 1.0f);
+    struct Preset { const char* Name; glm::vec4 H; };
+    static const Preset presets[] = { { "Ease", { 0.25f, 0.1f, 0.25f, 1.0f } }, { "In-out", { 0.42f, 0.0f, 0.58f, 1.0f } },
+        { "In", { 0.42f, 0.0f, 1.0f, 1.0f } }, { "Out", { 0.0f, 0.0f, 0.58f, 1.0f } }, { "Back", { 0.34f, 1.56f, 0.64f, 1.0f } },
+        { "Anticipate", { 0.36f, -0.25f, 0.6f, 1.0f } } };
+    for (int i = 0; i < 6; i++) {
+        if (i > 0 && i != 3) ImGui::SameLine();
+        if (ImGui::SmallButton(presets[i].Name)) { h = presets[i].H; changed = true; }
+    }
+    return changed;
+}
+
 bool SequenceEditor::InputString(const char* label, std::string& s) {
     char buf[512];
     std::snprintf(buf, sizeof(buf), "%s", s.c_str());
@@ -504,7 +575,7 @@ void SequenceEditor::DrawMenuBar(const Context& ctx) {
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("Track")) {
-        for (int k = 0; k < 6; k++) {
+        for (int k = 0; k < kSeqKinds; k++) {
             std::string label = SeqTrackKindName((SeqTrackKind)k);
             label[0] = (char)std::toupper((unsigned char)label[0]);
             if (ImGui::MenuItem(("Add " + label).c_str())) AddTrack((SeqTrackKind)k, ctx);
@@ -602,7 +673,7 @@ void SequenceEditor::DrawToolbar(const Context& ctx, float dt) {
     ImGui::SameLine();
     if (ImGui::Button("+ Track")) ImGui::OpenPopup("##addtrack");
     if (ImGui::BeginPopup("##addtrack")) {
-        for (int k = 0; k < 6; k++) {
+        for (int k = 0; k < kSeqKinds; k++) {
             std::string label = SeqTrackKindName((SeqTrackKind)k);
             label[0] = (char)std::toupper((unsigned char)label[0]);
             if (ImGui::MenuItem(label.c_str())) AddTrack((SeqTrackKind)k, ctx);
@@ -672,6 +743,16 @@ void SequenceEditor::DrawTimeline(const Context& ctx) {
         // transform: a line joining the keys
         if (tr.Kind == SeqTrackKind::Transform && tr.Keys.size() > 1)
             dl->AddLine(ImVec2(toX(tr.Keys.front().Time), yc), ImVec2(toX(tr.Keys.back().Time), yc), (col & 0x00FFFFFF) | 0x50000000, 2.0f);
+        // sequence: a bar for each sub-sequence, while it plays (to the next key, or its end when it doesn't loop)
+        if (tr.Kind == SeqTrackKind::Sub)
+            for (size_t ki = 0; ki < tr.Keys.size(); ki++) {
+                const SeqKey& k = tr.Keys[ki];
+                float end = ki + 1 < tr.Keys.size() ? tr.Keys[ki + 1].Time : std::max(m_Seq.Length, k.Time);
+                if (auto sub = LoadSub(k.Text); sub && !k.Flag && k.Value > 0.0f)
+                    end = std::min(end, k.Time + std::max(sub->Length - k.Start, 0.0f) / k.Value);
+                dl->AddRectFilled(ImVec2(toX(k.Time), y0 + 4), ImVec2(std::max(toX(end), toX(k.Time) + 2.0f), y0 + kRowH - 4),
+                    (col & 0x00FFFFFF) | 0x40000000, 3.0f);
+            }
         for (int ki = 0; ki < (int)tr.Keys.size(); ki++) {
             const float x = toX(tr.Keys[ki].Time);
             const float r = 6.0f;
@@ -680,7 +761,8 @@ void SequenceEditor::DrawTimeline(const Context& ctx) {
             dl->AddConvexPolyFilled(pts, 4, sel ? IM_COL32(255, 255, 255, 255) : col);
             dl->AddPolyline(pts, 4, IM_COL32(0, 0, 0, 200), ImDrawFlags_Closed, 1.0f);
             if (tr.Kind != SeqTrackKind::Transform && !tr.Keys[ki].Text.empty() && m_PxPerSec > 40.0f)
-                dl->AddText(ImVec2(x + r + 3, y0 + 4), IM_COL32(200, 200, 200, 200), tr.Keys[ki].Text.c_str());
+                dl->AddText(ImVec2(x + r + 3, y0 + 4), IM_COL32(200, 200, 200, 200),
+                    tr.Kind == SeqTrackKind::Sub ? fs::path(tr.Keys[ki].Text).stem().string().c_str() : tr.Keys[ki].Text.c_str());
             if (std::fabs(mouse.x - x) <= r + 1 && std::fabs(mouse.y - yc) <= r + 1) { hitTrack = ti; hitKey = ki; }
         }
     }
@@ -811,15 +893,18 @@ void SequenceEditor::DrawProperties(const Context& ctx) {
                 changed |= ImGui::DragFloat3("Scale", &k.Scale.x, 0.01f);
                 changed |= ImGui::DragFloat("Field of view", &k.Fov, 0.2f, 0.0f, 170.0f, k.Fov > 0.0f ? "%.1f" : "unchanged");
                 int e = (int)k.Ease;
-                if (ImGui::Combo("Ease to next", &e, "Linear\0Smooth\0Step\0In\0Out\0")) { k.Ease = (SeqEase)e; changed = true; }
+                if (ImGui::Combo("Ease to next", &e, "Linear\0Smooth\0Step\0In\0Out\0Bezier\0")) { k.Ease = (SeqEase)e; changed = true; }
                 if (ImGui::TreeNode("Per value")) {   // each value's own ease (else the key's)
                     static const char* kLabels[] = { "Position", "Rotation", "Scale", "Field of view" };
                     for (int v = 0; v < kSeqValues; v++) {
                         int ev = k.Eases[v] + 1;
-                        if (ImGui::Combo(kLabels[v], &ev, "As the key\0Linear\0Smooth\0Step\0In\0Out\0")) { k.Eases[v] = (int8_t)(ev - 1); changed = true; }
+                        if (ImGui::Combo(kLabels[v], &ev, "As the key\0Linear\0Smooth\0Step\0In\0Out\0Bezier\0")) { k.Eases[v] = (int8_t)(ev - 1); changed = true; }
                     }
                     ImGui::TreePop();
                 }
+                bool bez = false;
+                for (int v = 0; v < kSeqValues; v++) bez = bez || k.EaseOf((SeqValue)v) == SeqEase::Bezier;
+                if (bez) changed |= BezierEditor(k.Bezier);
                 if (ImGui::Button("Set from target")) { FillKey(tr, k, ctx, false); changed = true; }
                 break;
             }
@@ -867,6 +952,35 @@ void SequenceEditor::DrawProperties(const Context& ctx) {
             case SeqTrackKind::Visibility:
                 changed |= ImGui::Checkbox("Visible", &k.Flag);
                 break;
+            case SeqTrackKind::Sub: {
+                if (ImGui::BeginCombo("Sequence", k.Text.empty() ? "(none)" : k.Text.c_str())) {
+                    for (const auto& f : ListFiles())
+                        if (f != m_Path && ImGui::Selectable(f.c_str(), f == k.Text)) { k.Text = f; changed = true; }
+                    ImGui::EndCombo();
+                }
+                if (ImGui::BeginDragDropTarget()) {
+                    if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload("MDB_ASSET")) {
+                        const std::string f((const char*)p->Data);
+                        if (f != m_Path && f.rfind("Sequences/", 0) == 0) { k.Text = f; changed = true; }
+                    }
+                    ImGui::EndDragDropTarget();
+                }
+                auto sub = LoadSub(k.Text);
+                if (!k.Text.empty() && !sub) ImGui::TextColored(ImVec4(1, 0.5f, 0.3f, 1), "Can't read it");
+                else if (sub) ImGui::TextDisabled("%.2f s long, %d tracks", sub->Length, (int)sub->Tracks.size());
+                if (ImGui::DragFloat("Start at", &k.Start, 0.01f, 0.0f, 3600.0f, "%.2f s")) { k.Start = std::max(k.Start, 0.0f); changed = true; }
+                if (ImGui::DragFloat("Speed", &k.Value, 0.01f, 0.0f, 10.0f)) { k.Value = std::max(k.Value, 0.0f); changed = true; }
+                changed |= ImGui::Checkbox("Loop", &k.Flag);
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Off: it holds its last moment until the next key");
+                std::string data = k.Data.is_object() && !k.Data.empty() ? k.Data.dump() : "";
+                if (InputString("Bindings (JSON)", data)) {
+                    try { k.Data = data.empty() ? json::object() : json::parse(data); if (!k.Data.is_object()) k.Data = json::object(); changed = true; }
+                    catch (...) {}
+                }
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("{ \"name in it\": \"name here\" }: the sub-sequence moves these entities instead");
+                if (sub && ImGui::Button("Open it")) Open(k.Text);
+                break;
+            }
             }
             if (ImGui::Button("Delete key")) DeleteSelectedKey();
         }

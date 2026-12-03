@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "length": 2.0,
+  "tracks": [
+    { "kind": "transform", "target": "Mover", "spline": false, "keys": [
+      { "t": 0.0, "position": [0.0, 0.0, 0.0], "rotation": [0.0, 0.0, 0.0], "ease": "linear" },
+      { "t": 2.0, "position": [10.0, 0.0, 0.0], "rotation": [0.0, 0.0, 0.0], "ease": "linear" } ] },
+    { "kind": "event", "keys": [ { "t": 1.0, "event": "sub_evt" } ] }
+  ]
+}

@@ -252,6 +252,11 @@ namespace Engine {
         SequencePlayer Sequences;
         std::unordered_map<std::string, std::shared_ptr<const Sequence>> SequenceOverrides;   // the editor's unsaved copies
         std::shared_ptr<const Sequence> LoadSequence(const std::string& path);
+        // Sub-sequences (sequence tracks): the editor's copy, else the file cached by its write time; a broken one warns once
+        struct CachedSub { std::filesystem::file_time_type Time; std::shared_ptr<const Sequence> Seq; };
+        std::unordered_map<std::string, CachedSub> SubSequences;
+        std::set<std::string> SubWarned;
+        std::shared_ptr<const Sequence> SubSequence(const std::string& path);
         int PlaySequence(std::shared_ptr<const Sequence> seq, const std::string& name, const SequencePlayer::Options& o);
         void UpdateSequences(Scene& scene, float dt);
         std::map<int, SequenceRecorder> Recorders;        // sequence.record / the Sequencer's Record (sampled after physics)
@@ -5589,7 +5594,31 @@ namespace Engine {
         return s;
     }
 
+    std::shared_ptr<const Sequence> ScriptEngine::Impl::SubSequence(const std::string& path) {
+        if (auto it = SequenceOverrides.find(path); it != SequenceOverrides.end()) return it->second;
+        std::error_code ec;
+        const auto time = std::filesystem::last_write_time(AssetDir + path, ec);
+        if (ec) {
+            if (SubWarned.insert(path).second) ENGINE_WARN("Sequence: no sub-sequence file {}", path);
+            return nullptr;
+        }
+        auto& c = SubSequences[path];
+        if (!c.Seq || c.Time != time) {
+            auto s = std::make_shared<Sequence>();
+            std::string err;
+            if (!LoadSequenceFile(AssetDir + path, *s, &err)) {
+                if (SubWarned.insert(path).second) ENGINE_WARN("Sequence: sub-sequence {}: {}", path, err);
+                c.Seq = nullptr;
+                return nullptr;
+            }
+            c.Seq = std::move(s);
+            c.Time = time;
+        }
+        return c.Seq;
+    }
+
     int ScriptEngine::Impl::PlaySequence(std::shared_ptr<const Sequence> seq, const std::string& name, const SequencePlayer::Options& o) {
+        Sequences.SetLoad([this](const std::string& path) { return SubSequence(path); });
         const int id = Sequences.Play(std::move(seq), name, *ActiveScene, o);
         if (id && Events.size() < 1024)
             Events.push_back({ "sequence_started", sol::make_object(*Lua, Lua->create_table_with("sequence", name, "id", id)) });
@@ -5598,6 +5627,7 @@ namespace Engine {
 
     void ScriptEngine::Impl::UpdateSequences(Scene& scene, float dt) {
         SequenceHooks hooks;
+        hooks.Load = [this](const std::string& path) { return SubSequence(path); };
         hooks.Sound = [this, &scene](const SeqKey& k, entt::entity at) {
             if (!Audio) return;
             AudioBus bus = AudioBus::SFX;

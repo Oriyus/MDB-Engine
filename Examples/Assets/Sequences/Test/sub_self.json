@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "length": 1.0,
+  "tracks": [
+    { "kind": "event", "keys": [ { "t": 0.0, "event": "self_evt" } ] },
+    { "kind": "sequence", "keys": [ { "t": 0.0, "sequence": "Sequences/Test/sub_self.json" } ] }
+  ]
+}

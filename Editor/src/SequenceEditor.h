@@ -5,6 +5,7 @@
 
 #include "Runtime/Sequence.h"
 
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <string>
@@ -14,7 +15,7 @@
 namespace Engine { class Scene; class ScriptEngine; }
 
 // The Sequencer window: cinematic sequences (Engine/src/Runtime/Sequence.h, Assets/Sequences/*.json) on a timeline.
-// Tracks on the left (transform / camera / animation / audio / event / visibility), their keys as diamonds on the
+// Tracks on the left (transform / camera / animation / audio / event / visibility / sequence), their keys as diamonds on the
 // right; the playhead on the ruler. Preview applies the sequence at the playhead to the scene (transforms, the camera,
 // visibility) and puts everything back when it ends (the scene's undo history waits meanwhile); Camera view looks
 // through the sequence's camera. Key (K) keys the selected transform track's entity where it is now: move the
@@ -131,6 +132,13 @@ private:
         bool HasMesh = false, Hidden = false;
     };
     std::unordered_map<uint64_t, Saved> m_Saved;   // by IDComponent: what preview changes, as it was
+    // sub-sequences (sequence tracks), read from their files and kept until a file changes; the open file itself: none
+    struct CachedSub { std::filesystem::file_time_type Time; std::shared_ptr<const Engine::Sequence> Seq; };
+    std::unordered_map<std::string, CachedSub> m_Subs;
+    Engine::SeqLoad m_Load;
+    std::shared_ptr<const Engine::Sequence> LoadSub(const std::string& path);
+    void KeepTargets(Engine::Scene& scene);                // what the preview will change (sub-sequences' targets too)
+    bool BezierEditor(glm::vec4& h);                       // the curve of a "bezier" ease, its two handles dragged
 
     // dialogs
     std::string m_PendingOpen;

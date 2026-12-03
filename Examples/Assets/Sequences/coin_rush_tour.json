@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "length": 11.0,
+  "tracks": [
+    { "kind": "sequence", "name": "Shots", "keys": [
+      { "t": 0.0, "sequence": "Sequences/Shots/arena_dolly.json", "bindings": { "Shot Camera": "Main Camera" } },
+      { "t": 4.0, "sequence": "Sequences/Shots/arena_crane.json", "bindings": { "Shot Camera": "Main Camera" } },
+      { "t": 8.0, "sequence": "Sequences/Shots/arena_dolly.json", "start": 1.0, "speed": 0.5, "bindings": { "Shot Camera": "Main Camera" } } ] },
+    { "kind": "event", "keys": [ { "t": 11.0, "event": "tour_done" } ] }
+  ]
+}
