@@ -1,4 +1,5 @@
 #include "Scripting/ScriptEngine.h"
+#include "Core/Profiler.h"
 #include "Scene/Scene.h"
 #include "Scene/Entity.h"
 #include "Runtime/Sequence.h"
@@ -3872,6 +3873,56 @@ namespace Engine {
         });
 
         // ---- loc: the game's text in the player's language (Runtime/Localization; UI text also takes {@key})
+        // profiler.*: the engine's section timings (Core/Profiler), for scripts that measure themselves and for tests
+        sol::table prof = lua.create_named_table("profiler");
+        prof.set_function("enabled", [](sol::optional<bool> on) {
+            if (on) Profiler::SetEnabled(*on);
+            return Profiler::Enabled();
+        });
+        prof.set_function("frames", []() { return (double)Profiler::Frames(); });
+        prof.set_function("frame_ms", []() { return Profiler::FrameAvgMs(); });
+        prof.set_function("frame_times", [this]() {
+            sol::table t = Lua->create_table();
+            int i = 1;
+            for (float f : Profiler::FrameTimes()) t[i++] = f;
+            return t;
+        });
+        auto scopeTable = [this](const std::vector<Profiler::Scope>& all, const Profiler::Scope& s) {
+            sol::table t = Lua->create_table();
+            t["name"] = std::string(s.Name);
+            t["parent"] = s.Parent >= 0 ? sol::make_object(*Lua, std::string(all[(size_t)s.Parent].Name)) : sol::make_object(*Lua, sol::lua_nil);
+            t["depth"] = s.Depth;
+            t["avg"] = s.AvgMs;
+            t["max"] = s.MaxMs;
+            t["last"] = s.LastMs;
+            t["calls"] = s.Calls;
+            return t;
+        };
+        prof.set_function("scopes", [this, scopeTable]() {
+            sol::table t = Lua->create_table();
+            const auto all = Profiler::Scopes();
+            int i = 1;
+            for (const auto& s : all) t[i++] = scopeTable(all, s);
+            return t;
+        });
+        // scope(name [, parent]): the first scope of that name (under that parent), or nil
+        prof.set_function("scope", [this, scopeTable](const std::string& name, sol::optional<std::string> parent) -> sol::object {
+            const auto all = Profiler::Scopes();
+            for (const auto& s : all) {
+                if (name != s.Name) continue;
+                if (parent && (s.Parent < 0 || *parent != all[(size_t)s.Parent].Name)) continue;
+                return scopeTable(all, s);
+            }
+            return sol::lua_nil;
+        });
+        prof.set_function("gpu", [this]() {
+            sol::table t = Lua->create_table();
+            for (const auto& g : Profiler::GpuStages()) t[std::string(g.Name)] = g.AvgMs;
+            return t;
+        });
+        prof.set_function("reset", []() { Profiler::Reset(); });
+        prof.set_function("report", []() { return Profiler::Report(); });
+
         sol::table loc = lua.create_named_table("loc");
         // loc.get(key, vars): vars.n (a number) picks a plural form; loc.plural(key, n, vars) the same with n given
         auto locText = [this](const std::string& key, sol::optional<double> n, sol::optional<sol::table> vars) {

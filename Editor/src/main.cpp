@@ -54,6 +54,7 @@
 #include "BehaviorTreeEditor.h"
 #include "DatabaseEditor.h"
 #include "StringTableEditor.h"
+#include "ProfilerWindow.h"
 #include "UIEditor.h"
 #include "SequenceEditor.h"
 #include "MaterialEditor.h"
@@ -362,6 +363,7 @@ public:
         m_Database.OnPlaceNpc = [this](const std::string& id) { PlaceNpc(id, m_Camera->Position + m_Camera->GetFront() * 4.0f); };
         m_Database.TextureId = [this](const std::string& p) -> uint32_t { auto t = m_Resources->LoadTexture(p); return t ? t->GetID() : 0; };
         m_Strings.OnSaved = [this]() { Engine::Localization::Get().Refresh(); };   // the game's tables follow at once
+        if (EnvVar("MDB_OPEN_PROFILER") == "1") m_ShowProfiler = true;   // test hook: the Profiler window (starts recording)
         if (auto os = EnvVar("MDB_OPEN_STRINGS"); !os.empty()) {   // test hook: the String Tables window ("1" or a key)
             m_ShowStrings = true;
             if (os != "1") m_Strings.SelectKey(os);
@@ -834,6 +836,12 @@ public:
                 ImGui::SetNextWindowDockID(vp->DockId, ImGuiCond_FirstUseEver);
             m_Strings.Draw(&m_ShowStrings);
         }
+        if (m_ShowProfiler) {                                   // docked with the Console the first time
+            if (ImGuiWindow* con = ImGui::FindWindowByName("Console"); con && con->DockId)
+                ImGui::SetNextWindowDockID(con->DockId, ImGuiCond_FirstUseEver);
+            m_Profiler.Draw(&m_ShowProfiler);
+        }
+        if (!m_ShowProfiler) m_Profiler.Closed();
         if (m_ShowUIEditor) {
             if (ImGuiWindow* vp = ImGui::FindWindowByName("Viewport"); vp && vp->DockId)
                 ImGui::SetNextWindowDockID(vp->DockId, ImGuiCond_FirstUseEver);
@@ -3035,6 +3043,7 @@ private:
             ImGui::MenuItem("Behavior Tree Editor", nullptr, &m_ShowBehaviorTree);
             ImGui::MenuItem("Database", nullptr, &m_ShowDatabase);
             ImGui::MenuItem("String Tables", nullptr, &m_ShowStrings);
+            ImGui::MenuItem("Profiler", nullptr, &m_ShowProfiler);
             ImGui::MenuItem("UI Editor", nullptr, &m_ShowUIEditor);
             ImGui::MenuItem("Sequencer", nullptr, &m_ShowSequencer);
             ImGui::MenuItem("Material Editor", nullptr, &m_ShowMaterialEditor);
@@ -7492,6 +7501,8 @@ private:
     bool  m_AskDbQuit = false, m_DbDiscarded = false;
     StringTableEditor m_Strings{ Projects::Current().AssetDir() };   // the String Tables window (Assets/Localization)
     bool  m_ShowStrings = false, m_AskStringsQuit = false, m_StringsDiscarded = false;
+    ProfilerWindow m_Profiler;                          // Window > Profiler: the PROFILE_SCOPE timings live
+    bool  m_ShowProfiler = false;
     UIEditor m_UIEditor{ Projects::Current().AssetDir() };   // the UI Editor (layouts in Assets/UI for ui.show)
     MaterialEditor m_MaterialEditor{ Projects::EngineDir(), Projects::Current().AssetDir() };   // .mat files
     ShaderGraphEditor m_ShaderGraph{ Projects::EngineDir(), Projects::Current().AssetDir() };    // .shadergraph files

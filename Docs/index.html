@@ -1149,6 +1149,7 @@ function on_event(self, name, data) if name == "stream_loaded" then log(data.sce
 <tr><td><code>save_test.lua</code></td><td>Saves, loads, level changes, restart (46)</td></tr>
 <tr><td><code>vehicle_test.lua</code></td><td>Vehicles and six-axis joints: a car settling on four wheels, driving, steering right, braking, reversing, wheel visuals placed and spinning, the ground under a wheel, a setting change rebuilding it, remove; six-axis boxes free to fall straight down, turning within limits, sliding within limits; axes merging; errors (29; <code>MDB_SCENE=demo.json</code>)</td></tr>
 <tr><td><code>bt_test.lua</code></td><td>Behaviour trees: sequence, selector, reactive selector, parallel, inverter, repeat, timeout, cooldown, if, set, action code and script functions with <code>mem</code>, wait, move to (plain and with a character), look at, set param, play state, enabled, remove, a broken condition, issues, and the <code>fox_guard.json</code> example patrolling, chasing and going back (32; <code>MDB_SCENE=demo.json</code>)</td></tr>
+<tr><td><code>profiler_test.lua</code></td><td>The profiler: the window's hook records, frames and frame time, scopes with nesting / averages / calls, a scope under its parent, frame history, GPU stages, report, reset, switched off (13; <code>MDB_SCENE=demo.json MDB_OPEN_PROFILER=1</code>)</td></tr>
 <tr><td><code>prefab_stage_test.lua</code></td><td>The editor's prefab mode: a post prefab and its nested lamp edited on their own, saved, instances brought up to date with their overrides, the scene's history / selection / unsaved state kept, a given-up edit dropped (14 in Play + 26 from the editor; <code>MDB_SCENE=demo.json MDB_PREFAB_STAGE_TEST=1</code>; writes <code>Prefabs/_test</code>)</td></tr>
 <tr><td><code>prefab_nest_test.lua</code></td><td>Nested prefabs: a house nesting two doors, overrides inside nested parts, door edits reaching every house, apply from a nested part, loops refused, three levels (21; <code>MDB_SCENE=demo.json</code>; writes <code>Prefabs/_test</code>)</td></tr>
 <tr><td><code>rumble_test.lua</code></td><td>Gamepad rumble: the strongest effect per motor, effects ending on time, stopping one or all, the setting off, wrong arguments (13; <code>MDB_SCENE=demo.json</code>)</td></tr>
@@ -1207,7 +1208,8 @@ MDBEditor.exe &gt; log.txt</code></pre>
 <tr><td><code>MDB_QUIT_AFTER=s</code></td><td>Close after s seconds</td></tr>
 <tr><td><code>MDB_TEXTURE_COMPRESSION=0</code></td><td>Keep textures uncompressed (RGBA8) and don't read the texture cache, to compare memory, looks and load times</td></tr>
 <tr><td><code>MDB_NO_VSYNC=1</code></td><td>An uncapped frame rate, for timing (vsync hides the real cost)</td></tr>
-<tr><td><code>MDB_PROFILE=1</code></td><td>Every 300 frames, log the average milliseconds per frame of each timed section (update, render passes, draw list, foliage, physics, UI panels), nested. Add a section in C++ with <code>PROFILE_SCOPE("Name")</code> (<code>Core/Profiler.h</code>). Profile in Release to see what a player gets; Debug is many times slower on per-object work.</td></tr>
+<tr><td><code>MDB_OPEN_PROFILER=1</code></td><td>Open the Profiler window (which starts recording)</td></tr>
+<tr><td><code>MDB_PROFILE=1</code></td><td>Keep the profiler on from the start (the Profiler window can't turn it off), and every 300 frames, log the average milliseconds per frame of each timed section (update, render passes, draw list, foliage, physics, UI panels), nested. Add a section in C++ with <code>PROFILE_SCOPE("Name")</code> (<code>Core/Profiler.h</code>). Profile in Release to see what a player gets; Debug is many times slower on per-object work.</td></tr>
 <tr><td><code>MDB_SAVE_DIR</code></td><td>Save slot folder while play-testing</td></tr>
 <tr><td><code>MDB_OPEN_DIALOGUE=Dialogues/x.json[#node]</code></td><td>Open the Dialogue Editor on a file (and select a node)</td></tr>
 <tr><td><code>MDB_OPEN_ANIMGRAPH=AnimGraphs/x.json[#State]</code></td><td>Open the AnimGraph Editor on a file (and select that state)</td></tr>
@@ -1348,6 +1350,19 @@ MDBEditor.exe &gt; log.txt</code></pre>
 <section class="doc" data-group="Editor" id="editor-console">
 <h2>Console</h2>
 <p>Every log line (engine, game and Lua <code>log()</code>/<code>print()</code>) with level filters, search and auto-scroll. Script errors appear here with the file and callback that failed; the failing script is switched off.</p>
+</section>
+
+<section class="doc" data-group="Editor" id="editor-profiler">
+<h2>Profiler</h2>
+<p>Window &gt; Profiler (docked with the Console) shows where each frame's time goes, live. Opening it starts recording and closing it stops it; recording costs a little (each timed section reads the clock twice), off it costs nothing.</p>
+<ul>
+  <li><b>Frame graph</b>: the last 240 frames, green under 16.7 ms (60 FPS), yellow under 33.3 ms, red above; hover a bar for its time.</li>
+  <li><b>CPU</b>: every timed section of the engine and the editor as a tree (scene update, scripts, physics, the draw list, each render pass, the panels), biggest first: average (over about a second), the most in the graph's window, the last frame, calls per frame and a bar of its share of the frame. A section's time includes the ones under it. Hide idle leaves out sections that took no time lately.</li>
+  <li><b>GPU</b>: the time the graphics card spent on each render stage (shadows, pre-pass, opaque, grass, fog, post...), from timer queries read a few frames late. A frame limited by the GPU shows up on the CPU side as time spent waiting in whichever call blocks, often "Swap" or "Shadow passes". Not in the web build.</li>
+  <li><b>Frame</b>: draw calls, triangles, instances, lights, shadow atlas, grass, particles, decals, occlusion culling and texture memory.</li>
+  <li><b>Freeze</b> holds what is shown, <b>Reset</b> starts the averages again, <b>Copy</b> puts a text report on the clipboard.</li>
+</ul>
+<p>Time things in a Release build: Debug is many times slower on per-object work. <code>MDB_PROFILE=1</code> keeps the profiler on from the start and also logs a report every 300 frames (the Game takes it too). Timed sections are added in C++ with <code>PROFILE_SCOPE("Name")</code>.</p>
 </section>
 
 <section class="doc" data-group="Editor" id="editor-assets">
@@ -2326,6 +2341,21 @@ if p then ui.bar(0.3, 0.9, 0.4, 0.02, p) end
 
 level.preload("tactics_cellar.json") -- start reading early (near the exit), so the change itself is quick</code></pre>
 <p>A script that changes levels keeps running until the new level is entered, usually a few frames: don't count on the change happening on the next frame (check <code>level.loading()</code> or <code>level.current()</code>). <code>saves.load</code> still loads on the next frame.</p>
+</section>
+
+<section class="doc" data-group="Scripting" id="script-profiler">
+<h2>Profiler</h2>
+<p>The engine's section timings (the same as the editor's Profiler window), for scripts that measure themselves or show a performance overlay. Times are milliseconds.</p>
+<pre><code class="lua">profiler.enabled(true)                 -- start recording (enabled() reads it; MDB_PROFILE=1 keeps it on)
+log(profiler.frame_ms(), profiler.frames())
+local s = profiler.scope("Scripts")      -- or scope(name, parent name); nil if never measured
+if s then log(s.avg, s.max, s.last, s.calls) end
+for _, sc in ipairs(profiler.scopes()) do log(string.rep("  ", sc.depth) .. sc.name, sc.avg) end
+local hist = profiler.frame_times()      -- the last 240 frame times, oldest first
+local gpu = profiler.gpu()               -- { ["Shadow passes"] = ms, ... } (desktop)
+log(profiler.report())                   -- the whole thing as text
+profiler.reset()</code></pre>
+<p>Switching it on from a script lasts after Stop; switch it off again when done.</p>
 </section>
 
 <section class="doc" data-group="Scripting" id="script-events">
