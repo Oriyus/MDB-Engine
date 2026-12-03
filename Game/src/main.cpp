@@ -30,6 +30,8 @@
 #include "Renderer/FlickerMeter.h"
 #include "Renderer/Thumbnail.h"
 #include "Scene/Scene.h"
+#include "Scene/Entity.h"
+#include "Scene/Components.h"
 #include "Scene/SceneSerializer.h"
 #include "Physics/PhysicsWorld.h"
 #include "Scripting/ScriptEngine.h"
@@ -226,6 +228,10 @@ public:
         m_Session->SetThumbnailSource([this](std::vector<uint8_t>& px, int& tw, int& th) {   // save-game thumbnails: the last frame, 320 wide
             return m_Renderer && Engine::ReadTextureScaled(m_Renderer->GetOutput(), m_Renderer->GetWidth(), m_Renderer->GetHeight(), 320, px, tw, th);
         });
+        // Test hook MDB_TEST_SCRIPT=Scripts/x.lua: an entity "Test" running that script, as in the editor (on the web,
+        // ?MDB_TEST_SCRIPT=... runs the same tests in a browser)
+        if (const char* ts = std::getenv("MDB_TEST_SCRIPT"); ts && *ts)
+            m_Scene.CreateEntity("Test").Add<Engine::ScriptComponent>().Path = ts;
         m_Session->NewGame(m_Cfg.Scene);       // a restart goes back to this level as it loaded
         m_Session->Start();
         m_SavedInput = m_Session->Scripts().InputOverrides();   // what applied of the file (stale entries dropped)

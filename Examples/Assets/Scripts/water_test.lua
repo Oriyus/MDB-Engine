@@ -15,10 +15,12 @@ local O = vec3(1500, 0, 1500)
 local t, phase = 0, 1
 local water, glass
 local function copies() return scene.render_stats().scene_color_copies end
+local want = 1                                    -- set at the start: the web build has no Scene Color copy (0)
 
 function on_update(self, dt)
     t = t + dt
     if phase == 1 then
+        if scene.platform() == "web" then want = 0 end
         local cam = scene.spawn("Water camera", O + vec3(0, 3.2, 7))
         cam:add_camera({ primary = true })
         cam:look_at(O + vec3(0, -0.6, 0))
@@ -53,12 +55,12 @@ function on_update(self, dt)
         water:add_mesh({ geometry = "grid", material = "Materials/water.mat" })
         phase = 4; t = 0
     elseif phase == 4 and t > 0.5 then
-        check("the water's picture is copied", copies() == 1, copies())
+        check(want == 1 and "the water's picture is copied" or "web: no picture copy (no Scene Color there)", copies() == want, copies())
         scene.ripple(O + vec3(0.5, 0, 0.5), 1.0)
         material.set_param("Materials/water.mat", "Refraction", 0.08)
         phase = 5; t = 0
     elseif phase == 5 and t > 4.0 then                     -- (time for a look in a screen capture)
-        check("a parameter change keeps it working", copies() == 1 and material.get("Materials/water.mat").error == "", copies())
+        check("a parameter change keeps it working", copies() == want and material.get("Materials/water.mat").error == "", copies())
         water:destroy()
         glass:destroy()
         phase = 6; t = 0

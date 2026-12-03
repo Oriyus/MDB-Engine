@@ -1512,6 +1512,12 @@ namespace Engine {
         });
         scene.set_function("restart", [this]() { RestartRequested = true; });   // the app does Stop + Play next frame
         scene.set_function("quit", [this]() { QuitRequested = true; });         // the app closes (editor: stops Play)
+        // "windows" or "web" (the web build lacks a few desktop features: compute, Scene Color, particle motion vectors)
+#ifdef __EMSCRIPTEN__
+        scene.set_function("platform", []() { return std::string("web"); });
+#else
+        scene.set_function("platform", []() { return std::string("windows"); });
+#endif
         // the last finished frame: { draw_calls, triangles, instances, culled }
         // Capture every reflection probe again next frame (after changing the time of day, opening a door...)
         scene.set_function("bake_probes", [this]() {
