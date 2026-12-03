@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "root": 1,
+  "blackboard": {},
+  "nodes": [
+    { "id": 1, "kind": "sequence", "name": "Nested", "pos": [0, 0], "children": [2, 3] },
+    { "id": 2, "kind": "subtree", "name": "Count steps", "tree": "BehaviorTrees/Test/count_steps.json", "pos": [-100, 120] },
+    { "id": 3, "kind": "set", "name": "Mark", "key": "nested_ran", "code": "true", "pos": [100, 120] }
+  ]
+}

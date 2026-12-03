@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "root": 1,
+  "blackboard": { "step_size": 1, "steps": 0 },
+  "nodes": [
+    { "id": 1, "kind": "sequence", "name": "Count", "pos": [0, 0], "children": [2, 3] },
+    { "id": 2, "kind": "set", "name": "Step", "key": "steps", "code": "bb.steps + bb.step_size", "pos": [-100, 120] },
+    { "id": 3, "kind": "wait", "name": "Inner wait", "seconds": 0.2, "pos": [100, 120] }
+  ]
+}

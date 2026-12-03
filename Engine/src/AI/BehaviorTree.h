@@ -3,6 +3,7 @@
 #include <nlohmann/json.hpp>
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -26,12 +27,17 @@ namespace Engine {
     //               wait ("seconds" + up to "random" more), move_to ("target", "speed", "radius", "animParam"), look_at
     //               ("target", "speed" degrees / s), play_state ("key" = state path, "layer", "blend"), set_param ("key" =
     //               animator parameter, "code" = value expression), set ("key" = blackboard key, "code" = value), log ("code" = text)
+    //   sub-tree    subtree ("tree" = another tree file): runs that tree's root here, as if its nodes were this tree's
+    //               (ResolveBehaviorTree copies them in under new ids when the tree is loaded; its blackboard defaults
+    //               fill keys this one lacks; the blackboard is shared). Up to kMaxSubtreeDepth deep; a tree using itself
+    //               gets an empty sub-tree (it fails).
     // A target is a blackboard key (holding a vec3 or an entity), "@<entity name>", or "x, y, z".
     // Lua code sees self, bb (the blackboard), dt and the entity script's own variables and functions.
     enum class BTKind : int {
         Sequence = 0, Selector, Parallel,
         Inverter, Succeeder, Failer, Repeat, Cooldown, Timeout, If,
         Condition, Action, Wait, MoveTo, LookAt, PlayState, SetParam, Set, Log,
+        Subtree,
         Count
     };
     enum class BTStatus : uint8_t { Idle = 0, Running, Success, Failure };
@@ -55,12 +61,15 @@ namespace Engine {
         std::string AnimParam;                  // move_to: an animator parameter given the speed
         int Layer = 0;                          // play_state
         float Blend = 0.2f;                     // play_state
+        std::string File;                       // subtree: the tree file (Assets path)
+        int FromSubtree = 0;                    // runtime (resolved trees): the id of the sub-tree node this was copied in by
     };
 
     struct BehaviorTree {
         int Root = 0;
         std::vector<BTNode> Nodes;
         nlohmann::json Blackboard = nlohmann::json::object();
+        std::vector<std::string> Uses;          // resolved trees: every tree file copied in (any depth)
 
         int IndexOf(int id) const;              // -1 if none
         const BTNode* Find(int id) const { const int i = IndexOf(id); return i < 0 ? nullptr : &Nodes[i]; }
@@ -76,6 +85,8 @@ namespace Engine {
         static int MaxChildren(BTKind k);               // -1 = any, 1 = decorators, 0 = leaves
         static bool IsComposite(BTKind k) { return MaxChildren(k) < 0; }
         static bool IsDecorator(BTKind k) { return MaxChildren(k) == 1; }
+        // A leaf the host runs (it gets Leaf / Abort / Finished): not wait, not subtree
+        static bool IsHostLeaf(BTKind k) { return MaxChildren(k) == 0 && k != BTKind::Wait && k != BTKind::Subtree; }
 
     private:
         std::unordered_map<int, int> m_Index;
@@ -83,6 +94,14 @@ namespace Engine {
 
     bool BehaviorTreeFromJson(const nlohmann::json& j, BehaviorTree& out, std::string& error);
     nlohmann::json BehaviorTreeToJson(const BehaviorTree& t);
+
+    // Sub-trees: a copy of `raw` with every subtree node's file copied in (its root becomes the node's only child, its
+    // nodes get ids after the tree's own, with FromSubtree set). `load` gives a file's tree, resolved already (null +
+    // error if it can't). The tree itself (no subtree nodes) when nothing changes. Problems are added to `problems`.
+    constexpr int kMaxSubtreeDepth = 8;
+    std::shared_ptr<const BehaviorTree> ResolveBehaviorTree(std::shared_ptr<const BehaviorTree> raw,
+        const std::function<std::shared_ptr<const BehaviorTree>(const std::string& path, std::string& error)>& load,
+        std::vector<std::string>& problems);
 
     // What runs the leaves (the script engine): Lua, the scene, navigation, the animator
     struct BTHost {
@@ -116,6 +135,11 @@ namespace Engine {
         uint32_t Runs() const { return m_Runs; }               // how many times the root finished
         BTStatus LastResult() const { return m_Last; }
         std::vector<int> Active() const;          // ids of the open nodes, root first
+        // Save games: the node states, time and counts as JSON, and back. Load needs the same tree (node ids in order;
+        // false otherwise, nothing changed). Running leaves other than waits start over when loaded (their host state,
+        // a path or an action's mem, isn't saved); composites, decorators, waits and cooldowns go on where they were.
+        nlohmann::json Save() const;
+        bool Load(const nlohmann::json& j);
 
     private:
         BTStatus Exec(BTHost& host, int index, float dt);

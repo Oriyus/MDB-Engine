@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "root": 1,
+  "blackboard": { "count": 0, "phase": 0 },
+  "nodes": [
+    { "id": 1, "kind": "sequence", "name": "Once", "pos": [0, 0], "children": [2, 3, 4, 5] },
+    { "id": 2, "kind": "set", "name": "Count", "key": "count", "code": "bb.count + 1", "pos": [-300, 120] },
+    { "id": 3, "kind": "set", "name": "Phase 1", "key": "phase", "code": "1", "pos": [-100, 120] },
+    { "id": 4, "kind": "wait", "name": "Long wait", "seconds": 2.5, "pos": [100, 120] },
+    { "id": 5, "kind": "subtree", "name": "Then", "tree": "BehaviorTrees/Test/phase_two.json", "pos": [300, 120] }
+  ]
+}

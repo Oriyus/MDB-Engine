@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "root": 1,
+  "blackboard": { "hurt_share": 0.34 },
+  "nodes": [
+    { "id": 1, "kind": "sequence", "name": "Look after itself", "pos": [200, 0], "children": [2, 3] },
+    { "id": 2, "kind": "condition", "name": "Badly hurt?", "code": "hurt(self, bb)", "pos": [60, 120] },
+    { "id": 3, "kind": "selector", "name": "Heal or flee", "pos": [300, 120], "children": [4, 5] },
+    { "id": 4, "kind": "action", "name": "Drink a potion", "call": "drink", "pos": [200, 240] },
+    { "id": 5, "kind": "action", "name": "Back off", "call": "retreat", "pos": [400, 240] }
+  ]
+}

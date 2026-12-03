@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "root": 1,
+  "blackboard": {},
+  "nodes": [
+    { "id": 1, "kind": "sequence", "name": "Phase two", "pos": [0, 0], "children": [2, 3] },
+    { "id": 2, "kind": "set", "name": "Phase 2", "key": "phase", "code": "2", "pos": [-100, 120] },
+    { "id": 3, "kind": "wait", "name": "Forever", "seconds": 1000, "pos": [100, 120] }
+  ]
+}

@@ -258,7 +258,19 @@ namespace Engine {
         std::unordered_set<std::string> BehaviorFailed;    // reported once (path, or path#node)
         std::unordered_map<std::string, sol::protected_function> BehaviorCode;   // "e:" / "s:" + code
         int InlineTrees = 0;
+        // A file as read (or the editor's copy), then resolved: its sub-tree files copied in (ResolveBehaviorTree),
+        // done again when it or a tree it uses changes (each dep's resolved pointer is kept)
+        std::shared_ptr<const BehaviorTree> LoadRawBehaviorTree(const std::string& path, std::string* error);
+        struct ResolvedTree {
+            std::shared_ptr<const BehaviorTree> Raw, Tree;
+            std::vector<std::pair<std::string, std::shared_ptr<const BehaviorTree>>> Deps;
+        };
+        std::unordered_map<std::string, ResolvedTree> BehaviorResolved;
+        std::vector<std::string> BehaviorResolving;         // the files being resolved now (loops, depth)
         std::shared_ptr<const BehaviorTree> LoadBehaviorTree(const std::string& path, std::string* error);
+        // Save games: "bt:<uid>" entries of the restored scripts (CaptureState), used when that entity's run is made
+        nlohmann::json RestoreBehaviors = nlohmann::json::object();
+        void RestoreBehavior(entt::entity h, BehaviorRun& run);
         BehaviorRun* BehaviorOf(entt::entity h);           // made (or moved to a changed tree) as needed; null if it can't run
         sol::table BehaviorEnv(entt::entity h, BehaviorRun& run);
         void UpdateBehaviors(Scene& scene, float dt);
@@ -4765,6 +4777,18 @@ namespace Engine {
             try { out["scripts"][std::to_string(uid)] = m.ToJson(value); }
             catch (const std::exception& ex) { m.ReportError("[script] " + inst.Path + " (on_save): " + ex.what()); }
         }
+        // Running behaviour trees: "bt:<uid>" beside the scripts' data, so every path that keeps those keeps these
+        for (auto& [h, run] : m.Behaviors) {
+            if (!reg.valid(h) || reg.all_of<TransientComponent>(h) || !run.Run.Tree() || !run.Blackboard.valid()) continue;
+            if (run.Path.rfind("inline:", 0) == 0) continue;            // inline trees don't outlive the Play
+            const uint64_t uid = m.ActiveScene->GetID(h);
+            if (include && !include(uid)) continue;
+            try {
+                out["scripts"]["bt:" + std::to_string(uid)] = { { "path", run.Path }, { "bb", m.ToJson(sol::object(run.Blackboard)) },
+                                                                { "run", run.Run.Save() } };
+            }
+            catch (const std::exception& ex) { m.ReportError("[script] behaviour tree " + run.Path + " (saving its blackboard): " + ex.what()); }
+        }
         return out;
     }
 
@@ -4932,7 +4956,10 @@ namespace Engine {
                 try { (*m.Lua)[name] = m.FromJson(*it); }
                 catch (const std::exception& ex) { m.ReportError(std::string("[script] restoring ") + name + ": " + ex.what()); }
             }
-            if (auto it = r.find("scripts"); it != r.end() && it->is_object()) m.RestoreScripts = *it;
+            if (auto it = r.find("scripts"); it != r.end() && it->is_object()) {
+                m.RestoreScripts = *it;
+                for (auto& [k, v] : it->items()) if (k.rfind("bt:", 0) == 0) m.RestoreBehaviors[k] = v;
+            }
             m.Loading = m.PendingLoading;
             m.HasPendingRestore = false;
             m.PendingRestore = nullptr;
@@ -5121,6 +5148,8 @@ namespace Engine {
         m.Behaviors.clear();        // so do these
         m.BehaviorCode.clear();
         m.BehaviorFailed.clear();
+        m.BehaviorResolved.clear();
+        m.RestoreBehaviors = nlohmann::json::object();
         for (auto it = m.BehaviorOverrides.begin(); it != m.BehaviorOverrides.end();)   // inline trees last one Play
             it = it->first.rfind("inline:", 0) == 0 ? m.BehaviorOverrides.erase(it) : std::next(it);
         m.Sequences.Clear();        // the scene is about to be restored
@@ -5136,6 +5165,46 @@ namespace Engine {
     // ---------------------------------------------------------------- behaviour trees (AI/BehaviorTree)
 
     std::shared_ptr<const BehaviorTree> ScriptEngine::Impl::LoadBehaviorTree(const std::string& path, std::string* error) {
+        if (std::find(BehaviorResolving.begin(), BehaviorResolving.end(), path) != BehaviorResolving.end()) {
+            if (error) *error = path + " uses itself";
+            return nullptr;
+        }
+        if ((int)BehaviorResolving.size() >= kMaxSubtreeDepth) {
+            if (error) *error = "sub-trees nested deeper than " + std::to_string(kMaxSubtreeDepth);
+            return nullptr;
+        }
+        auto raw = LoadRawBehaviorTree(path, error);
+        if (!raw) { BehaviorResolved.erase(path); return nullptr; }
+        auto& c = BehaviorResolved[path];
+        if (c.Tree && c.Raw == raw) {
+            bool same = true;
+            BehaviorResolving.push_back(path);
+            for (const auto& [dep, tree] : c.Deps) {
+                std::string ignored;
+                if (LoadBehaviorTree(dep, &ignored) != tree) { same = false; break; }
+            }
+            BehaviorResolving.pop_back();
+            if (same) return BehaviorResolved[path].Tree;
+        }
+        std::vector<std::pair<std::string, std::shared_ptr<const BehaviorTree>>> deps;
+        std::vector<std::string> problems;
+        BehaviorResolving.push_back(path);
+        auto tree = ResolveBehaviorTree(raw, [&](const std::string& file, std::string& err) {
+            auto t = LoadBehaviorTree(file, &err);
+            deps.emplace_back(file, t);
+            return t;
+        }, problems);
+        BehaviorResolving.pop_back();
+        for (const auto& p : problems)
+            if (BehaviorFailed.insert(path + "#" + p).second) ReportError("[script] behaviour tree " + path + ": " + p);
+        auto& stored = BehaviorResolved[path];         // the recursion may have rehashed the map
+        stored.Raw = raw;
+        stored.Tree = tree;
+        stored.Deps = std::move(deps);
+        return tree;
+    }
+
+    std::shared_ptr<const BehaviorTree> ScriptEngine::Impl::LoadRawBehaviorTree(const std::string& path, std::string* error) {
         if (auto it = BehaviorOverrides.find(path); it != BehaviorOverrides.end()) return it->second;
         auto& c = BehaviorFiles[path];
         if (c.Tree && c.Checked >= 0.0f && RealTime - c.Checked < 0.5f) return c.Tree;   // a file is looked at twice a second at most
@@ -5231,7 +5300,28 @@ namespace Engine {
                 run.Blackboard[key] = glm::vec3(value[0].get<float>(), value[1].get<float>(), value[2].get<float>());
             else run.Blackboard[key] = FromJson(value);
         }
+        if (made && (!RestoreBehaviors.empty() || !LaterRestore.empty())) RestoreBehavior(h, run);
         return &run;
+    }
+
+    // A restored level (save game, level change, a stream back from memory): the run's blackboard and node states as
+    // they were saved (CaptureState: "bt:<uid>" = { path, bb, run }). The node states only if the tree is the same.
+    void ScriptEngine::Impl::RestoreBehavior(entt::entity h, BehaviorRun& run) {
+        const std::string key = "bt:" + std::to_string(ActiveScene->GetID(h));
+        nlohmann::json saved;
+        if (auto it = RestoreBehaviors.find(key); it != RestoreBehaviors.end()) { saved = std::move(*it); RestoreBehaviors.erase(it); }
+        else if (auto l = LaterRestore.find(key); l != LaterRestore.end()) { saved = std::move(*l); LaterRestore.erase(l); }
+        if (!saved.is_object() || saved.value("path", std::string()) != run.Path) return;
+        try {
+            if (auto bb = saved.find("bb"); bb != saved.end() && bb->is_object()) {
+                sol::object v = FromJson(*bb);
+                if (v.get_type() == sol::type::table)
+                    for (auto& [k, value] : v.as<sol::table>()) run.Blackboard[k] = value;
+            }
+        }
+        catch (const std::exception& ex) { ReportError("[script] behaviour tree " + run.Path + " (saved blackboard): " + ex.what()); }
+        if (!run.Run.Load(saved.value("run", nlohmann::json())))
+            ENGINE_WARN("Behaviour tree {}: the saved run doesn't fit the tree as it is now, so it starts over (the blackboard is kept)", run.Path);
     }
 
     void ScriptEngine::Impl::StopBehavior(entt::entity h, BehaviorRun& run) {

@@ -27,6 +27,7 @@ namespace {
         if (BehaviorTree::IsComposite(k)) return IM_COL32(60, 92, 150, 255);
         if (BehaviorTree::IsDecorator(k)) return IM_COL32(118, 72, 150, 255);
         if (k == BTKind::Condition) return IM_COL32(150, 120, 40, 255);
+        if (k == BTKind::Subtree) return IM_COL32(40, 120, 140, 255);
         return IM_COL32(52, 128, 88, 255);
     }
 
@@ -56,6 +57,7 @@ namespace {
         case BTKind::PlayState: return n.Key.empty() ? "?" : n.Key;
         case BTKind::SetParam: case BTKind::Set: return (n.Key.empty() ? "?" : n.Key) + " = " + (n.Code.empty() ? "nil" : n.Code);
         case BTKind::Log: return "\"" + n.Code + "\"";
+        case BTKind::Subtree: return n.File.empty() ? "(no tree)" : "runs " + std::filesystem::path(n.File).filename().string();
         default: return "";
         }
     }
@@ -347,6 +349,7 @@ void BehaviorTreeEditor::Draw(bool* open) {
     ImGui::EndChild();
     DrawPopups();
     if (m_WantCommit && !ImGui::IsAnyItemActive()) { Commit(); m_WantCommit = false; }
+    if (!m_OpenLater.empty()) { const std::string f = std::move(m_OpenLater); m_OpenLater.clear(); Open(f); }
     ImGui::End();
 }
 
@@ -566,7 +569,7 @@ void BehaviorTreeEditor::DrawCanvas() {
         };
         group("Composites", { BTKind::Sequence, BTKind::Selector, BTKind::Parallel });
         group("Decorators", { BTKind::Inverter, BTKind::Succeeder, BTKind::Failer, BTKind::Repeat, BTKind::Cooldown, BTKind::Timeout, BTKind::If });
-        group("Leaves", { BTKind::Condition, BTKind::Action, BTKind::Wait, BTKind::MoveTo, BTKind::LookAt, BTKind::PlayState, BTKind::SetParam, BTKind::Set, BTKind::Log });
+        group("Leaves", { BTKind::Condition, BTKind::Action, BTKind::Wait, BTKind::MoveTo, BTKind::LookAt, BTKind::PlayState, BTKind::SetParam, BTKind::Set, BTKind::Log, BTKind::Subtree });
         ImGui::EndPopup();
     }
     if (ImGui::BeginPopup("##nodemenu")) {
@@ -656,6 +659,18 @@ void BehaviorTreeEditor::DrawSide() {
                     InputString("##code", n->Code, true, 50);
                     break;
                 case BTKind::Log: InputString("Text", n->Code); break;
+                case BTKind::Subtree: {
+                    ImGui::SetNextItemWidth(-1);
+                    if (ImGui::BeginCombo("##tree", n->File.empty() ? "(choose a tree)" : n->File.c_str())) {
+                        for (const auto& f : ListFiles())
+                            if (f != m_Path && ImGui::Selectable(f.c_str(), f == n->File)) { n->File = f; Commit(); }
+                        ImGui::EndCombo();
+                    }
+                    InputString("Tree file", n->File);
+                    if (!n->File.empty() && ImGui::Button("Open the tree")) m_OpenLater = n->File;
+                    ImGui::TextDisabled("Runs that file's root here. Its nodes share this\ntree's blackboard; its defaults fill missing keys.\nIts script functions are the entity's script's.");
+                    break;
+                }
                 default: break;
                 }
                 if (m_Live.Live && m_Live.Tree) {

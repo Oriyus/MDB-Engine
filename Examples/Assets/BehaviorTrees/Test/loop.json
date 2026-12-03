@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "root": 1,
+  "blackboard": {},
+  "nodes": [
+    { "id": 1, "kind": "subtree", "name": "Myself", "tree": "BehaviorTrees/Test/loop.json", "pos": [0, 0] }
+  ]
+}

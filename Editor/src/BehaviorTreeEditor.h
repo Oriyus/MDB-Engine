@@ -76,6 +76,7 @@ private:
     ImVec2 ToCanvas(ImVec2 s) const;
 
     std::string m_AssetDir, m_Path, m_SavedText, m_Published, m_Status;
+    std::string m_OpenLater;                    // a sub-tree's "Open the tree", done after drawing
     Engine::BehaviorTree m_Tree;
     std::string m_BlackboardText;              // the blackboard as JSON text being edited
     bool m_BlackboardBad = false;

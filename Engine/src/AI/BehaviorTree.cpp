@@ -17,7 +17,7 @@ namespace Engine {
             { "cooldown", "Cooldown", 1 }, { "timeout", "Timeout", 1 }, { "if", "If", 1 },
             { "condition", "Condition", 0 }, { "action", "Action", 0 }, { "wait", "Wait", 0 }, { "move_to", "Move To", 0 },
             { "look_at", "Look At", 0 }, { "play_state", "Play State", 0 }, { "set_param", "Set Param", 0 }, { "set", "Set", 0 },
-            { "log", "Log", 0 },
+            { "log", "Log", 0 }, { "subtree", "Sub-tree", 0 },
         };
         static_assert(sizeof(kKinds) / sizeof(kKinds[0]) == (size_t)BTKind::Count, "a name for every kind");
     }
@@ -74,7 +74,7 @@ namespace Engine {
         std::unordered_map<int, int> parents;
         for (const auto& n : Nodes) {
             const int max = MaxChildren(n.Kind);
-            if (max == 0 && !n.Children.empty()) add(n.Id, label(n) + ": a leaf with children (they never run)");
+            if (max == 0 && !n.Children.empty() && n.Kind != BTKind::Subtree) add(n.Id, label(n) + ": a leaf with children (they never run)");
             if (max == 1 && n.Children.size() != 1) add(n.Id, label(n) + (n.Children.empty() ? ": needs a child" : ": has more than one child (only the first runs)"));
             if (max < 0 && n.Children.empty()) add(n.Id, label(n) + ": has no children");
             for (int c : n.Children) {
@@ -88,6 +88,8 @@ namespace Engine {
                 if (n.Call.empty() && n.Code.empty()) add(n.Id, label(n) + ": neither a function to call nor code"); break;
             case BTKind::MoveTo: case BTKind::LookAt:
                 if (n.Target.empty()) add(n.Id, label(n) + ": no target"); break;
+            case BTKind::Subtree:
+                if (n.File.empty()) add(n.Id, label(n) + ": no tree file"); break;
             case BTKind::Set: case BTKind::SetParam: case BTKind::PlayState:
                 if (n.Key.empty()) add(n.Id, label(n) + (n.Kind == BTKind::PlayState ? ": no state" : ": no key")); break;
             default: break;
@@ -146,6 +148,7 @@ namespace Engine {
             n.AnimParam = jn.value("animParam", std::string());
             n.Layer = std::max(0, jn.value("layer", 0));
             n.Blend = std::max(0.0f, jn.value("blend", 0.2f));
+            n.File = jn.value("tree", std::string());
             if (n.Id <= 0) { error = "a node without an id (ids are 1 and up)"; return false; }
             if (out.Find(n.Id)) { error = "two nodes with id " + std::to_string(n.Id); return false; }
             out.Nodes.push_back(std::move(n));
@@ -173,6 +176,7 @@ namespace Engine {
                 if (!n.AnimParam.empty()) j["animParam"] = n.AnimParam;
                 break;
             case BTKind::LookAt: j["target"] = n.Target; j["speed"] = n.Speed; break;
+            case BTKind::Subtree: j["tree"] = n.File; break;
             case BTKind::PlayState: j["key"] = n.Key; if (n.Layer) j["layer"] = n.Layer; j["blend"] = n.Blend; break;
             case BTKind::SetParam: case BTKind::Set: j["key"] = n.Key; j["code"] = n.Code; break;
             default: break;
@@ -180,6 +184,49 @@ namespace Engine {
             nodes.push_back(std::move(j));
         }
         return { { "version", 1 }, { "root", t.Root }, { "blackboard", t.Blackboard }, { "nodes", std::move(nodes) } };
+    }
+
+    // ------------------------------------------------------------ sub-trees
+
+    std::shared_ptr<const BehaviorTree> ResolveBehaviorTree(std::shared_ptr<const BehaviorTree> raw,
+        const std::function<std::shared_ptr<const BehaviorTree>(const std::string&, std::string&)>& load,
+        std::vector<std::string>& problems) {
+        if (!raw) return raw;
+        bool any = false;
+        for (const auto& n : raw->Nodes) any = any || n.Kind == BTKind::Subtree;
+        if (!any) return raw;
+        auto out = std::make_shared<BehaviorTree>(*raw);
+        const size_t own = out->Nodes.size();
+        for (size_t i = 0; i < own; i++) {
+            if (out->Nodes[i].Kind != BTKind::Subtree) continue;
+            out->Nodes[i].Children.clear();
+            const std::string file = out->Nodes[i].File;
+            const int at = out->Nodes[i].Id;
+            const std::string label = out->Nodes[i].Name.empty() ? "Sub-tree #" + std::to_string(at) : out->Nodes[i].Name;
+            if (file.empty()) continue;
+            std::string err;
+            auto sub = load(file, err);
+            if (!sub) { problems.push_back(label + ": " + (err.empty() ? "can't read " + file : err)); continue; }
+            if (!sub->Find(sub->Root)) { problems.push_back(label + ": " + file + " has no root"); continue; }
+            const int offset = out->NewId() - 1;
+            for (const BTNode& s : sub->Nodes) {
+                BTNode c = s;
+                c.Id += offset;
+                for (int& ch : c.Children) ch += offset;
+                c.FromSubtree = s.FromSubtree ? s.FromSubtree + offset : at;
+                out->Nodes.push_back(std::move(c));
+            }
+            out->Nodes[i].Children = { sub->Root + offset };
+            for (auto& [key, value] : sub->Blackboard.items())
+                if (!out->Blackboard.contains(key)) out->Blackboard[key] = value;
+            auto addUse = [&](const std::string& u) {
+                if (std::find(out->Uses.begin(), out->Uses.end(), u) == out->Uses.end()) out->Uses.push_back(u);
+            };
+            addUse(file);
+            for (const auto& u : sub->Uses) addUse(u);
+        }
+        out->Reindex();
+        return out;
     }
 
     // ------------------------------------------------------------ running it
@@ -211,6 +258,48 @@ namespace Engine {
         return m_Last;
     }
 
+    json BTInstance::Save() const {
+        json ids = json::array(), states = json::array();
+        if (m_Tree)
+            for (size_t i = 0; i < m_Tree->Nodes.size(); i++) {
+                ids.push_back(m_Tree->Nodes[i].Id);
+                const BTNodeState& s = m_States[i];
+                states.push_back({ (int)s.Status, s.Open, s.Child, s.Count, s.Timer, s.Until, s.CooldownUntil });
+            }
+        return { { "nodes", ids }, { "states", states }, { "time", m_Time }, { "ticks", m_Ticks }, { "runs", m_Runs },
+                 { "last", (int)m_Last } };
+    }
+
+    bool BTInstance::Load(const json& j) {
+        if (!m_Tree || !j.is_object()) return false;
+        const json& ids = j.value("nodes", json::array());
+        const json& states = j.value("states", json::array());
+        const size_t n = m_Tree->Nodes.size();
+        if (!ids.is_array() || !states.is_array() || ids.size() != n || states.size() != n) return false;
+        for (size_t i = 0; i < n; i++)
+            if (!ids[i].is_number_integer() || ids[i].get<int>() != m_Tree->Nodes[i].Id || !states[i].is_array() || states[i].size() != 7)
+                return false;
+        for (size_t i = 0; i < n; i++) {
+            const json& a = states[i];
+            BTNodeState s;
+            s.Status = (BTStatus)std::clamp(a[0].get<int>(), 0, 3);
+            s.Open = a[1].get<bool>();
+            s.Child = a[2].get<int>();
+            s.Count = a[3].get<int>();
+            s.Timer = a[4].get<float>();
+            s.Until = a[5].get<float>();
+            s.CooldownUntil = a[6].get<double>();
+            // a host leaf that was running starts over (its path / mem / animation wasn't saved)
+            if (s.Open && BehaviorTree::IsHostLeaf(m_Tree->Nodes[i].Kind)) { s.Open = false; s.Status = BTStatus::Idle; }
+            m_States[i] = s;
+        }
+        m_Time = j.value("time", 0.0);
+        m_Ticks = j.value("ticks", 0u);
+        m_Runs = j.value("runs", 0u);
+        m_Last = (BTStatus)std::clamp(j.value("last", 0), 0, 3);
+        return true;
+    }
+
     std::vector<int> BTInstance::Active() const {
         std::vector<int> out;
         if (!m_Tree) return out;
@@ -231,7 +320,7 @@ namespace Engine {
         for (int c : n.Children) if (const int ci = m_Tree->IndexOf(c); ci >= 0) Abort(host, ci);
         st.Open = false;
         st.Status = BTStatus::Idle;
-        if (BehaviorTree::MaxChildren(n.Kind) == 0 && n.Kind != BTKind::Wait) host.Abort(n, index);
+        if (BehaviorTree::IsHostLeaf(n.Kind)) host.Abort(n, index);
     }
 
     BTStatus BTInstance::Finish(BTHost& host, int index, BTStatus s) {
@@ -241,7 +330,7 @@ namespace Engine {
             const BTNode& n = m_Tree->Nodes[index];
             for (int c : n.Children) if (const int ci = m_Tree->IndexOf(c); ci >= 0) Abort(host, ci);   // anything still open below
             st.Open = false;
-            if (BehaviorTree::MaxChildren(n.Kind) == 0 && n.Kind != BTKind::Wait) host.Finished(n, index);
+            if (BehaviorTree::IsHostLeaf(n.Kind)) host.Finished(n, index);
         }
         return s;
     }
@@ -335,6 +424,12 @@ namespace Engine {
         case BTKind::If: {
             const int ci = child(0);
             if (ci < 0 || !host.Check(n, index)) return Finish(host, index, BTStatus::Failure);
+            const BTStatus r = Exec(host, ci, dt);
+            return r == BTStatus::Running ? r : Finish(host, index, r);
+        }
+        case BTKind::Subtree: {                     // its tree's root, copied in as its child
+            const int ci = child(0);
+            if (ci < 0) return Finish(host, index, BTStatus::Failure);
             const BTStatus r = Exec(host, ci, dt);
             return r == BTStatus::Running ? r : Finish(host, index, r);
         }
