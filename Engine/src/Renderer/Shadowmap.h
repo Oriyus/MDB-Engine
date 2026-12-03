@@ -124,7 +124,9 @@ namespace Engine {
 
         // Shadow cache (runtime, kept across frames by the renderer): what a light's atlas squares hold
         // Cone: a spot light's direction + cos outer (which faces it draws; for a spot map, where it points); Range: its far plane
-        struct PointCache { glm::vec3 Pos{ 0.0f }; glm::vec4 Cone{ 0.0f }; float Range = 0.0f; bool Valid = false; bool MovedNear = false; };
+        // Culled / CullView: last drawn with casters left out for the camera (shadow caster culling), from this view
+        struct PointCache { glm::vec3 Pos{ 0.0f }; glm::vec4 Cone{ 0.0f }; float Range = 0.0f; bool Valid = false; bool MovedNear = false;
+                            bool Culled = false; glm::mat4 CullView{ 1.0f }; };
         mutable uint32_t Frame = 0;
         mutable uint32_t PointLightsDrawn = 0;      // lights re-rendered last frame (stats; spot maps included)
         // Which light holds each direct slot (LightClusters::MaxDirect = 4; entt integral, ~0u = none): kept while it

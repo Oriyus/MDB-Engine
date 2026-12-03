@@ -646,10 +646,25 @@ namespace Engine {
         }
         I.Draws->Gpu = I.Still.get();
         { PROFILE_SCOPE("Build draw list"); scene.BuildDrawList(*I.Draws, view, shadows); }
+        // Lamp squares drawn with casters left out (shadow caster culling) hold what this camera needs only: their cache
+        // is redrawn when it moves (GatherShadowViews). Called once the views' GpuCull is known, whether culled or not
+        auto noteCulledLamps = [&]() {
+            if (!shadows) return;
+            const glm::mat4 cameraView = view.GetView();
+            auto entryOf = [&](const ShadowView& sv) -> ShadowContext::PointCache* {
+                if (sv.Light < 0 || sv.AtlasTile == 0 || sv.Light >= (int)I.Draws->Lights.size()) return nullptr;
+                const int k = I.Draws->Lights[(size_t)sv.Light].AtlasEntry;
+                return k >= 0 && k < (int)shadows->AtlasEntries.size() ? &shadows->AtlasEntries[(size_t)k].Cache : nullptr;
+            };
+            for (const ShadowView& sv : I.Draws->Views) if (auto* c = entryOf(sv)) c->Culled = false;   // drawn this frame
+            for (const ShadowView& sv : I.Draws->Views)
+                if (auto* c = entryOf(sv)) { c->Culled = c->Culled || sv.GpuCull; c->CullView = cameraView; }
+        };
         if (rendered) I.Probes->Fill(scene, camera, *I.Draws);
         else { I.Draws->Probes.clear(); I.Draws->ProbeTexture = 0; }
         I.Gpu.Mark("uploads");
         if (shadows && !shadowCull) {
+            noteCulledLamps();
             { PROFILE_SCOPE("Shadow passes"); scene.RenderShadows(I.Shadows, *I.Draws); }
             I.Gpu.Mark("shadows");
         }
@@ -765,8 +780,9 @@ namespace Engine {
                         RenderStats::ShadowCastersTested = st.Tested;
                         RenderStats::ShadowCastersCulled = st.Culled;
                         if (Profiler::Enabled() && ++I.ShadowCullLog % 300 == 0)
-                            ENGINE_INFO("profile: shadow caster culling: {} of {} sun casters left out", st.Culled, st.Tested);
+                            ENGINE_INFO("profile: shadow caster culling: {} of {} casters left out", st.Culled, st.Tested);
                     }
+                    noteCulledLamps();
                     glDepthMask(GL_TRUE);                  // the maps' clears and depth writes
                     glDepthFunc(GL_LESS);
                     { PROFILE_SCOPE("Shadow passes"); scene.RenderShadows(I.Shadows, *I.Draws); }

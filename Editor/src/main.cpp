@@ -4543,7 +4543,7 @@ private:
             std::snprintf(lines[n++], 96, "GPU scene   %u parts, %u drawn, %u in shadows", RenderStats::GpuSceneParts, RenderStats::GpuSceneDrawn,
                 RenderStats::GpuSceneCasters);
         if (RenderStats::ShadowCastersTested > 0)
-            std::snprintf(lines[n++], 96, "Sun casters %u / %u culled", RenderStats::ShadowCastersCulled, RenderStats::ShadowCastersTested);
+            std::snprintf(lines[n++], 96, "Casters     %u / %u culled", RenderStats::ShadowCastersCulled, RenderStats::ShadowCastersTested);
         if (RenderStats::Lights > 0)
             std::snprintf(lines[n++], 96, "Lights      %u / %u seen, %u max (%s)", RenderStats::LightsVisible, RenderStats::Lights, RenderStats::LightsPerCluster,
                 m_Scene.GpuLightBinning && Engine::LightClusters::GpuAvailable() ? "GPU" : "CPU");

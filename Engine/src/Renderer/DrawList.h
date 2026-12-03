@@ -67,6 +67,9 @@ namespace Engine {
         glm::uvec2 AtlasAt{ 0 };            // its corner
         float Reach = 0.0f;                 // lights: the far plane (casters further away are skipped)
         bool Cached = false;                // a cached cascade's still-caster pass not due this frame: not drawn (its layer holds it)
+        // A lamp's square redrawn because the light or something near it changed (not on its schedule): shadow caster
+        // culling may leave casters out of it (while the change goes on it is redrawn every frame anyway)
+        bool Changing = false;
         // Cached sun cascades (ShadowSettings::SunCacheFrom) come as two views: 1 = the still casters into the static layer
         // (DirectionalShadowMap::BindStatic), 2 = the moving ones over a copy of it in the live layer (RestoreStatic)
         int SunPass = 0;

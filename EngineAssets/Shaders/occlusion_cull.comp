@@ -41,9 +41,25 @@ bool Visible(Entry e) {
     float zNear = 1.0;
     int behind = 0;
     int corners = shadow ? 16 : 8;
+    // A lamp's shadow volume (Sweep.w = 1 + reach): each corner pushed away from the light out to the reach, a little
+    // further for the far cap's bulge (1 / cos of the half angle the box fills); a box round the light: kept
+    bool radial = e.Sweep.w > 1.0;
+    float capScale = 1.0;
+    if (radial) {
+        float dc = length(c - e.Sweep.xyz), rc = length(x);
+        if (dc <= rc * 1.01) return true;
+        capScale = 1.0 / sqrt(max(1.0 - (rc / dc) * (rc / dc), 1e-4));
+    }
     for (int k = 0; k < corners; k++) {
         vec3 p = c + x * vec3((k & 1) != 0 ? 1.0 : -1.0, (k & 2) != 0 ? 1.0 : -1.0, (k & 4) != 0 ? 1.0 : -1.0);
-        if (k >= 8) p += e.Sweep.xyz;
+        if (k >= 8) {
+            if (radial) {
+                vec3 d = p - e.Sweep.xyz;
+                float len = max(length(d), 1e-4);
+                p = e.Sweep.xyz + d * max((e.Sweep.w - 1.0) * capScale / len, 1.0);
+            }
+            else p += e.Sweep.xyz;
+        }
         vec4 q = u_ViewProj * vec4(p, 1.0);
         if (q.w <= 1e-4) { behind++; continue; }              // behind the camera
         vec3 ndc = q.xyz / q.w;

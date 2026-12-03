@@ -1528,7 +1528,9 @@ namespace Engine {
                 }
                 auto& c = e.Cache;
                 const glm::vec4 cone = lights[i].IsSpot() ? glm::vec4(lights[i].Dir, lights[i].CosOuter) : glm::vec4(0.0f, 0.0f, 0.0f, -2.0f);
-                const bool forced = !c.Valid || c.Pos != lights[i].Pos || c.Cone != cone || c.Range != e.Far || c.MovedNear;
+                // (drawn with its casters culled for the camera: what it holds was right for that view only; redrawn whole)
+                const bool changing = c.Valid && (c.Pos != lights[i].Pos || c.Cone != cone || c.Range != e.Far || c.MovedNear);
+                const bool forced = !c.Valid || changing || (c.Culled && c.CullView != camera.GetView());
                 const uint32_t every = (e.Cube && !lights[i].Shadows) ? interval * 2 : interval;
                 if (!forced && (frame % every) != ((uint32_t)(k + 1) % every)) continue;
                 c.Valid = true;
@@ -1546,6 +1548,7 @@ namespace Engine {
                     v.AtlasTile = e.Tile;
                     v.AtlasAt = e.At[f];
                     v.Reach = e.Far;
+                    v.Changing = changing;
                     views.push_back(v);
                 }
             }
@@ -2024,12 +2027,14 @@ namespace Engine {
         viewFrusta.reserve(views.size());
         for (const auto& v : views) viewFrusta.emplace_back(v.ViewProj);
         list.ShadowViews.resize(views.size());
-        // Sun shadow caster culling on the GPU (OcclusionCulling::CullShadows) needs each caster's world box in the
-        // cascades drawn whole this frame (cached ones keep their content across frames, so they are never culled)
+        // Shadow caster culling on the GPU (OcclusionCulling::CullShadows) needs each caster's world box in the sun
+        // cascades drawn whole this frame (cached ones keep their content across frames, so they are never culled) and in
+        // the lamps' atlas squares drawn this frame (their cache is redrawn when the camera moves: GatherShadowViews)
         list.ShadowBoxes.resize(views.size());
+        auto wantsBoxes = [](const ShadowView& v) { return v.Light < 0 ? (v.SunPass == 0 && !v.Cached) : (v.AtlasTile > 0 && v.Changing); };
         bool shadowBoxes = false;
         if (list.WantShadowBoxes)
-            for (const ShadowView& v : views) shadowBoxes = shadowBoxes || (v.Light < 0 && v.SunPass == 0 && !v.Cached);
+            for (const ShadowView& v : views) shadowBoxes = shadowBoxes || wantsBoxes(v);
 
         static thread_local std::vector<DrawList::Item> opaque, transparent;       // reused each frame
         static thread_local std::vector<std::vector<DrawList::Item>> shadow;
@@ -2422,7 +2427,7 @@ namespace Engine {
         list.AddBatches(transparent, list.Transparent, DrawList::Order::BackToFront);
         if (!selected.empty()) list.AddBatches(selected, list.Selected, DrawList::Order::ByState);
         for (size_t v = 0; v < views.size(); v++) {
-            const bool boxes = shadowBoxes && views[v].Light < 0 && views[v].SunPass == 0 && !views[v].Cached;
+            const bool boxes = shadowBoxes && wantsBoxes(views[v]);
             list.AddBatches(shadow[v], list.ShadowViews[v], DrawList::Order::ByState, boxes ? &list.ShadowBoxes[v] : nullptr);
         }
         }
@@ -2536,7 +2541,12 @@ namespace Engine {
                 ctx.Atlas->BindTile(view.AtlasAt, view.AtlasTile);
                 inAtlas = true;
                 sh.SetMat4("u_LightVP", view.ViewProj);
-                drawCasters(sh, list.ShadowViews[v]);
+                if (view.GpuCull && list.ShadowCull.Section >= 0) {   // casters whose shadow nothing seen can catch left out
+                    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, list.ShadowCull.Indices);
+                    drawCasters(sh, list.ShadowViews[v], &list.ShadowCull);
+                    list.Bind();
+                }
+                else drawCasters(sh, list.ShadowViews[v]);
                 drawStill(sh, v);
             }
             else if (view.Light < 0) {

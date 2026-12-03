@@ -114,7 +114,8 @@ namespace Engine {
         uint32_t m_Entries = 0, m_Flags = 0, m_Commands = 0, m_Out[3] = { 0, 0, 0 }, m_StatsBuf = 0;
         size_t m_EntryCap = 0, m_FlagCap = 0, m_CmdCap = 0, m_OutCap = 0;
         uint32_t m_Count = 0, m_CmdCount = 0, m_Tested = 0;
-        // Sweep: xyz = how far the box is swept (shadow culling; w 1), w 0 = a plain box
+        // Sweep: xyz = how far the box is swept (a sun's shadow; w 1), or the light's position (a lamp's: w = 1 + its
+        // reach, each corner pushed away from the light out to it); w 0 = a plain box
         struct Entry { glm::vec4 Center, Extent, Sweep; uint32_t Instance, Cmd, First, Slot; };
         std::vector<Entry> m_EntryData;
         std::vector<uint32_t> m_CmdData;

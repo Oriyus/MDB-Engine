@@ -234,15 +234,17 @@ namespace Engine {
             ShadowView& view = list.Views[v];
             view.GpuCull = false;
             std::vector<DrawBatch>& batches = list.ShadowViews[v];
-            if (view.Light >= 0 || view.SunPass != 0 || view.Cached || batches.empty() || v >= list.ShadowBoxes.size()) continue;
+            const bool lamp = view.Light >= 0;
+            if (lamp ? (view.AtlasTile == 0 || !view.Changing || view.Light >= (int)list.Lights.size()) : (view.SunPass != 0 || view.Cached)) continue;
+            if (batches.empty() || v >= list.ShadowBoxes.size()) continue;
             const std::vector<glm::vec4>& boxes = list.ShadowBoxes[v];
             const uint32_t first = batches.front().First;
             const uint32_t count = batches.back().First + batches.back().Count - first;
             if (boxes.size() != size_t(count) * 2) continue;
             // The light's direction (depth grows along it) and the cascade's depth range in metres
             const glm::vec3 row(glm::row(view.ViewProj, 2));
-            if (glm::length(row) < 1e-12f) continue;
-            const glm::vec3 dir = glm::normalize(row);
+            if (!lamp && glm::length(row) < 1e-12f) continue;
+            const glm::vec3 dir = lamp ? glm::vec3(0.0f, -1.0f, 0.0f) : glm::normalize(row);
             // Where shadows can land: nothing lies lower than the lowest caster of this cascade (the ground is one), so a
             // sweep stops there (1 m below it), or at the cascade's depth range when the light comes in flat
             float floorY = 1e30f;
@@ -250,12 +252,14 @@ namespace Engine {
                 if (boxes[k + 1].x >= 0.0f) floorY = std::min(floorY, boxes[k].y - boxes[k + 1].y);
             floorY -= 1.0f;
             auto sweepFor = [&](const glm::vec4& c, const glm::vec4& x) {
+                if (lamp) return glm::vec4(list.Lights[(size_t)view.Light].Pos, 1.0f + view.Reach);   // radial, out to the reach
                 float len = view.DepthRange;
                 if (dir.y < -0.05f && x.x >= 0.0f) len = std::min(len, std::max(c.y - x.y - floorY, 0.0f) / -dir.y);
                 return glm::vec4(dir * len, 1.0f);
             };
             // Grown by a few shadow-map texels: filtering spreads a shadow a little past its caster's own footprint
-            const glm::vec4 grow(glm::vec3(4.0f * view.TexelWorld), 0.0f);
+            // (a lamp: a few cm plus its size, which widens the soft edge, and 2% of its reach for the texels' size)
+            const glm::vec4 grow(glm::vec3(lamp ? 0.05f + list.Lights[(size_t)view.Light].Radius + 0.02f * view.Reach : 4.0f * view.TexelWorld), 0.0f);
             view.GpuCull = true;
             for (DrawBatch& b : batches) {
                 b.Cmd = -1;
