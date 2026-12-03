@@ -19,6 +19,9 @@ private:
     void DrawScopes(const std::vector<Engine::Profiler::Scope>& scopes, float frameMs);
     void DrawGpu(const std::vector<Engine::Profiler::GpuStage>& stages);
     void DrawCounts();
+    void DrawSpikes();
+    float m_SpikeMs = 33.3f;                   // the "Over" setting
+    int m_SpikeSel = -1;                       // the spike shown: -1 the newest, -2 the slowest, else its index
 
     bool m_Freeze = false, m_HideIdle = true, m_WasOpen = false;
     std::vector<Engine::Profiler::Scope> m_Scopes;     // what is shown (kept while frozen)

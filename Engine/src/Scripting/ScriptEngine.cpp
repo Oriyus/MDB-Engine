@@ -43,6 +43,7 @@
 #include <glm/glm.hpp>
 #include <glm/gtc/quaternion.hpp>
 #include <algorithm>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <array>
@@ -3957,6 +3958,57 @@ namespace Engine {
         });
         prof.set_function("reset", []() { Profiler::Reset(); });
         prof.set_function("report", []() { return Profiler::Report(); });
+        // Spike capture: spike_threshold([ms | "auto" | 0 / false]) -> the setting (ms, "auto" or 0)
+        prof.set_function("spike_threshold", [this](sol::optional<sol::object> v) -> sol::object {
+            if (v && v->valid() && v->get_type() != sol::type::lua_nil) {
+                if (v->is<std::string>()) {
+                    if (v->as<std::string>() != "auto") throw std::runtime_error("spike_threshold: a number of ms, \"auto\" or 0");
+                    Profiler::SetSpikeThreshold(Profiler::kAutoSpikes);
+                }
+                else if (v->is<bool>()) Profiler::SetSpikeThreshold(v->as<bool>() ? Profiler::kAutoSpikes : 0.0f);
+                else if (v->get_type() == sol::type::number) Profiler::SetSpikeThreshold(std::max(0.0f, v->as<float>()));
+                else throw std::runtime_error("spike_threshold: a number of ms, \"auto\" or 0");
+            }
+            const float t = Profiler::SpikeThreshold();
+            return t < 0.0f ? sol::make_object(*Lua, std::string("auto")) : sol::make_object(*Lua, t);
+        });
+        // clock(): seconds on a steady wall clock (for timing a piece of script; scene.real_time only moves once a frame)
+        prof.set_function("clock", []() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); });
+        prof.set_function("spike_limit", []() { return Profiler::SpikeLimit(); });
+        prof.set_function("spike_count", []() { return (double)Profiler::SpikeCount(); });
+        auto spikeTable = [this](const Profiler::Spike& sp) {
+            sol::table t = Lua->create_table();
+            t["frame"] = (double)sp.Frame;
+            t["ms"] = sp.Ms;
+            t["avg"] = sp.AvgMs;
+            t["seconds"] = sp.Seconds;
+            sol::table scopes = Lua->create_table();
+            int i = 1;
+            for (const auto& s : sp.Scopes) {
+                sol::table st = Lua->create_table();
+                st["name"] = std::string(s.Name);
+                st["parent"] = s.Parent >= 0 ? sol::make_object(*Lua, std::string(sp.Scopes[(size_t)s.Parent].Name)) : sol::make_object(*Lua, sol::lua_nil);
+                st["depth"] = s.Depth;
+                st["ms"] = s.Ms;
+                st["calls"] = s.Calls;
+                scopes[i++] = st;
+            }
+            t["scopes"] = scopes;
+            t["report"] = Profiler::SpikeReport(sp);
+            return t;
+        };
+        prof.set_function("spikes", [this, spikeTable]() {
+            sol::table t = Lua->create_table();
+            int i = 1;
+            for (const auto& sp : Profiler::Spikes()) t[i++] = spikeTable(sp);
+            return t;
+        });
+        prof.set_function("worst_spike", [this, spikeTable]() -> sol::object {
+            Profiler::Spike sp;
+            if (!Profiler::WorstSpike(sp)) return sol::lua_nil;
+            return spikeTable(sp);
+        });
+        prof.set_function("clear_spikes", []() { Profiler::ClearSpikes(); });
 
         sol::table loc = lua.create_named_table("loc");
         // loc.get(key, vars): vars.n (a number) picks a plural form; loc.plural(key, n, vars) the same with n given

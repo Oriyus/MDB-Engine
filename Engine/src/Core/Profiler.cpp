@@ -41,6 +41,13 @@ namespace Engine {
             float FrameAvg = 0.0f;
             uint64_t Measured = 0;
             bool SkipFrame = true;                  // the frame it was switched on in is partial
+            float SpikeSetting = 0.0f;              // SetSpikeThreshold
+            bool LogSpikes = false;                 // MDB_PROFILE_SPIKES
+            std::vector<Profiler::Spike> Spikes;    // ring of MaxSpikes, SpikeHead = the next slot
+            int SpikeHead = 0;
+            uint64_t SpikeCount = 0;
+            Profiler::Spike Worst;
+            Clock::time_point Started = Clock::now();
         };
         State& S() { static State s; return s; }
         bool g_Switched = false;                    // SetEnabled(true): a plain global, read by every scope
@@ -65,12 +72,77 @@ namespace Engine {
         }
     }
 
+    namespace {
+        // MDB_PROFILE_SPIKES=auto|<ms>: spike capture from the start, logged
+        struct SpikeEnv {
+            SpikeEnv() {
+                const char* v = std::getenv("MDB_PROFILE_SPIKES");
+                if (!v || !*v) return;
+                const std::string s(v);
+                const float ms = s == "auto" ? Profiler::kAutoSpikes : (float)std::atof(v);
+                if (ms == 0.0f) return;
+                S().SpikeSetting = ms;
+                S().LogSpikes = true;
+                Profiler::SetEnabled(true);
+            }
+        };
+        void SpikesFromEnvironment() { static SpikeEnv once; }
+    }
+
     bool Profiler::FromEnvironment() {
         static const bool on = [] { const char* v = std::getenv("MDB_PROFILE"); return v && std::string(v) == "1"; }();
         return on;
     }
 
     bool Profiler::Enabled() { return g_Switched || FromEnvironment(); }
+
+    void Profiler::SetSpikeThreshold(float ms) { S().SpikeSetting = ms < 0.0f ? kAutoSpikes : ms; }
+    float Profiler::SpikeThreshold() { SpikesFromEnvironment(); return S().SpikeSetting; }
+    float Profiler::SpikeLimit() {
+        const auto& s = S();
+        if (s.SpikeSetting == 0.0f) return 0.0f;
+        if (s.SpikeSetting > 0.0f) return s.SpikeSetting;
+        if (s.Measured < 60) return 0.0f;           // the average isn't steady yet
+        return std::max(s.FrameAvg * 2.0f, s.FrameAvg + 8.0f);
+    }
+    std::vector<Profiler::Spike> Profiler::Spikes() {
+        const auto& s = S();
+        std::vector<Spike> out;
+        const int n = (int)s.Spikes.size();
+        for (int i = 0; i < n; i++) out.push_back(s.Spikes[(size_t)((s.SpikeHead - n + i + 2 * MaxSpikes) % n)]);
+        return out;
+    }
+    bool Profiler::WorstSpike(Spike& out) { if (S().SpikeCount == 0) return false; out = S().Worst; return true; }
+    uint64_t Profiler::SpikeCount() { return S().SpikeCount; }
+    void Profiler::ClearSpikes() { auto& s = S(); s.Spikes.clear(); s.SpikeHead = 0; s.SpikeCount = 0; s.Worst = Spike(); }
+
+    std::string Profiler::SpikeReport(const Spike& sp, int maxLines) {
+        std::string out;
+        char buf[256];
+        std::snprintf(buf, sizeof(buf), "spike: frame %llu took %.2f ms (average %.2f) at %.1f s\n", (unsigned long long)sp.Frame,
+                      sp.Ms, sp.AvgMs, sp.Seconds);
+        out += buf;
+        std::vector<std::vector<int>> kids(sp.Scopes.size() + 1);
+        for (int i = 0; i < (int)sp.Scopes.size(); i++) {
+            const int p = sp.Scopes[(size_t)i].Parent;
+            kids[p < 0 ? sp.Scopes.size() : (size_t)p].push_back(i);
+        }
+        for (auto& k : kids) std::stable_sort(k.begin(), k.end(), [&](int a, int b) { return sp.Scopes[(size_t)a].Ms > sp.Scopes[(size_t)b].Ms; });
+        int lines = 0;
+        auto write = [&](auto&& self, size_t parent) -> void {
+            for (int i : kids[parent]) {
+                if (maxLines > 0 && lines >= maxLines) return;
+                const SpikeScope& s = sp.Scopes[(size_t)i];
+                if (s.Ms < 0.0005f) continue;
+                std::snprintf(buf, sizeof(buf), "%*s%-*s %8.3f ms  x%d\n", s.Depth * 2, "", 36 - s.Depth * 2, s.Name, s.Ms, s.Calls);
+                out += buf;
+                lines++;
+                self(self, (size_t)i);
+            }
+        };
+        write(write, sp.Scopes.size());
+        return out;
+    }
 
     void Profiler::SetEnabled(bool on) {
         if (on == g_Switched) return;
@@ -126,6 +198,7 @@ namespace Engine {
         const Clock::time_point now = Clock::now();
         const float frameMs = std::chrono::duration<float, std::milli>(now - s.FrameStart).count();
         s.FrameStart = now;
+        SpikesFromEnvironment();                   // MDB_PROFILE_SPIKES, before anything is measured
         if (!Enabled()) return;
         // the live figures: this frame into each scope's ring and average
         if (s.SkipFrame) {
@@ -134,6 +207,37 @@ namespace Engine {
         }
         else {
             const bool first = s.Measured == 0;
+            if (const float limit = SpikeLimit(); limit > 0.0f && frameMs > limit) {
+                Spike sp;
+                sp.Frame = s.Measured;
+                sp.Ms = frameMs;
+                sp.AvgMs = s.FrameAvg;
+                sp.Seconds = std::chrono::duration<double>(now - s.Started).count();
+                std::vector<int> index(s.Nodes.size(), -1);   // node -> its place in sp.Scopes
+                for (int i = 0; i < (int)s.Nodes.size(); i++) {
+                    const Node& n = s.Nodes[(size_t)i];
+                    if (n.FrameCalls == 0) continue;
+                    const int parent = n.Parent < 0 ? -1 : index[(size_t)n.Parent];
+                    if (n.Parent >= 0 && parent < 0) continue;     // its parent didn't run (can't happen)
+                    index[(size_t)i] = (int)sp.Scopes.size();
+                    sp.Scopes.push_back({ n.Name, parent, n.Depth, (float)(n.Frame * 1000.0), n.FrameCalls });
+                }
+                if (s.SpikeCount == 0 || sp.Ms > s.Worst.Ms) s.Worst = sp;
+                s.SpikeCount++;
+                if ((int)s.Spikes.size() < MaxSpikes) s.Spikes.push_back(sp);
+                else s.Spikes[(size_t)s.SpikeHead] = sp;
+                s.SpikeHead = (s.SpikeHead + 1) % MaxSpikes;
+                if (s.LogSpikes) {
+                    const std::string text = SpikeReport(sp, 12);
+                    size_t a = 0;
+                    while (a < text.size()) {
+                        const size_t b = text.find('\n', a);
+                        ENGINE_WARN("profile: {}", text.substr(a, b == std::string::npos ? std::string::npos : b - a));
+                        if (b == std::string::npos) break;
+                        a = b + 1;
+                    }
+                }
+            }
             for (auto& n : s.Nodes) {
                 n.LastMs = (float)(n.Frame * 1000.0);
                 n.AvgMs = first ? n.LastMs : n.AvgMs + (n.LastMs - n.AvgMs) * kAvg;

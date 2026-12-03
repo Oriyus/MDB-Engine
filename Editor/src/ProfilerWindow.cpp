@@ -60,9 +60,95 @@ void ProfilerWindow::Draw(bool* open) {
         if (ImGui::BeginTabItem("CPU")) { DrawScopes(m_Scopes, m_FrameAvg); ImGui::EndTabItem(); }
         if (ImGui::BeginTabItem("GPU")) { DrawGpu(m_Gpu); ImGui::EndTabItem(); }
         if (ImGui::BeginTabItem("Frame")) { DrawCounts(); ImGui::EndTabItem(); }
+        char spikesTab[48];
+        std::snprintf(spikesTab, sizeof(spikesTab), "Spikes (%llu)###spikes", (unsigned long long)Profiler::SpikeCount());
+        if (ImGui::BeginTabItem(spikesTab)) { DrawSpikes(); ImGui::EndTabItem(); }
         ImGui::EndTabBar();
     }
     ImGui::End();
+}
+
+// Spike capture (Profiler::SetSpikeThreshold): a frame slower than the limit keeps its own scope times
+void ProfilerWindow::DrawSpikes() {
+    float setting = Profiler::SpikeThreshold();
+    int mode = setting == 0.0f ? 0 : setting < 0.0f ? 1 : 2;
+    ImGui::SetNextItemWidth(120);
+    if (ImGui::Combo("Capture", &mode, "Off\0Auto\0Over\0")) {
+        Profiler::SetSpikeThreshold(mode == 0 ? 0.0f : mode == 1 ? Profiler::kAutoSpikes : std::max(m_SpikeMs, 1.0f));
+        setting = Profiler::SpikeThreshold();
+    }
+    ImGui::SetItemTooltip("Auto: twice the average frame, and at least 8 ms over it");
+    if (mode == 2) {
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(120);
+        m_SpikeMs = setting > 0.0f ? setting : m_SpikeMs;
+        if (ImGui::DragFloat("ms", &m_SpikeMs, 0.1f, 1.0f, 1000.0f, "%.1f ms")) Profiler::SetSpikeThreshold(std::max(m_SpikeMs, 1.0f));
+    }
+    ImGui::SameLine();
+    const float limit = Profiler::SpikeLimit();
+    if (mode == 0) ImGui::TextDisabled("  off");
+    else if (limit <= 0.0f) ImGui::TextDisabled("  settling (the average needs 60 frames)");
+    else ImGui::Text("  frames over %.1f ms: %llu", limit, (unsigned long long)Profiler::SpikeCount());
+    ImGui::SameLine();
+    if (ImGui::Button("Clear")) { Profiler::ClearSpikes(); m_SpikeSel = -1; }
+
+    std::vector<Profiler::Spike> list = Profiler::Spikes();
+    Profiler::Spike worst;
+    const bool hasWorst = Profiler::WorstSpike(worst);
+    if (list.empty()) { ImGui::TextDisabled("No spikes yet."); return; }
+    // the newest first, then the slowest since Clear; -1 = the newest
+    ImGui::BeginChild("##spikelist", ImVec2(220, 0), ImGuiChildFlags_Border);
+    const Profiler::Spike* shown = nullptr;
+    if (hasWorst) {
+        char label[64];
+        std::snprintf(label, sizeof(label), "Slowest: %.1f ms (#%llu)", worst.Ms, (unsigned long long)worst.Frame);
+        if (ImGui::Selectable(label, m_SpikeSel == -2)) m_SpikeSel = -2;
+        if (m_SpikeSel == -2) shown = &worst;
+        ImGui::Separator();
+    }
+    for (int i = (int)list.size() - 1; i >= 0; i--) {
+        char label[64];
+        std::snprintf(label, sizeof(label), "%.1f ms  frame %llu  (%.0f s)##%d", list[(size_t)i].Ms, (unsigned long long)list[(size_t)i].Frame,
+                      list[(size_t)i].Seconds, i);
+        const bool sel = m_SpikeSel == i || (m_SpikeSel == -1 && i == (int)list.size() - 1);
+        if (ImGui::Selectable(label, sel)) m_SpikeSel = i;
+        if (sel) shown = &list[(size_t)i];
+    }
+    if (!shown || (m_SpikeSel >= (int)list.size())) shown = &list.back();
+    ImGui::EndChild();
+    ImGui::SameLine();
+    ImGui::BeginChild("##spike", ImVec2(0, 0), ImGuiChildFlags_Border);
+    ImGui::Text("Frame %llu: %.2f ms (the average was %.2f)", (unsigned long long)shown->Frame, shown->Ms, shown->AvgMs);
+    if (ImGui::SmallButton("Copy")) ImGui::SetClipboardText(Profiler::SpikeReport(*shown).c_str());
+    if (ImGui::BeginTable("##spikescopes", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_ScrollY)) {
+        ImGui::TableSetupColumn("Scope", ImGuiTableColumnFlags_WidthStretch);
+        ImGui::TableSetupColumn("ms", ImGuiTableColumnFlags_WidthFixed, 70);
+        ImGui::TableSetupColumn("share", ImGuiTableColumnFlags_WidthFixed, 110);
+        ImGui::TableHeadersRow();
+        const auto& sc = shown->Scopes;
+        std::vector<std::vector<int>> kids(sc.size() + 1);
+        for (int i = 0; i < (int)sc.size(); i++) kids[sc[(size_t)i].Parent < 0 ? sc.size() : (size_t)sc[(size_t)i].Parent].push_back(i);
+        for (auto& kk : kids) std::stable_sort(kk.begin(), kk.end(), [&](int a, int b) { return sc[(size_t)a].Ms > sc[(size_t)b].Ms; });
+        std::function<void(size_t)> rows = [&](size_t parent) {
+            for (int i : kids[parent]) {
+                const auto& s = sc[(size_t)i];
+                if (s.Ms < 0.001f) continue;
+                ImGui::TableNextRow();
+                ImGui::TableNextColumn();
+                const bool leaf = kids[(size_t)i].empty();
+                const bool openNode = ImGui::TreeNodeEx((void*)(intptr_t)(i + 1), ImGuiTreeNodeFlags_DefaultOpen | ImGuiTreeNodeFlags_SpanFullWidth |
+                    (leaf ? ImGuiTreeNodeFlags_Leaf | ImGuiTreeNodeFlags_NoTreePushOnOpen : 0), "%s", s.Name);
+                ImGui::TableNextColumn();
+                ImGui::Text("%.3f", s.Ms);
+                ImGui::TableNextColumn();
+                ShareBar(shown->Ms > 0.0f ? s.Ms / shown->Ms : 0.0f, IM_COL32(230, 110, 80, 200));
+                if (openNode && !leaf) { rows((size_t)i); ImGui::TreePop(); }
+            }
+        };
+        rows(sc.size());
+        ImGui::EndTable();
+    }
+    ImGui::EndChild();
 }
 
 void ProfilerWindow::DrawGraph(const std::vector<float>& frames) {

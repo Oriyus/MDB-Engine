@@ -14,7 +14,7 @@ namespace Engine {
         constexpr int Escape = 256;
         constexpr int F11 = 300;
         constexpr int Left = 263, Right = 262, Up = 265, Down = 264;
-        constexpr int F5 = 294;
+        constexpr int F3 = 292, F5 = 294;
         constexpr int E = 69, Q = 81;
         constexpr int LeftShift = 340;
         constexpr int Tab = 258;

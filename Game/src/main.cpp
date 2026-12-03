@@ -22,6 +22,8 @@
 #include "Core/Rumble.h"
 #include "Core/InputMap.h"
 #include "Core/Log.h"
+#include "Core/Profiler.h"
+#include "Core/ProfilerOverlay.h"
 #include "Core/Project.h"
 #include "Renderer/Camera.h"
 #include "Renderer/SceneRenderer.h"
@@ -49,6 +51,7 @@
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <cstdlib>
 #include <string>
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
@@ -170,6 +173,7 @@ public:
         ImGui::GetIO().IniFilename = nullptr;    // no imgui.ini next to a shipped game
         glClearColor(0.02f, 0.02f, 0.03f, 1.0f);   // only visible if the scene can't be shown
         m_Fonts = LoadGameFonts(m_Cfg.FontRegular, m_Cfg.FontBold);
+        if (const char* v = std::getenv("MDB_PROFILER_OVERLAY"); v && std::string(v) == "1") SetProfilerOverlay(true);
 
         m_Resources = std::make_unique<ResourceLibrary>(m_Cfg.AssetDir, m_Cfg.EngineDir);
         m_Renderer = std::make_unique<SceneRenderer>(m_Cfg.EngineDir, m_Cfg.AssetDir, GetWindow().GetWidth(), GetWindow().GetHeight());
@@ -309,6 +313,7 @@ public:
             ApplyVideo();
             SaveVideo();
         }
+        if (Edge(Key::F3, m_F3Down)) SetProfilerOverlay(!m_ProfilerOverlay);
         bool r = Edge(Key::R, m_RDown), q = Edge(Key::Q, m_QDown);
         if (m_MenuPage != MenuPage::Main || binding) r = q = false;
         if (m_Paused && q) Close();
@@ -395,6 +400,16 @@ public:
             DrawMenu(dl, size);
         }
         else { m_MenuPage = MenuPage::Main; m_MenuOpen = false; }
+        if (m_ProfilerOverlay) DrawProfilerOverlay(ImGui::GetForegroundDrawList(), size, std::max(1.0f, size.y / 1080.0f));
+    }
+
+    // F3: the profiler overlay (Core/ProfilerOverlay). Showing it switches the profiler on, with spike capture (auto
+    // threshold) unless a threshold was set (MDB_PROFILE_SPIKES, Lua profiler.spike_threshold); hiding it switches it off.
+    void SetProfilerOverlay(bool on) {
+        using namespace Engine;
+        m_ProfilerOverlay = on;
+        Profiler::SetEnabled(on);
+        if (on && Profiler::SpikeThreshold() == 0.0f) Profiler::SetSpikeThreshold(Profiler::kAutoSpikes);
     }
 
     // The player's volumes outlive the run: written when they leave Settings and when the game closes
@@ -813,6 +828,7 @@ private:
     bool m_MenuOpen = false;                 // drawn last frame (reopening starts the focus afresh)
     bool m_PadLast = false;                  // the gamepad was used last (the menu shows its focus at once)
     bool m_Running = false, m_Paused = false, m_RestartPending = false;
+    bool m_ProfilerOverlay = false, m_F3Down = false;
     bool m_EscDown = false, m_F11Down = false, m_EnterDown = false, m_RDown = false, m_QDown = false;
     bool m_StartDown = false, m_BDown = false;
     float m_Time = 0.0f;
