@@ -1006,7 +1006,7 @@ function on_event(self, name, data) if name == "stream_loaded" then log(data.sce
 <p>A sequence is a timeline of <b>tracks</b> saved as <code>Assets/Sequences/&lt;name&gt;.json</code>, made in the editor's <a href="#editor-sequencer">Sequencer</a> and played by scripts (<a href="#script-sequence"><code>sequence.play</code></a>): camera flyovers, cutscenes, scripted moments.</p>
 <table>
 <tr><th>Track</th><th>Keys</th><th>What it does</th></tr>
-<tr><td>Transform</td><td>position, rotation (degrees), scale, field of view, ease (linear, smooth, step)</td><td>Moves its target between keys (local transform). Positions follow a smooth curve through the keys unless <i>Curved path</i> is off; rotations turn the short way. A camera's field of view follows its keys (0 = left alone). <b>Ease</b> is how a key goes on to the next: smooth slows at both ends, linear keeps the speed through the keys (camera paths), step holds until the next key.</td></tr>
+<tr><td>Transform</td><td>position, rotation (degrees), scale, field of view, ease (linear, smooth, in, out, step), eases (per value)</td><td>Moves its target between keys (local transform). Positions follow a smooth curve through the keys unless <i>Curved path</i> is off; rotations turn the short way. A camera's field of view follows its keys (0 = left alone). <b>Ease</b> is how a key goes on to the next: smooth slows at both ends, linear keeps the speed through the keys (camera paths), in starts slow, out ends slow, step holds until the next key. <b>eases</b> gives a value its own: <code>"eases": { "position": "in", "rotation": "step" }</code> (keys <code>position</code>, <code>rotation</code>, <code>scale</code>, <code>fov</code>; the others keep the key's ease).</td></tr>
 <tr><td>Camera</td><td>camera</td><td>A cut: that camera becomes the view (the primary camera). When the sequence ends or is stopped, the camera that was the view before is put back.</td></tr>
 <tr><td>Animation</td><td>clip (or a state path when the animator has a graph), blend, speed, loop</td><td>Plays the clip on its target (cross-fading), or the graph state.</td></tr>
 <tr><td>Audio</td><td>sound, volume, bus, play at</td><td>Plays a sound, at an entity or not positioned.</td></tr>
@@ -1019,6 +1019,7 @@ function on_event(self, name, data) if name == "stream_loaded" then log(data.sce
       { "t": 0, "position": [0, 7, 16], "rotation": [-22, 0, 0], "ease": "linear" },
       { "t": 4, "position": [16, 7, 0], "rotation": [-22, 90, 0] } ] },
   { "kind": "event", "keys": [ { "t": 2, "event": "door_opens", "data": { "door": "gate" } } ] } ] }</code></pre>
+<p><b>Recording</b>: <code>sequence.record</code> samples entities' transforms while the game runs (30 times a second by default) and <code>sequence.stop_record</code> turns them into transform tracks with as few keys as keep every sample within 1 cm and half a degree (straight lines between keys), saved as a sequence file if asked. The Sequencer's <b>Record</b> button does the same for the selected objects.</p>
 <p>Example: <code>Sequences/coin_rush_intro.json</code>, the camera circling the Coin Rush arena behind its title screen (<code>game.lua</code> plays it looping and stops it on Play).</p>
 </section>
 
@@ -1188,6 +1189,7 @@ function on_event(self, name, data) if name == "stream_loaded" then log(data.sce
 <tr><td><code>dialogue_test.lua</code></td><td>Dialogue runner on the Sage's dialogue (31)</td></tr>
 <tr><td><code>anim_graph_test.lua</code></td><td>Animation graphs on a spawned fox: states, blend, conditions, triggers, Any State, exit time, play_state, an additive layer weight (17)</td></tr>
 <tr><td><code>blend2d_test.lua</code></td><td>2D blend spaces on a spawned fox (<code>AnimGraphs/fox_2d.json</code>): directional and cartesian weights against worked values, sums and smoothness over a sweep, the blended phase rate, <code>blend_weights</code> (15)</td></tr>
+<tr><td><code>sequence_record_test.lua</code></td><td>Curves per value (position in / out, rotation step, scale linear), recording a scripted mover, thinned, saved and played back within 7 mm, plus the Sequencer keying two objects and merging a recording (16 + 9; <code>MDB_SCENE=demo.json MDB_SEQUENCE_EDITOR_TEST=1</code>)</td></tr>
 <tr><td><code>sequence_test.lua</code></td><td>Sequences: a table sequence with a bound target, linear / smooth / curved paths, camera cuts and the camera put back, visibility, events, seek, pause, loop, stop, field of view, a file by name, a missing file (25; <code>MDB_SCENE=demo.json</code>)</td></tr>
 <tr><td><code>gpu_scene_test.lua</code></td><td>The GPU scene: still parts join, the lit pass and a lamp's shadow views draw them, a moved one goes back to the draw list, off hands everything back, on again they join again, the moved one waits (10; <code>MDB_SCENE=interiors.json</code>)</td></tr>
 <tr><td><code>lamp_cull_test.lua</code></td><td>Lamp shadows behind walls: a lamp behind a wall skipped, one in front drawn, moved into view drawn again, occlusion culling off skips nothing, wall gone = seen (7; <code>MDB_SCENE=demo.json</code>)</td></tr>
@@ -1601,7 +1603,9 @@ MDBEditor.exe &gt; log.txt</code></pre>
   <li><b>Tracks</b> are on the left (the box turns one off; right-click: move, duplicate, delete), their keys are diamonds on the timeline. <b>+ Track</b> adds one; transform, animation and visibility tracks take the selected entity as their target.</li>
   <li><b>Timeline:</b> click or drag the ruler to move the playhead. Click a key to select it, drag it to move it in time (it snaps to 1/30 s; hold Alt for free). Double-click a track's row to add a key there. Delete removes the selected key. The wheel zooms about the pointer; drag with the middle or right button to pan.</li>
   <li><b>Preview</b> shows the sequence at the playhead in the scene (transforms, the camera, visibility); <b>Play</b> (or Space) runs it. <b>Camera view</b> looks through the sequence's camera in the Viewport. Turning Preview off puts everything back as it was; the scene's undo history waits meanwhile, and Play, saving, loading and undo end the preview first.</li>
-  <li><b>Keying:</b> select a transform track, move its object (or the camera) with the gizmo, set the playhead and press <b>K</b> (or <i>Key</i>): the key is added there, or updated if one is already at that time.</li>
+  <li><b>Keying:</b> select a transform track, move its object (or the camera) with the gizmo, set the playhead and press <b>K</b> (or <i>Key</i>): the key is added there, or updated if one is already at that time. With <b>several objects selected</b>, K keys each one's transform track (made if it has none).</li>
+  <li><b>Ease per value:</b> a transform key's <i>Per value</i> section gives position, rotation, scale and field of view their own ease (linear, smooth, in, out, step), for instance a camera that glides in while its turn cuts.</li>
+  <li><b>Record</b> (while the game runs): records the selected objects (else the selected track's) as they move, from the playhead on, until <i>Stop recording</i> or Stop. The keys go into each object's transform track (keys over the recorded span are replaced), thinned to 1 cm / 0.5 degrees, as straight lines.</li>
   <li>The panel below edits the selected track (label, target, curved path) and key (time, values, ease; drop a sound from Assets onto Sound).</li>
   <li>While the game runs, <b>Play in game</b> plays it through the script engine (with your unsaved edits) and the playhead follows it.</li>
 </ul>
@@ -2427,6 +2431,9 @@ function util.clamp(x, a, b) return math.max(a, math.min(b, x)) end</code></pre>
 <tr><td><code>sequence.playing([id | name])</code></td><td>Whether it (or any) is playing</td></tr>
 <tr><td><code>sequence.time(id | name)</code> / <code>length(id | name)</code></td><td>Seconds into it (-1 when not playing) / its length (a name reads the file)</td></tr>
 <tr><td><code>sequence.list()</code></td><td><code>{ { id, name, time } ... }</code></td></tr>
+<tr><td><code>sequence.record(entity | { entities } [, { rate }])</code></td><td>Starts recording their local transforms (and a camera's field of view), <code>rate</code> samples a second (default 30), sampled after physics. Returns an id. Unknown options are errors.</td></tr>
+<tr><td><code>sequence.recording(id)</code></td><td>Seconds recorded so far, or nil</td></tr>
+<tr><td><code>sequence.stop_record(id [, { save, position_tolerance, angle_tolerance }])</code></td><td>Stops it and makes a transform track per entity (target = its name), keys thinned to the tolerances (default 0.01 m and 0.5 degrees). <code>save</code> = a name or path writes the sequence file. Returns <code>{ tracks, keys, samples, length, path }</code>.</td></tr>
 </table>
 <p>Events: <code>sequence_started</code> and <code>sequence_ended</code> (<code>{ sequence, id }</code>), plus each event key's own.</p>
 <pre><code class="lua">local cut = sequence.play("ambush", { bindings = { Hero = scene.find("Player") } })

@@ -46,6 +46,7 @@
 #include <algorithm>
 #include <chrono>
 #include <filesystem>
+#include <map>
 #include <fstream>
 #include <array>
 #include <random>
@@ -239,6 +240,9 @@ namespace Engine {
         std::shared_ptr<const Sequence> LoadSequence(const std::string& path);
         int PlaySequence(std::shared_ptr<const Sequence> seq, const std::string& name, const SequencePlayer::Options& o);
         void UpdateSequences(Scene& scene, float dt);
+        std::map<int, SequenceRecorder> Recorders;        // sequence.record / the Sequencer's Record (sampled after physics)
+        int NextRecorder = 1;
+        int StartRecording(const std::vector<entt::entity>& entities, float rate);
         // ---- behaviour trees (AI/BehaviorTree, BehaviorTreeComponent, Lua e.behavior; BindBehaviors)
         struct BehaviorRun {
             std::string Path;                              // the tree this runs (a file, or "inline:<n>")
@@ -3899,6 +3903,64 @@ namespace Engine {
             for (int id : Sequences.Ids()) out[n++] = Lua->create_table_with("id", id, "name", *Sequences.NameOf(id), "time", Sequences.Time(id));
             return out;
         });
+        // Recording (SequenceRecorder): record(entity | { entities } [, { rate }]) -> id; recording(id) -> seconds or nil;
+        // stop_record(id [, { save = name | path, position_tolerance, angle_tolerance }]) -> { tracks, keys, samples,
+        // length, path } (saved as a sequence file when asked; tracks target the entities' names)
+        seqT.set_function("record", [this](sol::object targets, sol::optional<sol::table> opts) {
+            std::vector<entt::entity> list;
+            if (targets.is<ScriptEntity>()) list.push_back(targets.as<ScriptEntity>().Handle);
+            else if (targets.is<sol::table>()) {
+                for (auto& [k, v] : targets.as<sol::table>()) {
+                    if (!v.is<ScriptEntity>()) throw std::runtime_error("sequence.record: the list holds something that isn't an entity");
+                    list.push_back(v.as<ScriptEntity>().Handle);
+                }
+            }
+            else throw std::runtime_error("sequence.record: give an entity or a list of entities");
+            float rate = 30.0f;
+            if (opts) for (auto& [key, v] : *opts) {
+                const std::string name = key.as<std::string>();
+                if (name == "rate") rate = v.as<float>();
+                else throw std::runtime_error("sequence.record: unknown option \"" + name + "\"");
+            }
+            const int id = StartRecording(list, rate);
+            if (id == 0) throw std::runtime_error("sequence.record: no entity to record");
+            return id;
+        });
+        seqT.set_function("recording", [this](int id) -> sol::optional<float> {
+            auto it = Recorders.find(id);
+            if (it == Recorders.end() || !it->second.Active()) return sol::nullopt;
+            return it->second.Time();
+        });
+        seqT.set_function("stop_record", [this, seqPath](int id, sol::optional<sol::table> opts) -> sol::object {
+            auto it = Recorders.find(id);
+            if (it == Recorders.end()) return sol::make_object(*Lua, sol::lua_nil);
+            float posTol = 0.01f, angTol = 0.5f;
+            std::string save;
+            if (opts) for (auto& [key, v] : *opts) {
+                const std::string name = key.as<std::string>();
+                if (name == "save") save = v.as<std::string>();
+                else if (name == "position_tolerance") posTol = v.as<float>();
+                else if (name == "angle_tolerance") angTol = v.as<float>();
+                else throw std::runtime_error("sequence.stop_record: unknown option \"" + name + "\"");
+            }
+            const size_t samples = it->second.Samples();
+            const float length = it->second.Time();
+            Sequence s;
+            s.Length = std::max(length, 0.1f);
+            s.Tracks = it->second.Finish(posTol, angTol);
+            Recorders.erase(it);
+            int keys = 0;
+            for (const auto& t : s.Tracks) keys += (int)t.Keys.size();
+            sol::table out = Lua->create_table_with("tracks", (int)s.Tracks.size(), "keys", keys, "samples", (int)samples, "length", length);
+            if (!save.empty()) {
+                const std::string path = seqPath(save);
+                std::error_code ec;
+                std::filesystem::create_directories(std::filesystem::path(AssetDir + path).parent_path(), ec);
+                if (!SaveSequenceFile(AssetDir + path, s)) throw std::runtime_error("sequence.stop_record: can't write " + path);
+                out["path"] = path;
+            }
+            return sol::make_object(*Lua, out);
+        });
 
         // ---- data files: any JSON under Assets as a Lua table (dialogues, item tables, quest lists)
         sol::table dataT = lua.create_named_table("data");
@@ -4951,6 +5013,36 @@ namespace Engine {
                 Events.push_back({ "sequence_ended", sol::make_object(*Lua, Lua->create_table_with("sequence", e.Name, "id", e.Id)) });
     }
 
+    int ScriptEngine::Impl::StartRecording(const std::vector<entt::entity>& entities, float rate) {
+        if (!ActiveScene) return 0;
+        std::vector<SequenceRecorder::Target> targets;
+        for (entt::entity e : entities) {
+            if (!ActiveScene->Registry().valid(e)) continue;
+            const auto* tag = ActiveScene->Registry().try_get<TagComponent>(e);
+            targets.push_back({ tag ? tag->Tag : std::string(), e });
+        }
+        if (targets.empty()) return 0;
+        const int id = NextRecorder++;
+        Recorders[id].Start(*ActiveScene, std::move(targets), rate);
+        return id;
+    }
+    int ScriptEngine::StartRecording(const std::vector<entt::entity>& entities, float rate) {
+        return m_Impl->Lua ? m_Impl->StartRecording(entities, rate) : 0;
+    }
+    float ScriptEngine::RecordingTime(int id) const {
+        auto it = m_Impl->Recorders.find(id);
+        return it != m_Impl->Recorders.end() && it->second.Active() ? it->second.Time() : -1.0f;
+    }
+    std::vector<SeqTrack> ScriptEngine::StopRecording(int id, float& length, float positionTolerance, float angleTolerance) {
+        auto it = m_Impl->Recorders.find(id);
+        length = 0.0f;
+        if (it == m_Impl->Recorders.end()) return {};
+        length = it->second.Time();
+        std::vector<SeqTrack> tracks = it->second.Finish(positionTolerance, angleTolerance);
+        m_Impl->Recorders.erase(it);
+        return tracks;
+    }
+
     int ScriptEngine::PlaySequence(const std::string& path, float start) {
         Impl& m = *m_Impl;
         if (!m.Lua || !m.ActiveScene) return 0;
@@ -5107,6 +5199,9 @@ namespace Engine {
         if (!m.Lua || !m.Physics) return;
         m.ActiveScene = &scene;
 
+        // Recordings sample here: after the physics step, so they see where bodies ended this frame
+        for (auto& [id, rec] : m.Recorders) rec.Sample(scene, m.FrameDt);
+
         // Copy: a callback can't change this frame's events, but be safe against re-entry anyway
         const std::vector<CollisionEvent> events = m.Physics->Events();
 
@@ -5212,6 +5307,7 @@ namespace Engine {
         for (auto it = m.BehaviorOverrides.begin(); it != m.BehaviorOverrides.end();)   // inline trees last one Play
             it = it->first.rfind("inline:", 0) == 0 ? m.BehaviorOverrides.erase(it) : std::next(it);
         m.Sequences.Clear();        // the scene is about to be restored
+        m.Recorders.clear();        // (the editor takes its recording before Stop)
         m.UICode.clear();           // so do these
         for (auto& [path, original] : m.MaterialOriginals)   // material.set lasts one Play
             if (m.Resources.SetMaterialFile) m.Resources.SetMaterialFile(path, original);

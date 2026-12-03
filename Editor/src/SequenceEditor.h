@@ -29,6 +29,7 @@ public:
     struct Context {
         Engine::Scene* Scene = nullptr;
         entt::entity Selected = entt::null;
+        std::vector<entt::entity> Selection;        // every selected entity (K keys each one's transform track)
         bool Playing = false;                       // the game is running (Play mode)
         Engine::ScriptEngine* Scripts = nullptr;
         std::function<std::vector<std::string>(entt::entity)> ClipsOf;   // an animator's clip names
@@ -51,6 +52,20 @@ public:
     void EndPreview(Engine::Scene& scene);
     bool WantsCameraView() const { return m_Previewing && m_CameraView; }   // look through the sequence's camera
     void PreviewAt(Engine::Scene& scene, float t) { if (!m_Previewing) BeginPreview(scene); m_Time = t; }   // test hook
+
+    // Keys every selected entity's transform track at the playhead (made when missing); how many were keyed
+    int KeySelection(const Context& ctx);
+    // Recording (Play mode): the selection (else the selected track's entity) recorded through the script engine from
+    // the playhead on; finishing merges the tracks in (a track for the same entity loses its keys over that span)
+    bool Recording() const { return m_RecordId != 0; }
+    bool StartRecording(const Context& ctx);
+    void FinishRecording(Engine::ScriptEngine& scripts);   // also called by the editor before Stop
+    // Merges recorded transform tracks starting at `start` (one undo step); keys added
+    int MergeRecording(std::vector<Engine::SeqTrack> tracks, float start, float length);
+    // Test hooks
+    Engine::Sequence& Seq() { return m_Seq; }
+    void Discard() { m_Seq = Engine::Sequence{}; m_Path.clear(); m_SavedText = Text(); m_SelTrack = m_SelKey = -1; m_Revision++; ResetHistory(); }
+    void SetTime(float t) { m_Time = t; }
 
 private:
     // file
@@ -121,6 +136,8 @@ private:
     std::string m_PendingOpen;
     bool m_PendingNew = false, m_AskUnsaved = false, m_AskSaveAs = false;
     char m_SaveAsName[64] = {};
+    int m_RecordId = 0;                         // a recording in the script engine (Play mode)
+    float m_RecordStart = 0.0f;                 // the playhead when it began
     std::string m_Status;
     float m_StatusUntil = 0.0f;
 };

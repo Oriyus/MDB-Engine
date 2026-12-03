@@ -9,7 +9,8 @@
 //                   "target": entity name (transform, animation, visibility), "name": label, "spline": bool,
 //                   "muted": bool, "keys": [ { "t": seconds, ...kind's fields... } ] } ] }
 //   transform:  position [x,y,z], rotation [x,y,z] (degrees, local, as the Inspector shows), scale, fov (cameras,
-//               0 = left alone), ease "linear" | "smooth" | "step" (how it goes on to the next key)
+//               0 = left alone), ease "linear" | "smooth" | "in" | "out" | "step" (how it goes on to the next key),
+//               eases { "position" | "rotation" | "scale" | "fov": ease } (that value's own, overriding ease)
 //   camera:     camera = the camera entity that becomes the view (a cut)
 //   animation:  clip (a clip name, or a state path when the animator has a graph), blend, speed, loop
 //   audio:      sound (Assets path), volume, bus, at (an entity: played there; else not positioned)
@@ -36,17 +37,24 @@ namespace Engine {
     class Scene;
 
     enum class SeqTrackKind { Transform, Camera, Animation, Audio, Event, Visibility };
-    enum class SeqEase { Linear, Smooth, Step };
+    enum class SeqEase { Linear, Smooth, Step, In, Out };   // In: starts slow (t x t), Out: ends slow
+    enum class SeqValue { Position, Rotation, Scale, Fov };   // a transform key's values (each may have its own ease)
+    constexpr int kSeqEases = 5, kSeqValues = 4;
 
     const char* SeqTrackKindName(SeqTrackKind kind);          // "transform" ...
     bool SeqTrackKindFromName(const std::string& name, SeqTrackKind& out);
     const char* SeqEaseName(SeqEase ease);
+    bool SeqEaseFromName(const std::string& name, SeqEase& out);
+    const char* SeqValueName(SeqValue v);                    // "position" ...
+    float SeqEaseCurve(SeqEase ease, float s);               // 0..1 -> 0..1 (step: 0)
     bool SeqTrackHasTarget(SeqTrackKind kind);               // transform, animation, visibility
 
     struct SeqKey {
         float Time = 0.0f;
         // transform
         SeqEase Ease = SeqEase::Smooth;
+        int8_t Eases[kSeqValues] = { -1, -1, -1, -1 };   // per value (SeqValue): its own ease, -1 = Ease
+        SeqEase EaseOf(SeqValue v) const { const int e = Eases[(int)v]; return e < 0 ? Ease : (SeqEase)e; }
         glm::vec3 Position{ 0.0f };
         glm::vec3 Rotation{ 0.0f };     // degrees
         glm::vec3 Scale{ 1.0f };
@@ -102,6 +110,29 @@ namespace Engine {
     // Makes cam the primary camera (others not) and counts a cut if it changed
     void MakePrimaryCamera(Scene& scene, entt::entity cam);
     entt::entity PrimaryCamera(Scene& scene);   // the one the game camera would use
+
+    // Records entities' local transforms while the game runs (Lua sequence.record, the Sequencer's Record) into
+    // transform tracks: sampled Rate times a second (and at the start), then thinned (Finish) to the fewest keys whose
+    // straight-line interpolation stays within the tolerances of every sample (Douglas-Peucker on time). The keys are
+    // linear and the tracks not splined, so playing them back follows the samples.
+    class SequenceRecorder {
+    public:
+        struct Target { std::string Name; entt::entity Entity = entt::null; };
+        void Start(Scene& scene, std::vector<Target> targets, float rate);
+        void Sample(Scene& scene, float dt);           // dt: real time since the last call
+        bool Active() const { return m_Active; }
+        float Time() const { return m_Time; }
+        size_t Samples() const { return m_Samples.empty() ? 0 : m_Samples.front().size(); }
+        // tolerances: metres (position, and scale), degrees (rotation, field of view)
+        std::vector<SeqTrack> Finish(float positionTolerance = 0.01f, float angleTolerance = 0.5f);
+    private:
+        struct Sample_ { float Time; glm::vec3 Position; glm::quat Rotation; glm::vec3 Scale; float Fov; };
+        void Take(Scene& scene);
+        bool m_Active = false;
+        float m_Rate = 30.0f, m_Time = 0.0f, m_SinceSample = 0.0f;
+        std::vector<Target> m_Targets;
+        std::vector<std::vector<Sample_>> m_Samples;   // per target
+    };
 
     // What a player does for keys it crosses that only a host can do
     struct SequenceHooks {

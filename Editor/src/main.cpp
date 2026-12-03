@@ -469,6 +469,7 @@ public:
         if (auto p = EnvVar("MDB_PREVIEW_ASSET"); !p.empty()) m_Preview.SetAsset(p);   // the Inspector's model preview
         m_History.Reset(m_Scene, m_Selected, m_Resources->Registry());
         if (EnvVar("MDB_PREFAB_STAGE_TEST") == "1") RunPrefabStageTest();   // before Play (Scripts/prefab_stage_test.lua)
+        if (EnvVar("MDB_SEQUENCE_EDITOR_TEST") == "1") RunSequencerSelfTest();   // (Scripts/sequence_record_test.lua)
         if (EnvVar("MDB_STRINGS_TEST") == "1")       // the String Tables editor (Scripts/strings_test.lua)
             RunStringTableSelfTest(Projects::Current().Root, Projects::Current().AssetDir());
         if (auto p = EnvVar("MDB_OPEN_PREFAB"); !p.empty()) OpenPrefabStage(p);   // prefab mode on that prefab
@@ -521,6 +522,7 @@ public:
             break;
         case PlayCmd::Stop:   // the session first: Restore invalidates every entity handle
             if (m_PlayState != PlayState::Edit) {
+                m_Sequencer.FinishRecording(m_Session->Scripts());   // a Sequencer recording keeps what it took
                 m_Session->Stop();
                 if (m_Session->SceneReplaced()) ApplyRenderSettings(m_PlaySettings);   // a level change brought its own
                 StopPlay();
@@ -853,6 +855,7 @@ public:
             SequenceEditor::Context sc;
             sc.Scene = &m_Scene;
             sc.Selected = m_Selected;
+            sc.Selection = m_Selection;
             sc.Playing = m_PlayState != PlayState::Edit;
             sc.Scripts = &m_Session->Scripts();
             sc.ClipsOf = [this](entt::entity e) -> std::vector<std::string> {
@@ -5168,6 +5171,56 @@ private:
     // and a lamp in the scene (Post A with an added Spin override), then edits the post in prefab mode (adds a Flag
     // child, saves), opens the nested lamp from there (bulb intensity 7, saves), and goes back level by level.
     // Logs prefab_stage_test: PASS / FAIL lines of its own for what only the editor can see.
+    // The Sequencer's keying of several objects and merging of a recording (Scripts/sequence_record_test.lua runs it)
+    void RunSequencerSelfTest() {
+        int pass = 0, fail = 0;
+        auto check = [&](const char* name, bool ok, const std::string& detail = std::string()) {
+            (ok ? pass : fail)++;
+            ENGINE_INFO("sequence_record_test: {} {}{}", ok ? "PASS" : "FAIL", name, detail.empty() ? std::string() : "  (" + detail + ")");
+        };
+        using Engine::SeqTrack;
+        m_Sequencer.Discard();
+        auto a = m_Scene.CreateEntity("SeqTestA"), b = m_Scene.CreateEntity("SeqTestB");
+        a.Get<Engine::TransformComponent>().Position = glm::vec3(1, 0, 0);
+        b.Get<Engine::TransformComponent>().Position = glm::vec3(0, 0, 5);
+        SequenceEditor::Context sc;
+        sc.Scene = &m_Scene;
+        sc.Selection = { a.GetHandle(), b.GetHandle() };
+        sc.Selected = b.GetHandle();
+        m_Sequencer.SetTime(1.0f);
+        check("keying two selected objects keys both", m_Sequencer.KeySelection(sc) == 2);
+        auto& seq = m_Sequencer.Seq();
+        check("a transform track each", seq.Tracks.size() == 2 && seq.Tracks[0].Target == "SeqTestA" && seq.Tracks[1].Target == "SeqTestB",
+              std::to_string(seq.Tracks.size()));
+        a.Get<Engine::TransformComponent>().Position = glm::vec3(3, 0, 0);
+        m_Sequencer.SetTime(2.0f);
+        m_Sequencer.KeySelection(sc);
+        check("keying again adds to the same tracks", seq.Tracks.size() == 2 && seq.Tracks[0].Keys.size() == 2 && seq.Tracks[1].Keys.size() == 2);
+        check("each key holds where its object was",
+              seq.Tracks[0].Keys.size() == 2 && seq.Tracks[0].Keys[0].Position.x == 1.0f && seq.Tracks[0].Keys[1].Position.x == 3.0f &&
+              seq.Tracks[1].Keys[1].Position.z == 5.0f);
+        // a recording of A from 1.5 s for 1 s: its keys in that span replaced, B untouched, a new track for C
+        SeqTrack rec;
+        rec.Kind = Engine::SeqTrackKind::Transform;
+        rec.Target = "SeqTestA";
+        for (int i = 0; i < 3; i++) { Engine::SeqKey k; k.Time = 0.5f * i; k.Ease = Engine::SeqEase::Linear; k.Position = glm::vec3(10.0f + i, 0, 0); rec.Keys.push_back(k); }
+        SeqTrack recC = rec;
+        recC.Target = "SeqTestC";
+        seq.Length = 2.0f;
+        const int added = m_Sequencer.MergeRecording({ rec, recC }, 1.5f, 1.0f);
+        check("a recording merges its keys", added == 6, std::to_string(added));
+        const auto& ka = seq.Tracks[0].Keys;
+        check("keys over the recorded span are replaced", ka.size() == 4 && ka[0].Time == 1.0f && std::fabs(ka[1].Time - 1.5f) < 1e-4f &&
+              std::fabs(ka[3].Time - 2.5f) < 1e-4f && ka[2].Position.x == 11.0f, std::to_string(ka.size()) + " keys");
+        check("a recorded track is straight lines", !seq.Tracks[0].Spline);
+        check("others untouched, a new track for a new object", seq.Tracks[1].Keys.size() == 2 && seq.Tracks.size() == 3 && seq.Tracks[2].Target == "SeqTestC");
+        check("the sequence grows to hold it", seq.Length >= 2.5f - 1e-4f, std::to_string(seq.Length));
+        m_Scene.DestroyEntity(a);
+        m_Scene.DestroyEntity(b);
+        m_Sequencer.Discard();
+        ENGINE_INFO("sequence_record_test: editor checks {} passed, {} failed", pass, fail);
+    }
+
     void RunPrefabStageTest() {
         using namespace Engine;
         auto check = [](const char* name, bool ok) { LOG_INFO("prefab_stage_test: {} {}", ok ? "PASS" : "FAIL", name); };

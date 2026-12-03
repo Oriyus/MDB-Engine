@@ -17,7 +17,8 @@ namespace Engine {
 
     namespace {
         const char* kKinds[] = { "transform", "camera", "animation", "audio", "event", "visibility" };
-        const char* kEases[] = { "linear", "smooth", "step" };
+        const char* kEases[] = { "linear", "smooth", "step", "in", "out" };
+        const char* kValues[] = { "position", "rotation", "scale", "fov" };
 
         double R(float v) { return std::round((double)v * 1e4) / 1e4; }   // clean numbers in files (no float noise)
         json Vec(const glm::vec3& v) { return json::array({ R(v.x), R(v.y), R(v.z) }); }
@@ -59,13 +60,7 @@ namespace Engine {
                 if (auto* c = scene.Registry().try_get<CameraComponent>(e)) c->FOV = p.Fov;
         }
 
-        float Ease(SeqEase e, float s) {
-            switch (e) {
-            case SeqEase::Step:   return 0.0f;
-            case SeqEase::Smooth: return s * s * (3.0f - 2.0f * s);
-            default:              return s;
-            }
-        }
+        float Ease(SeqEase e, float s) { return SeqEaseCurve(e, s); }
     }
 
     const char* SeqTrackKindName(SeqTrackKind kind) { return kKinds[(int)kind]; }
@@ -74,6 +69,20 @@ namespace Engine {
         return false;
     }
     const char* SeqEaseName(SeqEase ease) { return kEases[(int)ease]; }
+    bool SeqEaseFromName(const std::string& name, SeqEase& out) {
+        for (int i = 0; i < kSeqEases; i++) if (name == kEases[i]) { out = (SeqEase)i; return true; }
+        return false;
+    }
+    const char* SeqValueName(SeqValue v) { return kValues[(int)v]; }
+    float SeqEaseCurve(SeqEase e, float s) {
+        switch (e) {
+        case SeqEase::Step:   return 0.0f;
+        case SeqEase::Smooth: return s * s * (3.0f - 2.0f * s);
+        case SeqEase::In:     return s * s;
+        case SeqEase::Out:    return 1.0f - (1.0f - s) * (1.0f - s);
+        default:              return s;
+        }
+    }
     bool SeqTrackHasTarget(SeqTrackKind k) {
         return k == SeqTrackKind::Transform || k == SeqTrackKind::Animation || k == SeqTrackKind::Visibility;
     }
@@ -118,8 +127,13 @@ namespace Engine {
                                 k.Rotation = Vec(jk.value("rotation", json()), glm::vec3(0.0f));
                                 k.Scale = Vec(jk.value("scale", json()), glm::vec3(1.0f));
                                 k.Fov = jk.value("fov", 0.0f);
-                                const std::string e = jk.value("ease", std::string("smooth"));
-                                k.Ease = e == "linear" ? SeqEase::Linear : e == "step" ? SeqEase::Step : SeqEase::Smooth;
+                                if (!SeqEaseFromName(jk.value("ease", std::string("smooth")), k.Ease)) k.Ease = SeqEase::Smooth;
+                                if (jk.contains("eases") && jk["eases"].is_object())
+                                    for (int v = 0; v < kSeqValues; v++) {
+                                        SeqEase e;
+                                        if (jk["eases"].contains(kValues[v]) && jk["eases"][kValues[v]].is_string() &&
+                                            SeqEaseFromName(jk["eases"][kValues[v]].get<std::string>(), e)) k.Eases[v] = (int8_t)e;
+                                    }
                                 break;
                             }
                             case SeqTrackKind::Camera: k.Text = jk.value("camera", std::string()); break;
@@ -174,6 +188,8 @@ namespace Engine {
                     if (k.Scale != glm::vec3(1.0f)) jk["scale"] = Vec(k.Scale);
                     if (k.Fov > 0.0f) jk["fov"] = R(k.Fov);
                     if (k.Ease != SeqEase::Smooth) jk["ease"] = SeqEaseName(k.Ease);
+                    for (int v = 0; v < kSeqValues; v++)
+                        if (k.Eases[v] >= 0 && (SeqEase)k.Eases[v] != k.Ease) jk["eases"][kValues[v]] = SeqEaseName((SeqEase)k.Eases[v]);
                     break;
                 case SeqTrackKind::Camera: jk["camera"] = k.Text; break;
                 case SeqTrackKind::Animation:
@@ -256,9 +272,11 @@ namespace Engine {
         const SeqKey& b = K[i + 1];
         const float d = std::max(b.Time - a.Time, 1e-6f);
         const float u = std::clamp((t - a.Time) / d, 0.0f, 1.0f);
-        const float s = Ease(a.Ease, u);
+        // each value goes on with its own ease (the key's, unless it has one of its own)
+        const float s = Ease(a.EaseOf(SeqValue::Position), u);
+        const float sr = Ease(a.EaseOf(SeqValue::Rotation), u), ss = Ease(a.EaseOf(SeqValue::Scale), u), sf = Ease(a.EaseOf(SeqValue::Fov), u);
 
-        if (track.Spline && K.size() > 2 && a.Ease != SeqEase::Step) {
+        if (track.Spline && K.size() > 2 && a.EaseOf(SeqValue::Position) != SeqEase::Step) {
             // Hermite with Catmull-Rom tangents that follow the keys' times (one-sided at the ends)
             auto tangent = [&](size_t k) -> glm::vec3 {
                 if (k == 0) return (K[1].Position - K[0].Position) / std::max(K[1].Time - K[0].Time, 1e-6f);
@@ -273,10 +291,100 @@ namespace Engine {
 
         glm::quat qa = glm::quat(glm::radians(a.Rotation)), qb = glm::quat(glm::radians(b.Rotation));
         if (glm::dot(qa, qb) < 0.0f) qb = -qb;
-        out.Rotation = glm::normalize(glm::slerp(qa, qb, s));
-        out.Scale = glm::mix(a.Scale, b.Scale, s);
-        out.Fov = (a.Fov > 0.0f && b.Fov > 0.0f) ? glm::mix(a.Fov, b.Fov, s) : a.Fov;
+        out.Rotation = glm::normalize(glm::slerp(qa, qb, sr));
+        out.Scale = glm::mix(a.Scale, b.Scale, ss);
+        out.Fov = (a.Fov > 0.0f && b.Fov > 0.0f) ? glm::mix(a.Fov, b.Fov, sf) : a.Fov;
         return true;
+    }
+
+    // ---------------------------------------------------------------- recording
+    void SequenceRecorder::Start(Scene& scene, std::vector<Target> targets, float rate) {
+        m_Targets = std::move(targets);
+        m_Rate = std::clamp(rate, 1.0f, 240.0f);
+        m_Time = 0.0f;
+        m_SinceSample = 0.0f;
+        m_Samples.assign(m_Targets.size(), {});
+        m_Active = true;
+        Take(scene);
+    }
+
+    void SequenceRecorder::Take(Scene& scene) {
+        auto& reg = scene.Registry();
+        for (size_t i = 0; i < m_Targets.size(); i++) {
+            const entt::entity e = m_Targets[i].Entity;
+            if (!reg.valid(e) || !reg.all_of<TransformComponent>(e)) continue;   // gone: what it did so far stays
+            const auto& t = reg.get<TransformComponent>(e);
+            const auto* cam = reg.try_get<CameraComponent>(e);
+            m_Samples[i].push_back({ m_Time, t.Position, glm::quat(t.Rotation), t.Scale, cam ? cam->FOV : 0.0f });
+        }
+    }
+
+    void SequenceRecorder::Sample(Scene& scene, float dt) {
+        if (!m_Active || dt <= 0.0f) return;
+        m_Time += dt;
+        m_SinceSample += dt;
+        if (m_SinceSample + 1e-5f >= 1.0f / m_Rate) {   // at most one sample a frame: frames slower than the rate give one each
+            m_SinceSample = std::fmod(m_SinceSample, 1.0f / m_Rate);
+            Take(scene);
+        }
+    }
+
+    std::vector<SeqTrack> SequenceRecorder::Finish(float posTol, float angTol) {
+        std::vector<SeqTrack> tracks;
+        if (!m_Active) return tracks;
+        m_Active = false;
+        posTol = std::max(posTol, 1e-5f);
+        angTol = std::max(angTol, 1e-3f);
+        for (size_t i = 0; i < m_Targets.size(); i++) {
+            const auto& S = m_Samples[i];
+            if (S.empty()) continue;
+            // how far sample m is from the straight line between samples a and b, in tolerances (> 1: needs a key)
+            auto error = [&](size_t a, size_t b, size_t m) {
+                const float u = (S[m].Time - S[a].Time) / std::max(S[b].Time - S[a].Time, 1e-6f);
+                glm::quat qa = S[a].Rotation, qb = S[b].Rotation;
+                if (glm::dot(qa, qb) < 0.0f) qb = -qb;
+                const glm::quat q = glm::normalize(glm::slerp(qa, qb, u));
+                const float angle = glm::degrees(2.0f * std::acos(std::min(std::fabs(glm::dot(q, S[m].Rotation)), 1.0f)));
+                float e = glm::length(glm::mix(S[a].Position, S[b].Position, u) - S[m].Position) / posTol;
+                e = std::max(e, angle / angTol);
+                e = std::max(e, glm::length(glm::mix(S[a].Scale, S[b].Scale, u) - S[m].Scale) / posTol);
+                e = std::max(e, std::fabs(glm::mix(S[a].Fov, S[b].Fov, u) - S[m].Fov) / angTol);
+                return e;
+            };
+            std::vector<char> keep(S.size(), 0);
+            keep.front() = keep.back() = 1;
+            std::vector<std::pair<size_t, size_t>> stack{ { 0, S.size() - 1 } };
+            while (!stack.empty()) {
+                auto [a, b] = stack.back();
+                stack.pop_back();
+                if (b <= a + 1) continue;
+                size_t worst = a;
+                float most = 1.0f;
+                for (size_t m = a + 1; m < b; m++) { const float e = error(a, b, m); if (e > most) { most = e; worst = m; } }
+                if (worst == a) continue;
+                keep[worst] = 1;
+                stack.push_back({ a, worst });
+                stack.push_back({ worst, b });
+            }
+            SeqTrack tr;
+            tr.Kind = SeqTrackKind::Transform;
+            tr.Target = m_Targets[i].Name;
+            tr.Spline = false;
+            for (size_t m = 0; m < S.size(); m++) {
+                if (!keep[m]) continue;
+                SeqKey k;
+                k.Time = S[m].Time;
+                k.Ease = SeqEase::Linear;
+                k.Position = S[m].Position;
+                k.Rotation = glm::degrees(Scene::EulerFromQuat(S[m].Rotation));
+                k.Scale = S[m].Scale;
+                k.Fov = S[m].Fov;
+                tr.Keys.push_back(k);
+            }
+            tracks.push_back(std::move(tr));
+        }
+        m_Samples.clear();
+        return tracks;
     }
 
     SeqResolve SeqResolveByName(Scene& scene, const std::unordered_map<std::string, entt::entity>* bindings) {

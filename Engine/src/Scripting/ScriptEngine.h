@@ -562,6 +562,12 @@ namespace Engine {
         void StopSequence(const std::string& path);
         float SequenceTime(const std::string& path) const;
         void SetSequenceOverride(const std::string& path, std::shared_ptr<const struct Sequence> seq);
+        // Recording entities' local transforms into transform tracks (Runtime/Sequence.h SequenceRecorder), for the
+        // Sequencer's Record: an id (0 = nothing to record, or not running); its time (-1 = none); stop = the tracks
+        // (thinned to the tolerances: metres, degrees) and how long it ran. Stop drops every recording.
+        int StartRecording(const std::vector<entt::entity>& entities, float rate);
+        float RecordingTime(int id) const;
+        std::vector<struct SeqTrack> StopRecording(int id, float& length, float positionTolerance = 0.01f, float angleTolerance = 0.5f);
         // Behaviour trees (AI/BehaviorTree.h), for the editor's Behavior Tree Editor: its unsaved copy of a file, used
         // instead of the file by every entity running it (they start over; null = the file again), and what an entity's
         // tree is doing (false if it runs none): each node's state, the tick count, the blackboard as JSON

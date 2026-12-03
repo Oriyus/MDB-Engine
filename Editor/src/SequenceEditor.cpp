@@ -300,6 +300,78 @@ int SequenceEditor::AddKey(int ti, float t, const Context& ctx) {
     return -1;
 }
 
+int SequenceEditor::KeySelection(const Context& ctx) {
+    if (!ctx.Scene) return 0;
+    int keyed = 0;
+    for (entt::entity e : ctx.Selection) {
+        const std::string name = NameOf(*ctx.Scene, e);
+        if (name.empty()) continue;
+        int ti = -1;
+        for (int i = 0; i < (int)m_Seq.Tracks.size(); i++)
+            if (m_Seq.Tracks[i].Kind == SeqTrackKind::Transform && m_Seq.Tracks[i].Target == name) { ti = i; break; }
+        if (ti < 0) {
+            SeqTrack t;
+            t.Kind = SeqTrackKind::Transform;
+            t.Target = name;
+            m_Seq.Tracks.push_back(t);
+            ti = (int)m_Seq.Tracks.size() - 1;
+        }
+        const int key = AddKey(ti, m_Time, ctx);
+        if (key >= 0) { keyed++; m_SelTrack = ti; m_SelKey = key; }
+    }
+    if (keyed > 0) {
+        m_Status = "Keyed " + std::to_string(keyed) + " object" + (keyed == 1 ? "" : "s");
+        m_StatusUntil = (float)ImGui::GetTime() + 3.0f;
+    }
+    return keyed;
+}
+
+bool SequenceEditor::StartRecording(const Context& ctx) {
+    if (!ctx.Playing || !ctx.Scripts || !ctx.Scene || m_RecordId) return false;
+    std::vector<entt::entity> who = ctx.Selection;
+    if (who.empty() && m_SelTrack >= 0 && m_SelTrack < (int)m_Seq.Tracks.size() && m_Seq.Tracks[m_SelTrack].Kind == SeqTrackKind::Transform) {
+        const entt::entity e = SeqResolveByName(*ctx.Scene)(m_Seq.Tracks[m_SelTrack].Target);
+        if (e != entt::null) who.push_back(e);
+    }
+    m_RecordId = ctx.Scripts->StartRecording(who, 30.0f);
+    m_RecordStart = m_Time;
+    return m_RecordId != 0;
+}
+
+void SequenceEditor::FinishRecording(ScriptEngine& scripts) {
+    if (!m_RecordId) return;
+    float length = 0.0f;
+    std::vector<SeqTrack> tracks = scripts.StopRecording(m_RecordId, length);
+    m_RecordId = 0;
+    const int keys = MergeRecording(std::move(tracks), m_RecordStart, length);
+    char buf[96];
+    std::snprintf(buf, sizeof(buf), "Recorded %d keys over %.1f s", keys, length);
+    m_Status = buf;
+    m_StatusUntil = (float)ImGui::GetTime() + 4.0f;
+}
+
+int SequenceEditor::MergeRecording(std::vector<SeqTrack> tracks, float start, float length) {
+    int added = 0;
+    for (SeqTrack& rec : tracks) {
+        if (rec.Keys.empty()) continue;
+        for (SeqKey& k : rec.Keys) k.Time += start;
+        int ti = -1;
+        for (int i = 0; i < (int)m_Seq.Tracks.size(); i++)
+            if (m_Seq.Tracks[i].Kind == SeqTrackKind::Transform && m_Seq.Tracks[i].Target == rec.Target) { ti = i; break; }
+        if (ti < 0) { m_Seq.Tracks.push_back(rec); added += (int)rec.Keys.size(); continue; }
+        SeqTrack& tr = m_Seq.Tracks[ti];
+        const float from = start - kFrame * 0.5f, to = start + length + kFrame * 0.5f;
+        tr.Keys.erase(std::remove_if(tr.Keys.begin(), tr.Keys.end(), [&](const SeqKey& k) { return k.Time >= from && k.Time <= to; }), tr.Keys.end());
+        tr.Keys.insert(tr.Keys.end(), rec.Keys.begin(), rec.Keys.end());
+        tr.Sort();
+        tr.Spline = false;                       // the samples' straight lines (a curve through them would overshoot)
+        added += (int)rec.Keys.size();
+    }
+    if (start + length > m_Seq.Length) m_Seq.Length = start + length;
+    if (added > 0) { m_Revision++; m_WantCommit = true; }
+    return added;
+}
+
 void SequenceEditor::AddTrack(SeqTrackKind kind, const Context& ctx) {
     SeqTrack t;
     t.Kind = kind;
@@ -372,7 +444,10 @@ void SequenceEditor::Draw(bool* open, const Context& ctx, float dt) {
         if (ctrl && ImGui::IsKeyPressed(ImGuiKey_Z, false)) { if (shift) Redo(); else Undo(); }
         if (ctrl && ImGui::IsKeyPressed(ImGuiKey_Y, false)) Redo();
         if (!ctrl && ImGui::IsKeyPressed(ImGuiKey_Delete, false)) DeleteSelectedKey();
-        if (!ctrl && ImGui::IsKeyPressed(ImGuiKey_K, false) && m_SelTrack >= 0) m_SelKey = AddKey(m_SelTrack, m_Time, ctx);
+        if (!ctrl && ImGui::IsKeyPressed(ImGuiKey_K, false)) {
+            if (ctx.Selection.size() > 1) KeySelection(ctx);
+            else if (m_SelTrack >= 0) m_SelKey = AddKey(m_SelTrack, m_Time, ctx);
+        }
         if (!ctrl && ImGui::IsKeyPressed(ImGuiKey_Space, false) && !ctx.Playing) {
             if (!m_Previewing) BeginPreview(*ctx.Scene);
             m_PreviewPlaying = !m_PreviewPlaying;
@@ -425,6 +500,7 @@ void SequenceEditor::DrawMenuBar(const Context& ctx) {
         ImGui::Separator();
         if (ImGui::MenuItem("Delete key", "Delete", false, m_SelKey >= 0)) DeleteSelectedKey();
         if (ImGui::MenuItem("Key selected track", "K", false, m_SelTrack >= 0)) m_SelKey = AddKey(m_SelTrack, m_Time, ctx);
+        if (ImGui::MenuItem("Key every selected object", "K", false, !ctx.Selection.empty())) KeySelection(ctx);
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("Track")) {
@@ -494,11 +570,35 @@ void SequenceEditor::DrawToolbar(const Context& ctx, float dt) {
     if (ImGui::DragFloat("##length", &m_Seq.Length, 0.05f, 0.1f, 3600.0f, "%.2f s")) { m_Revision++; m_WantCommit = true; }
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("The sequence's length");
     ImGui::SameLine();
-    ImGui::BeginDisabled(m_SelTrack < 0);
-    if (ImGui::Button("Key (K)")) m_SelKey = AddKey(m_SelTrack, m_Time, ctx);
+    ImGui::BeginDisabled(m_SelTrack < 0 && ctx.Selection.size() < 2);
+    if (ImGui::Button("Key (K)")) {
+        if (ctx.Selection.size() > 1) KeySelection(ctx);
+        else m_SelKey = AddKey(m_SelTrack, m_Time, ctx);
+    }
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-        ImGui::SetTooltip("Add or update a key on the selected track at the playhead: a transform track keys its entity where it is now");
+        ImGui::SetTooltip("Add or update a key on the selected track at the playhead: a transform track keys its entity where it is now.\n"
+                          "With several objects selected, each one's transform track (made if missing)");
     ImGui::EndDisabled();
+    if (ctx.Playing) {
+        ImGui::SameLine();
+        if (m_RecordId) {
+            const float t = ctx.Scripts ? ctx.Scripts->RecordingTime(m_RecordId) : -1.0f;
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.75f, 0.15f, 0.15f, 1.0f));
+            char label[48];
+            std::snprintf(label, sizeof(label), "Stop recording (%.1f s)", std::max(t, 0.0f));
+            if (ImGui::Button(label) && ctx.Scripts) FinishRecording(*ctx.Scripts);
+            ImGui::PopStyleColor();
+            if (t >= 0.0f) m_Time = m_RecordStart + t;
+        }
+        else {
+            ImGui::BeginDisabled(!ctx.Scripts || (ctx.Selection.empty() && m_SelTrack < 0));
+            if (ImGui::Button("Record")) StartRecording(ctx);
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                ImGui::SetTooltip("Record the selected objects (else the selected track's) as they move in the game, from the playhead on.\n"
+                                  "Stopping (or stopping Play) puts the keys in: each object's transform track, thinned to 1 cm / 0.5 degrees");
+            ImGui::EndDisabled();
+        }
+    }
     ImGui::SameLine();
     if (ImGui::Button("+ Track")) ImGui::OpenPopup("##addtrack");
     if (ImGui::BeginPopup("##addtrack")) {
@@ -711,7 +811,15 @@ void SequenceEditor::DrawProperties(const Context& ctx) {
                 changed |= ImGui::DragFloat3("Scale", &k.Scale.x, 0.01f);
                 changed |= ImGui::DragFloat("Field of view", &k.Fov, 0.2f, 0.0f, 170.0f, k.Fov > 0.0f ? "%.1f" : "unchanged");
                 int e = (int)k.Ease;
-                if (ImGui::Combo("Ease to next", &e, "Linear\0Smooth\0Step\0")) { k.Ease = (SeqEase)e; changed = true; }
+                if (ImGui::Combo("Ease to next", &e, "Linear\0Smooth\0Step\0In\0Out\0")) { k.Ease = (SeqEase)e; changed = true; }
+                if (ImGui::TreeNode("Per value")) {   // each value's own ease (else the key's)
+                    static const char* kLabels[] = { "Position", "Rotation", "Scale", "Field of view" };
+                    for (int v = 0; v < kSeqValues; v++) {
+                        int ev = k.Eases[v] + 1;
+                        if (ImGui::Combo(kLabels[v], &ev, "As the key\0Linear\0Smooth\0Step\0In\0Out\0")) { k.Eases[v] = (int8_t)(ev - 1); changed = true; }
+                    }
+                    ImGui::TreePop();
+                }
                 if (ImGui::Button("Set from target")) { FillKey(tr, k, ctx, false); changed = true; }
                 break;
             }
