@@ -9,6 +9,7 @@
 #include "Scene/Terrain.h"
 #include "Animation/AnimGraph.h"
 #include "Runtime/GameDatabase.h"
+#include "Runtime/Quests.h"
 #include "Runtime/UIDocument.h"
 #include "Core/Log.h"
 
@@ -276,6 +277,34 @@ namespace Engine {
         m_DatabaseLive = true;
     }
 
+    std::shared_ptr<const QuestBook> ResourceLibrary::LoadQuests() {
+        namespace fs = std::filesystem;
+        std::error_code ec;
+        const fs::path file = fs::u8path(m_AssetDir + QuestBook::kPath);
+        const auto stamp = fs::last_write_time(file, ec);
+        if (ec) {
+            if (!m_Quests) m_Quests = std::make_shared<QuestBook>();
+            return m_Quests;
+        }
+        if (m_Quests && stamp == m_QuestsStamp) return m_Quests;
+        std::string error;
+        auto book = QuestBook::Load(file.string(), &error);
+        if (!book) {
+            ENGINE_WARN("Quests {}: {}", QuestBook::kPath, error);
+            if (!m_Quests) m_Quests = std::make_shared<QuestBook>();
+        }
+        else m_Quests = book;
+        m_QuestsStamp = stamp;
+        return m_Quests;
+    }
+
+    void ResourceLibrary::SetQuests(std::shared_ptr<const QuestBook> book) {
+        if (!book) return;
+        m_Quests = std::move(book);
+        std::error_code ec;
+        m_QuestsStamp = std::filesystem::last_write_time(std::filesystem::u8path(m_AssetDir + QuestBook::kPath), ec);
+    }
+
     std::shared_ptr<const UIDocument> ResourceLibrary::LoadUIDocument(const std::string& path) {
         namespace fs = std::filesystem;
         std::error_code ec;
@@ -407,6 +436,7 @@ namespace Engine {
         r.LoadTerrainSurface = [this](const TerrainLayer& layer) { return LoadTerrainSurface(layer); };
         r.LoadAnimGraph = [this](const std::string& path) { return LoadAnimGraph(path); };
         r.LoadDatabase = [this]() { return LoadDatabase(); };
+        r.LoadQuests = [this]() { return LoadQuests(); };
         r.LoadUIDocument = [this](const std::string& path) { return LoadUIDocument(path); };
         r.LoadMaterial = [this](const std::string& path) { return LoadMaterial(path); };
         r.SetMaterialFile = [this](const std::string& path, const nlohmann::json& j) { SetMaterialFile(path, j); };

@@ -21,6 +21,7 @@ namespace Engine {
     class NavGrid;
     class FogOfWar;
     class InputMap;
+    class QuestLog;
     struct ResourceRegistry;
 
     // What saves.* and level.* reach (GameSession implements it)
@@ -583,6 +584,10 @@ namespace Engine {
         const nlohmann::json& InputOverrides() const;
         const InputMap& InputActions() const;
         const InputMap& DefaultInputActions() const;
+        // The player's quest log (Runtime/Quests; empty while stopped), for the editor's Quests window
+        const QuestLog& Quests() const;
+        // The Quests window's buttons while playing: "start" / "complete" / "fail" / "reset" a quest (as quest.* does)
+        bool QuestCommand(const std::string& command, const std::string& id);
 
         bool ConsumeQuitRequest();                             // true once after scene.quit()
         bool ConsumeRestartRequest();                           // true once after scene.restart()

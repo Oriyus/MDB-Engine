@@ -856,6 +856,7 @@ UsedAssets FindUsedAssets(const std::string& projectDir, const std::string& asse
         }
     }
     add("Data/database.json", "always read (the game database)");
+    add("Data/quests.json", "always read (the quests)");
     add("Data/input.json", "always read (input actions)");
     addFolder("Scripts/Lib", "always read (script libraries)");
     addFolder("Localization", "always read (string tables)");
@@ -926,7 +927,9 @@ namespace {
                 if (!escaped && j - b == from.size() && t.compare(b, j - b, from) == 0 && !st.empty() && st.back().Type == '{') {
                     const Frame& top = st.back();
                     bool hit = false;
-                    if (kind == "npc") hit = pending == "id" && top.Key == "npc";
+                    if (kind == "npc")                    // a scene's NPC, a quest's giver, a quest objective's kill target
+                        hit = (pending == "id" && top.Key == "npc") || pending == "giver" ||
+                              (pending == "npc" && top.Key.empty() && st.size() >= 2 && st[st.size() - 2].Type == '[' && st[st.size() - 2].Key == "objectives");
                     else if (kind == "item")
                         hit = pending == "item" && (top.Key == "pickup" ||
                               (top.Key.empty() && st.size() >= 2 && st[st.size() - 2].Type == '[' && st[st.size() - 2].Key == "inventory"));
@@ -1035,6 +1038,7 @@ void SelfTest(const std::string& dir, const std::function<void(bool, const std::
     write("Assets/Scripts/x.lua", lua);
     write("Assets/Dialogues/d.json", dlg);
     write("Assets/Data/database.json", dbText);
+    write("Assets/Data/quests.json", "{ \"quests\": [ { \"id\": \"q\", \"giver\": \"goblin\", \"objectives\": [ { \"id\": \"k\", \"kind\": \"kill\", \"npc\": \"goblin\" } ] } ] }\n");
 
     // a move, undone
     Plan p = PlanMoves(dir, assets, { { "Models/a.gltf", "Props/b.gltf" } });
@@ -1093,7 +1097,8 @@ void SelfTest(const std::string& dir, const std::function<void(bool, const std::
 
     // database ids
     Plan n = PlanIdRename(dir, assets, "npc", "goblin", "orc");
-    check(n.Changes.size() == 1 && n.ChangedFiles.size() == 1 && n.ChangedFiles[0] == "Assets/Scenes/s.json", "npc id: the scene's npc component only");
+    check(n.Changes.size() == 3 && n.ChangedFiles.size() == 2, "npc id: the scene's npc component, a quest's giver and kill target (" +
+          std::to_string(n.Changes.size()) + " in " + std::to_string(n.ChangedFiles.size()) + ")");
     bool nameMention = false;
     for (const auto& m : n.Mentions) nameMention = nameMention || (m.File == "Assets/Scenes/s.json" && m.Text.find("\"name\": \"goblin\"") != std::string::npos);
     check(nameMention, "  an entity named like it is a mention");

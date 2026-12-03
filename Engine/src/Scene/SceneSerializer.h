@@ -18,6 +18,7 @@ namespace Engine {
     class TerrainData;
     struct AnimGraph;
     struct GameDatabase;
+    struct QuestBook;
     struct UIDocument;
     struct MaterialDesc;
     class PrefabLibrary;
@@ -36,6 +37,8 @@ namespace Engine {
         std::function<std::shared_ptr<const AnimGraph>(const std::string&)> LoadAnimGraph;
         // The game database (Assets/Data/database.json); an empty one if there is no file. Cheap to call (cached).
         std::function<std::shared_ptr<const GameDatabase>()> LoadDatabase;
+        // The quests (Assets/Data/quests.json); an empty book if there is no file. Cheap to call (cached).
+        std::function<std::shared_ptr<const QuestBook>()> LoadQuests;
         // A UI layout ("UI/x.json"); null if missing or unreadable. Cheap to call (cached until the file changes).
         std::function<std::shared_ptr<const UIDocument>(const std::string&)> LoadUIDocument;
         // A material file ("Materials/x.mat"); the shared, live object (ResourceLibrary::LoadMaterial). Null for an empty path.

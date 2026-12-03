@@ -534,9 +534,8 @@ end
 
 -- ---- callbacks
 
--- Events from other scripts and dialogues (events.emit). The Sage's dialogue sends "quest_started".
+-- Events from other scripts and dialogues (events.emit). Quests announce themselves (journal.lua's notices).
 function on_event(self, name, data)
-    if name == "quest_started" then say("New quest: explore the cellar") end
     -- a goblin died (its loot is on the ground already): out of the fight, and the fight ends with the last one
     if name == "npc_died" then
         for i, u in ipairs(units) do
@@ -617,6 +616,8 @@ function on_update(self, dt)
     draw_toolbar(hero_turn)
     draw_save_menu()
     draw_target(mx, my, inside)
+    if input.key_pressed(Key.J) then journal.toggle() end   -- the quest journal (EngineAssets/Scripts/Lib/journal.lua)
+    journal.update()                                          -- its notices, the tracked quest, the window
     if input.key_pressed(Key.C) then toggle_combat() end
     if hero_turn and input.key_pressed(Key.Space) then end_turn() end
     if input.key_pressed(Key.F6) then save_to("quick") end

@@ -46,6 +46,7 @@
 #include "Scene/AssetPaths.h"
 #include "Core/InputMap.h"
 #include "Runtime/GameDatabase.h"
+#include "Runtime/Quests.h"
 #include "DialogueEditor.h"
 #include "Platform.h"
 #include "Projects.h"
@@ -54,6 +55,7 @@
 #include "AnimGraphEditor.h"
 #include "BehaviorTreeEditor.h"
 #include "DatabaseEditor.h"
+#include "QuestEditor.h"
 #include "StringTableEditor.h"
 #include "ProfilerWindow.h"
 #include "UIEditor.h"
@@ -63,7 +65,6 @@
 #include "Renderer/ShaderGraph.h"
 #include "Renderer/MaterialAsset.h"
 #include "ModelPreview.h"
-#include "Runtime/GameDatabase.h"
 #include "Runtime/Characters.h"
 #include "Animation/AnimGraph.h"
 
@@ -382,6 +383,16 @@ public:
             if (os != "1") m_Strings.SelectKey(os);
             if (EnvVar("MDB_SAVE_STRINGS") == "1") m_Strings.Save();   // re-save every table through the editor
         }
+        // The Quests window: edits go live; while playing it shows the game's log and its buttons drive it
+        m_Quests.OnChanged = [this](std::shared_ptr<const Engine::QuestBook> book) { m_Resources->SetQuests(std::move(book)); };
+        m_Quests.OnCommand = [this](const std::string& cmd, const std::string& id) {
+            if (!m_Session->Scripts().QuestCommand(cmd, id)) LOG_WARN("Quest {}: can't {} it now", id, cmd);
+        };
+        if (auto oq = EnvVar("MDB_OPEN_QUESTS"); !oq.empty()) {   // test hook: the Quests window ("1" or a quest id)
+            m_ShowQuests = true;
+            if (oq != "1") m_Quests.Select(oq);
+            if (EnvVar("MDB_SAVE_QUESTS") == "1") m_Quests.Save();   // re-save it through the editor
+        }
         if (auto od = EnvVar("MDB_OPEN_DATABASE"); !od.empty()) {   // test hook: the Database window ("1", "npc:<id>", "item:<id>")
             m_ShowDatabase = true;
             if (od.rfind("npc:", 0) == 0) m_Database.SelectNpc(od.substr(4));
@@ -571,7 +582,7 @@ public:
         bool kesc = EdgePressed(Key::Escape, m_EscDown);
         bool kp = EdgePressed(Key::P, m_PDown);
         const bool dialogueKeys = (m_ShowDialogue && m_Dialogue.IsFocused()) || (m_ShowAnimGraph && m_AnimGraph.IsFocused()) || (m_ShowBehaviorTree && m_BehaviorTree.IsFocused()) ||
-                                  (m_ShowDatabase && m_Database.IsFocused()) || (m_ShowUIEditor && m_UIEditor.IsFocused()) || (m_ShowSequencer && m_Sequencer.IsFocused()) ||
+                                  (m_ShowDatabase && m_Database.IsFocused()) || (m_ShowQuests && m_Quests.IsFocused()) || (m_ShowUIEditor && m_UIEditor.IsFocused()) || (m_ShowSequencer && m_Sequencer.IsFocused()) ||
                                   (m_ShowMaterialEditor && m_MaterialEditor.IsFocused()) || (m_ShowShaderGraph && m_ShaderGraph.IsFocused()) ||
                                   (m_ShowStrings && m_Strings.IsFocused());   // those editors have their own shortcuts
         // A closable game panel is up (inventory, a menu): Escape is its Back, not Stop
@@ -847,6 +858,14 @@ public:
                 ImGui::SetNextWindowDockID(vp->DockId, ImGuiCond_FirstUseEver);
             m_Database.Draw(&m_ShowDatabase);
         }
+        if (m_ShowQuests) {
+            if (ImGuiWindow* vp = ImGui::FindWindowByName("Viewport"); vp && vp->DockId)
+                ImGui::SetNextWindowDockID(vp->DockId, ImGuiCond_FirstUseEver);
+            m_Quests.NpcIds.clear();
+            for (const auto& n : m_Database.Data().Npcs) m_Quests.NpcIds.push_back(n.Id);
+            m_Quests.Live = m_PlayState != PlayState::Edit ? &m_Session->Scripts().Quests() : nullptr;
+            m_Quests.Draw(&m_ShowQuests);
+        }
         if (m_ShowStrings) {
             if (ImGuiWindow* vp = ImGui::FindWindowByName("Viewport"); vp && vp->DockId)
                 ImGui::SetNextWindowDockID(vp->DockId, ImGuiCond_FirstUseEver);
@@ -893,6 +912,7 @@ public:
         DrawMaterialQuitModal();
         DrawShaderGraphQuitModal();
         DrawDatabaseQuitModal();
+        DrawQuestsQuitModal();
         DrawStringsQuitModal();
         DrawUIQuitModal();
         DrawSequenceQuitModal();
@@ -962,6 +982,7 @@ public:
     // Quit (Esc in Edit mode or the window's close button): ask first if there are unsaved changes
     void RequestQuit() {
         if (m_Database.IsDirty() && !m_DbDiscarded) { m_AskDbQuit = true; m_ShowDatabase = true; return; }
+        if (m_Quests.IsDirty() && !m_QuestsDiscarded) { m_AskQuestsQuit = true; m_ShowQuests = true; return; }
         if (m_Strings.IsDirty() && !m_StringsDiscarded) { m_AskStringsQuit = true; m_ShowStrings = true; return; }
         if (m_UIEditor.IsDirty() && !m_UIDiscarded) { m_AskUIQuit = true; m_ShowUIEditor = true; return; }
         if (m_Sequencer.IsDirty() && !m_SeqDiscarded) { m_AskSeqQuit = true; m_ShowSequencer = true; return; }
@@ -1046,6 +1067,7 @@ public:
         unsaved(m_UIEditor.IsDirty(), "the UI Editor");
         unsaved(m_Sequencer.IsDirty(), "the Sequencer");
         unsaved(m_Database.IsDirty(), "the Database");
+        unsaved(m_Quests.IsDirty(), "the Quests window");
         unsaved(m_Strings.IsDirty(), "the String Tables");
         unsaved(m_History.IsDirty(), "the scene");
         m_BuildCheckOnly = false;
@@ -1309,6 +1331,7 @@ public:
 
     bool OnCloseRequested() override {
         if (m_Database.IsDirty() && !m_DbDiscarded && !m_QuitConfirmed) { m_AskDbQuit = true; m_ShowDatabase = true; return false; }
+        if (m_Quests.IsDirty() && !m_QuestsDiscarded && !m_QuitConfirmed) { m_AskQuestsQuit = true; m_ShowQuests = true; return false; }
         if (m_Strings.IsDirty() && !m_StringsDiscarded && !m_QuitConfirmed) { m_AskStringsQuit = true; m_ShowStrings = true; return false; }
         if (m_UIEditor.IsDirty() && !m_UIDiscarded && !m_QuitConfirmed) { m_AskUIQuit = true; m_ShowUIEditor = true; return false; }
         if (m_Sequencer.IsDirty() && !m_SeqDiscarded && !m_QuitConfirmed) { m_AskSeqQuit = true; m_ShowSequencer = true; return false; }
@@ -1460,6 +1483,21 @@ public:
         if (ImGui::Button("Discard", ImVec2(110, 0))) { m_AskStringsQuit = false; m_StringsDiscarded = true; ImGui::CloseCurrentPopup(); RequestQuit(); }
         ImGui::SameLine();
         if (ImGui::Button("Cancel", ImVec2(110, 0))) { m_AskStringsQuit = false; m_SwitchProject.clear(); ImGui::CloseCurrentPopup(); }
+        ImGui::EndPopup();
+    }
+
+    // Quitting with unsaved changes in the Quests window: asked first
+    void DrawQuestsQuitModal() {
+        if (m_AskQuestsQuit && !ImGui::IsPopupOpen("Unsaved quest changes")) ImGui::OpenPopup("Unsaved quest changes");
+        ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+        if (!ImGui::BeginPopupModal("Unsaved quest changes", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
+        ImGui::Text("The quests (%s) have unsaved changes.", Engine::QuestBook::kPath);
+        ImGui::Spacing();
+        if (ImGui::Button("Save", ImVec2(110, 0)) && m_Quests.Save()) { m_AskQuestsQuit = false; ImGui::CloseCurrentPopup(); RequestQuit(); }
+        ImGui::SameLine();
+        if (ImGui::Button("Discard", ImVec2(110, 0))) { m_AskQuestsQuit = false; m_QuestsDiscarded = true; ImGui::CloseCurrentPopup(); RequestQuit(); }
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel", ImVec2(110, 0))) { m_AskQuestsQuit = false; m_SwitchProject.clear(); ImGui::CloseCurrentPopup(); }
         ImGui::EndPopup();
     }
 
@@ -3180,6 +3218,7 @@ private:
             ImGui::MenuItem("AnimGraph Editor", nullptr, &m_ShowAnimGraph);
             ImGui::MenuItem("Behavior Tree Editor", nullptr, &m_ShowBehaviorTree);
             ImGui::MenuItem("Database", nullptr, &m_ShowDatabase);
+            ImGui::MenuItem("Quests", nullptr, &m_ShowQuests);
             ImGui::MenuItem("String Tables", nullptr, &m_ShowStrings);
             ImGui::MenuItem("Profiler", nullptr, &m_ShowProfiler);
             ImGui::MenuItem("UI Editor", nullptr, &m_ShowUIEditor);
@@ -4397,7 +4436,7 @@ private:
             return std::find(plan.ChangedFiles.begin(), plan.ChangedFiles.end(), "Assets/" + path) != plan.ChangedFiles.end();
         };
         if (plan.MoveFiles)
-            for (const char* fixed : { Engine::GameDatabase::kPath, Engine::InputMap::kPath })
+            for (const char* fixed : { Engine::GameDatabase::kPath, Engine::InputMap::kPath, Engine::QuestBook::kPath })
                 if (AssetRefs::MovedPath(fixed, moves)) return std::string("The engine reads Assets/") + fixed + " at that path: it can't move.";
         if (plan.MoveFiles)
             if (auto to = AssetRefs::MovedPath("Scenes/" + m_SceneFile, moves); to && to->rfind("Scenes/", 0) != 0)
@@ -4412,6 +4451,7 @@ private:
             { "UI Editor", m_UIEditor.Path(), m_UIEditor.IsDirty() },
             { "Sequencer", m_Sequencer.Path(), m_Sequencer.IsDirty() },
             { "Database window", Engine::GameDatabase::kPath, m_Database.IsDirty() },
+            { "Quests window", Engine::QuestBook::kPath, m_Quests.IsDirty() },
         };
         for (const Open& o : open)
             if (o.Dirty && touched(o.Path))
@@ -4461,6 +4501,7 @@ private:
         reopen(m_UIEditor);
         reopen(m_Sequencer);
         if (changed(Engine::GameDatabase::kPath) && !m_Database.IsDirty()) m_Database.Reload();
+        if (changed(Engine::QuestBook::kPath) && !m_Quests.IsDirty()) m_Quests.Reload();
 
         // Material and graph files whose contents were rewritten
         m_Resources->RefreshShaderGraphs([this](const std::string& p) { return m_ShaderGraph.Holds(p); });
@@ -4507,7 +4548,8 @@ private:
         for (auto [e, p] : m_Scene.Registry().view<PickupComponent>().each()) pickup(p);
         m_History.RewritePaths([&](EntitySnapshot& s) { if (s.Npc) npc(*s.Npc); if (s.Pickup) pickup(*s.Pickup); },
             [&](const std::string& key) { return AssetRefs::RewriteIdText(key, kind, from, to); });
-        (void)changedFiles;
+        if (std::find(changedFiles.begin(), changedFiles.end(), std::string("Assets/") + QuestBook::kPath) != changedFiles.end() && !m_Quests.IsDirty())
+            m_Quests.Reload();                 // its givers and kill targets were renamed on disk
     }
 
     void HandleAssetActions(const std::vector<AssetBrowser::Action>& actions) {
@@ -4572,6 +4614,7 @@ private:
                 break;
             case AssetBrowser::Action::OpenExternal:
                 if (a.Path == Engine::GameDatabase::kPath) { m_ShowDatabase = true; ImGui::SetWindowFocus("###DatabaseEditor"); break; }
+                if (a.Path == Engine::QuestBook::kPath) { m_ShowQuests = true; ImGui::SetWindowFocus("###QuestEditor"); break; }
                 if (a.Path.rfind("Localization/", 0) == 0 && a.Path.find('/', 13) == std::string::npos && a.Path.size() > 18 &&
                     a.Path.compare(a.Path.size() - 5, 5, ".json") == 0) { m_ShowStrings = true; ImGui::SetWindowFocus("###StringTables"); break; }
                 if (!Platform::OpenWithSystem(m_Assets.Absolute(a.Path))) LOG_WARN("No program opens {}", a.Path);
@@ -8088,6 +8131,9 @@ private:
     BehaviorTreeEditor m_BehaviorTree{ Projects::Current().AssetDir() };   // the Behavior Tree Editor (Window menu, or a tree in Assets)
     bool  m_ShowBehaviorTree = false;
     DatabaseEditor m_Database{ Projects::Current().AssetDir() };   // the Database window (items, NPCs, stats)
+    QuestEditor m_Quests{ Projects::Current().AssetDir() };        // the Quests window (Data/quests.json)
+    bool  m_ShowQuests = false;
+    bool  m_AskQuestsQuit = false, m_QuestsDiscarded = false;
     bool  m_ShowDatabase = false;
     bool  m_AskDbQuit = false, m_DbDiscarded = false;
     StringTableEditor m_Strings{ Projects::Current().AssetDir() };   // the String Tables window (Assets/Localization)

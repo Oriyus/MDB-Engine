@@ -18,6 +18,7 @@ namespace Engine {
     class TerrainData;
     struct AnimGraph;
     struct GameDatabase;
+    struct QuestBook;
     struct UIDocument;
     struct MaterialAsset;
     struct MaterialDesc;
@@ -71,6 +72,9 @@ namespace Engine {
         std::shared_ptr<const GameDatabase> LoadDatabase();
         // The editor's live copy (edited while the game runs): what LoadDatabase returns until the file changes again
         void SetDatabase(std::shared_ptr<const GameDatabase> db);
+        // The quests (QuestBook::kPath), the same way: cached until the file changes, the editor's live copy until then
+        std::shared_ptr<const QuestBook> LoadQuests();
+        void SetQuests(std::shared_ptr<const QuestBook> book);
         // A UI layout ("UI/x.json", made in the UI Editor), cached until the file changes. Null if missing or unreadable.
         std::shared_ptr<const UIDocument> LoadUIDocument(const std::string& path);
         // The editor's live copy (edited while the game runs): what LoadUIDocument returns until the file changes again
@@ -148,6 +152,8 @@ namespace Engine {
         std::shared_ptr<const GameDatabase> m_Database;
         std::filesystem::file_time_type m_DatabaseStamp{};
         bool m_DatabaseLive = false;
+        std::shared_ptr<const QuestBook> m_Quests;
+        std::filesystem::file_time_type m_QuestsStamp{};
         struct CachedUI { std::shared_ptr<const UIDocument> Data; std::filesystem::file_time_type Stamp; bool Missing = false; };
         std::unordered_map<std::string, CachedUI> m_UIDocs;                       // by path
         std::unordered_map<std::string, std::shared_ptr<Texture2D>> m_DataTextures;   // linear maps, packed maps

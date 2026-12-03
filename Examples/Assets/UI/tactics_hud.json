@@ -25,7 +25,7 @@
         { "type": "label", "visible": "not combat",
           "text": "Exploring: click the ground to walk. Walk near an enemy, or press {b}C{/b}, to fight." },
         { "type": "label", "visible": "not combat", "muted": true, "size": 16,
-          "text": "Q / E turn the camera.  I inventory.  F6 / F9 quicksave / quickload." },
+          "text": "Q / E turn the camera.  I inventory.  J journal.  F6 / F9 quicksave / quickload." },
         { "type": "label", "visible": "combat and turn_name ~= nil", "text": "Combat: {=turn_name} is moving..." },
         { "type": "label", "visible": "combat and turn_name == nil", "text": "Combat: {#9fd0ff}your turn{/}" },
         { "type": "bar", "value": "health / max_health", "h": 20, "color": [0.8, 0.22, 0.2],

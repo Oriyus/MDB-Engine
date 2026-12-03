@@ -1065,6 +1065,21 @@ function on_event(self, name, data) if name == "stream_loaded" then log(data.sce
 <p>Item kinds: text (bold or regular font, optional shadow), rect, border, image (optionally 9-slice), button, clip push/pop. Fonts are Segoe UI Bold and Regular at 64 px.</p>
 </section>
 
+<section class="doc" data-group="Engine" id="engine-quests">
+<h2>Quests</h2>
+<p>Quests are designed in one file, <code>Assets/Data/quests.json</code>, edited in the editor's <a href="#editor-quests">Quests window</a>, and driven by scripts through <a href="#script-quests"><code>quest.*</code></a>. Each quest has an id, a title, a description, a category (<code>main</code> or <code>side</code>), the NPC who gives it, a rewards text, its <b>objectives</b>, the quests that start when it completes (<code>next</code>) and Lua statements run when it starts, completes or fails.</p>
+<p>Objectives come in four kinds, so most need no script at all:</p>
+<ul>
+  <li><b>count</b>: scripts add progress with <code>quest.progress(quest, objective [, n])</code> until the target.</li>
+  <li><b>event</b>: every <code>events.emit</code> of the named event adds 1 (the tactics chest sends <code>chest_opened</code>).</li>
+  <li><b>kill</b>: every death of an NPC of that database id adds 1.</li>
+  <li><b>check</b>: done once a Lua expression is true (tested four times a second), e.g. <code>(game.gold or 0) &gt;= 50</code> or <code>level.current() == "tactics_cellar.json"</code>.</li>
+</ul>
+<p>An objective may be <b>optional</b> (not needed to complete the quest) or <b>hidden</b> (shown once it has progress). Objective text fills in <code>{count}</code> and <code>{target}</code>; titles and texts take UI markup and <code>{@key}</code> string table keys. A quest completes by itself when every required objective is done, unless <code>autoComplete</code> is off (then only <code>quest.complete</code> finishes it).</p>
+<p>The player's <b>quest log</b> (status, progress, notes, the tracked quest, play time) is saved with the game: it travels with <code>game</code> through save slots, level changes and restarts.</p>
+<p><b>The journal</b> (<code>EngineAssets/Scripts/Lib/journal.lua</code>, loaded for every script): call <code>journal.update()</code> every frame from one script for short notices (a new quest, an objective done, a quest completed or failed), a tracker in the top right corner with the tracked quest's objectives, and, after <code>journal.toggle()</code>, a window with Active / Completed / Failed tabs, the quest's description, objectives, reward, notes and a Track button. The tactics example opens it with <b>J</b>; its Sage starts <i>The Sage's errand</i>, which leads on to <i>Goblin trouble</i>.</p>
+</section>
+
 <section class="doc" data-group="Engine" id="engine-dialogue">
 <h2>Dialogue format</h2>
 <p>Dialogues are JSON files in <code>Assets/Dialogues</code>, edited visually in the editor's <a href="#editor-dialogue">Dialogue Editor</a> and played by <code>Scripts/Lib/dialogue.lua</code>.</p>
@@ -1273,7 +1288,8 @@ function on_event(self, name, data) if name == "stream_loaded" then log(data.sce
 <tr><td><code>level_load_test.lua</code></td><td>Level changes read in the background: the old level keeps running while <code>level.loading()</code> rises, the new one is entered, <code>level.preload</code>, a missing level refused (11; <code>MDB_SCENE=demo.json</code>)</td></tr>
 <tr><td><code>anim_save_test.lua</code></td><td>Animators in save games: graph state, phase and parameters, a cross-fade in progress, a clip's time (12; <code>MDB_SCENE=demo.json</code>)</td></tr>
 <tr><td><code>ui_test.lua</code></td><td>Laid-out UI with a simulated pointer (21)</td></tr>
-<tr><td><code>dialogue_test.lua</code></td><td>Dialogue runner on the Sage's dialogue (31)</td></tr>
+<tr><td><code>dialogue_test.lua</code></td><td>Dialogue runner on the Sage's dialogue (32)</td></tr>
+<tr><td><code>quest_test.lua</code></td><td>Quests: define (errors), start / status, count, event, kill and check objectives, hidden and optional ones, completing by itself with onComplete and the next quest, quest events, fail / reset, list / tracked / track, notes, the journal's notices, the quests file, and the log kept by a save game (35; <code>MDB_SCENE=demo.json MDB_SAVE_DIR=&lt;folder&gt;</code>)</td></tr>
 <tr><td><code>anim_graph_test.lua</code></td><td>Animation graphs on a spawned fox: states, blend, conditions, triggers, Any State, exit time, play_state, an additive layer weight (17)</td></tr>
 <tr><td><code>blend2d_test.lua</code></td><td>2D blend spaces on a spawned fox (<code>AnimGraphs/fox_2d.json</code>): directional and cartesian weights against worked values, sums and smoothness over a sweep, the blended phase rate, <code>blend_weights</code> (15)</td></tr>
 <tr><td><code>sequence_sub_test.lua</code></td><td>Bezier eases (handles, overshoot, per value), sub-sequences seeked and played (start, speed, bindings, held end, looping, events named after the play), a sequence playing itself, a missing file (17, web too)</td></tr>
@@ -1318,7 +1334,8 @@ MDBEditor.exe &gt; log.txt</code></pre>
 <tr><td><code>MDB_WINDOWED=1</code></td><td>A plain 1600 × 900 window instead of maximized</td></tr>
 <tr><td><code>MDB_DEMO=script|coinrush|tactics|cellar|terrain</code></td><td>Build an example level</td></tr>
 <tr><td><code>MDB_TERRAIN_TOOL=raise|smooth|flatten|noise|paint[:1-4]|scatter[:items]</code></td><td>Pick that terrain brush (with <code>MDB_SELECT=Terrain</code>), for scripted brush tests; <code>scatter:a.gltf,b.gltf</code> also sets the items</td></tr>
-<tr><td><code>MDB_OPEN_DATABASE=1|npc:&lt;id&gt;|item:&lt;id&gt;</code></td><td>Open the Database window (on that entry); with <code>MDB_SAVE_DATABASE=1</code> it saves the database through the editor</td></tr>
+<tr><td><code>MDB_OPEN_DATABASE=1
+<tr><td><code>MDB_OPEN_QUESTS=1|&lt;quest id&gt;</code></td><td>Open the Quests window (on that quest); with <code>MDB_SAVE_QUESTS=1</code> it saves the quests through the editor</td></tr>|npc:&lt;id&gt;|item:&lt;id&gt;</code></td><td>Open the Database window (on that entry); with <code>MDB_SAVE_DATABASE=1</code> it saves the database through the editor</td></tr>
 <tr><td><code>MDB_OPEN_SEQUENCE=Sequences/x.json</code></td><td>Open the Sequencer on that sequence; <code>MDB_SAVE_SEQUENCE=1</code> re-saves it, <code>MDB_SEQUENCE_PREVIEW=&lt;seconds&gt;</code> previews it at that time (with Camera view)</td></tr>
 <tr><td><code>MDB_OPEN_UI=UI/x.json[#widget]</code></td><td>Open the UI Editor on that layout (that widget selected); with <code>MDB_SAVE_UI=1</code> it saves it through the editor</td></tr>
 <tr><td><code>MDB_SCATTER_FILL=1</code></td><td>With the scatter tool and a selected terrain: run Fill terrain once (then <code>MDB_AUTOPLAY</code> presses Play)</td></tr>
@@ -1618,11 +1635,17 @@ MDBEditor.exe &gt; log.txt</code></pre>
 </ul>
 </section>
 
+<section class="doc" data-group="Editor" id="editor-quests">
+<h2>Quests window</h2>
+<p><b>Window &gt; Quests</b> (or double-click <code>Data/quests.json</code> in Assets) edits the <a href="#engine-quests">quests</a>: the list on the left (search, <b>+ New</b>, right-click Duplicate / Delete), the selected quest on the right: id (renaming updates the next lists), title, category, giver (the database's NPCs), description, rewards, <b>Completes by itself</b>, the objectives (kind, target, event, NPC or condition, optional, hidden; right-click to move or delete), next quests and the Lua run on start / complete / fail. The problems line names empty or repeated ids, objectives missing what their kind needs, unknown NPCs and next quests, and chains that lead back to themselves. Ctrl+S saves, Ctrl+Z / Ctrl+Y undo, Ctrl+D duplicates, Delete deletes. Every change goes live: a running game reads the new definitions at once.</p>
+<p>While playing, each quest shows its state in the game (and each objective its count), with <b>Start</b>, <b>Complete</b>, <b>Fail</b> and <b>Reset</b> buttons for trying a quest out. Renaming an NPC's id in the Database window updates the quests' givers and kill targets too.</p>
+</section>
+
 <section class="doc" data-group="Editor" id="editor-database">
 <h2>Database window</h2>
 <p><b>Window &gt; Database</b> (or double-click <code>Data/database.json</code> in Assets) edits the <a href="#engine-database">game database</a> in three tabs: <b>Items</b>, <b>NPCs</b> and <b>Stats</b>. Left: the list with a search box, <b>+ New</b>, and a right-click menu (Duplicate, Delete). Right: the selected entry. At the bottom: the problems (repeated or empty ids, unknown items or stats, missing files, consumables that do nothing); hover to read them.</p>
 <ul>
-  <li><b>Ids</b> are what scripts use (<code>db.item("potion")</code>). Renaming one (Enter, or leaving the field) updates the references inside the database (inventories, effects, NPC stat values, ceilings); scenes keep the NPC ids they have.</li>
+  <li><b>Ids</b> are what scripts use (<code>db.item("potion")</code>). Renaming one (Enter, or leaving the field) updates the references inside the database (inventories, effects, NPC stat values, ceilings), and an NPC or item id also in every scene, prefab and quest (see <a href="#editor-assets">Undo for file operations</a>).</li>
   <li><b>Pickers</b> for icon, model, animation graph, script and dialogue list the files under Assets; you can also drop a file from the Assets panel on them. An NPC's dialogue and animation graph have <b>Edit</b> buttons that open them in their editors.</li>
   <li><b>Effects</b> are rows: when (On use / Equipped / On hit), kind (Add / Modifier / Over time / Event), stat (or event name), amount and, where it applies, seconds. Each shows a plain summary below it ("On hit: -1 health per second for 4 s").</li>
   <li><b>NPC stats</b>: tick a stat to give the NPC its own value; unticked ones use the stat's default. <b>Inventory</b> rows: item, count, chance, drop, equipped (only items with a slot). Drag an item from the Items list onto a row's item.</li>
@@ -2034,6 +2057,30 @@ for _, p in ipairs(scene.pickups(self.position, 1.5)) do   -- items lying near, 
 end
 scene.spawn_pickup("gold", 10, vec3(0, 0, 0))
 for _, e in ipairs(scene.npcs("goblin")) do end    -- living NPCs (of an id); scene.npcs(id, true) adds the dead</code></pre>
+</section>
+
+<section class="doc" data-group="Scripting" id="script-quests">
+<h2>Quests</h2>
+<p>The <a href="#engine-quests">quests</a> of <code>Data/quests.json</code> (or defined for one Play with <code>quest.define</code>). An unknown quest or objective id is a script error.</p>
+<pre><code class="lua">quest.start("cellar_chest")              -- false if it is active or completed already (a failed one starts over)
+quest.status("cellar_chest")             -- "inactive", "active", "completed" or "failed"; also quest.active(id), quest.completed(id)
+quest.progress("goblin_trouble", "goblins")       -- +1 (or + n); returns the count. set_progress(id, objective, n) replaces it
+quest.complete_objective("cellar_chest", "chest") -- any kind
+quest.complete("x"); quest.fail("x"); quest.reset("x")   -- reset: back to inactive, progress dropped
+local o = quest.objective("goblin_trouble", "goblins")   -- { id, text (filled in), kind, count, target, done, optional, hidden, shown }
+local q = quest.get("cellar_chest")      -- { id, title, description, category, giver, rewards, status, tracked, started, finished,
+                                         --   objectives = { ... }, notes = { { time, text } }, next = { ids } }
+for _, q in ipairs(quest.list()) do end  -- the started ones in the order they started; list("active" | "completed" | "failed" |
+                                         --   "inactive" | "all")
+quest.track("goblin_trouble"); local t = quest.tracked()   -- the HUD's quest (default: the active one started last)
+quest.note("cellar_chest", "The pad glows in the south-west corner.")   -- a journal line
+quest.define({ id = "fetch", title = "Fetch", objectives = { { id = "a", text = "Bring it", kind = "event", event = "brought" } } })
+quest.revision()                         -- changes whenever the log does (redraw only then)</code></pre>
+<p>Events: <code>quest_started</code> and <code>quest_completed</code> / <code>quest_failed</code> { quest, title }, <code>quest_updated</code> { quest, objective, count, target }, <code>objective_completed</code> { quest, objective }. Dialogue conditions and actions can use <code>quest</code> too: <code>quest.active("cellar_chest")</code>, <code>quest.start("x")</code>.</p>
+<pre><code class="lua">function on_update(self, dt)
+    if input.key_pressed(Key.J) then journal.toggle() end
+    journal.update()            -- notices, tracker, the window; journal.update{ tracker = false, notices = false }
+end</code></pre>
 </section>
 
 <section class="doc" data-group="Scripting" id="script-animation">

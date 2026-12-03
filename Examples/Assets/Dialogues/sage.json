@@ -111,7 +111,7 @@
       "type": "line"
     },
     {
-      "action": "game.quest_cellar = game.quest_cellar or \"started\"",
+      "action": "game.quest_cellar = game.quest_cellar or \"started\"; quest.start(\"cellar_chest\")",
       "choices": [
         {
           "action": "",
@@ -123,7 +123,7 @@
           "why": ""
         }
       ],
-      "event": "quest_started",
+      "event": "errand_given",
       "id": 6,
       "next": 0,
       "pos": [

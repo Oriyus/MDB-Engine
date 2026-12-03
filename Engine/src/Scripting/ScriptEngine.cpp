@@ -29,6 +29,7 @@
 #include "Runtime/UIDocument.h"
 #include "Runtime/GameDatabase.h"
 #include "Runtime/Characters.h"
+#include "Runtime/Quests.h"
 #include "Scene/Cloth.h"
 #include "Core/Input.h"
 #include "Core/Rumble.h"
@@ -314,6 +315,22 @@ namespace Engine {
         void PrepareNpcs(Scene& scene);
         void TickNpcs(Scene& scene, float dt);
         void Kill(entt::entity h);                        // dies: drops, "npc_died", removed (deferred)
+        // ---- quests (BindQuests; Runtime/Quests): the definitions (Assets/Data/quests.json, or quest.define for one
+        // Play) and the player's log (saved with `game`: CaptureState writes it as game["$quests"])
+        QuestLog Quests;
+        std::shared_ptr<const QuestBook> QuestFile;
+        std::map<std::string, QuestDef> InlineQuests;
+        std::unordered_map<std::string, sol::protected_function> QuestCode;   // "e:" / "s:" + code
+        std::set<std::string> QuestCodeFailed;
+        float QuestCheckTimer = 0.0f;
+        void BindQuests();
+        const QuestDef* QuestDefOf(const std::string& id);
+        void QuestApply(std::vector<QuestChange>& changes);     // events, onStart / onComplete / onFail, next quests
+        void QuestOnEvent(const std::string& name, const sol::object& data);   // event / kill objectives
+        void UpdateQuests(float dt);                             // play time, check objectives
+        sol::object QuestRun(const std::string& code, bool expression, const std::string& where);
+        sol::table QuestTable(const QuestDef& def);
+        std::vector<const QuestDef*> AllQuestDefs();
         void Outcome(entt::entity h, const std::string& item, const Characters::Outcome& o);
         sol::object Record(const char* table, const std::string& id);   // a database record as a Lua table
         std::vector<ScriptUIItem> UI;                     // ui.* calls of the current frame
@@ -4801,6 +4818,7 @@ namespace Engine {
         });
 
         BindDatabase();             // db.*, e.npc, e.pickup, scene.spawn_npc / spawn_pickup / pickups / npcs
+        BindQuests();               // quest.*
         BindMaterials();            // material.get / set / exists
         BindUIDocuments();          // ui.show
         BindBehaviors();            // e.behavior, e:add_behavior, behavior.*
@@ -5105,6 +5123,279 @@ namespace Engine {
         });
     }
 
+    // ---------------------------------------------------------------- quests
+    const QuestDef* ScriptEngine::Impl::QuestDefOf(const std::string& id) {
+        if (auto it = InlineQuests.find(id); it != InlineQuests.end()) return &it->second;
+        if (Resources.LoadQuests) QuestFile = Resources.LoadQuests();
+        return QuestFile ? QuestFile->Quest(id) : nullptr;
+    }
+
+    std::vector<const QuestDef*> ScriptEngine::Impl::AllQuestDefs() {
+        std::vector<const QuestDef*> out;
+        if (Resources.LoadQuests) QuestFile = Resources.LoadQuests();
+        if (QuestFile) for (const auto& q : QuestFile->Quests) if (!InlineQuests.count(q.Id)) out.push_back(&q);
+        for (const auto& [id, q] : InlineQuests) out.push_back(&q);
+        return out;
+    }
+
+    sol::object ScriptEngine::Impl::QuestRun(const std::string& code, bool expression, const std::string& where) {
+        const std::string key = (expression ? "e:" : "s:") + code;
+        if (QuestCodeFailed.count(key)) return sol::make_object(*Lua, sol::lua_nil);
+        auto it = QuestCode.find(key);
+        if (it == QuestCode.end()) {
+            sol::load_result r = Lua->load(expression ? "return (" + code + ")" : code, "=" + where);
+            if (!r.valid()) {
+                sol::error err = r;
+                ReportError("[script] " + where + ": " + err.what());
+                QuestCodeFailed.insert(key);
+                return sol::make_object(*Lua, sol::lua_nil);
+            }
+            it = QuestCode.emplace(key, r.get<sol::protected_function>()).first;
+        }
+        sol::protected_function_result res = it->second();
+        if (!res.valid()) {
+            sol::error err = res;
+            ReportError("[script] " + where + ": " + err.what());
+            QuestCodeFailed.insert(key);               // reported once
+            return sol::make_object(*Lua, sol::lua_nil);
+        }
+        return res.get<sol::object>();
+    }
+
+    void ScriptEngine::Impl::QuestApply(std::vector<QuestChange>& changes) {
+        for (size_t i = 0; i < changes.size(); i++) {
+            const QuestChange c = changes[i];
+            const QuestDef* def = QuestDefOf(c.Quest);
+            if (!def) continue;
+            using W = QuestChange::What;
+            switch (c.Kind) {
+            case W::Started:
+                Events.push_back({ "quest_started", sol::make_object(*Lua, Lua->create_table_with("quest", c.Quest, "title", def->Title)) });
+                if (!def->OnStart.empty()) QuestRun(def->OnStart, false, "quest " + c.Quest + " onStart");
+                break;
+            case W::Updated:
+                Events.push_back({ "quest_updated", sol::make_object(*Lua, Lua->create_table_with("quest", c.Quest, "objective", c.Objective,
+                                                                                                  "count", c.Count, "target", c.Target)) });
+                break;
+            case W::ObjectiveDone:
+                Events.push_back({ "objective_completed", sol::make_object(*Lua, Lua->create_table_with("quest", c.Quest, "objective", c.Objective)) });
+                break;
+            case W::Completed:
+                Events.push_back({ "quest_completed", sol::make_object(*Lua, Lua->create_table_with("quest", c.Quest, "title", def->Title)) });
+                if (!def->OnComplete.empty()) QuestRun(def->OnComplete, false, "quest " + c.Quest + " onComplete");
+                for (const std::string& n : def->Next)
+                    if (const QuestDef* nd = QuestDefOf(n)) Quests.Start(*nd, changes);
+                    else ReportError("[script] quest " + c.Quest + ": next quest '" + n + "' doesn't exist");
+                break;
+            case W::Failed:
+                Events.push_back({ "quest_failed", sol::make_object(*Lua, Lua->create_table_with("quest", c.Quest, "title", def->Title)) });
+                if (!def->OnFail.empty()) QuestRun(def->OnFail, false, "quest " + c.Quest + " onFail");
+                break;
+            }
+        }
+    }
+
+    void ScriptEngine::Impl::QuestOnEvent(const std::string& name, const sol::object& data) {
+        if (Quests.All().empty()) return;
+        std::string npc;
+        if (name == "npc_died" && data.is<sol::table>()) npc = data.as<sol::table>().get<sol::optional<std::string>>("npc").value_or("");
+        std::vector<QuestChange> changes;
+        std::vector<std::string> active;
+        for (const auto& [id, s] : Quests.All()) if (s.Status == QuestStatus::Active) active.push_back(id);
+        for (const std::string& id : active) {
+            const QuestDef* def = QuestDefOf(id);
+            if (!def) continue;
+            for (const auto& o : def->Objectives) {
+                const bool hit = (o.Kind == ObjectiveKind::Event && o.Event == name) ||
+                                 (o.Kind == ObjectiveKind::Kill && !npc.empty() && o.Npc == npc);
+                if (hit && Quests.Status(id) == QuestStatus::Active) Quests.Progress(*def, o.Id, 1, changes);
+            }
+        }
+        QuestApply(changes);
+    }
+
+    void ScriptEngine::Impl::UpdateQuests(float dt) {
+        Quests.Time += dt;
+        QuestCheckTimer -= dt;
+        if (QuestCheckTimer > 0.0f || Quests.All().empty()) return;
+        QuestCheckTimer = 0.25f;
+        std::vector<QuestChange> changes;
+        std::vector<std::string> active;
+        for (const auto& [id, s] : Quests.All()) if (s.Status == QuestStatus::Active) active.push_back(id);
+        for (const std::string& id : active) {
+            const QuestDef* def = QuestDefOf(id);
+            if (!def) continue;
+            for (const auto& o : def->Objectives) {
+                if (o.Kind != ObjectiveKind::Check || o.Check.empty() || Quests.ObjectiveDone(id, o.Id) || Quests.Status(id) != QuestStatus::Active) continue;
+                const sol::object v = QuestRun(o.Check, true, "quest " + id + " objective " + o.Id);
+                if (v.valid() && v.get_type() != sol::type::lua_nil && !(v.is<bool>() && !v.as<bool>()))
+                    Quests.CompleteObjective(*def, o.Id, changes);
+            }
+        }
+        QuestApply(changes);
+    }
+
+    sol::table ScriptEngine::Impl::QuestTable(const QuestDef& def) {
+        const QuestState* s = Quests.State(def.Id);
+        const QuestStatus status = s ? s->Status : QuestStatus::Inactive;
+        sol::table t = Lua->create_table_with("id", def.Id, "title", def.Title, "description", def.Description, "category", def.Category,
+                                              "giver", def.Giver, "rewards", def.Rewards, "status", QuestStatusName(status),
+                                              "tracked", Quests.Tracked == def.Id, "auto_complete", def.AutoComplete);
+        if (s) { t["started"] = s->Started; t["order"] = s->Order; if (s->Finished >= 0.0f) t["finished"] = s->Finished; }
+        sol::table objs = Lua->create_table();
+        int i = 1;
+        for (const auto& o : def.Objectives) {
+            const int count = Quests.Count(def.Id, o.Id);
+            const bool done = Quests.ObjectiveDone(def.Id, o.Id);
+            std::string text = o.Text;
+            for (auto [key, val] : { std::pair<std::string, int>{ "{count}", count }, { "{target}", o.Target } })
+                for (size_t p = text.find(key); p != std::string::npos; p = text.find(key, p)) text.replace(p, key.size(), std::to_string(val));
+            const bool shown = !o.Hidden || count > 0 || done || (status != QuestStatus::Active && status != QuestStatus::Inactive);
+            objs[i++] = Lua->create_table_with("id", o.Id, "text", text, "kind", ObjectiveKindName(o.Kind), "count", count, "target", o.Target,
+                                               "done", done, "optional", o.Optional, "hidden", o.Hidden, "shown", shown);
+        }
+        t["objectives"] = objs;
+        sol::table notes = Lua->create_table();
+        if (s) { int n = 1; for (const auto& note : s->Notes) notes[n++] = Lua->create_table_with("time", note.Time, "text", note.Text); }
+        t["notes"] = notes;
+        sol::table next = Lua->create_table();
+        for (size_t k = 0; k < def.Next.size(); k++) next[k + 1] = def.Next[k];
+        t["next"] = next;
+        return t;
+    }
+
+    void ScriptEngine::Impl::BindQuests() {
+        sol::state& lua = *Lua;
+        sol::table q = lua.create_named_table("quest");
+        auto need = [this](const std::string& id) -> const QuestDef& {
+            const QuestDef* d = QuestDefOf(id);
+            if (!d) throw std::runtime_error("quest: no quest '" + id + "' (Assets/Data/quests.json or quest.define)");
+            return *d;
+        };
+        auto needObjective = [](const QuestDef& d, const std::string& obj) {
+            if (!d.Objective(obj)) throw std::runtime_error("quest " + d.Id + ": no objective '" + obj + "'");
+        };
+        q.set_function("exists", [this](const std::string& id) { return QuestDefOf(id) != nullptr; });
+        q.set_function("start", [this, need](const std::string& id) {
+            std::vector<QuestChange> ch;
+            const bool ok = Quests.Start(need(id), ch);
+            QuestApply(ch);
+            return ok;
+        });
+        q.set_function("complete", [this, need](const std::string& id) {
+            std::vector<QuestChange> ch;
+            const bool ok = Quests.Complete(need(id), ch);
+            QuestApply(ch);
+            return ok;
+        });
+        q.set_function("fail", [this, need](const std::string& id) {
+            std::vector<QuestChange> ch;
+            const bool ok = Quests.Fail(need(id), ch);
+            QuestApply(ch);
+            return ok;
+        });
+        q.set_function("reset", [this, need](const std::string& id) { need(id); return Quests.Reset(id); });
+        q.set_function("status", [this, need](const std::string& id) { need(id); return std::string(QuestStatusName(Quests.Status(id))); });
+        q.set_function("active", [this, need](const std::string& id) { need(id); return Quests.Status(id) == QuestStatus::Active; });
+        q.set_function("completed", [this, need](const std::string& id) { need(id); return Quests.Status(id) == QuestStatus::Completed; });
+        q.set_function("progress", [this, need, needObjective](const std::string& id, const std::string& obj, sol::optional<int> n) {
+            const QuestDef& d = need(id);
+            needObjective(d, obj);
+            std::vector<QuestChange> ch;
+            Quests.Progress(d, obj, n.value_or(1), ch);
+            QuestApply(ch);
+            return Quests.Count(id, obj);
+        });
+        q.set_function("set_progress", [this, need, needObjective](const std::string& id, const std::string& obj, int n) {
+            const QuestDef& d = need(id);
+            needObjective(d, obj);
+            std::vector<QuestChange> ch;
+            Quests.Progress(d, obj, n, ch, true);
+            QuestApply(ch);
+            return Quests.Count(id, obj);
+        });
+        q.set_function("complete_objective", [this, need, needObjective](const std::string& id, const std::string& obj) {
+            const QuestDef& d = need(id);
+            needObjective(d, obj);
+            std::vector<QuestChange> ch;
+            const bool ok = Quests.CompleteObjective(d, obj, ch);
+            QuestApply(ch);
+            return ok;
+        });
+        q.set_function("objective", [this, need, needObjective](const std::string& id, const std::string& obj) {
+            const QuestDef& d = need(id);
+            needObjective(d, obj);
+            sol::table objs = QuestTable(d)["objectives"];
+            for (size_t i = 0; i < d.Objectives.size(); i++) if (d.Objectives[i].Id == obj) return objs.get<sol::table>(i + 1);
+            return Lua->create_table();
+        });
+        q.set_function("get", [this](const std::string& id) -> sol::object {
+            const QuestDef* d = QuestDefOf(id);
+            return d ? sol::make_object(*Lua, QuestTable(*d)) : sol::make_object(*Lua, sol::lua_nil);
+        });
+        // list([status | "all"]): the quests with that status (default: every started one), in the order they started
+        // ("all" adds the not-started ones after, in file order)
+        q.set_function("list", [this](sol::optional<std::string> which) {
+            const std::string w = which.value_or("started");
+            QuestStatus st = QuestStatus::Active;
+            const bool byStatus = w != "all" && w != "started";
+            if (byStatus && !QuestStatusFromName(w, st)) throw std::runtime_error("quest.list: unknown status '" + w + "' (inactive, active, completed, failed, started, all)");
+            std::vector<const QuestDef*> defs = AllQuestDefs();
+            std::stable_sort(defs.begin(), defs.end(), [this](const QuestDef* a, const QuestDef* b) {
+                const QuestState* sa = Quests.State(a->Id);
+                const QuestState* sb = Quests.State(b->Id);
+                const int oa = sa ? sa->Order : 1 << 30, ob = sb ? sb->Order : 1 << 30;
+                return oa < ob;
+            });
+            sol::table t = Lua->create_table();
+            int i = 1;
+            for (const QuestDef* d : defs) {
+                const QuestStatus s = Quests.Status(d->Id);
+                if (byStatus ? s != st : (w == "started" && s == QuestStatus::Inactive)) continue;
+                t[i++] = QuestTable(*d);
+            }
+            return t;
+        });
+        q.set_function("track", [this](sol::optional<std::string> id) {
+            if (id && !id->empty() && Quests.Status(*id) != QuestStatus::Active) return false;
+            Quests.Tracked = id.value_or("");
+            return true;
+        });
+        // tracked(): the quest the HUD follows: the one chosen, else the active one started last; nil if none
+        q.set_function("tracked", [this]() -> sol::object {
+            std::string id = Quests.Tracked;
+            if (id.empty() || Quests.Status(id) != QuestStatus::Active) {
+                id.clear();
+                int best = -1;
+                for (const auto& [qid, s] : Quests.All())
+                    if (s.Status == QuestStatus::Active && s.Order > best && QuestDefOf(qid)) { best = s.Order; id = qid; }
+            }
+            const QuestDef* d = id.empty() ? nullptr : QuestDefOf(id);
+            return d ? sol::make_object(*Lua, QuestTable(*d)) : sol::make_object(*Lua, sol::lua_nil);
+        });
+        q.set_function("note", [this, need](const std::string& id, const std::string& text) { need(id); return Quests.AddNote(id, text); });
+        q.set_function("revision", [this]() { return Quests.Revision(); });
+        q.set_function("time", [this]() { return Quests.Time; });
+        // define(table): a quest for this Play only (tests, generated quests), in the file's JSON form; replaces one of that id
+        q.set_function("define", [this](sol::table t) {
+            QuestDef d;
+            std::string error;
+            if (!QuestBook::QuestFromJson(ToJson(t), d, &error)) throw std::runtime_error("quest.define: " + error);
+            if (d.Id.empty()) throw std::runtime_error("quest.define: the quest needs an id");
+            for (const auto& o : d.Objectives) if (o.Id.empty()) throw std::runtime_error("quest.define: " + d.Id + ": an objective needs an id");
+            InlineQuests[d.Id] = d;
+            QuestCode.clear();
+            QuestCodeFailed.clear();
+            return d.Id;
+        });
+        q.set_function("ids", [this]() {
+            sol::table t = Lua->create_table();
+            int i = 1;
+            for (const QuestDef* d : AllQuestDefs()) t[i++] = d->Id;
+            return t;
+        });
+    }
+
     void ScriptEngine::Impl::BindDatabase() {
         sol::state& lua = *Lua;
         RefreshDatabase();
@@ -5317,6 +5608,7 @@ namespace Engine {
             batch.swap(Events);
             std::vector<entt::entity> handles;
             for (auto& [h, inst] : Instances) handles.push_back(h);
+            for (const QueuedEvent& ev : batch) QuestOnEvent(ev.Name, ev.Data);   // their own events go out next round
             for (const QueuedEvent& ev : batch)
                 for (entt::entity h : handles) {
                     auto it = Instances.find(h);
@@ -5555,6 +5847,10 @@ namespace Engine {
             try { sol::object v = (*m.Lua)[name]; out[name] = m.ToJson(v); }
             catch (const std::exception& ex) { m.ReportError(std::string("[script] saving ") + name + ": " + ex.what()); }
         }
+        if (!scriptsOnly) {                               // the quest log travels with `game` (levels, saves, restarts)
+            if (!out["game"].is_object()) out["game"] = nlohmann::json::object();
+            out["game"]["$quests"] = m.Quests.ToJson();
+        }
         auto& reg = m.ActiveScene->Registry();
         std::vector<entt::entity> handles;               // on_save may (wrongly) start or stop scripts
         for (auto& [h, inst] : m.Instances) handles.push_back(h);
@@ -5614,6 +5910,21 @@ namespace Engine {
     const nlohmann::json& ScriptEngine::InputOverrides() const { return m_Impl->InputOverrides; }
     const InputMap& ScriptEngine::InputActions() const { return m_Impl->Actions; }
     const InputMap& ScriptEngine::DefaultInputActions() const { return m_Impl->BaseActions; }
+    const QuestLog& ScriptEngine::Quests() const { return m_Impl->Quests; }
+    bool ScriptEngine::QuestCommand(const std::string& command, const std::string& id) {
+        Impl& m = *m_Impl;
+        if (!m.Lua) return false;
+        const QuestDef* d = m.QuestDefOf(id);
+        if (!d) return false;
+        std::vector<QuestChange> ch;
+        bool ok = false;
+        if (command == "start") ok = m.Quests.Start(*d, ch);
+        else if (command == "complete") ok = m.Quests.Complete(*d, ch);
+        else if (command == "fail") ok = m.Quests.Fail(*d, ch);
+        else if (command == "reset") ok = m.Quests.Reset(id);
+        m.QuestApply(ch);
+        return ok;
+    }
     bool ScriptEngine::WantsKeyboard() const { return m_Impl->Lua && m_Impl->UIC.WantsKeyboard(); }
     bool ScriptEngine::WantsBack() const { return m_Impl->Lua && m_Impl->UIC.WantsBack(); }
 
@@ -5799,8 +6110,11 @@ namespace Engine {
         m.SampleInput();            // twice: keys, buttons and actions already held when Play starts don't count as pressed
 
         // A restored level or a level change: `game` and `shared` come back before any on_create
+        m.Quests.Clear();
         if (m.HasPendingRestore) {
-            const nlohmann::json& r = m.PendingRestore;
+            nlohmann::json& r = m.PendingRestore;
+            if (auto g = r.find("game"); g != r.end() && g->is_object())
+                if (auto q = g->find("$quests"); q != g->end()) { m.Quests.FromJson(*q); g->erase(q); }
             for (const char* name : { "game", "shared" }) {
                 auto it = r.find(name);
                 if (it == r.end() || !(it->is_object() || it->is_array())) continue;
@@ -5885,6 +6199,7 @@ namespace Engine {
 
         m.UpdateBehaviors(scene, dt);   // after on_update (scripts set the blackboard), before sequences
         m.UpdateSequences(scene, dt);   // after on_update: a cutscene wins over scripts moving the same things
+        m.UpdateQuests(dt);         // play time, check objectives (their events go out with the rest)
         m.DispatchEvents();         // events.emit from on_update (on_event may destroy things too)
         if (m.Fog) m.Fog->EndFrame(scene.Fog, dt);   // what was revealed this frame: explored, faded, drawn
         m.FlushDestroys(scene);
@@ -6007,7 +6322,11 @@ namespace Engine {
         for (auto it = m.BehaviorOverrides.begin(); it != m.BehaviorOverrides.end();)   // inline trees last one Play
             it = it->first.rfind("inline:", 0) == 0 ? m.BehaviorOverrides.erase(it) : std::next(it);
         m.Sequences.Clear();        // the scene is about to be restored
-        m.Recorders.clear();        // (the editor takes its recording before Stop)
+        m.Recorders.clear();
+        m.InlineQuests.clear();     // quest.define lasts one Play
+        m.QuestCode.clear();
+        m.QuestCodeFailed.clear();
+        m.Quests.Clear();        // (the editor takes its recording before Stop)
         m.UICode.clear();           // so do these
         for (auto& [path, original] : m.MaterialOriginals)   // material.set lasts one Play
             if (m.Resources.SetMaterialFile) m.Resources.SetMaterialFile(path, original);

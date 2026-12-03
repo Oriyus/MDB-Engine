@@ -71,8 +71,9 @@ local steps = {
         check("an action node passes on to its line", talk.text:find("Watch closely") ~= nil, talk.text)
     end,
     function()
-        check("quest_started event delivered", heard.quest_started == 1)
-        check("its data: dialogue and node", last.quest_started and last.quest_started.dialogue == "sage" and last.quest_started.node == 6)
+        check("errand_given event delivered", heard.errand_given == 1)
+        check("its data: dialogue and node", last.errand_given and last.errand_given.dialogue == "sage" and last.errand_given.node == 6)
+        check("the action started the quest", quest.status("cellar_chest") == "active", quest.status("cellar_chest"))
         check("magic event with the speaker", heard.magic == 1 and last.magic.speaker == sage)
         check("npc.lua answered it with sparkles", #scene.find_all("Magic burst") == 1, #scene.find_all("Magic burst"))
         talk:continue()

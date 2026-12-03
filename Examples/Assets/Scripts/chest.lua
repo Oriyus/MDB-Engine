@@ -37,6 +37,7 @@ function on_update(self, dt)
             table.insert(game.pending_loot, item)
         end
         audio.play("Sounds/coin.wav")
+        events.emit("chest_opened", { chest = self, gold = gold, item = item })   -- quests count it (Data/quests.json)
     end
     if hinge then
         local goal = opened and open_angle or 0

@@ -1,0 +1,62 @@
+{
+  "version": 1,
+  "quests": [
+    {
+      "id": "cellar_chest",
+      "title": "The Sage's errand",
+      "description": "The Sage spoke of a chest in the cellar under the yard, guarded by one of the red goblins. The glowing pad in the south-west corner of the yard leads down.",
+      "category": "main",
+      "giver": "sage",
+      "rewards": "Whatever gold is in the chest",
+      "next": [
+        "goblin_trouble"
+      ],
+      "objectives": [
+        {
+          "id": "cellar",
+          "text": "Go down to the cellar",
+          "kind": "check",
+          "check": "level.current() == \"tactics_cellar.json\""
+        },
+        {
+          "id": "chest",
+          "text": "Open the chest",
+          "kind": "event",
+          "event": "chest_opened"
+        },
+        {
+          "id": "guard",
+          "text": "Deal with the guard",
+          "kind": "kill",
+          "npc": "goblin",
+          "optional": true
+        }
+      ]
+    },
+    {
+      "id": "goblin_trouble",
+      "title": "Goblin trouble",
+      "description": "The goblins in the yard won't leave the Sage in peace. Drive them off.",
+      "giver": "sage",
+      "rewards": "50 gold",
+      "onComplete": "game.gold = (game.gold or 0) + 50",
+      "objectives": [
+        {
+          "id": "goblins",
+          "text": "Defeat goblins ({count}/{target})",
+          "kind": "kill",
+          "target": 3,
+          "npc": "goblin"
+        },
+        {
+          "id": "potion",
+          "text": "Find a healing potion on the way",
+          "kind": "event",
+          "event": "potion_found",
+          "optional": true,
+          "hidden": true
+        }
+      ]
+    }
+  ]
+}
