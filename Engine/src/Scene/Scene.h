@@ -55,6 +55,7 @@ namespace Engine {
         std::optional<ReverbZoneComponent>          ReverbZone;
         std::optional<DecalComponent>               DecalBox;
         std::optional<VehicleComponent>             Vehicle;
+        std::optional<ClothComponent>               Cloth;
         std::optional<JointComponent>               Joint;
         std::optional<RagdollComponent>             Ragdoll;
         std::optional<NpcComponent>                 Npc;
@@ -106,6 +107,7 @@ namespace Engine {
         // world-space meshes, drawn instead of the entities. GameSession::Start builds them; Clear and Restore
         // (Stop) drop them. A merged entity being destroyed rebuilds them. Moving or recolouring one does not.
         void BuildStaticBatches();
+        void UpdateCloths();         // cloths outside the simulation draw their rest shape (Scene/Cloth.cpp; BuildDrawList calls it)
         void ClearStaticBatches();
         uint32_t StaticBatchCount() const { return (uint32_t)m_StaticBatches.size(); }
         uint32_t StaticMergedCount() const { return m_StaticMerged; }   // entities drawn by the batches

@@ -58,6 +58,8 @@ namespace Engine {
         uint32_t TriangleCount() const override { return (uint32_t)(m_Indices.size() / 3); }
         bool GetPartVertices(int32_t part, std::vector<Vertex>& vertices, std::vector<uint32_t>& indices) const override;
         bool GetIndexedDraw(int32_t part, IndexedDraw& out) const override;
+        // New vertex data (the same count; cloth): uploaded, bounds updated (the CPU copies are left as they were)
+        void UpdateVertices(const std::vector<Vertex>& vertices);
 
         // Unit cube centered on the origin (1x1x1)
         static std::shared_ptr<Mesh> CreateCube();
@@ -68,6 +70,7 @@ namespace Engine {
 
     private:
         std::unique_ptr<VertexArray> m_VAO;
+        std::shared_ptr<VertexBuffer> m_VB;
         glm::vec3 m_Min{ -0.5f }, m_Max{ 0.5f };
         std::vector<glm::vec3> m_Positions;   // a CPU copy for physics colliders
         std::vector<uint32_t> m_Indices;

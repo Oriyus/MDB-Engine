@@ -1,5 +1,6 @@
 #pragma once
 #include <entt/entt.hpp>
+#include "Physics/Cloth.h"
 #include <glm/glm.hpp>
 #include <cstdint>
 #include <memory>
@@ -133,6 +134,10 @@ namespace Engine {
         // ---- Vehicles (VehicleComponent): built in Sync on the entity's dynamic body; rebuilt when its settings change.
         // The driving inputs (Throttle, Steering, Brake, Handbrake) are read every step; wheel visuals are placed each Step.
         VehicleState GetVehicleState(entt::entity e) const;
+        // ---- Cloth (ClothComponent; Physics/Cloth): built in Sync, rebuilt when its shape changes
+        bool GetClothState(entt::entity e, ClothState& out) const;
+        bool ClothVertex(entt::entity e, uint32_t index, glm::vec3& out) const;   // world
+        void AddClothImpulse(entt::entity e, const glm::vec3& impulse);           // N*s over its free vertices, next step
         uint32_t VehicleCount() const;
 
         // ---- Ragdolls (RagdollComponent): built in Sync where the bones are. Active: simulated, and the entity's own body

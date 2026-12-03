@@ -816,6 +816,23 @@ local mx, my = input.vector("move")
 v.throttle, v.steer = my, mx
 log(v.speed * 3.6 .. " km/h, gear " .. v.gear, v.rpm, v.grounded .. " wheels down", v:contact(1), v:suspension(1), v:ground(1))</code></pre>
 <p>Example: <code>Scenes/vehicles.json</code>: a car (<code>Scripts/car.lua</code>: WASD / arrows / left stick drive, Space / pad A handbrake, R / pad Y puts it back on its wheels; a chase camera) with a ramp, speed bumps, a stack of crates, a barrier arm on a six-axis joint and a springy pad. <code>Scripts/vehicle_test.lua</code> (29 checks). Not yet: tracked vehicles and motorbikes (Jolt has both), manual gears and a clutch, engine sound, tyre marks.</p>
+<h3>Cloth and soft bodies</h3>
+<p>A <b>Cloth</b> (Create &gt; Cloth, or Add Component &gt; Cloth) is a sheet simulated during Play: it hangs from the entity's origin down its -Y, facing +Z, <b>Size</b> wide and tall, made of <b>Segments</b> x Segments squares. <b>Pinned</b> vertices (the top edge, the top corners, all four corners, the left edge for a flag, or nothing) stay on the entity, so moving the entity carries them and the rest swings after (a jump of more than a metre in one step counts as a teleport and takes the whole cloth along). A <b>Soft Ball</b> (Create &gt; Soft Ball, or Shape: Ball) is a closed sphere of that diameter kept round by its <b>Pressure</b>; it carries its entity with it.</p>
+<ul>
+  <li><b>Mass</b> (kg, over all its vertices), <b>Stiffness</b> (how little the edges stretch; a ball is softer and squashier lower down, since pressure then has something to inflate), <b>Bend</b> (resistance to folding: 0 for silk, higher for canvas), <b>Damping</b> (a ball of gas bounces like new rubber without some), <b>Friction</b>, <b>Thickness</b> (kept off surfaces), <b>Wind</b> (how much Scene Settings &gt; Wind pushes it: drag on every triangle from the air moving past it, with gusts and flutter), <b>Gravity scale</b>. Shape settings rebuild it; damping, friction, pressure, wind and gravity change it live.</li>
+  <li>It collides with static, kinematic and dynamic bodies (it drapes over tables, a ball rolls down steps), not with itself, and does not push characters. The entity's <b>Mesh Renderer</b> draws it (its material and colour; cloth is double-sided); outside Play it shows the rest shape. It isn't kept in save games: it starts at rest.</li>
+</ul>
+<pre><code class="lua">local c = e:add_cloth{ shape = "cloth", width = 2, height = 3, segments = 16, mass = 1, stiffness = 0.9, bend = 0.3,
+                       damping = 0.1, friction = 0.4, thickness = 0.02, wind = 1, gravity_scale = 1,
+                       pin = "top" }       -- "none" | "top" | "top_corners" | "corners" | "left"; unknown keys are errors
+local b = ball:add_cloth{ shape = "ball", width = 1, pressure = 1, stiffness = 0.3, bend = 0, damping = 1.5 }
+c.wind = 2; b.pressure = 0                 -- any setting above (also shape, pin, width, height, segments)
+print(c.active, c.vertices, c.pinned, c.center, c.velocity, c.min, c.max, c:vertex(1))   -- world space, Play only
+b:add_impulse(vec3(4, 0, 0))               -- N*s over its free vertices
+e:has("cloth"); e:remove("cloth")</code></pre>
+<p>Example: <code>Scenes/cloth.json</code> (banners and a flag in the wind, a tablecloth falling over a table, soft balls on steps under the physical sky). Cost (Release, RTX 2060): that scene's physics 0.2 ms a frame. Works in the web build.</p>
+<p>Ray casts hit it (<code>hit.entity</code> is the cloth's entity). <b>Limits:</b> no self-collision (a cloth can pass through itself when folded hard), it doesn't tear, characters walk through it, and it gives no contact events.</p>
+
 <h3>Ragdolls</h3>
 <p>A <b>Ragdoll</b> (Add Component &gt; Ragdoll, on an entity with a skinned model such as the Fox) puts physics bodies on the bones, joined by swing-twist joints. While it is off, the Animator poses the model as usual. Turned on, the bodies are made where the bones are, moving on as the animation was moving them, and physics poses those bones from then on; bones between them (paws, a tail's tip) keep their animation. Turned off, it fades from where the body lies back to the animation over <b>Blend out</b> seconds.</p>
 <ul>

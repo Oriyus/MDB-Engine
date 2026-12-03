@@ -781,6 +781,7 @@ namespace Engine {
         if (auto* c = m_Registry.try_get<ReverbZoneComponent>(handle))       s.ReverbZone = *c;
         if (auto* c = m_Registry.try_get<DecalComponent>(handle))            s.DecalBox = *c;
         if (auto* c = m_Registry.try_get<VehicleComponent>(handle))          s.Vehicle = *c;
+        if (auto* c = m_Registry.try_get<ClothComponent>(handle))            { s.Cloth = *c; s.Cloth->Active = false; }
         if (auto* c = m_Registry.try_get<JointComponent>(handle))            s.Joint = *c;
         if (auto* c = m_Registry.try_get<RagdollComponent>(handle))          s.Ragdoll = *c;
         if (auto* c = m_Registry.try_get<NpcComponent>(handle))              s.Npc = *c;
@@ -822,6 +823,7 @@ namespace Engine {
         if (s.ReverbZone)       m_Registry.emplace<ReverbZoneComponent>(e, *s.ReverbZone);
         if (s.DecalBox)         m_Registry.emplace<DecalComponent>(e, *s.DecalBox);
         if (s.Vehicle)          m_Registry.emplace<VehicleComponent>(e, *s.Vehicle);
+        if (s.Cloth)            m_Registry.emplace<ClothComponent>(e, *s.Cloth);
         if (s.Joint)            m_Registry.emplace<JointComponent>(e, *s.Joint);
         if (s.Ragdoll)          m_Registry.emplace<RagdollComponent>(e, *s.Ragdoll);
         if (s.Npc)              m_Registry.emplace<NpcComponent>(e, *s.Npc);
@@ -1709,6 +1711,7 @@ namespace Engine {
 
         for (auto [e, mr] : m_Registry.view<MeshRendererComponent>().each()) {
             if (!mr.Static || !mr.Geometry || GetBonePalette(e, mr) || mr.Wind != 0.0f) continue;   // swaying parts stay apart
+            if (m_Registry.all_of<ClothComponent>(e)) continue;          // cloth moves
             if (!mr.Lods.empty() || mr.CullDistance > 0.0f) continue;    // levels of detail are picked per frame, by distance
             if (uses[mr.Geometry.get()] > 1) continue;                   // repeated: instancing handles it better
             const uint32_t parts = PartCount(mr, mr.Geometry.get());
@@ -1952,7 +1955,8 @@ namespace Engine {
                 DrawList::Resident* res = index < list.Residents.size() ? &list.Residents[index] : nullptr;
                 if (!member && !(res && res->Key == key && res->Still >= GpuScene::StillBuilds && res->GpuWait <= list.BuildCount)) continue;
                 const bool eligible = mr.Geometry && mr.Static && !mr.Merged && !mr.Hidden && mr.Lods.empty() && mr.CullDistance <= 0.0f &&
-                    mr.FlashTime <= 0.0f && !isHighlighted(entity) && !IsEditorHidden(entity) && !GetBonePalette(entity, mr);
+                    mr.FlashTime <= 0.0f && !isHighlighted(entity) && !IsEditorHidden(entity) && !GetBonePalette(entity, mr) &&
+                    !m_Registry.all_of<ClothComponent>(entity);
                 auto refuse = [&]() { if (res && res->Key == key) res->GpuWait = list.BuildCount + 1000000; };   // never (until it changes)
                 if (!eligible) { if (!member) refuse(); continue; }
 
@@ -2007,6 +2011,7 @@ namespace Engine {
     }
 
     void Scene::BuildDrawList(DrawList& list, const Camera& camera, const ShadowContext* shadows) {
+        UpdateCloths();
         const ShadowSettings* shadowSettings = (shadows && shadows->Settings.Enabled) ? &shadows->Settings : nullptr;
         const uint32_t sunSize = (shadows && shadows->Sun) ? shadows->Sun->GetSize() : 2048u;
         list.Clear();

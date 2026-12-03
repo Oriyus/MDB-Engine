@@ -61,6 +61,7 @@ namespace Engine {
         void SetLayout(const BufferLayout& layout) { m_Layout = layout; }
         const BufferLayout& GetLayout() const { return m_Layout; }
         uint32_t GetID() const { return m_ID; }
+        void SetData(const void* data, uint32_t sizeBytes, uint32_t offset = 0);   // within the size it was made with
 
     private:
         uint32_t m_ID = 0;

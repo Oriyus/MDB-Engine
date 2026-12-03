@@ -301,6 +301,33 @@ namespace Engine {
         float Throttle = 0.0f, Steering = 0.0f, Brake = 0.0f, Handbrake = 0.0f;
     };
 
+    // Cloth and soft bodies (Physics/Cloth, Jolt soft bodies; Play only). Cloth: a Width x Height sheet of
+    // Segments x Segments quads hanging from the entity's origin down local -Y (facing +Z); Pin keeps some of its
+    // vertices on the entity, which carries them when it moves. Ball: a closed sphere of Size.x across kept round by
+    // Pressure. Either drapes over and is pushed by bodies, and blows in the scene wind (x Wind). The entity's Mesh
+    // Renderer draws it (its geometry is the cloth's: written as "" in files). Not saved: it starts at rest.
+    enum class ClothShape : uint8_t { Cloth, Ball };
+    enum class ClothPin : uint8_t { None, Top, TopCorners, Corners, Left };
+    struct ClothComponent {
+        ClothShape Shape = ClothShape::Cloth;
+        glm::vec2 Size{ 2.0f, 2.0f };     // metres: a cloth's width x height; a ball's diameter (x)
+        uint32_t Segments = 16;           // quads a side (a ball: about that many around); 2..64
+        float Mass = 1.0f;                // kg, spread over the vertices
+        float Stiffness = 0.9f;           // 0..1: how little the edges stretch
+        float Bend = 0.3f;                // 0..1: how much it resists folding (0 = none)
+        float Damping = 0.1f;             // velocity lost a second
+        float Friction = 0.4f;
+        float Pressure = 1.0f;            // a ball's inflation (1 = firm; 0 = a sack)
+        float Thickness = 0.02f;          // metres kept off surfaces
+        float Wind = 1.0f;                // how much the scene wind pushes it
+        float GravityScale = 1.0f;
+        ClothPin Pin = ClothPin::Top;
+        // runtime
+        std::shared_ptr<Renderable> RestMesh;   // the shape at rest (drawn outside Play)
+        uint64_t RestHash = 0;
+        bool Active = false;                    // simulated (physics put a live mesh in the Mesh Renderer)
+    };
+
     // A ragdoll: physics bodies on the bones of the entity's skinned model (it needs an Animator), joined by swing-twist
     // joints. Off, the animation poses the model as usual; Active, the bodies are created where the bones are (moving as
     // the animation moved them) and the physics poses those bones instead, while the bones between keep their animation

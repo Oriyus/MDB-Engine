@@ -11,6 +11,10 @@ namespace Engine {
         glNamedBufferStorage(m_ID, sizeBytes, data, GL_DYNAMIC_STORAGE_BIT);
     }
 
+    void VertexBuffer::SetData(const void* data, uint32_t sizeBytes, uint32_t offset) {
+        glNamedBufferSubData(m_ID, offset, sizeBytes, data);
+    }
+
     VertexBuffer::~VertexBuffer() {
         glDeleteBuffers(1, &m_ID);
     }

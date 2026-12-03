@@ -3210,6 +3210,25 @@ private:
             e.Add<DecalComponent>();
             place(e);
         }
+        if (ImGui::MenuItem("Cloth")) {                         // a sheet hanging from its top edge (simulated during Play)
+            Entity e = m_Scene.CreateEntity("Cloth");
+            e.Add<ClothComponent>();
+            auto& mr = e.Add<MeshRendererComponent>();
+            mr.DoubleSided = true;
+            SetLook(mr, "Cloth", glm::vec3(0.62f, 0.12f, 0.1f), 0.9f, 0.0f, glm::vec3(0.0f), "checker");
+            place(e);
+            e.Get<TransformComponent>().Position.y += 3.0f;   // hangs from 3 m
+        }
+        if (ImGui::MenuItem("Soft Ball")) {                     // a squashy ball kept round by its pressure
+            Entity e = m_Scene.CreateEntity("Soft Ball");
+            auto& c = e.Add<ClothComponent>();
+            c.Shape = ClothShape::Ball; c.Size = glm::vec2(1.0f); c.Pin = ClothPin::None; c.Stiffness = 0.3f; c.Bend = 0.0f; c.Wind = 0.0f;
+            c.Damping = 1.5f; c.Friction = 0.8f;     // a ball of gas bounces like new rubber without it
+            auto& mr = e.Add<MeshRendererComponent>();
+            SetLook(mr, "Soft Ball", glm::vec3(0.15f, 0.45f, 0.9f), 0.4f, 0.0f, glm::vec3(0.0f), "");
+            place(e);
+            e.Get<TransformComponent>().Position.y += 1.5f;
+        }
         if (ImGui::MenuItem("Reverb Zone")) {                   // room sound for the 3D sounds heard inside it
             Entity e = m_Scene.CreateEntity("Reverb Zone");
             e.Add<ReverbZoneComponent>();
@@ -6892,6 +6911,42 @@ private:
             ImGui::PopID();
         }
 
+        if (e.Has<ClothComponent>() && ImGui::CollapsingHeader(e.Get<ClothComponent>().Shape == ClothShape::Ball ? "Soft Ball" : "Cloth", ImGuiTreeNodeFlags_DefaultOpen)) {
+            auto& c = e.Get<ClothComponent>();
+            ImGui::PushID("cloth");
+            int shape = (int)c.Shape;
+            if (ImGui::Combo("Shape", &shape, "Cloth\0Ball\0")) c.Shape = (ClothShape)shape;
+            if (c.Shape == ClothShape::Cloth) {
+                if (ImGui::DragFloat2("Size", &c.Size.x, 0.02f, 0.01f, 100.0f, "%.2f m")) c.Size = glm::max(c.Size, glm::vec2(0.01f));
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Width x height: it hangs from the entity down its -Y, facing +Z");
+                int pin = (int)c.Pin;
+                if (ImGui::Combo("Pinned", &pin, "Nothing\0Top edge\0Top corners\0All corners\0Left edge\0")) c.Pin = (ClothPin)pin;
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Vertices held by the entity: moving it carries them (a jump over a metre takes the whole cloth)");
+            }
+            else if (ImGui::DragFloat("Diameter", &c.Size.x, 0.01f, 0.02f, 100.0f, "%.2f m")) c.Size.x = std::max(c.Size.x, 0.02f);
+            int seg = (int)c.Segments;
+            if (ImGui::SliderInt("Segments", &seg, 2, 64)) c.Segments = (uint32_t)seg;
+            ImGui::DragFloat("Mass", &c.Mass, 0.01f, 0.001f, 1000.0f, "%.3f kg");
+            ImGui::SliderFloat("Stiffness", &c.Stiffness, 0.0f, 1.0f);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("How little its edges stretch (a ball: lower = softer, inflated by its pressure)");
+            ImGui::SliderFloat("Bend", &c.Bend, 0.0f, 1.0f);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("How much it resists folding (0 = none: silk; higher: canvas, leather)");
+            if (c.Shape == ClothShape::Ball) ImGui::DragFloat("Pressure", &c.Pressure, 0.01f, 0.0f, 100.0f, "%.2f");
+            ImGui::DragFloat("Damping", &c.Damping, 0.01f, 0.0f, 50.0f, "%.2f");
+            ImGui::DragFloat("Friction", &c.Friction, 0.01f, 0.0f, 10.0f, "%.2f");
+            ImGui::DragFloat("Thickness", &c.Thickness, 0.001f, 0.0f, 0.5f, "%.3f m");
+            ImGui::DragFloat("Wind", &c.Wind, 0.01f, -10.0f, 10.0f, "%.2f");
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("How much the scene wind (Scene Settings > Wind) pushes it");
+            ImGui::DragFloat("Gravity scale", &c.GravityScale, 0.01f, -10.0f, 10.0f, "%.2f");
+            ClothState s;
+            if (m_PlayState != PlayState::Edit && m_Session->Physics().GetClothState(e.GetHandle(), s))
+                ImGui::TextDisabled("Simulated: %u vertices (%u pinned), moving %.2f m/s", s.Vertices, s.Pinned, glm::length(s.Velocity));
+            else ImGui::TextDisabled("Simulated during Play (the Mesh Renderer draws it)");
+            if (!e.Has<MeshRendererComponent>() && ImGui::Button("Add a Mesh Renderer##cloth")) e.Add<MeshRendererComponent>().DoubleSided = c.Shape == ClothShape::Cloth;
+            if (ImGui::Button("Remove##cloth")) e.Remove<ClothComponent>();
+            ImGui::PopID();
+        }
+
         if (e.Has<ReverbZoneComponent>() && ImGui::CollapsingHeader("Reverb Zone", ImGuiTreeNodeFlags_DefaultOpen)) {
             auto& z = e.Get<ReverbZoneComponent>();
             ImGui::PushID("reverbzone");
@@ -7516,6 +7571,10 @@ private:
             if (!e.Has<BehaviorTreeComponent>() && ImGui::MenuItem("Behavior Tree")) e.Add<BehaviorTreeComponent>();
             if (!e.Has<LevelStreamComponent>() && ImGui::MenuItem("Level Stream")) e.Add<LevelStreamComponent>();
             if (!e.Has<ReverbZoneComponent>() && ImGui::MenuItem("Reverb Zone")) e.Add<ReverbZoneComponent>();
+            if (!e.Has<ClothComponent>() && ImGui::MenuItem("Cloth")) {
+                e.Add<ClothComponent>();
+                if (!e.Has<MeshRendererComponent>()) e.Add<MeshRendererComponent>().DoubleSided = true;
+            }
             if (!e.Has<DecalComponent>() && ImGui::MenuItem("Decal")) e.Add<DecalComponent>();
             if (!e.Has<JointComponent>() && ImGui::MenuItem("Joint")) e.Add<JointComponent>();
             if (!e.Has<VehicleComponent>() && ImGui::MenuItem("Vehicle")) e.Add<VehicleComponent>();

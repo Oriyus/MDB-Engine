@@ -21,6 +21,13 @@ namespace Engine {
         return q(r) | (q(g) << 8) | (q(b) << 16) | (q(a) << 24);
     }
 
+    void Mesh::UpdateVertices(const std::vector<Vertex>& vertices) {
+        if (!m_VB || vertices.size() != m_Vertices.size() || vertices.empty()) return;
+        m_VB->SetData(vertices.data(), (uint32_t)(vertices.size() * sizeof(Vertex)));
+        m_Min = m_Max = vertices[0].Position;
+        for (const auto& v : vertices) { m_Min = glm::min(m_Min, v.Position); m_Max = glm::max(m_Max, v.Position); }
+    }
+
     Mesh::Mesh(const std::vector<Vertex>& vertices, const std::vector<uint32_t>& indices) {
         auto vb = std::make_shared<VertexBuffer>(
             reinterpret_cast<const float*>(vertices.data()),
@@ -37,6 +44,7 @@ namespace Engine {
         m_VAO = std::make_unique<VertexArray>();
         m_VAO->AddVertexBuffer(vb);
         m_VAO->SetIndexBuffer(std::make_shared<IndexBuffer>(indices.data(), (uint32_t)indices.size()));
+        m_VB = vb;
 
         m_Vertices = vertices;
         m_Positions.reserve(vertices.size());

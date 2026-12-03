@@ -41,6 +41,7 @@
 #include <Jolt/Skeleton/Skeleton.h>
 
 #include "Physics/PhysicsWorld.h"
+#include "Physics/Cloth.h"
 #include "Scene/Scene.h"
 #include "Scene/Components.h"
 #include "Scene/Terrain.h"
@@ -506,6 +507,7 @@ namespace Engine {
         ObjectLayerPairFilterImpl ObjPair;
         ContactRecorder Contacts;
         JPH::PhysicsSystem System;
+        std::unique_ptr<ClothSystem> Cloths;  // soft bodies (Physics/Cloth; after System: gone first)
 
         Scene* Sc = nullptr;                  // the scene from the last Step/Sync, for on-demand bodies
         entt::registry* Reg = nullptr;        // its registry
@@ -998,6 +1000,7 @@ namespace Engine {
         }
 
         void RemoveAll() {
+            Cloths->Clear();
             while (!Ragdolls.empty()) RemoveRagdoll(Ragdolls.begin());
             RagdollTrack.clear();
             RagdollImpulses.clear();
@@ -1725,6 +1728,7 @@ namespace Engine {
                 });
             SyncJoints(reg);                      // after the bodies: a joint needs both of its bodies
             SyncVehicles(reg);
+            Cloths->Sync(scene);
         }
 
         // ---- vehicles
@@ -2191,6 +2195,7 @@ namespace Engine {
         m_Impl->System.Init(4096, 0, 4096, 4096, m_Impl->BPInterface, m_Impl->ObjVsBP, m_Impl->ObjPair);
         m_Impl->System.SetGravity(JPH::Vec3(0.0f, -9.81f, 0.0f));
         m_Impl->System.SetContactListener(&m_Impl->Contacts);
+        m_Impl->Cloths = std::make_unique<ClothSystem>(m_Impl->System, Layers::Moving, m_Impl->BodyToEntity);
         ENGINE_INFO("Physics ready (Jolt)");
     }
 
@@ -2216,6 +2221,10 @@ namespace Engine {
     }
     const std::vector<JointBreak>& PhysicsWorld::JointBreaks() const { return m_Impl->Breaks; }
     uint32_t PhysicsWorld::JointCount() const { return (uint32_t)m_Impl->Joints.size(); }
+
+    bool PhysicsWorld::GetClothState(entt::entity e, ClothState& out) const { return m_Impl->Cloths->State(e, out); }
+    bool PhysicsWorld::ClothVertex(entt::entity e, uint32_t i, glm::vec3& out) const { return m_Impl->Cloths->VertexPosition(e, i, out); }
+    void PhysicsWorld::AddClothImpulse(entt::entity e, const glm::vec3& impulse) { m_Impl->Cloths->AddImpulse(e, impulse); }
 
     VehicleState PhysicsWorld::GetVehicleState(entt::entity e) const {
         VehicleState s;
@@ -2525,8 +2534,10 @@ namespace Engine {
                     if (const auto* rc = reg.try_get<RagdollComponent>(e)) I.DriveRagdoll(rb, *rc, kFixedStep);
                 }
                 I.DriveVehicles(reg);
+                I.Cloths->BeforeStep(scene, kFixedStep);
 
                 I.System.Update(kFixedStep, 1, &I.Temp, &I.Jobs);
+                I.Cloths->AfterStep();
                 I.GatherContacts();
                 I.UpdateJoints(reg, kFixedStep);
 
@@ -2567,6 +2578,7 @@ namespace Engine {
             b.WrittenRot = t.Rotation;
         }
         I.PlaceWheels(scene, alpha);
+        I.Cloths->Write(scene, alpha);
         for (auto& [e, cb] : I.Characters) {               // position only: physics never turns a character
             auto& t = reg.get<TransformComponent>(e);
             const glm::vec3 pos = Between(cb.PrevPos, cb.CurPos, alpha);

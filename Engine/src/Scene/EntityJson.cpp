@@ -4,6 +4,7 @@
 #include "Scene/SceneSerializer.h"
 #include "Scene/Terrain.h"
 #include "Scene/Ragdoll.h"
+#include "Scene/Cloth.h"
 #include "Renderer/MaterialAsset.h"
 #include "Core/Log.h"
 
@@ -28,7 +29,7 @@ namespace Engine {
         if (e.Has<MeshRendererComponent>()) {
             auto& mr = e.Get<MeshRendererComponent>();
             j["meshRenderer"] = {
-                { "geometry", res.GeometryName ? res.GeometryName(mr.Geometry) : std::string() },
+                { "geometry", res.GeometryName && !e.Has<ClothComponent>() ? res.GeometryName(mr.Geometry) : std::string() },   // (a cloth's is its own)
                 { "localOffset", mr.LocalOffset },
                 { "useModelMaterials", mr.UseModelMaterials },
                 { "alphaMode", AlphaModeName(mr.Alpha) },
@@ -248,6 +249,20 @@ namespace Engine {
             opt("antiRoll", v.AntiRoll, dv.AntiRoll);
             opt("maxTilt", v.MaxTilt, dv.MaxTilt);
             j["vehicle"] = jv;
+        }
+        if (e.Has<ClothComponent>()) {
+            const auto& c = e.Get<ClothComponent>();
+            const ClothComponent d;
+            json jc = json::object();
+            jc["shape"] = ClothShapeName(c.Shape);
+            jc["size"] = { c.Size.x, c.Size.y };
+            auto opt = [&](const char* key, float v, float dv) { if (v != dv) jc[key] = v; };
+            if (c.Segments != d.Segments) jc["segments"] = c.Segments;
+            opt("mass", c.Mass, d.Mass); opt("stiffness", c.Stiffness, d.Stiffness); opt("bend", c.Bend, d.Bend);
+            opt("damping", c.Damping, d.Damping); opt("friction", c.Friction, d.Friction); opt("pressure", c.Pressure, d.Pressure);
+            opt("thickness", c.Thickness, d.Thickness); opt("wind", c.Wind, d.Wind); opt("gravityScale", c.GravityScale, d.GravityScale);
+            if (c.Pin != d.Pin) jc["pin"] = ClothPinName(c.Pin);
+            j["cloth"] = jc;
         }
         if (e.Has<BehaviorTreeComponent>()) {
             auto& b = e.Get<BehaviorTreeComponent>();
@@ -762,6 +777,25 @@ namespace Engine {
             v.MaxTilt = jv.value("maxTilt", v.MaxTilt);
             e.Add<VehicleComponent>(v);
         }
+        if (j.contains("cloth") && j["cloth"].is_object()) {
+            const auto& jc = j["cloth"];
+            ClothComponent c;
+            ClothShapeFromName(jc.value("shape", std::string("cloth")), c.Shape);
+            if (jc.contains("size") && jc["size"].is_array() && jc["size"].size() == 2)
+                c.Size = { jc["size"][0].get<float>(), jc["size"][1].get<float>() };
+            c.Segments = std::clamp(jc.value("segments", c.Segments), 2u, 64u);
+            c.Mass = std::max(jc.value("mass", c.Mass), 0.001f);
+            c.Stiffness = std::clamp(jc.value("stiffness", c.Stiffness), 0.0f, 1.0f);
+            c.Bend = std::clamp(jc.value("bend", c.Bend), 0.0f, 1.0f);
+            c.Damping = std::max(jc.value("damping", c.Damping), 0.0f);
+            c.Friction = std::max(jc.value("friction", c.Friction), 0.0f);
+            c.Pressure = std::max(jc.value("pressure", c.Pressure), 0.0f);
+            c.Thickness = std::max(jc.value("thickness", c.Thickness), 0.0f);
+            c.Wind = jc.value("wind", c.Wind);
+            c.GravityScale = jc.value("gravityScale", c.GravityScale);
+            if (jc.contains("pin")) ClothPinFromName(jc["pin"].get<std::string>(), c.Pin);
+            e.Add<ClothComponent>(c);
+        }
         if (j.contains("behavior") && j["behavior"].is_object()) {
             BehaviorTreeComponent b;
             b.Path = j["behavior"].value("tree", std::string());
@@ -983,6 +1017,7 @@ namespace Engine {
         if (e.Has<ReverbZoneComponent>())       e.Remove<ReverbZoneComponent>();
         if (e.Has<DecalComponent>())            e.Remove<DecalComponent>();
         if (e.Has<VehicleComponent>())          e.Remove<VehicleComponent>();
+        if (e.Has<ClothComponent>())            e.Remove<ClothComponent>();
         if (e.Has<JointComponent>())            e.Remove<JointComponent>();
         if (e.Has<RagdollComponent>())          e.Remove<RagdollComponent>();
         if (e.Has<NpcComponent>())              e.Remove<NpcComponent>();

@@ -28,6 +28,7 @@
 #include "Runtime/UIDocument.h"
 #include "Runtime/GameDatabase.h"
 #include "Runtime/Characters.h"
+#include "Scene/Cloth.h"
 #include "Core/Input.h"
 #include "Core/Rumble.h"
 #include "Core/InputMap.h"
@@ -114,6 +115,7 @@ namespace Engine {
         struct NpcRef { ScriptEntity E; };
         struct BehaviorRef { ScriptEntity E; };
         struct VehicleRef { ScriptEntity E; };
+        struct ClothRef { ScriptEntity E; };
 
         // Six-axis joints: axis names, and one axis's setting from Lua ("locked", "free" or { min, max })
         const char* kSixAxisNames[6] = { "move_x", "move_y", "move_z", "turn_x", "turn_y", "turn_z" };
@@ -971,6 +973,44 @@ namespace Engine {
                 e.Owner->Registry().emplace_or_replace<VehicleComponent>(e.Handle, v);
                 return VehicleRef{ e };
             },
+            "cloth", sol::readonly_property([](const ScriptEntity& e) -> sol::optional<ClothRef> {
+                if (e.Has<ClothComponent>()) return ClothRef{ e };
+                return sol::nullopt;
+            }),
+            // add_cloth{ shape = "cloth"|"ball", width, height, segments, mass, stiffness, bend, damping, friction, pressure,
+            //            thickness, wind, gravity_scale, pin = "none"|"top"|"top_corners"|"corners"|"left" } (a Mesh Renderer too)
+            "add_cloth", [](const ScriptEntity& e, sol::optional<sol::table> opts) {
+                if (!e.Valid()) throw std::runtime_error("entity no longer exists");
+                ClothComponent c;
+                if (opts) {
+                    static const std::set<std::string> known = { "shape", "width", "height", "segments", "mass", "stiffness", "bend",
+                        "damping", "friction", "pressure", "thickness", "wind", "gravity_scale", "pin" };
+                    for (auto& [k, val] : *opts)
+                        if (!k.is<std::string>() || !known.count(k.as<std::string>()))
+                            throw std::runtime_error("add_cloth: unknown key '" + (k.is<std::string>() ? k.as<std::string>() : std::string("?")) + "'");
+                    if (auto s = opts->get<sol::optional<std::string>>("shape"))
+                        if (!ClothShapeFromName(*s, c.Shape)) throw std::runtime_error("add_cloth: shape \"cloth\" or \"ball\"");
+                    if (c.Shape == ClothShape::Ball) c.Size = glm::vec2(1.0f), c.Pin = ClothPin::None;
+                    if (auto p = opts->get<sol::optional<std::string>>("pin"))
+                        if (!ClothPinFromName(*p, c.Pin)) throw std::runtime_error("add_cloth: pin none, top, top_corners, corners or left");
+                    c.Size.x = std::max(opts->get<sol::optional<float>>("width").value_or(c.Size.x), 0.01f);
+                    c.Size.y = std::max(opts->get<sol::optional<float>>("height").value_or(c.Size.y), 0.01f);
+                    c.Segments = std::clamp(opts->get<sol::optional<int>>("segments").value_or((int)c.Segments), 2, 64);
+                    c.Mass = std::max(opts->get<sol::optional<float>>("mass").value_or(c.Mass), 0.001f);
+                    c.Stiffness = std::clamp(opts->get<sol::optional<float>>("stiffness").value_or(c.Stiffness), 0.0f, 1.0f);
+                    c.Bend = std::clamp(opts->get<sol::optional<float>>("bend").value_or(c.Bend), 0.0f, 1.0f);
+                    c.Damping = std::max(opts->get<sol::optional<float>>("damping").value_or(c.Damping), 0.0f);
+                    c.Friction = std::max(opts->get<sol::optional<float>>("friction").value_or(c.Friction), 0.0f);
+                    c.Pressure = std::max(opts->get<sol::optional<float>>("pressure").value_or(c.Pressure), 0.0f);
+                    c.Thickness = std::max(opts->get<sol::optional<float>>("thickness").value_or(c.Thickness), 0.0f);
+                    c.Wind = opts->get<sol::optional<float>>("wind").value_or(c.Wind);
+                    c.GravityScale = opts->get<sol::optional<float>>("gravity_scale").value_or(c.GravityScale);
+                }
+                auto& reg = e.Owner->Registry();
+                reg.emplace_or_replace<ClothComponent>(e.Handle, c);
+                if (!reg.all_of<MeshRendererComponent>(e.Handle)) reg.emplace<MeshRendererComponent>(e.Handle).DoubleSided = c.Shape == ClothShape::Cloth;
+                return ClothRef{ e };
+            },
             "probe", sol::readonly_property([](const ScriptEntity& e) -> sol::optional<ProbeRef> {
                 if (e.Has<ReflectionProbeComponent>()) return ProbeRef{ e };
                 return sol::nullopt;
@@ -1256,6 +1296,7 @@ namespace Engine {
                 if (kind == "behavior") return e.Has<BehaviorTreeComponent>();
                 if (kind == "joint") return e.Has<JointComponent>();
                 if (kind == "vehicle") return e.Has<VehicleComponent>();
+                if (kind == "cloth") return e.Has<ClothComponent>();
                 if (kind == "ragdoll") return e.Has<RagdollComponent>();
                 throw std::runtime_error("unknown component kind '" + kind + "'");
             },
@@ -1282,6 +1323,7 @@ namespace Engine {
                 else if (kind == "behavior") reg.remove<BehaviorTreeComponent>(e.Handle);   // UpdateBehaviors stops the run
                 else if (kind == "joint") reg.remove<JointComponent>(e.Handle);
                 else if (kind == "vehicle") reg.remove<VehicleComponent>(e.Handle);
+                else if (kind == "cloth") reg.remove<ClothComponent>(e.Handle);   // (the Mesh Renderer stays, with the last shape)
                 else if (kind == "ragdoll") reg.remove<RagdollComponent>(e.Handle);
                 else throw std::runtime_error("unknown component kind '" + kind + "'");
             },
@@ -2733,6 +2775,47 @@ namespace Engine {
                 [](const JointRef& j, const sol::table& t) { SetSixAxes(j.E.Get<JointComponent>(), t); }),
             "offset", sol::readonly_property([state](const JointRef& j) { return state(j).Offset; }),
             "turn", sol::readonly_property([state](const JointRef& j) { return state(j).Turn; }));
+
+        // Cloth (ClothComponent): settings (a shape setting rebuilds it next step; damping, friction, pressure, wind and
+        // gravity are live) and the simulated state (Play only; world space, after the last fixed step)
+        auto cstate = [this](const ClothRef& c) { ClothState s; bool on = Physics && Physics->GetClothState(c.E.Handle, s); return std::make_pair(on, s); };
+#define MDB_CLOTH_FLOAT(name, field, lo, hi) \
+            name, sol::property([](const ClothRef& c) { return c.E.Get<ClothComponent>().field; }, \
+                                [](const ClothRef& c, float x) { c.E.Get<ClothComponent>().field = std::clamp(x, lo, hi); })
+        lua.new_usertype<ClothRef>("Cloth", sol::no_constructor,
+            "shape", sol::property([](const ClothRef& c) { return std::string(ClothShapeName(c.E.Get<ClothComponent>().Shape)); },
+                [](const ClothRef& c, const std::string& s) { if (!ClothShapeFromName(s, c.E.Get<ClothComponent>().Shape)) throw std::runtime_error("cloth.shape: \"cloth\" or \"ball\""); }),
+            "pin", sol::property([](const ClothRef& c) { return std::string(ClothPinName(c.E.Get<ClothComponent>().Pin)); },
+                [](const ClothRef& c, const std::string& s) { if (!ClothPinFromName(s, c.E.Get<ClothComponent>().Pin)) throw std::runtime_error("cloth.pin: none, top, top_corners, corners or left"); }),
+            "width", sol::property([](const ClothRef& c) { return c.E.Get<ClothComponent>().Size.x; },
+                [](const ClothRef& c, float v) { c.E.Get<ClothComponent>().Size.x = std::max(v, 0.01f); }),
+            "height", sol::property([](const ClothRef& c) { return c.E.Get<ClothComponent>().Size.y; },
+                [](const ClothRef& c, float v) { c.E.Get<ClothComponent>().Size.y = std::max(v, 0.01f); }),
+            "segments", sol::property([](const ClothRef& c) { return (int)c.E.Get<ClothComponent>().Segments; },
+                [](const ClothRef& c, int v) { c.E.Get<ClothComponent>().Segments = (uint32_t)std::clamp(v, 2, 64); }),
+            MDB_CLOTH_FLOAT("mass", Mass, 0.001f, 1e6f),
+            MDB_CLOTH_FLOAT("stiffness", Stiffness, 0.0f, 1.0f),
+            MDB_CLOTH_FLOAT("bend", Bend, 0.0f, 1.0f),
+            MDB_CLOTH_FLOAT("damping", Damping, 0.0f, 1e3f),
+            MDB_CLOTH_FLOAT("friction", Friction, 0.0f, 10.0f),
+            MDB_CLOTH_FLOAT("pressure", Pressure, 0.0f, 1e3f),
+            MDB_CLOTH_FLOAT("thickness", Thickness, 0.0f, 1.0f),
+            MDB_CLOTH_FLOAT("wind", Wind, -100.0f, 100.0f),
+            MDB_CLOTH_FLOAT("gravity_scale", GravityScale, -100.0f, 100.0f),
+            "active", sol::readonly_property([cstate](const ClothRef& c) { return cstate(c).first; }),
+            "vertices", sol::readonly_property([cstate](const ClothRef& c) { return cstate(c).second.Vertices; }),
+            "pinned", sol::readonly_property([cstate](const ClothRef& c) { return cstate(c).second.Pinned; }),
+            "center", sol::readonly_property([cstate](const ClothRef& c) { return cstate(c).second.Center; }),
+            "velocity", sol::readonly_property([cstate](const ClothRef& c) { return cstate(c).second.Velocity; }),
+            "min", sol::readonly_property([cstate](const ClothRef& c) { return cstate(c).second.Min; }),
+            "max", sol::readonly_property([cstate](const ClothRef& c) { return cstate(c).second.Max; }),
+            "vertex", [this](const ClothRef& c, int i) -> sol::optional<glm::vec3> {   // 1-based, world
+                glm::vec3 p;
+                if (Physics && i >= 1 && Physics->ClothVertex(c.E.Handle, (uint32_t)(i - 1), p)) return p;
+                return sol::nullopt;
+            },
+            "add_impulse", [this](const ClothRef& c, const glm::vec3& imp) { if (Physics) Physics->AddClothImpulse(c.E.Handle, imp); });
+#undef MDB_CLOTH_FLOAT
 
         // Vehicles (VehicleComponent): driving inputs (live), settings (changing them rebuilds the vehicle next step) and
         // what the physics world says (last fixed step). Wheel indices start at 1.
