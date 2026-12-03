@@ -6,6 +6,9 @@
     "move_points": 6,
     "diagonal": 1.5,
     "place": "tactics_test.json   2:15",
+    "health": 22,
+    "max_health": 30,
+    "armour": 2,
     "game": { "gold": 42, "quest_cellar": true }
   },
   "widgets": [
@@ -25,6 +28,9 @@
           "text": "Q / E turn the camera.  I inventory.  F6 / F9 quicksave / quickload." },
         { "type": "label", "visible": "combat and turn_name ~= nil", "text": "Combat: {=turn_name} is moving..." },
         { "type": "label", "visible": "combat and turn_name == nil", "text": "Combat: {#9fd0ff}your turn{/}" },
+        { "type": "bar", "value": "health / max_health", "h": 20, "color": [0.8, 0.22, 0.2],
+          "text": "Health {=math.ceil(health)} / {=max_health}   armour {=armour}",
+          "tooltip": "Goblins hit for their dagger (2-5) or about 3 bare-handed, less your armour. Drink a potion to heal (I)." },
         { "type": "bar", "visible": "combat", "value": "points / move_points", "h": 20, "color": [0.25, 0.5, 0.95],
           "text": "Movement {=string.format('%.1f', points)} / {=move_points}" },
         { "type": "label", "visible": "combat", "muted": true, "size": 16,

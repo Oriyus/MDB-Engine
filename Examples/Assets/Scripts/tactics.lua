@@ -4,8 +4,10 @@
 -- never shows. Combat (C, the button, or walking within `ambush_range` of an enemy): every unit steps to
 -- the nearest free cell, and turns go hero first, then each enemy. On the hero's turn the cells it can
 -- reach with its movement points are shown, the path under the mouse is previewed with its cost, and a
--- click walks it cell by cell. Diagonal steps cost `diagonal`. Space or "End turn" passes. Enemies walk
--- towards the hero on their turn (as far as their points go) and stop next to it.
+-- click walks it cell by cell. Diagonal steps cost `diagonal`. Space or "End turn" passes. On an enemy's turn its
+-- behaviour tree decides (BehaviorTrees/goblin.json, leaves in goblin.lua, the moves lent as shared.tactics below):
+-- close in and strike for real damage, or when badly hurt drink a potion or back away. The hero's health is game.hero;
+-- at 0 the level starts again.
 -- The hero attacks a goblin next to it by clicking it (once a turn): the goblins are NPCs of the game database
 -- (Data/database.json: health, armour, loot). A dead one drops its loot, which the hero picks up by walking over it
 -- (inventory.lua).
@@ -25,7 +27,6 @@ local sight_range = 9        -- fog of war: how far the hero sees (metres)
 local turn = 1               -- the unit whose turn it is (combat)
 local points = 0             -- movement left this turn
 local reach                  -- cell -> { cell, cost, previous } for the hero's turn (nil = recompute)
-local acted, wait = false, 0 -- enemy turn pacing
 local armed = true           -- an ambush can start combat (re-armed once the hero is well away)
 local message, message_time = nil, 0
 local destination            -- explore: where the hero is going (for the marker)
@@ -145,7 +146,6 @@ local function begin_turn()
     local u = units[turn]
     points = move_points
     u.attacked = false
-    acted, wait = false, 0.5
     reach = nil
     if u.enemy then say(u.name .. "'s turn") else say("Your turn") end
 end
@@ -298,34 +298,131 @@ local function update_hero_turn(dt, mx, my, click)
     end
 end
 
+-- ---- the hero's health (kept in `game`, so it lasts across levels and goes into save games)
+local function hero_health()
+    game.hero = game.hero or { health = 30, max = 30 }
+    return game.hero
+end
+
+-- The hero's armour: the "armour" modifiers of what it has equipped (the shield +2, the helm +1)
+local function hero_armour()
+    local total = 0
+    for _, entry in pairs(game.equip or {}) do
+        local it = entry and db.item(entry.id)
+        for _, fx in ipairs(it and it.effects or {}) do
+            if fx.trigger == "equip" and fx.kind == "modifier" and fx.stat == "armour" then total = total + (fx.amount or 0) end
+        end
+    end
+    return total
+end
+
+local defeated = 0            -- > 0: the hero fell; counts down to the restart
+local function hurt_hero(amount, by)
+    local h = hero_health()
+    h.health = math.max(0, h.health - amount)
+    hero.e:flash(vec3(1, 0.25, 0.15), 0.4)
+    events.emit("hero_hit", { damage = amount, by = by, health = h.health })
+    if h.health <= 0 and defeated == 0 then
+        defeated = 3
+        say("You were defeated...")
+    end
+end
+
+-- ---- the goblins' side of a turn. Their behaviour tree (BehaviorTrees/goblin.json, leaves in goblin.lua) decides
+-- what to do on its turn; these are the moves it can make, lent to it as shared.tactics.
+local function unit_of(e)
+    for _, u in ipairs(units) do if u.e == e then return u end end
+end
+
+local function move_to_cell(u, cells, positions)
+    nav.set_blocked(u.cell, false)
+    u.cell = cells[#cells]
+    nav.set_blocked(u.cell, true)
+    walk(u, positions, walk_speed)
+end
+
+-- Towards the hero as far as its movement goes (the hero's cell is blocked, so `closest` ends next to it)
+local function ai_approach(e)
+    local u = unit_of(e)
+    if not (u and u.cell) then return false end
+    local goal = hero.cell and nav.cell_position(hero.cell) or hero.e.position
+    local path = nav.find_path(nav.cell_position(u.cell), goal,
+        { grid = true, diagonal = diagonal, closest = true, max_cost = move_points })
+    if not (path and #path.cells > 1) then say(u.name .. " waits"); return false end
+    move_to_cell(u, path.cells, path.points)
+    return true
+end
+
+-- Away from the hero: the reachable cell farthest from it (the reach tree gives the way there)
+local function ai_retreat(e)
+    local u = unit_of(e)
+    if not (u and u.cell) then return false end
+    local from = hero.cell and nav.cell_position(hero.cell) or hero.e.position
+    local tree, best, far = {}, nil, (nav.cell_position(u.cell) - from):length() + 0.5
+    for _, r in ipairs(nav.reachable(u.cell, move_points, { diagonal = diagonal })) do
+        tree[r.cell] = r
+        local d = (r.position - from):length()
+        if d > far then best, far = r.cell, d end
+    end
+    if not best then say(u.name .. " is cornered"); return false end
+    local cells, positions = {}, {}
+    local c = best
+    while c do table.insert(cells, 1, c); c = tree[c].previous end
+    for i, cell in ipairs(cells) do positions[i] = nav.cell_position(cell) end
+    positions[1] = u.e.position
+    say(u.name .. " backs away")
+    move_to_cell(u, cells, positions)
+    return true
+end
+
+-- A goblin's blow: its equipped weapon's damage (the rusty dagger 2-5), else around its "attack" stat, less the
+-- hero's armour; the weapon's hit effects don't apply to the hero (it isn't an NPC)
+local function ai_attack(e)
+    local u = unit_of(e)
+    local npc = e.npc
+    if not (u and npc) then return end
+    local weapon = npc:equipped("weapon")
+    local stats = weapon and db.item(weapon).stats or {}
+    local attack = npc:stat("attack")
+    local lo = math.floor(stats.damage_min or math.max(1, attack - 1))
+    local hi = math.floor(stats.damage_max or attack + 1)
+    local damage = math.max(0, math.random(lo, math.max(lo, hi)) - math.floor(hero_armour()))
+    if damage > 0 then
+        float_text("-" .. damage, hero.e.position + vec3(0, 1.8, 0), vec3(1, 0.3, 0.25))
+        say(string.format("%s hits you for %d", u.name, damage))
+        hurt_hero(damage, e)
+    else
+        float_text("Blocked", hero.e.position + vec3(0, 1.8, 0), vec3(0.7, 0.85, 1))
+        say(u.name .. "'s blow glances off your armour")
+        events.emit("hero_hit", { damage = 0, by = e, health = hero_health().health })
+    end
+end
+
+local function ai_end_turn(e)
+    local u = units[turn]
+    if u and u.e == e and mode == "combat" then end_turn() end
+end
+
+local tactics_api = {
+    is_turn = function(e) local u = units[turn]; return mode == "combat" and defeated == 0 and u ~= nil and u.e == e and not u.moving end,
+    moving = function(e) local u = unit_of(e); return u ~= nil and u.moving == true end,
+    adjacent = function(e) local u = unit_of(e); return u ~= nil and adjacent(u, hero) end,
+    approach = ai_approach, retreat = ai_retreat, attack = ai_attack, end_turn = ai_end_turn,
+    name = function(e) local u = unit_of(e); return u and u.name or e.name end,
+    say = function(text) say(text) end,
+    -- for tests (Scripts/goblin_ai_test.lua) and other scripts
+    start_combat = function() if mode == "explore" then enter_combat("Combat!") end end,
+    pass = function() if mode == "combat" and not units[turn].enemy then end_turn() end end,
+    mode = function() return defeated > 0 and "defeated" or mode end,
+    turn_unit = function() local u = units[turn]; return u and u.e end,
+    hero = function() return hero and hero.e end,
+    armour = function() return hero_armour() end,
+}
+
+-- The enemy's turn is its behaviour tree's (above). One without a tree passes at once.
 local function update_enemy_turn(dt)
     local u = units[turn]
-    if u.moving then return end
-    wait = wait - dt
-    if wait > 0 then return end
-    if not acted then
-        acted, wait = true, 0.6
-        if not u.cell then return end
-        local goal = hero.cell and nav.cell_position(hero.cell) or hero.e.position
-        -- the hero's cell is blocked, so `closest` ends the path next to it (or as near as it can get)
-        local path = nav.find_path(nav.cell_position(u.cell), goal,
-            { grid = true, diagonal = diagonal, closest = true, max_cost = move_points })
-        if path and #path.cells > 1 then
-            nav.set_blocked(u.cell, false)
-            u.cell = path.cells[#path.cells]
-            nav.set_blocked(u.cell, true)
-            walk(u, path.points, walk_speed)
-        else
-            say(u.name .. " waits")
-        end
-    else
-        if adjacent(u, hero) then
-            say(u.name .. " attacks! (no damage in this test)")
-            hero.e:flash(vec3(1, 0.25, 0.15), 0.4)             -- the hit flash (e:flash)
-            float_text("Hit!", hero.e.position + vec3(0, 1.6, 0), vec3(1, 0.4, 0.3))
-        end
-        end_turn()
-    end
+    if not u.e.behavior and not u.moving then end_turn() end
 end
 
 -- ---- UI (laid out: ui.begin_panel ... ui.end_panel; see ScriptEngine.h)
@@ -341,6 +438,7 @@ local function draw_hud()
         turn_name = mode == "combat" and u and u.enemy and u.name or nil,
         points = math.max(points, 0), move_points = move_points, diagonal = diagonal,
         place = level.current() .. "   " .. clock(level.play_time()),
+        health = hero_health().health, max_health = hero_health().max, armour = hero_armour(),
     } })
     if message and message_time > 0 then
         ui.text(message, 0.5, 0.08, { size = 28, align = "center", alpha = math.min(1, message_time) })
@@ -444,9 +542,11 @@ function on_event(self, name, data)
         for i, u in ipairs(units) do
             if u.e == data.entity then
                 if u.cell then nav.set_blocked(u.cell, false) end
+                local current = i == turn
                 table.remove(units, i)
                 if i < turn then turn = turn - 1 end
                 if turn > #units then turn = 1 end
+                if current and mode == "combat" and #units > 0 then begin_turn() end   -- died on its own turn (a festering wound)
                 break
             end
         end
@@ -485,6 +585,10 @@ function on_create(self)
         table.insert(units, { e = e, name = "Enemy " .. i, enemy = true })
     end
     play(hero, "Survey")
+    hero_health()
+    -- behind a metatable: `shared` goes into save games, and functions can't be saved (the saved copy is empty;
+    -- this runs again after a load)
+    shared.tactics = setmetatable({}, { __index = tactics_api })
     shared.focus = h.position
     -- fog of war: black where nobody has been, dimmed where the hero has been but can't see now
     fog.enable{ explored_alpha = 0.6 }
@@ -497,10 +601,18 @@ function on_load(self, data) if data.fog then fog.load(data.fog) end end
 function on_update(self, dt)
     if not hero then return end
     message_time = message_time - dt
+    if defeated > 0 then                     -- the hero fell: the level starts again as it was entered
+        defeated = defeated - dt
+        if defeated <= 0 then
+            defeated = -1                  -- once
+            hero_health().health = hero_health().max
+            scene.restart()
+        end
+    end
 
     -- the panels first: a click on them must not also walk (ui.wants_mouse below)
     local mx, my, inside = ui.mouse()
-    local hero_turn = mode == "combat" and not units[turn].enemy and not units[turn].moving
+    local hero_turn = mode == "combat" and not units[turn].enemy and not units[turn].moving and defeated == 0
     draw_hud()
     draw_toolbar(hero_turn)
     draw_save_menu()
@@ -515,6 +627,8 @@ function on_update(self, dt)
     local click = inside and not ui.wants_mouse() and input.mouse_pressed(Mouse.Left)
     if mode == "explore" then
         update_explore(dt, mx, my, click)
+    elseif defeated ~= 0 then
+        -- fallen: nothing to do but wait for the restart
     elseif units[turn].enemy then
         update_enemy_turn(dt)
     else

@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "root": 1,
+  "blackboard": { "hurt_share": 0.34, "strikes": 0 },
+  "nodes": [
+    { "id": 1, "kind": "selector", "name": "Goblin", "pos": [420, 0], "children": [2, 17] },
+    { "id": 2, "kind": "sequence", "name": "Take a turn", "pos": [240, 120], "children": [3, 4, 5, 15, 16] },
+    { "id": 3, "kind": "condition", "name": "My turn?", "code": "is_my_turn(self, bb)", "pos": [-260, 240] },
+    { "id": 4, "kind": "wait", "name": "Think", "seconds": 0.5, "pos": [-60, 240] },
+    { "id": 5, "kind": "selector", "name": "Act", "pos": [260, 240], "children": [6, 10] },
+    { "id": 6, "kind": "sequence", "name": "Look after itself", "pos": [20, 360], "children": [7, 8] },
+    { "id": 7, "kind": "condition", "name": "Badly hurt?", "code": "hurt(self, bb)", "pos": [-120, 480] },
+    { "id": 8, "kind": "selector", "name": "Heal or flee", "pos": [120, 480], "children": [9, 18] },
+    { "id": 9, "kind": "action", "name": "Drink a potion", "call": "drink", "pos": [0, 600] },
+    { "id": 18, "kind": "action", "name": "Back off", "call": "retreat", "pos": [220, 600] },
+    { "id": 10, "kind": "sequence", "name": "Fight", "pos": [500, 360], "children": [11, 13, 14] },
+    { "id": 11, "kind": "succeeder", "pos": [380, 480], "children": [12] },
+    { "id": 12, "kind": "action", "name": "Close in", "call": "approach", "pos": [380, 600] },
+    { "id": 13, "kind": "wait", "name": "Wind up", "seconds": 0.3, "pos": [560, 480] },
+    { "id": 14, "kind": "succeeder", "pos": [740, 480], "children": [19] },
+    { "id": 19, "kind": "action", "name": "Strike", "call": "strike", "pos": [740, 600] },
+    { "id": 15, "kind": "wait", "name": "Pause", "seconds": 0.4, "pos": [620, 240] },
+    { "id": 16, "kind": "action", "name": "End turn", "call": "finish", "pos": [820, 240] },
+    { "id": 17, "kind": "wait", "name": "Wait for my turn", "seconds": 0.1, "pos": [800, 120] }
+  ]
+}

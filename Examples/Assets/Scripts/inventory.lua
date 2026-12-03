@@ -88,7 +88,18 @@ local function use(at)
     if not (it and it.consumable) then return end
     e.count = e.count - 1
     if e.count <= 0 then set(at, nil) end
+    -- "use" effects that add health heal the hero (tactics.lua keeps its health in game.hero)
+    local healed = 0
+    for _, fx in ipairs(it.effects or {}) do
+        if fx.trigger == "use" and fx.kind == "add" and fx.stat == "health" then healed = healed + (fx.amount or 0) end
+    end
+    if healed > 0 and game.hero then
+        local before = game.hero.health
+        game.hero.health = math.min(game.hero.max, game.hero.health + healed)
+        healed = game.hero.health - before
+    end
     shared.notice = e.id == "potion" and "You drink the potion. You feel better." or ("You use the " .. it.name)
+    if healed > 0 then shared.notice = string.format("You drink the potion (+%d health)", healed) end
     audio.play("Sounds/unlock.wav")
 end
 

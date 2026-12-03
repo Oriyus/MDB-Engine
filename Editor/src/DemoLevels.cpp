@@ -237,6 +237,8 @@ namespace {
         Entity e = scene.CreateEntity("Enemy");
         e.Get<TransformComponent>().Position = pos;
         e.Add<NpcComponent>().Id = "goblin";          // its stats and loot: the database (Data/database.json)
+        e.Add<BehaviorTreeComponent>().Path = "BehaviorTrees/goblin.json";   // its turn (leaves in goblin.lua; tactics.lua lends the moves)
+        e.Add<ScriptComponent>().Path = "Scripts/goblin.lua";
         const glm::vec3 red(0.78f, 0.16f, 0.12f), dark(0.35f, 0.08f, 0.07f);
         const auto& body = a.Capsule ? a.Capsule : a.Cube;
         AddPart(scene, a, e, "Body", body, glm::vec3(0.0f, 0.62f, 0.0f), glm::vec3(0.56f, 0.32f, 0.56f), red, 0.55f);

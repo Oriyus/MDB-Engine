@@ -376,6 +376,8 @@
       "npc": {
         "id": "goblin"
       },
+      "behavior": { "tree": "BehaviorTrees/goblin.json" },
+      "script": { "path": "Scripts/goblin.lua" },
       "transform": {
         "position": [
           3.5,

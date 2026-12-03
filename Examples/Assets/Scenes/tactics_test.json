@@ -344,6 +344,8 @@
       "npc": {
         "id": "goblin"
       },
+      "behavior": { "tree": "BehaviorTrees/goblin.json" },
+      "script": { "path": "Scripts/goblin.lua" },
       "transform": {
         "position": [
           9.5,
@@ -628,6 +630,8 @@
       "npc": {
         "id": "goblin"
       },
+      "behavior": { "tree": "BehaviorTrees/goblin.json" },
+      "script": { "path": "Scripts/goblin.lua" },
       "transform": {
         "position": [
           8.5,
@@ -912,6 +916,8 @@
       "npc": {
         "id": "goblin"
       },
+      "behavior": { "tree": "BehaviorTrees/goblin.json" },
+      "script": { "path": "Scripts/goblin.lua" },
       "transform": {
         "position": [
           7.5,

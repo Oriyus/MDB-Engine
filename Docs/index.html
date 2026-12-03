@@ -1043,6 +1043,12 @@ function on_event(self, name, data) if name == "stream_loaded" then log(data.sce
     { "id": 4, "kind": "move_to", "target": "intruder", "speed": 3.6, "radius": 1.2, "animParam": "speed" },
     { "id": 5, "kind": "move_to", "name": "Patrol", "target": "post_a", "speed": 1.1 } ] }</code></pre>
 <p>Example: <code>BehaviorTrees/fox_guard.json</code> with <code>Scripts/fox_guard.lua</code> (its <code>spot</code> function): a fox walks between two posts, sniffing at each; an entity named Player (or <code>bb.intruder_name</code>) coming within <code>bb.sight</code> metres makes it run up, bark (the graph's Look state) and go back to patrolling once it has left.</p>
+<p><b>The tactics goblins</b> take their combat turns with <code>BehaviorTrees/goblin.json</code> and <code>Scripts/goblin.lua</code> (every Enemy of <code>tactics_test.json</code> and <code>tactics_cellar.json</code> has both). <code>tactics.lua</code> still owns the turns, the grid and the hero, and lends the goblins its moves as <code>shared.tactics</code> (<code>is_turn</code>, <code>moving</code>, <code>adjacent</code>, <code>approach</code>, <code>retreat</code>, <code>attack</code>, <code>end_turn</code>, <code>say</code>). The tree ticks every frame. Its "Take a turn" sequence starts once <i>My turn?</i> holds, then:</p>
+<ul>
+<li><b>Badly hurt</b> (health at most <code>bb.hurt_share</code> of its maximum, a third by default): it drinks a potion if it carries one, else backs away to the reachable cell farthest from the hero.</li>
+<li><b>Otherwise:</b> it closes in as far as its movement goes, and strikes if it ends up next to the hero.</li>
+</ul>
+<p>Then it ends its turn. A blow does the goblin's equipped weapon damage (the rusty dagger: 2-5), or about its <code>attack</code> stat bare-handed, less the hero's armour (the <code>armour</code> modifiers of its equipped items: shield +2, helm +1). The hero's health lives in <code>game.hero</code>, so it lasts across levels and goes into save games. It shows on the HUD, and potions drunk from the inventory heal it. At 0 the hero falls, and the level starts again 3 seconds later (<code>scene.restart()</code>). Every blow sends <code>hero_hit</code> { damage, by, health }.</p>
 </section>
 
 <section class="doc" data-group="Engine" id="engine-projects">
@@ -1148,6 +1154,7 @@ function on_event(self, name, data) if name == "stream_loaded" then log(data.sce
 <tr><td><code>save_polish_test.lua</code></td><td>Save meta, thumbnails (a <code>file:</code> path, renewed by each save, deleted with it), format version, not outdated, <code>saves.info</code> (12; <code>MDB_SCENE=demo.json</code>, <code>MDB_SAVE_DIR</code>)</td></tr>
 <tr><td><code>save_test.lua</code></td><td>Saves, loads, level changes, restart (46)</td></tr>
 <tr><td><code>vehicle_test.lua</code></td><td>Vehicles and six-axis joints: a car settling on four wheels, driving, steering right, braking, reversing, wheel visuals placed and spinning, the ground under a wheel, a setting change rebuilding it, remove; six-axis boxes free to fall straight down, turning within limits, sliding within limits; axes merging; errors (29; <code>MDB_SCENE=demo.json</code>)</td></tr>
+<tr><td><code>goblin_ai_test.lua</code></td><td>The tactics goblins' behaviour tree on <code>tactics_test.json</code>. A goblin closes in and strikes for real damage. Badly hurt, it drinks a potion, or backs away without one. Armour comes from equipment, and the hero falls at 0 health (14).</td></tr>
 <tr><td><code>bt_test.lua</code></td><td>Behaviour trees: sequence, selector, reactive selector, parallel, inverter, repeat, timeout, cooldown, if, set, action code and script functions with <code>mem</code>, wait, move to (plain and with a character), look at, set param, play state, enabled, remove, a broken condition, issues, and the <code>fox_guard.json</code> example patrolling, chasing and going back (32; <code>MDB_SCENE=demo.json</code>)</td></tr>
 <tr><td><code>profiler_test.lua</code></td><td>The profiler: the window's hook records, frames and frame time, scopes with nesting / averages / calls, a scope under its parent, frame history, GPU stages, report, reset, switched off (13; <code>MDB_SCENE=demo.json MDB_OPEN_PROFILER=1</code>)</td></tr>
 <tr><td><code>water_test.lua</code></td><td>The Scene Color node and the water example: compiles, its settings, the picture copied only while such a surface is drawn (not for glass, not after), a parameter change (7; <code>MDB_SCENE=demo.json</code>)</td></tr>
@@ -1472,7 +1479,7 @@ MDBEditor.exe &gt; log.txt</code></pre>
 <tr><th>Level</th><th>Shows</th></tr>
 <tr><td><b>Script Demo</b> (<code>demo.json</code>)</td><td>Scripting playground: an animated fox (<code>wander.lua</code>), coins, a pad, a spawner, a cutout fence and stained glass</td></tr>
 <tr><td><b>Coin Rush</b> (<code>coin_rush.json</code>)</td><td>A small game: title screen, collect 8 coins in 2 minutes, lava, sweeper, bounce pad, HUD</td></tr>
-<tr><td><b>Tactics Test</b> (<code>tactics_test.json</code>)</td><td>CRPG prototype: click-to-move, turn-based grid combat, inventory (I), the Sage dialogue (T), save slots (F6/F9), chests, a pad to the cellar</td></tr>
+<tr><td><b>Tactics Test</b> (<code>tactics_test.json</code>)</td><td>CRPG prototype: click-to-move, turn-based grid combat, inventory (I), the Sage dialogue (T), save slots (F6/F9), chests, a pad to the cellar; goblins take their turns by behaviour tree and hit back</td></tr>
 <tr><td><b>Tactics Cellar</b> (<code>tactics_cellar.json</code>)</td><td>The second level, reached from the yard's glowing pad</td></tr>
 <tr><td><b>Terrain</b> (<code>terrain.json</code>)</td><td>120 × 120 m of generated hills painted by their shape (grass, rock on slopes, sand by the water; textures from <code>Tools/terrain_textures.py</code>), grass growing on the grass layer, water, balls rolling down the slopes. Select the Terrain to sculpt and paint it.</td></tr>
 </table>
