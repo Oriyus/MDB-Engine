@@ -1,5 +1,6 @@
 #pragma once
 #include <cstddef>
+#include <functional>
 #include <map>
 #include <optional>
 #include <string>
@@ -60,7 +61,38 @@ namespace AssetRefs {
     // Move the files (with Unity-style ".meta" files beside them), then rewrite the references (each file through a
     // temporary file and a rename). Returns false if nothing was done (the reasons are in errors); a reference file
     // that can't be written is reported in errors and the rest still goes ahead.
-    bool Apply(const Plan& plan, const std::string& projectDir, const std::string& assetDir, std::vector<std::string>& errors);
+    struct Undo;
+    bool Apply(const Plan& plan, const std::string& projectDir, const std::string& assetDir, std::vector<std::string>& errors,
+               Undo* undo = nullptr);
+
+    // What Apply did, to put it back: the moves, and each rewritten file's text before and after (memory only)
+    struct Undo {
+        std::string Label;                     // "Moved Models/a.glb to Props/a.glb"
+        std::vector<Move> Moves;
+        bool MoveFiles = true;
+        struct File { std::string Rel, Before, After; };   // Rel: project-relative, where it was after Apply
+        std::vector<File> Files;
+        std::string IdKind, IdFrom, IdTo;      // a database id rename ("npc" / "item"): no moves
+    };
+    // Put it back: the files moved back (To -> From; refused if one is gone or something is in the way), and every
+    // rewritten file that still holds what Apply wrote gets its old text back; one changed since keeps its changes and
+    // has its references re-planned the other way instead (listed in notes). `inverse` describes what happened, for
+    // the editor (Moves = the inverse moves, ChangedFiles = the files rewritten, where they are now).
+    bool UndoApplied(const Undo& u, const std::string& projectDir, const std::string& assetDir, Plan& inverse,
+                     std::vector<std::string>& errors, std::vector<std::string>& notes);
+
+    // ---- database ids (Data/database.json): an NPC's or an item's id renamed. References are the JSON values
+    // "npc": { "id": ... } (scenes, prefabs) for kind "npc", and "pickup": { "item": ... } and an NPC's saved
+    // "inventory": [ { "item": ... } ] for kind "item"; the database itself is the Database window's to rewrite and is
+    // left out. Any other whole-word use of the id (dialogue actions give("potion"), Lua, UI layouts) is a mention.
+    Plan PlanIdRename(const std::string& projectDir, const std::string& assetDir, const std::string& kind,
+                      const std::string& from, const std::string& to);
+    // The same on one JSON text (the editor's undo states); unchanged if nothing applies
+    std::string RewriteIdText(const std::string& text, const std::string& kind, const std::string& from, const std::string& to);
+
+    // Checks moves, undo, relink undo and id renames on a scratch project made in scratchDir (absolute, ending in '/';
+    // emptied first). check(ok, name) is called per check.
+    void SelfTest(const std::string& scratchDir, const std::function<void(bool, const std::string&)>& check);
 
     // Every reference to `target` (a file, or anything under it for a folder), and the mentions of it
     struct Uses { std::vector<Use> References, Mentions; };

@@ -56,7 +56,23 @@ public:
     const std::string& Status() const { return m_Status; }
     const std::string& ProjectDir() const { return m_ProjectDir; }
 
+    // Undo / redo of moves, renames and relinks (and database id renames, PushUndo; those can't be redone): the newest
+    // 20, this run only. OnUndone: after the files went back, with the inverse plan (the app brings memory along as
+    // for OnMoved; an id rename has IdKind set).
+    std::function<void(const AssetRefs::Undo&, const AssetRefs::Plan& inverse)> OnUndone;
+    std::string UndoLabel() const { return m_UndoMoves.empty() ? std::string() : m_UndoMoves.back().Label; }
+    std::string RedoLabel() const { return m_RedoMoves.empty() ? std::string() : m_RedoMoves.back().Label; }
+    bool UndoMove(std::string& why);
+    bool RedoMove(std::string& why);
+    void PushUndo(AssetRefs::Undo u);
+    // A list of references (file:line, text, -> new text), a click shows the file in the panel
+    void DrawUseList(const std::vector<AssetRefs::Use>& uses, bool showNew, const char* id);
+
 private:
+    std::vector<AssetRefs::Undo> m_UndoMoves;
+    struct RedoMove_ { std::vector<AssetRefs::Move> Moves; bool MoveFiles = true; std::string Label; };
+    std::vector<RedoMove_> m_RedoMoves;
+    bool m_Redoing = false;
     struct Entry {
         std::string Name;              // "Fox.glb"
         std::string Path;              // "Models/Fox.glb"
@@ -75,7 +91,6 @@ private:
     void DrawMoveDialog();
     void DrawUsesDialog();
     void DrawMissingWindow();
-    void DrawUseList(const std::vector<AssetRefs::Use>& uses, bool showNew, const char* id);
     void BeginMove(std::vector<AssetRefs::Move> moves, bool moveFiles = true);
     void FinishMove();
     bool AcceptMoveInto(const std::string& folder);   // a dragged asset dropped on a folder (the last item)

@@ -39,6 +39,10 @@ public:
     std::function<void(const std::string& path)> OnOpenAnimGraph;   // "AnimGraphs/x.json"
     std::function<void(const std::string& npcId)> OnPlaceNpc;       // "Place in scene"
     std::function<uint32_t(const std::string& path)> TextureId;     // icon previews (GL texture, 0 = none)
+    // An NPC's or item's id was renamed (kind "npc" / "item"): the app updates scenes, prefabs and the open scene
+    std::function<void(const std::string& kind, const std::string& from, const std::string& to)> OnIdRenamed;
+    // Rename as the Id field does (tests): false if there is no such entry or the new id is taken
+    bool RenameId(const std::string& kind, const std::string& from, const std::string& to);
 
 private:
     enum class Tab { Items, Npcs, Stats };

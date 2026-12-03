@@ -320,6 +320,10 @@ std::vector<AssetBrowser::Action> AssetBrowser::Draw(bool* open, const std::func
             if (ImGui::MenuItem("Check References...")) ShowMissingReferences();
             ImGui::SetItemTooltip("List references in the project's files to files that don't exist, and relink them");
             if (ImGui::MenuItem("Refresh")) m_ForceScan = true;
+            if (!m_UndoMoves.empty() || !m_RedoMoves.empty()) ImGui::Separator();
+            std::string why;
+            if (!m_UndoMoves.empty() && ImGui::MenuItem(("Undo " + UndoLabel()).c_str()) && !UndoMove(why)) m_Status = "Undo: " + why;
+            if (!m_RedoMoves.empty() && ImGui::MenuItem(("Redo " + RedoLabel()).c_str()) && !RedoMove(why)) m_Status = "Redo: " + why;
             ImGui::EndPopup();
         }
         ImGui::EndChild();
@@ -639,7 +643,8 @@ bool AssetBrowser::MoveNow(std::vector<AssetRefs::Move> moves, bool moveFiles, s
 void AssetBrowser::FinishMove() {
     std::vector<std::string> errors;
     const auto& moves = m_Plan.Moves;
-    const bool ok = AssetRefs::Apply(m_Plan, m_ProjectDir, m_AssetDir, errors);
+    AssetRefs::Undo undo;
+    const bool ok = AssetRefs::Apply(m_Plan, m_ProjectDir, m_AssetDir, errors, &undo);
     for (const auto& e : errors) LOG_WARN("Assets: {}", e);
     if (ok) {
         if (m_Plan.MoveFiles) {
@@ -657,10 +662,67 @@ void AssetBrowser::FinishMove() {
         if (!errors.empty()) what += " (" + std::to_string(errors.size()) + " problem(s): see the Console)";
         m_Status = what;
         LOG_INFO("Assets: {}", what);
+        undo.Label = !m_Plan.MoveFiles ? "Relink " + m.From : moves.size() > 1 ? "Move of " + std::to_string(moves.size()) + " items"
+                   : FolderOf(m.From) == FolderOf(m.To) ? "Rename " + NameOf(m.From) : "Move " + NameOf(m.From);
+        PushUndo(std::move(undo));
+        if (!m_Redoing) m_RedoMoves.clear();
     }
     else m_Status = errors.empty() ? "Nothing was moved" : errors.front();
     m_ForceScan = true;
     if (m_ShowMissing) ShowMissingReferences();      // what is still missing
+}
+
+void AssetBrowser::PushUndo(AssetRefs::Undo u) {
+    m_UndoMoves.push_back(std::move(u));
+    if (m_UndoMoves.size() > 20) m_UndoMoves.erase(m_UndoMoves.begin());
+}
+
+bool AssetBrowser::UndoMove(std::string& why) {
+    if (m_UndoMoves.empty()) { why = "nothing to undo"; return false; }
+    const AssetRefs::Undo& u = m_UndoMoves.back();
+    // the app's say first (playing, unsaved editors holding these files), with a plan of what the undo touches
+    AssetRefs::Plan stub;
+    stub.MoveFiles = u.MoveFiles && !u.Moves.empty();
+    for (auto it = u.Moves.rbegin(); it != u.Moves.rend(); ++it) stub.Moves.push_back({ it->To, it->From });
+    for (const auto& f : u.Files) stub.ChangedFiles.push_back(f.Rel);
+    why = CanMove ? CanMove(stub) : std::string();
+    if (!why.empty()) return false;
+    AssetRefs::Plan inverse;
+    std::vector<std::string> errors, notes;
+    if (!AssetRefs::UndoApplied(u, m_ProjectDir, m_AssetDir, inverse, errors, notes)) {
+        why = errors.empty() ? "it can't be undone" : errors.front();
+        for (const auto& e : errors) LOG_WARN("Assets: undo {}: {}", u.Label, e);
+        return false;                              // kept: it may work once the way is clear
+    }
+    const AssetRefs::Undo done = u;
+    m_UndoMoves.pop_back();
+    for (const auto& e : errors) LOG_WARN("Assets: undo {}: {}", done.Label, e);
+    for (const auto& n : notes) LOG_WARN("Assets: undo {}: {}", done.Label, n);
+    if (inverse.MoveFiles) {
+        if (auto s = AssetRefs::MovedPath(m_Selected, inverse.Moves)) m_Selected = *s;
+        if (auto f = AssetRefs::MovedPath(m_Folder, inverse.Moves)) m_Folder = *f;
+    }
+    if (OnUndone) OnUndone(done, inverse);
+    if (done.IdKind.empty()) {
+        m_RedoMoves.push_back({ done.Moves, done.MoveFiles, done.Label });
+        if (m_RedoMoves.size() > 20) m_RedoMoves.erase(m_RedoMoves.begin());
+    }
+    m_Status = "Undone: " + done.Label + (inverse.ChangedFiles.empty() ? std::string() : ", " + std::to_string(inverse.ChangedFiles.size()) + " file(s) put back")
+             + (notes.empty() ? std::string() : " (" + std::to_string(notes.size()) + " note(s): see the Console)");
+    LOG_INFO("Assets: {}", m_Status);
+    m_ForceScan = true;
+    return true;
+}
+
+bool AssetBrowser::RedoMove(std::string& why) {
+    if (m_RedoMoves.empty()) { why = "nothing to redo"; return false; }
+    const RedoMove_ r = m_RedoMoves.back();
+    m_RedoMoves.pop_back();
+    m_Redoing = true;
+    const bool ok = MoveNow(r.Moves, r.MoveFiles, why);   // planned again: the files may have changed since
+    m_Redoing = false;
+    if (!ok) m_RedoMoves.push_back(r);
+    return ok;
 }
 
 void AssetBrowser::DrawUseList(const std::vector<AssetRefs::Use>& uses, bool showNew, const char* id) {

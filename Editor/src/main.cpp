@@ -81,11 +81,12 @@
 #include <random>
 #include <vector>
 #include <algorithm>
+#include <fstream>
+#include <sstream>
 #include <bit>
 #include <functional>
 #include <unordered_map>
 #include <unordered_set>
-#include <sstream>
 
 class EditorApp : public Engine::Application {
 public:
@@ -122,6 +123,10 @@ public:
         // Renaming / moving assets: the files' references are rewritten by the Assets panel, the rest is ours
         m_Assets.CanMove = [this](const AssetRefs::Plan& plan) { return CanMoveAssets(plan); };
         m_Assets.OnMoved = [this](const AssetRefs::Plan& plan) { AssetsMoved(plan); };
+        m_Assets.OnUndone = [this](const AssetRefs::Undo& u, const AssetRefs::Plan& inverse) {
+            if (!u.IdKind.empty()) IdsRenamed(u.IdKind, u.IdTo, u.IdFrom, inverse.ChangedFiles);
+            else AssetsMoved(inverse);
+        };
         m_TerrainEditor.SetCreateAsset([this](const std::string& path) {
             const Entity e = CreateAsset(path);
             return e ? e.GetHandle() : entt::null;
@@ -367,6 +372,7 @@ public:
         };
         m_Database.OnOpenDialogue = [this](const std::string& p) { m_Dialogue.Open(p); m_ShowDialogue = true; ImGui::SetWindowFocus("###DialogueEditor"); };
         m_Database.OnOpenAnimGraph = [this](const std::string& p) { m_AnimGraph.Open(p); m_ShowAnimGraph = true; };
+        m_Database.OnIdRenamed = [this](const std::string& kind, const std::string& from, const std::string& to) { RenameIdEverywhere(kind, from, to); };
         m_Database.OnPlaceNpc = [this](const std::string& id) { PlaceNpc(id, m_Camera->Position + m_Camera->GetFront() * 4.0f); };
         m_Database.TextureId = [this](const std::string& p) -> uint32_t { auto t = m_Resources->LoadTexture(p); return t ? t->GetID() : 0; };
         m_Strings.OnSaved = [this]() { Engine::Localization::Get().Refresh(); };   // the game's tables follow at once
@@ -477,6 +483,7 @@ public:
         m_History.Reset(m_Scene, m_Selected, m_Resources->Registry());
         if (EnvVar("MDB_PREFAB_STAGE_TEST") == "1") RunPrefabStageTest();   // before Play (Scripts/prefab_stage_test.lua)
         if (EnvVar("MDB_SEQUENCE_EDITOR_TEST") == "1") RunSequencerSelfTest();   // (Scripts/sequence_record_test.lua)
+        if (EnvVar("MDB_REFACTOR_TEST") == "1") RunRefactorSelfTest();   // asset move undo, id renames (Scripts/refactor_test.lua)
         if (EnvVar("MDB_STRINGS_TEST") == "1")       // the String Tables editor (Scripts/strings_test.lua)
             RunStringTableSelfTest(Projects::Current().Root, Projects::Current().AssetDir());
         if (auto p = EnvVar("MDB_OPEN_PREFAB"); !p.empty()) OpenPrefabStage(p);   // prefab mode on that prefab
@@ -3103,6 +3110,15 @@ private:
             const std::string redo = m_History.CanRedo() ? "Redo " + m_History.RedoLabel() : "Redo";
             if (ImGui::MenuItem(undo.c_str(), "Ctrl+Z", false, !playing && m_History.CanUndo())) UndoStep();
             if (ImGui::MenuItem(redo.c_str(), "Ctrl+Y", false, !playing && m_History.CanRedo())) RedoStep();
+            // file operations have their own steps (moves, renames, relinks, database id renames)
+            if (const std::string u = m_Assets.UndoLabel(); !u.empty()) {
+                std::string why;
+                if (ImGui::MenuItem(("Undo Asset " + u).c_str(), nullptr, false, !playing) && !m_Assets.UndoMove(why)) LOG_WARN("Undo {}: {}", u, why);
+            }
+            if (const std::string r = m_Assets.RedoLabel(); !r.empty()) {
+                std::string why;
+                if (ImGui::MenuItem(("Redo Asset " + r).c_str(), nullptr, false, !playing) && !m_Assets.RedoMove(why)) LOG_WARN("Redo {}: {}", r, why);
+            }
             ImGui::Separator();
             const bool selected = HasSelection();
             if (ImGui::MenuItem("Duplicate", "Ctrl+D", false, selected && !playing)) DuplicateSelected();
@@ -4457,6 +4473,43 @@ private:
         }
     }
 
+    // A database id renamed in the Database window: every scene / prefab file naming it (npc ids, pickups, NPCs' saved
+    // inventories), the open scene and its undo states. One step of the Assets panel's undo.
+    void RenameIdEverywhere(const std::string& kind, const std::string& from, const std::string& to) {
+        AssetRefs::Plan plan = AssetRefs::PlanIdRename(Projects::Current().Root, Projects::Current().AssetDir(), kind, from, to);
+        if (!plan.Problems.empty()) { LOG_WARN("Rename {} {}: {}", kind, from, plan.Problems[0]); return; }
+        if (const std::string why = CanMoveAssets(plan); !why.empty()) {
+            LOG_WARN("Renamed {} '{}' to '{}' in the database only: {}", kind, from, to, why);
+            return;
+        }
+        AssetRefs::Undo undo;
+        undo.IdKind = kind; undo.IdFrom = from; undo.IdTo = to;
+        undo.Label = "Rename of " + kind + " " + from;
+        std::vector<std::string> errors;
+        AssetRefs::Apply(plan, Projects::Current().Root, Projects::Current().AssetDir(), errors, &undo);
+        for (const auto& e : errors) LOG_WARN("Rename {} {}: {}", kind, from, e);
+        IdsRenamed(kind, from, to, plan.ChangedFiles);
+        LOG_INFO("Renamed {} '{}' to '{}': {} reference(s) in {} file(s) updated", kind, from, to, plan.Changes.size(), plan.ChangedFiles.size());
+        for (const auto& m : plan.Mentions) LOG_INFO("  check {}:{}  {}", m.File, m.Line, m.Text);
+        if (!plan.Mentions.empty()) LOG_WARN("{} other mention(s) of '{}' (scripts, dialogues, names) were left as they are: listed above", plan.Mentions.size(), from);
+        m_Assets.PushUndo(std::move(undo));
+    }
+
+    // The ids in memory: the open scene and every undo state
+    void IdsRenamed(const std::string& kind, const std::string& from, const std::string& to, const std::vector<std::string>& changedFiles) {
+        using namespace Engine;
+        auto npc = [&](NpcComponent& n) {
+            if (kind == "npc" && n.Id == from) n.Id = to;
+            if (kind == "item") for (auto& it : n.Inventory) if (it.Item == from) it.Item = to;
+        };
+        auto pickup = [&](PickupComponent& p) { if (kind == "item" && p.Item == from) p.Item = to; };
+        for (auto [e, n] : m_Scene.Registry().view<NpcComponent>().each()) npc(n);
+        for (auto [e, p] : m_Scene.Registry().view<PickupComponent>().each()) pickup(p);
+        m_History.RewritePaths([&](EntitySnapshot& s) { if (s.Npc) npc(*s.Npc); if (s.Pickup) pickup(*s.Pickup); },
+            [&](const std::string& key) { return AssetRefs::RewriteIdText(key, kind, from, to); });
+        (void)changedFiles;
+    }
+
     void HandleAssetActions(const std::vector<AssetBrowser::Action>& actions) {
         const bool playing = m_PlayState != PlayState::Edit;
         for (const auto& a : actions) {
@@ -5409,6 +5462,71 @@ private:
     // child, saves), opens the nested lamp from there (bulb intensity 7, saves), and goes back level by level.
     // Logs prefab_stage_test: PASS / FAIL lines of its own for what only the editor can see.
     // The Sequencer's keying of several objects and merging of a recording (Scripts/sequence_record_test.lua runs it)
+    // MDB_REFACTOR_TEST=1 (Scripts/refactor_test.lua): AssetRefs' own checks on a scratch project, then the editor's:
+    // a move of a file the open scene uses, undone and redone (the scene's path follows), and an id rename across
+    // the open scene, its undo states and a prefab file, undone. Works in Assets/_refactor_test (git-ignored).
+    void RunRefactorSelfTest() {
+        int pass = 0, fail = 0;
+        auto check = [&](bool ok, const std::string& name) {
+            (ok ? pass : fail)++;
+            ENGINE_INFO("refactor_test: {} {}", ok ? "PASS" : "FAIL", name);
+        };
+        namespace fs = std::filesystem;
+        const std::string root = Projects::Current().Root, assets = Projects::Current().AssetDir();
+        AssetRefs::SelfTest(root + "Library/refactor_test/", check);
+
+        std::error_code ec;
+        const fs::path dir = fs::u8path(assets + "_refactor_test");
+        fs::remove_all(dir, ec);
+        fs::create_directories(dir, ec);
+        auto read = [](const fs::path& p) { std::ifstream in(p, std::ios::binary); std::ostringstream s; s << in.rdbuf(); return s.str(); };
+        std::ofstream(dir / "a.mat", std::ios::binary) << "{ \"color\": [1.0, 0.5, 0.2] }\n";
+        const std::string prefab = "{ \"version\": 2, \"name\": \"Probe loot\", \"components\": { \"pickup\": { \"item\": \"refactor_probe\", \"count\": 1 } } }\n";
+        std::ofstream(dir / "loot.json", std::ios::binary) << prefab;
+        Engine::Entity probe = m_Scene.CreateEntity("Refactor probe");
+        auto& mr = probe.Add<Engine::MeshRendererComponent>();
+        mr.Geometry = m_Resources->Cube();
+        mr.Materials.push_back({ "_refactor_test/a.mat", m_Resources->LoadMaterial("_refactor_test/a.mat") });
+        probe.Add<Engine::PickupComponent>().Item = "refactor_probe";
+        m_History.Track(m_Scene, m_Selected, m_Resources->Registry(), "Add refactor probe");
+        auto find = [&]() {
+            for (auto [e, t] : m_Scene.Registry().view<Engine::TagComponent>().each())
+                if (t.Tag == "Refactor probe") return Engine::Entity(e, &m_Scene);
+            return Engine::Entity();
+        };
+        auto slot = [&]() { return find().Get<Engine::MeshRendererComponent>().Materials[0].Path; };
+        auto item = [&]() { Engine::Entity p = find(); return p ? p.Get<Engine::PickupComponent>().Item : std::string("(gone)"); };
+
+        std::string why;
+        check(m_Assets.MoveNow({ { "_refactor_test/a.mat", "_refactor_test/b.mat" } }, true, why) && fs::exists(dir / "b.mat") && slot() == "_refactor_test/b.mat",
+              "editor: a move reaches the open scene (" + why + ")");
+        check(m_Assets.UndoLabel() == "Rename a.mat", "editor: its undo step is named (" + m_Assets.UndoLabel() + ")");
+        check(m_Assets.UndoMove(why) && fs::exists(dir / "a.mat") && !fs::exists(dir / "b.mat") && slot() == "_refactor_test/a.mat",
+              "editor: undone, the scene's path back (" + why + ")");
+        check(m_Assets.RedoLabel() == "Rename a.mat" && m_Assets.RedoMove(why) && fs::exists(dir / "b.mat") && slot() == "_refactor_test/b.mat",
+              "editor: redone (" + why + ")");
+        m_Assets.UndoMove(why);
+
+        RenameIdEverywhere("item", "refactor_probe", "refactor_found");
+        check(item() == "refactor_found", "editor: an item id rename reaches the open scene");
+        check(read(dir / "loot.json").find("\"refactor_found\"") != std::string::npos, "editor: and a prefab file");
+        check(m_Assets.UndoLabel() == "Rename of item refactor_probe", "editor: one undo step (" + m_Assets.UndoLabel() + ")");
+        find().Get<Engine::TransformComponent>().Position.y += 1.0f;
+        m_History.Track(m_Scene, m_Selected, m_Resources->Registry(), "Lift refactor probe");
+        UndoStep();                            // the scene's own undo: the state recorded before the rename, rewritten
+        check(item() == "refactor_found", "editor: scene undo states were rewritten (" + item() + ")");
+        RedoStep();
+        check(m_Assets.UndoMove(why) && read(dir / "loot.json") == prefab, "editor: the rename undone in the files (" + why + ")");
+        check(item() == "refactor_probe", "editor: and in the open scene (" + item() + ")");
+
+        // clean up: the probe, the scratch folder, the undo steps
+        if (Engine::Entity p = find()) m_Scene.DestroyEntity(p);
+        ClearSelection();
+        fs::remove_all(dir, ec);
+        m_History.Reset(m_Scene, m_Selected, m_Resources->Registry());
+        ENGINE_INFO("refactor_test: editor {} passed, {} failed", pass, fail);
+    }
+
     void RunSequencerSelfTest() {
         int pass = 0, fail = 0;
         auto check = [&](const char* name, bool ok, const std::string& detail = std::string()) {

@@ -511,8 +511,9 @@ Plan PlanMoves(const std::string& projectDir, const std::string& assetDir, std::
     return plan;
 }
 
-bool Apply(const Plan& plan, const std::string& projectDir, const std::string& assetDir, std::vector<std::string>& errors) {
+bool Apply(const Plan& plan, const std::string& projectDir, const std::string& assetDir, std::vector<std::string>& errors, Undo* undo) {
     if (!plan.Problems.empty()) { errors.insert(errors.end(), plan.Problems.begin(), plan.Problems.end()); return false; }
+    if (undo) { undo->Moves = plan.Moves; undo->MoveFiles = plan.MoveFiles; }
     std::error_code ec;
     // 1. Move the files; if one fails, put the ones moved so far back
     if (plan.MoveFiles) {
@@ -546,6 +547,7 @@ bool Apply(const Plan& plan, const std::string& projectDir, const std::string& a
         for (const auto& e : sorted)
             if (e.End > text.size() || text.compare(e.Begin, e.End - e.Begin, e.Old) != 0) { same = false; break; }
         if (!same) { errors.push_back(now + " changed meanwhile: its references were not updated"); continue; }
+        const std::string before = undo ? text : std::string();
         for (const auto& e : sorted) text.replace(e.Begin, e.End - e.Begin, e.Text);
         const fs::path temp = fs::u8path(projectDir + now + ".tmp");
         {
@@ -554,7 +556,78 @@ bool Apply(const Plan& plan, const std::string& projectDir, const std::string& a
             if (!out) { errors.push_back("Can't write " + now + ".tmp"); continue; }
         }
         fs::rename(temp, file, ec);
-        if (ec) { fs::remove(temp, ec); errors.push_back("Can't replace " + now + ": " + ec.message()); }
+        if (ec) { fs::remove(temp, ec); errors.push_back("Can't replace " + now + ": " + ec.message()); continue; }
+        if (undo) undo->Files.push_back({ now, before, text });
+    }
+    return true;
+}
+
+namespace {
+    bool WriteText(const fs::path& file, const std::string& text) {
+        std::error_code ec;
+        fs::path temp = file;
+        temp += ".tmp";
+        {
+            std::ofstream out(temp, std::ios::binary | std::ios::trunc);
+            out << text;
+            if (!out) return false;
+        }
+        fs::rename(temp, file, ec);
+        if (ec) { fs::remove(temp, ec); return false; }
+        return true;
+    }
+}
+
+bool UndoApplied(const Undo& u, const std::string& projectDir, const std::string& assetDir, Plan& inverse,
+                 std::vector<std::string>& errors, std::vector<std::string>& notes) {
+    std::error_code ec;
+    inverse = Plan();
+    inverse.MoveFiles = u.MoveFiles && !u.Moves.empty();
+    for (auto it = u.Moves.rbegin(); it != u.Moves.rend(); ++it) inverse.Moves.push_back({ it->To, it->From });
+    // 1. The files back where they were
+    if (inverse.MoveFiles) {
+        for (const Move& m : inverse.Moves) {
+            if (!fs::exists(fs::u8path(assetDir + m.From), ec)) errors.push_back(m.From + " is no longer there");
+            else if (fs::exists(fs::u8path(assetDir + m.To), ec)) errors.push_back(m.To + " is in the way");
+        }
+        if (!errors.empty()) return false;
+        Plan moveOnly;
+        moveOnly.Moves = inverse.Moves;
+        moveOnly.MoveFiles = true;
+        if (!Apply(moveOnly, projectDir, assetDir, errors)) return false;
+    }
+    // 2. Each rewritten file: its old text, if it still holds what was written
+    std::vector<std::string> changedSince;
+    for (const auto& f : u.Files) {
+        std::string now = f.Rel;
+        if (inverse.MoveFiles && StartsWith(now, "Assets/"))
+            if (auto moved = MovedPath(now.substr(7), inverse.Moves)) now = "Assets/" + *moved;
+        std::string text;
+        if (!ReadFile(fs::u8path(projectDir + now), text)) { errors.push_back("Can't read " + now); continue; }
+        if (text != f.After) { changedSince.push_back(now); continue; }
+        if (!WriteText(fs::u8path(projectDir + now), f.Before)) { errors.push_back("Can't write " + now); continue; }
+        inverse.ChangedFiles.push_back(now);
+    }
+    // 3. Files changed since: their references the other way, by a fresh plan
+    if (!changedSince.empty()) {
+        Plan again = !u.IdKind.empty() ? PlanIdRename(projectDir, assetDir, u.IdKind, u.IdTo, u.IdFrom)
+                   : !inverse.Moves.empty() ? PlanMoves(projectDir, assetDir, inverse.Moves, false) : Plan();
+        Plan some;
+        some.Moves = again.Moves;
+        some.MoveFiles = false;
+        for (const auto& file : changedSince) {
+            auto e = again.Edits.find(file);
+            if (e == again.Edits.end()) {
+                notes.push_back(file + " changed since: nothing in it to put back" +
+                    (file == std::string("Assets/Data/database.json") ? " (the id there is the Database window's)" : ""));
+                continue;
+            }
+            some.Edits[file] = e->second;
+            some.ChangedFiles.push_back(file);
+            notes.push_back(file + " changed since: its references were updated instead of restored");
+        }
+        if (!some.Edits.empty() && Apply(some, projectDir, assetDir, errors))
+            inverse.ChangedFiles.insert(inverse.ChangedFiles.end(), some.ChangedFiles.begin(), some.ChangedFiles.end());
     }
     return true;
 }
@@ -823,6 +896,228 @@ UsedAssets FindUsedAssets(const std::string& projectDir, const std::string& asse
         out.Missing.push_back(std::move(m));
     }
     return out;
+}
+
+// ---------------------------------------------------------------- database ids
+namespace {
+    bool IdChar(char c) { return std::isalnum((unsigned char)c) || c == '_'; }
+
+    // The byte ranges of JSON string values that are references to the id: "npc": { "id": from } for kind "npc";
+    // "pickup": { "item": from } and "inventory": [ { "item": from } ] for kind "item". A scanner that keeps the key
+    // that opened every object / array (JsonStrings only knows the last key).
+    std::vector<std::pair<size_t, size_t>> IdRanges(const std::string& t, const std::string& kind, const std::string& from) {
+        struct Frame { char Type; std::string Key; };
+        std::vector<Frame> st;
+        std::vector<std::pair<size_t, size_t>> out;
+        std::string pending;                       // the key read last in the object, waiting for its value
+        size_t i = 0;
+        while (i < t.size()) {
+            const char c = t[i];
+            if (c == '"') {
+                const size_t b = i + 1;
+                size_t j = b;
+                bool escaped = false;
+                while (j < t.size() && t[j] != '"') { if (t[j] == '\\') { escaped = true; j++; } j++; }
+                if (j >= t.size()) break;
+                size_t n = j + 1;
+                while (n < t.size() && std::isspace((unsigned char)t[n])) n++;
+                if (n < t.size() && t[n] == ':' && !st.empty() && st.back().Type == '{') { pending = t.substr(b, j - b); i = n + 1; continue; }
+                // a value
+                if (!escaped && j - b == from.size() && t.compare(b, j - b, from) == 0 && !st.empty() && st.back().Type == '{') {
+                    const Frame& top = st.back();
+                    bool hit = false;
+                    if (kind == "npc") hit = pending == "id" && top.Key == "npc";
+                    else if (kind == "item")
+                        hit = pending == "item" && (top.Key == "pickup" ||
+                              (top.Key.empty() && st.size() >= 2 && st[st.size() - 2].Type == '[' && st[st.size() - 2].Key == "inventory"));
+                    if (hit) out.push_back({ b, j });
+                }
+                i = j + 1;
+                continue;
+            }
+            if (c == '{' || c == '[') {
+                st.push_back({ c, !st.empty() && st.back().Type == '{' ? pending : std::string() });
+                pending.clear();
+            }
+            else if (c == '}' || c == ']') { if (!st.empty()) st.pop_back(); pending.clear(); }
+            i++;
+        }
+        return out;
+    }
+
+    bool ValidId(const std::string& id) {
+        if (id.empty()) return false;
+        for (char c : id) if (!IdChar(c)) return false;
+        return true;
+    }
+}
+
+Plan PlanIdRename(const std::string& projectDir, const std::string& assetDir, const std::string& kind,
+                  const std::string& from, const std::string& to) {
+    Plan plan;
+    plan.MoveFiles = false;
+    if (kind != "npc" && kind != "item") { plan.Problems.push_back("unknown kind of id: " + kind); return plan; }
+    if (!ValidId(from) || !ValidId(to)) { plan.Problems.push_back("ids are letters, digits and _"); return plan; }
+    if (from == to) return plan;
+    const std::string database = "Assets/Data/database.json";
+    ForEachTextFile(projectDir, assetDir, [&](const TextFile& f) {
+        if (f.Rel == database) return;                          // the Database window's own
+        std::vector<std::pair<size_t, size_t>> ranges;
+        if (f.Kind == FileKind::Json) ranges = IdRanges(f.Text, kind, from);
+        for (const auto& [b, e] : ranges) {
+            Use u;
+            u.File = f.Rel;
+            u.Line = f.LineOf(b);
+            u.Text = from;
+            u.Target = from;
+            u.NewText = to;
+            plan.Changes.push_back(u);
+            plan.Edits[f.Rel].push_back({ b, e, from, to });
+        }
+        if (!ranges.empty()) plan.ChangedFiles.push_back(f.Rel);
+        // other whole-word uses: listed
+        std::set<int> lines;
+        for (size_t p = f.Text.find(from); p != std::string::npos && plan.Mentions.size() < 1000; p = f.Text.find(from, p + from.size())) {
+            const size_t e = p + from.size();
+            if ((p > 0 && IdChar(f.Text[p - 1])) || (e < f.Text.size() && IdChar(f.Text[e]))) continue;
+            bool inRef = false;
+            for (const auto& [rb, re] : ranges) if (p >= rb && p < re) inRef = true;
+            if (inRef) continue;
+            const int line = f.LineOf(p);
+            if (!lines.insert(line).second) continue;
+            Use u;
+            u.File = f.Rel;
+            u.Line = line;
+            u.Text = f.LineText(p);
+            u.Target = from;
+            u.Note = "names \"" + from + "\" otherwise (a script, a dialogue action, a name): check it by hand";
+            plan.Mentions.push_back(std::move(u));
+        }
+    });
+    return plan;
+}
+
+std::string RewriteIdText(const std::string& text, const std::string& kind, const std::string& from, const std::string& to) {
+    const auto ranges = IdRanges(text, kind, from);
+    if (ranges.empty()) return text;
+    std::string out;
+    size_t at = 0;
+    for (const auto& [b, e] : ranges) { out.append(text, at, b - at); out += to; at = e; }
+    out.append(text, at, std::string::npos);
+    return out;
+}
+
+// ---------------------------------------------------------------- self-test
+void SelfTest(const std::string& dir, const std::function<void(bool, const std::string&)>& check) {
+    std::error_code ec;
+    fs::remove_all(fs::u8path(dir), ec);
+    const std::string assets = dir + "Assets/";
+    auto write = [&](const std::string& rel, const std::string& text) {
+        fs::create_directories(fs::u8path(dir + rel).parent_path(), ec);
+        std::ofstream(fs::u8path(dir + rel), std::ios::binary) << text;
+    };
+    auto read = [&](const std::string& rel) { std::string s; ReadFile(fs::u8path(dir + rel), s); return s; };
+    auto exists = [&](const std::string& rel) { return fs::exists(fs::u8path(dir + rel), ec); };
+    const std::string scene =
+        "{ \"entities\": [\n"
+        "  { \"name\": \"Crate\", \"meshRenderer\": { \"geometry\": \"model:Models/a.gltf\" } },\n"
+        "  { \"name\": \"goblin\", \"npc\": { \"id\": \"goblin\", \"state\": { \"inventory\": [ { \"item\": \"potion\", \"count\": 1 } ] } } },\n"
+        "  { \"name\": \"Loot\", \"pickup\": { \"count\": 2, \"item\": \"potion\" } },\n"
+        "  { \"name\": \"Old\", \"meshRenderer\": { \"geometry\": \"model:Models/gone.gltf\" } }\n] }\n";
+    const std::string lua = "local m = \"model:Models/a.gltf\"\nlocal p = db.item(\"potion\")\n";
+    const std::string dlg = "{ \"nodes\": [ { \"id\": 1, \"action\": \"give('potion')\" } ] }\n";
+    const std::string dbText = "{ \"npcs\": [ { \"id\": \"goblin\", \"inventory\": [ { \"item\": \"potion\" } ] } ] }\n";
+    write("project.json", "{ \"title\": \"Refactor test\", \"scene\": \"s.json\" }\n");
+    const std::string gltf = "{ \"buffers\": [ { \"uri\": \"a.bin\" } ] }\n";
+    write("Assets/Models/a.gltf", gltf);
+    write("Assets/Models/a.bin", "bin");
+    write("Assets/Scenes/s.json", scene);
+    write("Assets/Scripts/x.lua", lua);
+    write("Assets/Dialogues/d.json", dlg);
+    write("Assets/Data/database.json", dbText);
+
+    // a move, undone
+    Plan p = PlanMoves(dir, assets, { { "Models/a.gltf", "Props/b.gltf" } });
+    check(p.Problems.empty() && p.ChangedFiles.size() == 3, "a move's plan: the scene, the script and the .gltf's own uri (" + std::to_string(p.ChangedFiles.size()) + ")");
+    Undo u;
+    std::vector<std::string> errors, notes;
+    check(Apply(p, dir, assets, errors, &u) && exists("Assets/Props/b.gltf") && !exists("Assets/Models/a.gltf") &&
+          read("Assets/Scenes/s.json").find("model:Props/b.gltf") != std::string::npos && u.Files.size() == 3, "applied, with its undo record");
+    Plan inv;
+    check(UndoApplied(u, dir, assets, inv, errors, notes) && exists("Assets/Models/a.gltf") && !exists("Assets/Props/b.gltf") &&
+          read("Assets/Scenes/s.json") == scene && read("Assets/Scripts/x.lua") == lua && read("Assets/Models/a.gltf") == gltf && notes.empty(),
+          "undone: file back, texts exact");
+    check(inv.Moves.size() == 1 && inv.Moves[0].From == "Props/b.gltf" && inv.Moves[0].To == "Models/a.gltf" && inv.ChangedFiles.size() == 3,
+          "the inverse plan for the editor");
+
+    // undo with a file changed since: kept, its reference turned back
+    u = Undo(); errors.clear(); notes.clear();
+    p = PlanMoves(dir, assets, { { "Models/a.gltf", "Props/b.gltf" } });
+    Apply(p, dir, assets, errors, &u);
+    write("Assets/Scripts/x.lua", read("Assets/Scripts/x.lua") + "-- edited\n");
+    UndoApplied(u, dir, assets, inv, errors, notes);
+    const std::string luaNow = read("Assets/Scripts/x.lua");
+    check(luaNow.find("-- edited") != std::string::npos && luaNow.find("model:Models/a.gltf") != std::string::npos && notes.size() == 1 &&
+          read("Assets/Scenes/s.json") == scene, "a file changed since keeps its edit, its reference goes back");
+    write("Assets/Scripts/x.lua", lua);
+
+    // refused when something is in the way
+    u = Undo(); errors.clear(); notes.clear();
+    p = PlanMoves(dir, assets, { { "Models/a.gltf", "Props/b.gltf" } });
+    Apply(p, dir, assets, errors, &u);
+    write("Assets/Models/a.gltf", "{}");
+    check(!UndoApplied(u, dir, assets, inv, errors, notes) && !errors.empty() && errors[0].find("in the way") != std::string::npos &&
+          exists("Assets/Props/b.gltf") && read("Assets/Scenes/s.json").find("Props/b.gltf") != std::string::npos, "refused when its old place is taken");
+    fs::remove(fs::u8path(assets + "Models/a.gltf"), ec);
+    errors.clear();
+    UndoApplied(u, dir, assets, inv, errors, notes);
+    check(errors.empty() && read("Assets/Scenes/s.json") == scene, "then undone once the way is clear");
+
+    // a folder, undone
+    u = Undo(); errors.clear(); notes.clear();
+    p = PlanMoves(dir, assets, { { "Models", "Art/Models" } });
+    Apply(p, dir, assets, errors, &u);
+    const bool moved = exists("Assets/Art/Models/a.bin") && read("Assets/Scenes/s.json").find("model:Art/Models/a.gltf") != std::string::npos;
+    UndoApplied(u, dir, assets, inv, errors, notes);
+    check(moved && exists("Assets/Models/a.bin") && !exists("Assets/Art/Models/a.bin"), "a folder moved and back");
+    check(read("Assets/Scenes/s.json") == scene && read("Assets/Scripts/x.lua") == lua, "  its references back, exact");
+
+    // a relink, undone (the file it pointed at stays)
+    u = Undo(); errors.clear(); notes.clear();
+    p = PlanMoves(dir, assets, { { "Models/gone.gltf", "Models/a.gltf" } }, false);
+    Apply(p, dir, assets, errors, &u);
+    const bool relinked = read("Assets/Scenes/s.json").find("gone.gltf") == std::string::npos;
+    UndoApplied(u, dir, assets, inv, errors, notes);
+    check(relinked && read("Assets/Scenes/s.json") == scene && exists("Assets/Models/a.gltf") && inv.Moves.size() == 1 && !inv.MoveFiles,
+          "a relink undone: the missing reference back, no file moved");
+
+    // database ids
+    Plan n = PlanIdRename(dir, assets, "npc", "goblin", "orc");
+    check(n.Changes.size() == 1 && n.ChangedFiles.size() == 1 && n.ChangedFiles[0] == "Assets/Scenes/s.json", "npc id: the scene's npc component only");
+    bool nameMention = false;
+    for (const auto& m : n.Mentions) nameMention = nameMention || (m.File == "Assets/Scenes/s.json" && m.Text.find("\"name\": \"goblin\"") != std::string::npos);
+    check(nameMention, "  an entity named like it is a mention");
+    Plan it = PlanIdRename(dir, assets, "item", "potion", "elixir");
+    int dlgMention = 0, luaMention = 0, dbMention = 0;
+    for (const auto& m : it.Mentions) {
+        dlgMention += m.File == "Assets/Dialogues/d.json";
+        luaMention += m.File == "Assets/Scripts/x.lua";
+        dbMention += m.File == "Assets/Data/database.json";
+    }
+    check(it.Changes.size() == 2, "item id: the pickup and the NPC's saved inventory (" + std::to_string(it.Changes.size()) + ")");
+    check(dlgMention == 1 && luaMention == 1 && dbMention == 0, "  dialogue and script uses are mentions, the database is left out");
+    u = Undo(); errors.clear(); notes.clear();
+    u.IdKind = "item"; u.IdFrom = "potion"; u.IdTo = "elixir";
+    Apply(it, dir, assets, errors, &u);
+    const std::string renamed = read("Assets/Scenes/s.json");
+    check(renamed.find("\"item\": \"elixir\", \"count\": 1") != std::string::npos && renamed.find("\"count\": 2, \"item\": \"elixir\"") != std::string::npos &&
+          read("Assets/Data/database.json") == dbText && read("Assets/Dialogues/d.json") == dlg, "applied: scene only");
+    UndoApplied(u, dir, assets, inv, errors, notes);
+    check(read("Assets/Scenes/s.json") == scene, "  and undone");
+    check(RewriteIdText("{\"npc\":{\"id\":\"goblin\"},\"id\":\"goblin\"}", "npc", "goblin", "orc") == "{\"npc\":{\"id\":\"orc\"},\"id\":\"goblin\"}",
+          "RewriteIdText: only the component's id");
+    check(PlanIdRename(dir, assets, "npc", "bad id", "x").Problems.size() == 1, "a bad id is refused");
+    fs::remove_all(fs::u8path(dir), ec);
 }
 
 } // namespace AssetRefs

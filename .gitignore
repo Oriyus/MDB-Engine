@@ -77,3 +77,5 @@ Desktop.ini
 /Examples/Assets/Prefabs/_test/
 # written by Scripts/sequence_record_test.lua
 /Examples/Assets/Sequences/_test/
+# written by Scripts/refactor_test.lua
+/Examples/Assets/_refactor_test/

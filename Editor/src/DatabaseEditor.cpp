@@ -315,7 +315,7 @@ bool DatabaseEditor::IdField(const char* what, std::string& id) {
     if (m_IdEditOwner != &id) { m_IdEdit = id; m_IdEditOwner = &id; }
     ImGui::InputText("Id", m_IdEdit.data(), m_IdEdit.capacity() + 1, ImGuiInputTextFlags_CallbackResize, ResizeCallback, &m_IdEdit);
     ImGui::SetItemTooltip("What scripts and other entries use to find it (db.%s(\"%s\")). Letters, digits and _.\n"
-                          "Renaming updates the references in the database; scenes keep the old id.", what, id.c_str());
+                          "Renaming updates the references in the database, and in every scene and prefab (Undo in the Assets panel's menu).", what, id.c_str());
     if (!ImGui::IsItemDeactivatedAfterEdit()) return false;
     const std::string to = Slug(m_IdEdit);
     if (to.empty() || to == id) { m_IdEdit = id; return false; }
@@ -330,6 +330,32 @@ bool DatabaseEditor::IdField(const char* what, std::string& id) {
     else if (m_Tab == Tab::Stats) RenameStat(from, to);
     m_IdEdit = to;
     m_Status = "Renamed " + from + " to " + to;
+    if (m_Tab != Tab::Stats && OnIdRenamed) OnIdRenamed(m_Tab == Tab::Items ? "item" : "npc", from, to);
+    return true;
+}
+
+bool DatabaseEditor::RenameId(const std::string& kind, const std::string& from, const std::string& to) {
+    EnsureLoaded();
+    const std::string id = Slug(to);
+    if (id.empty() || id == from) return false;
+    if (kind == "item") {
+        Engine::ItemDef* it = nullptr;
+        for (auto& i : m_Db.Items) if (i.Id == from) it = &i;
+        if (!it || m_Db.Item(id)) return false;
+        it->Id = id;
+        RenameItem(from, id);
+    }
+    else if (kind == "npc") {
+        Engine::NpcDef* n = nullptr;
+        for (auto& x : m_Db.Npcs) if (x.Id == from) n = &x;
+        if (!n || m_Db.Npc(id)) return false;
+        n->Id = id;
+    }
+    else return false;
+    m_IdEditOwner = nullptr;
+    Commit();
+    Publish();
+    if (OnIdRenamed) OnIdRenamed(kind, from, id);
     return true;
 }
 
