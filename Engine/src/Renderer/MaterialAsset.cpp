@@ -55,6 +55,7 @@ namespace Engine {
         Get(j, "emissiveIntensity", d.EmissiveIntensity);
         Get(j, "emissiveMap", d.EmissiveMap);
         Get(j, "heightMap", d.HeightMap);
+        Get(j, "parallax", d.Parallax);
         GetVec(j, "uvScale", d.UVScale);
         GetVec(j, "uvOffset", d.UVOffset);
         if (auto it = j.find("params"); it != j.end() && it->is_object()) d.Params = *it;
@@ -96,6 +97,7 @@ namespace Engine {
         put("emissiveIntensity", d.EmissiveIntensity, b.EmissiveIntensity);
         put("emissiveMap", d.EmissiveMap, b.EmissiveMap);
         put("heightMap", d.HeightMap, b.HeightMap);
+        put("parallax", d.Parallax, b.Parallax);
         putV("uvScale", d.UVScale, b.UVScale);
         putV("uvOffset", d.UVOffset, b.UVOffset);
         if (!d.Params.empty() && (all || d.Params != b.Params)) j["params"] = d.Params;

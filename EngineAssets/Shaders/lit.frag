@@ -4,6 +4,7 @@ in vec3 v_WorldPos;
 in vec3 v_Normal;
 in vec2 v_TexCoord;
 in vec4  v_Color;            // per instance (DrawList), or per vertex (foliage.vert): rgb sRGB-style, a alpha
+flat in float v_Parallax;    // parallax occlusion depth (texture repeats), 0 = none: the normal map's alpha is height
 flat in vec4  v_Surface;     // metallic, roughness, specular (KHR_materials_specular factor x Mesh Renderer Specular), normal strength
 flat in vec3  v_Emissive;
 flat in int   v_EntityID;
@@ -332,6 +333,43 @@ vec3 PerturbNormal(vec3 N, vec3 p, vec2 uv, vec3 mapN) {
     float invmax = inversesqrt(m);
     return normalize(mat3(T * invmax, B * invmax, N) * mapN);
 }
+
+// Parallax occlusion mapping: the texture coordinate where the view ray, entering the surface at uv, meets the height
+// field (the normal map's alpha, white = high) sunk `depth` texture repeats deep. The ray is marched in layers (more
+// at grazing angles), then the crossing is found between the last two (a secant step). Same derivative tangent frame
+// as PerturbNormal; the height is read with the surface's own derivatives (no seams between steps).
+#ifdef MDB_PARALLAX
+vec2 ParallaxUV(vec2 uv, vec3 V, vec3 N, vec3 p, float depth) {
+    vec3 dp1 = dFdx(p), dp2 = dFdy(p);
+    vec2 duv1 = dFdx(uv), duv2 = dFdy(uv);
+    vec3 dp2perp = cross(dp2, N), dp1perp = cross(N, dp1);
+    vec3 T = dp2perp * duv1.x + dp1perp * duv2.x;
+    vec3 B = dp2perp * duv1.y + dp1perp * duv2.y;
+    float m = max(dot(T, T), dot(B, B));
+    if (m < 1e-20) return uv;
+    float inv = inversesqrt(m);
+    vec3 v = vec3(dot(V, T * inv), dot(V, B * inv), dot(V, N));
+    if (v.z <= 0.02) return uv;
+    depth *= smoothstep(0.02, 0.25, v.z);                  // fades out towards grazing angles (no smearing at outlines)
+    float layers = mix(32.0, 8.0, v.z);
+    vec2 step_ = v.xy / max(v.z, 0.15) * depth / layers;   // the ray's move across the texture per layer
+    float layerDepth = 1.0 / layers;
+    vec2 cur = uv;
+    float rayDepth = 0.0;
+    float surf = 1.0 - textureGrad(u_NormalMap, cur, duv1, duv2).a;
+    for (int i = 0; i < 32; i++) {
+        if (rayDepth >= surf) break;
+        cur -= step_;
+        rayDepth += layerDepth;
+        surf = 1.0 - textureGrad(u_NormalMap, cur, duv1, duv2).a;
+    }
+    vec2 prev = cur + step_;
+    float after = surf - rayDepth;
+    float before = (1.0 - textureGrad(u_NormalMap, prev, duv1, duv2).a) - (rayDepth - layerDepth);
+    float w = after / min(after - before, -1e-5);
+    return mix(cur, prev, clamp(w, 0.0, 1.0));
+}
+#endif
 
 // ------------------------------------------------------------ stand-in environment
 // A simple sky gradient (linear values). Replaced by a real HDR skybox later.
@@ -710,8 +748,16 @@ void main() {
     EntityID = v_EntityID;
     Velocity = (v_CurClip.xy / v_CurClip.w - v_PrevClip.xy / v_PrevClip.w) * 0.5;   // NDC -> UV
 
+    // Parallax occlusion: every map of the part is read where the view ray meets the height field
+    vec2 uv = v_TexCoord;
+#if defined(MDB_PARALLAX) && !defined(MDB_GRAPH)
+    if (v_Parallax > 0.0 && u_UseNormalMap == 1 && u_ViewMode != 1) {
+        vec3 Nf = normalize(gl_FrontFacing ? v_Normal : -v_Normal);
+        uv = ParallaxUV(v_TexCoord, normalize(u_ViewPos - v_WorldPos), Nf, v_WorldPos, v_Parallax);
+    }
+#endif
     // Picker colors are sRGB, albedo textures are decoded to linear by the GPU
-    vec4 base = (u_UseTexture == 1) ? texture(u_Texture, v_TexCoord) : vec4(1.0);
+    vec4 base = (u_UseTexture == 1) ? texture(u_Texture, uv) : vec4(1.0);
 #ifdef MDB_GRAPH
     // A shader graph gives the surface (linear colour); the object's tint (v_Color: script colour, opacity) still applies
     SGIn gIn;
@@ -767,7 +813,7 @@ void main() {
     float metallic = v_Surface.x;
     float roughness = terrainRough >= 0.0 ? terrainRough : v_Surface.y;
     if (u_UseMetalRough == 1) {
-        vec3 mr = texture(u_MetalRoughMap, v_TexCoord).rgb;   // glTF: G = roughness, B = metallic
+        vec3 mr = texture(u_MetalRoughMap, uv).rgb;   // glTF: G = roughness, B = metallic
         roughness *= mr.g;
         metallic  *= mr.b;
     }
@@ -782,7 +828,7 @@ void main() {
     if (u_DoubleSided == 1 && !gl_FrontFacing) Ng = -Ng;    // the back of a double-sided part faces the other way
     vec3 N = Ng;
     if (u_UseNormalMap == 1) {
-        vec3 m = texture(u_NormalMap, v_TexCoord).xyz * 2.0 - 1.0;
+        vec3 m = texture(u_NormalMap, uv).xyz * 2.0 - 1.0;
         m.xy *= v_Surface.w;                                 // the material's normal strength
         N = PerturbNormal(Ng, v_WorldPos, v_TexCoord, m);
     }
@@ -940,7 +986,7 @@ void main() {
     color += ((1.0 - metallic) * diffuse * (1.0 - specAmb) * diffuseLight * u_Ambient + specAmb * ambientSpec) * AmbientOcclusion() * (1.0 - 0.5 * grassShade);
 
     vec3 emissive = v_Emissive;
-    if (u_UseEmissive == 1) emissive *= texture(u_EmissiveMap, v_TexCoord).rgb;
+    if (u_UseEmissive == 1) emissive *= texture(u_EmissiveMap, uv).rgb;
 #ifdef MDB_GRAPH
     emissive = v_Emissive + g.Emission;                      // the object's own (flash, script override) plus the graph's
 #endif

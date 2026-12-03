@@ -1246,6 +1246,7 @@ namespace Engine {
         inst.Normal[2].w = 1.0f - mat->NormalStrength;
         inst.Normal[3].x = mat->UVOffset.x;
         inst.Normal[3].y = mat->UVOffset.y;
+        inst.Normal[3].z = mat->Normal ? mat->Parallax : 0.0f;   // parallax occlusion depth (the normal map's alpha is height)
     }
 
     // geometry: the level of detail being drawn (null = mr.Geometry)
@@ -1301,7 +1302,7 @@ namespace Engine {
         if (mr.FlashTime > 0.0f && mr.FlashDuration > 0.0f) emissive += mr.FlashColor * (mr.FlashTime / mr.FlashDuration);
         inst.Emissive = glm::vec4(emissive, windMin.y);
         if (mat->Unlit) inst.Info.y = 1;
-        SetSurfaceExtras(inst, mat);                       // UV scale / offset, normal strength
+        SetSurfaceExtras(inst, mat);                       // UV scale / offset, normal strength, parallax
         inst.Info.z = SpecularCode(mat);                   // lit.vert: specular = 1 - Info.z / 1000
 
         DrawBatch& b = out.State;
@@ -1665,12 +1666,12 @@ namespace Engine {
             int Specular = 0;                // SpecularCode
             glm::vec3 EmissiveColor{ 0.0f };
             int Unlit = 0, CastShadows = 1, DoubleSided = 0;
-            float NormalStrength = 1.0f;
+            float NormalStrength = 1.0f, Parallax = 0.0f;
             const SGBinding* Graph = nullptr;
             glm::ivec3 Cell{ 0 };
             auto Tie() const {
                 return std::tie(Albedo, Normal, MetalRough, Emissive, Mode, Cutoff, Color.x, Color.y, Color.z, Alpha,
-                    Metallic, Roughness, EmissiveColor.x, EmissiveColor.y, EmissiveColor.z, Unlit, CastShadows, DoubleSided, Specular, NormalStrength, Graph,
+                    Metallic, Roughness, EmissiveColor.x, EmissiveColor.y, EmissiveColor.z, Unlit, CastShadows, DoubleSided, Specular, NormalStrength, Parallax, Graph,
                     Cell.x, Cell.y, Cell.z);
             }
             bool operator<(const StaticKey& o) const { return Tie() < o.Tie(); }
@@ -1757,6 +1758,7 @@ namespace Engine {
                 p.Key.CastShadows = (mr.CastShadows && mat->CastShadows) ? 1 : 0;
                 p.Key.DoubleSided = s.DoubleSided ? 1 : 0;
                 p.Key.NormalStrength = mat->NormalStrength;
+                p.Key.Parallax = mat->Normal ? mat->Parallax : 0.0f;
                 p.Key.Graph = mat->Graph.get();
                 p.Key.Cell = glm::ivec3(glm::floor(center / kStaticCell));
                 const glm::vec2 uvScale = mat ? mat->UVScale : glm::vec2(1.0f), uvOffset = mat ? mat->UVOffset : glm::vec2(0.0f);
@@ -1823,6 +1825,7 @@ namespace Engine {
             sb.Instance.Emissive = glm::vec4(key.EmissiveColor, 0.0f);
             sb.Instance.Info = glm::ivec4(-1, key.Unlit, key.Specular, 0);   // no single entity: click-picking finds nothing
             sb.Instance.Normal[2].w = 1.0f - key.NormalStrength;              // SetSurfaceExtras (the UVs are baked in)
+            sb.Instance.Normal[3].z = key.Parallax;
             m_StaticBatches.push_back(std::move(sb));
         }
     }
@@ -1987,7 +1990,8 @@ namespace Engine {
                     PartBuild pb;
                     FillPart(mr, geometry, i, split, base, kWhite, windMin, windMax, nullptr, nullptr, pb);
                     IndexedDraw d;
-                    ok = pb.Alpha.Mode != AlphaMode::Blend && !pb.State.Graph && geometry->GetIndexedDraw(pb.State.Part, d) && d.Count > 0;
+                    ok = pb.Alpha.Mode != AlphaMode::Blend && !pb.State.Graph && pb.Inst.Normal[3].z <= 0.0f &&   // parallax parts stay on the CPU (DrawList::Parallax)
+                        geometry->GetIndexedDraw(pb.State.Part, d) && d.Count > 0;
                     GpuScene::Part p;
                     p.Inst = pb.Inst;
                     p.Camera = pb.State;
@@ -2281,6 +2285,7 @@ namespace Engine {
                 PartBuild pb;
                 FillPart(mr, geometry, i, split, base, lodTint, windMin, windMax, bones, prevBones, pb);
                 const SurfaceAlpha& s = pb.Alpha;
+                if (pb.Inst.Normal[3].z > 0.0f) { list.Parallax = true; RenderStats::ParallaxParts++; }
 
                 DrawList::Item item;
                 item.Instance = list.AddInstance(pb.Inst);

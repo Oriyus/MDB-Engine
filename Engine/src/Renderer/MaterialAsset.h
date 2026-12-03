@@ -21,7 +21,8 @@ namespace Engine {
     //     "roughnessMap": "...", "metallicMap": "...", grey maps, used when there is no metalRoughMap
     //     "normalMap": "...", "normalStrength": 1, "normalFlipY": false,   (OpenGL style unless normalFlipY)
     //     "emissive": [r, g, b], "emissiveIntensity": 1, "emissiveMap": "...",
-    //     "heightMap": "...",                          grey; terrain layers blend by it
+    //     "heightMap": "...",                          grey (white = high); terrain layers blend by it
+    //     "parallax": 0,                               meshes: the height map's depth in texture repeats (parallax occlusion)
     //     "uvScale": [1, 1], "uvOffset": [0, 0] }
     //
     // Every key is optional. With a parent, the file holds only what it changes: the parent's values (its own parent's
@@ -51,6 +52,7 @@ namespace Engine {
         float EmissiveIntensity = 1.0f;
         std::string EmissiveMap;
         std::string HeightMap;
+        float Parallax = 0.0f;                    // meshes: parallax occlusion depth from the height map (texture repeats; 0 = off)
         glm::vec2 UVScale{ 1.0f }, UVOffset{ 0.0f };
         // A shader graph material: the values of the graph's params by name (numbers: a number or a list; textures: a path).
         // A variant's params are merged into its parent's one by one.

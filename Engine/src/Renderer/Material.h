@@ -32,6 +32,9 @@ namespace Engine {
         float Specular = 1.0f;
         // Set by material files (Renderer/MaterialAsset.h); model files leave the defaults
         float NormalStrength = 1.0f;              // scales the normal map's tilt (0 = flat)
+        // Parallax occlusion mapping: the depth of the height map (in texture repeats) when Normal's alpha holds it
+        // (material files with a heightMap and parallax > 0: ResourceLibrary::PackNormalHeight). 0 = none.
+        float Parallax = 0.0f;
         glm::vec2 UVScale{ 1.0f };                // texture coordinates x scale + offset, for every map of the part
         glm::vec2 UVOffset{ 0.0f };
         bool Unlit = false;                       // its colour only, no lighting (like Mesh Renderer Unlit)

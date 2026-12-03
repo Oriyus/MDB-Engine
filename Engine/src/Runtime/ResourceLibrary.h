@@ -112,6 +112,8 @@ namespace Engine {
         std::shared_ptr<Texture2D> LoadDataTexture(const std::string& path, bool flipGreen = false);
         // Grey roughness and metallic maps (either may be empty) packed into glTF's G / B layout; cached
         std::shared_ptr<Texture2D> PackMetalRough(const std::string& roughness, const std::string& metallic);
+        // A normal map (or flat, without one) with the height map (grey, white = high) in its alpha: parallax occlusion mapping
+        std::shared_ptr<Texture2D> PackNormalHeight(const std::string& normal, bool flipGreen, const std::string& height);
 
         // Files were renamed or moved (the editor's Assets panel). Every cache entry whose path `moved` maps to a new
         // path is keyed by the new one: the same objects, so their users keep them and are named by the new path from

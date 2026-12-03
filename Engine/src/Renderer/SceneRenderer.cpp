@@ -452,7 +452,21 @@ namespace Engine {
         std::unique_ptr<Environment> Env;
         std::unique_ptr<ReflectionProbes> Probes;   // reflection probes: captured scene cubemaps (ReflectionProbeComponent)
         std::unique_ptr<LightProbeVolumes> Volumes; // light probe volumes: grids of baked light (LightProbeVolumeComponent)
-        bool SSRVariant = false;                 // Lit / LitArea are compiled with MDB_SSR (screen-space reflections on)
+        bool SSRVariant = false;
+        bool ParallaxVariant = false;            // Lit / LitArea are compiled with MDB_PARALLAX (parts with parallax occlusion drawn lately)
+        uint64_t ParallaxLastSeen = 0;           // the frame a parallax part was last in the draw list
+        uint64_t FrameNo = 0;
+        // Lit / LitArea with the variants on now (each is code that costs registers even unused: only while needed)
+        void ApplyLitInjections() {
+            std::string d;
+            if (SSRVariant) d += "#define MDB_SSR 1\n";
+            if (ParallaxVariant) d += "#define MDB_PARALLAX 1\n";
+            if (WebProbes) d += "#define MDB_WEB_PROBES 1\n";
+            Lit->SetInjection(Shader::Injection{ d, "", "", "" });
+            LitArea->SetInjection(Shader::Injection{ "#define MDB_AREA_LIGHTS 1\n" + d, "", "", "" });
+            Lit->Reload();
+            LitArea->Reload();
+        }                 // Lit / LitArea are compiled with MDB_SSR (screen-space reflections on)
         bool WebProbes = false;                  // the web build: Lit / LitArea are lit.frag's MDB_WEB_PROBES variant (the level has probes)
         std::unique_ptr<ShadowAtlas> Atlas;
         std::unique_ptr<DirectionalShadowMap> SunShadow;
@@ -676,11 +690,7 @@ namespace Engine {
             const bool want = pv.begin() != pv.end();
             if (want != I.WebProbes) {
                 I.WebProbes = want;
-                const std::string probes = want ? "#define MDB_WEB_PROBES 1\n" : "";
-                I.Lit->SetInjection(Shader::Injection{ probes, "", "", "" });
-                I.LitArea->SetInjection(Shader::Injection{ "#define MDB_AREA_LIGHTS 1\n" + probes, "", "", "" });
-                I.Lit->Reload();
-                I.LitArea->Reload();
+                I.ApplyLitInjections();
             }
         }
 #endif
@@ -689,11 +699,7 @@ namespace Engine {
         // still costs registers: the area-light loop did, about 0.35 ms on the village)
         if (scene.Reflections.Enabled != I.SSRVariant) {
             I.SSRVariant = scene.Reflections.Enabled;
-            const std::string ssr = I.SSRVariant ? "#define MDB_SSR 1\n" : "";
-            I.Lit->SetInjection(Shader::Injection{ ssr, "", "", "" });
-            I.LitArea->SetInjection(Shader::Injection{ "#define MDB_AREA_LIGHTS 1\n" + ssr, "", "", "" });
-            I.Lit->Reload();
-            I.LitArea->Reload();
+            I.ApplyLitInjections();
         }
 #endif
         if (rendered) {
@@ -712,6 +718,13 @@ namespace Engine {
         }
         I.Draws->Gpu = I.Still.get();
         { PROFILE_SCOPE("Build draw list"); scene.BuildDrawList(*I.Draws, view, shadows); }
+        {   // Parallax occlusion: compiled into the lit shaders while parts with it are drawn (on at once, off after 600 frames
+            // without: the unused march cost the village 0.33 ms of opaque pass in registers alone)
+            I.FrameNo++;
+            if (I.Draws->Parallax) I.ParallaxLastSeen = I.FrameNo;
+            const bool want = I.Draws->Parallax || (I.ParallaxVariant && I.FrameNo - I.ParallaxLastSeen < 600);
+            if (want != I.ParallaxVariant) { I.ParallaxVariant = want; I.ApplyLitInjections(); }
+        }
         // Lamp squares drawn with casters left out (shadow caster culling) hold what this camera needs only: their cache
         // is redrawn when it moves (GatherShadowViews). Called once the views' GpuCull is known, whether culled or not
         auto noteCulledLamps = [&]() {

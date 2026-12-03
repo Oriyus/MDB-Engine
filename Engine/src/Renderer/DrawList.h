@@ -19,7 +19,7 @@ namespace Engine {
     struct InstanceData {
         glm::mat4  Model{ 1.0f };
         // transpose(inverse(mat3(Model))), padded to a mat4. The padding holds a material's extras (Scene.cpp SetSurfaceExtras),
-        // zero = none: [0].w / [1].w UV scale - 1, [3].xy UV offset, [2].w 1 - normal strength
+        // zero = none: [0].w / [1].w UV scale - 1, [3].xy UV offset, [2].w 1 - normal strength, [3].z parallax depth
         glm::mat4  Normal{ 1.0f };
         glm::vec4  Color{ 1.0f };           // rgb: sRGB-style colour, a: alpha (opacity x material alpha)
         glm::vec4  Surface{ 0.0f };         // x: metallic, y: roughness
@@ -168,6 +168,7 @@ namespace Engine {
         glm::vec4 CascadeSplits{ 0.0f };    // view depth where each sun cascade ends
         int CascadeCount = 0;               // 0: no sun shadows this frame
         uint32_t Culled = 0;                // objects outside the camera view
+        bool Parallax = false;              // a part with parallax occlusion: SceneRenderer compiles it into the lit shaders (MDB_PARALLAX)
         bool AreaLights = false;            // a tube or rect light this frame: SceneRenderer draws with the lit variant that has them
         uint32_t ShadowSkipped = 0;         // (caster, shadow view) pairs skipped: outside that light's view
         uint32_t LodReduced = 0;            // objects drawn at a coarser level of detail (MeshRendererComponent::Lods)

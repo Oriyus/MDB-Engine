@@ -42,6 +42,7 @@ namespace Engine {
         Culled = 0;
         ShadowSkipped = 0;
         AreaLights = false;
+        Parallax = false;
         LodReduced = 0;
         LodCulled = 0;
         Lights.clear();

@@ -340,7 +340,9 @@ void MaterialEditor::Draw(bool* open) {
     }, "emissive");
 
     ImGui::SeparatorText("Height");
-    Value("heightMap", [this](MaterialDesc& d) { return MapPicker("Height map", d.HeightMap, "Grey: terrain layers blend by it (stones poke through grass). Not used on meshes yet."); });
+    Value("heightMap", [this](MaterialDesc& d) { return MapPicker("Height map", d.HeightMap, "Grey, white = high: terrain layers blend by it (stones poke through grass); meshes use it for parallax."); });
+    Value("parallax", [](MaterialDesc& d) { return ImGui::SliderFloat("Parallax", &d.Parallax, 0.0f, 0.15f, "%.3f"); });
+    ImGui::SetItemTooltip("Parallax occlusion mapping on meshes: how deep the height map goes, in texture repeats\n(0.04 = 4%% of one repeat). Needs a height map; 0 = off. Not on terrain layers or shader graphs.");
 
     ImGui::SeparatorText("Placement");
     Value("uvScale", [](MaterialDesc& d) { return ImGui::DragFloat2("UV scale", &d.UVScale.x, 0.01f, -1000.0f, 1000.0f); });

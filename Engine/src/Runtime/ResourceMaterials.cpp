@@ -177,6 +177,36 @@ namespace Engine {
         return m_DataTextures[key] = tex;
     }
 
+    std::shared_ptr<Texture2D> ResourceLibrary::PackNormalHeight(const std::string& normal, bool flipGreen, const std::string& height) {
+        if (height.empty()) return LoadDataTexture(normal, flipGreen);
+        const std::string key = "nh|" + normal + (flipGreen ? "|flipY|" : "|") + height;
+        if (auto it = m_DataTextures.find(key); it != m_DataTextures.end()) return it->second;
+        int wn = 0, hn = 0, wh = 0, hh = 0;
+        std::vector<uint8_t> pn, ph;
+        const bool haveN = !normal.empty() && ReadImage(m_AssetDir + normal, wn, hn, pn);
+        if (!normal.empty() && !haveN) ENGINE_WARN("Material map {}: can't read it ({})", normal, stbi_failure_reason());
+        if (!ReadImage(m_AssetDir + height, wh, hh, ph)) {
+            ENGINE_WARN("Material map {}: can't read it ({})", height, stbi_failure_reason());
+            return m_DataTextures[key] = LoadDataTexture(normal, flipGreen);
+        }
+        const int W = std::max(haveN ? wn : 0, wh), H = std::max(haveN ? hn : 0, hh);
+        std::vector<uint8_t> out(size_t(W) * H * 4);
+        for (int y = 0; y < H; y++)
+            for (int x = 0; x < W; x++) {
+                uint8_t* p = &out[(size_t(y) * W + x) * 4];
+                if (haveN) {
+                    const uint8_t* s = &pn[(size_t(y * hn / H) * wn + x * wn / W) * 4];   // nearest, if the sizes differ
+                    p[0] = s[0]; p[1] = flipGreen ? (uint8_t)(255 - s[1]) : s[1]; p[2] = s[2];
+                }
+                else { p[0] = 128; p[1] = 128; p[2] = 255; }                            // flat
+                const uint8_t* s = &ph[(size_t(y * hh / H) * wh + x * wh / W) * 4];
+                p[3] = (uint8_t)((s[0] * 2 + s[1] * 5 + s[2]) / 8);                      // its brightness
+            }
+        auto tex = std::make_shared<Texture2D>((uint32_t)W, (uint32_t)H, out.data(), false, true);   // compressed (BC7)
+        tex->DropPixels();                                // data: the alpha is height, never a cut-out
+        return m_DataTextures[key] = tex;
+    }
+
     std::shared_ptr<MaterialAsset> ResourceLibrary::LoadMaterial(const std::string& path) {
         if (path.empty()) return nullptr;
         if (auto it = m_Materials.find(path); it != m_Materials.end()) return it->second.Asset;
@@ -256,7 +286,11 @@ namespace Engine {
         s.Name = std::filesystem::u8path(m.Path).stem().string();
         s.Color = m.Missing ? glm::vec3(1.0f, 0.0f, 1.0f) : d.Color;     // magenta: the file is missing
         s.Albedo = d.AlbedoMap.empty() ? nullptr : d.AlbedoMap == "checker" ? m_Checker : LoadTexture(d.AlbedoMap);   // "checker": built in
-        s.Normal = LoadDataTexture(d.NormalMap, d.NormalFlipY);
+        if (d.Parallax > 0.0f && !d.HeightMap.empty()) {     // parallax: the height map rides in the normal map's alpha
+            s.Normal = PackNormalHeight(d.NormalMap, d.NormalFlipY, d.HeightMap);
+            s.Parallax = s.Normal ? d.Parallax : 0.0f;
+        }
+        else s.Normal = LoadDataTexture(d.NormalMap, d.NormalFlipY);
         s.MetalRough = !d.MetalRoughMap.empty() ? LoadDataTexture(d.MetalRoughMap) : PackMetalRough(d.RoughnessMap, d.MetallicMap);
         s.Emissive = d.EmissiveMap.empty() ? nullptr : LoadTexture(d.EmissiveMap);
         s.Metallic = d.Metallic;
