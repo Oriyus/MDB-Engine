@@ -4531,9 +4531,43 @@ private:
     // Stats drawn over the top-right corner of the viewport image
     void DrawStatsOverlay(const ImVec2& origin, const ImVec2& size) {
         using namespace Engine;
+        const double now = ImGui::GetTime();
+        m_StatsFrames++;
+        if (now >= m_StatsNext) {
+            const double span = now - m_StatsFrameStart;
+            const float fps = span > 0.0 && m_StatsFrameStart > 0.0 ? (float)(m_StatsFrames / span) : ImGui::GetIO().Framerate;
+            m_StatsFrames = 0;
+            m_StatsFrameStart = now;
+            m_StatsNext = now + 0.25;
+            BuildStatsLines(fps, now);
+        }
+        if (m_StatsShown.empty()) return;
+
+        if (m_MonoFont) ImGui::PushFont(m_MonoFont);
+        float need = 0.0f;
+        for (const std::string& l : m_StatsShown) need = std::max(need, ImGui::CalcTextSize(l.c_str()).x);
+        if (need >= m_StatsWidth) { m_StatsWidth = need; m_StatsNarrowSince = -1.0; }
+        else if (m_StatsNarrowSince < 0.0) m_StatsNarrowSince = now;
+        else if (now - m_StatsNarrowSince > 3.0) { m_StatsWidth = need; m_StatsNarrowSince = -1.0; }
+        const float w = m_StatsWidth;
+        const int n = (int)m_StatsShown.size();
+        const float lh = ImGui::GetTextLineHeight();
+        const ImVec2 pad(8.0f, 6.0f);
+        const ImVec2 mx(origin.x + size.x - 8.0f, origin.y + 8.0f + pad.y * 2 + lh * n);
+        const ImVec2 mn(mx.x - w - pad.x * 2, origin.y + 8.0f);
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        dl->AddRectFilled(mn, mx, IM_COL32(15, 16, 20, 175), 4.0f);
+        for (int i = 0; i < n; i++)
+            dl->AddText(ImVec2(mn.x + pad.x, mn.y + pad.y + lh * i), i == 0 ? IM_COL32(255, 255, 255, 235) : IM_COL32(205, 210, 220, 215),
+                        m_StatsShown[(size_t)i].c_str());
+        if (m_MonoFont) ImGui::PopFont();
+    }
+
+    void BuildStatsLines(float fps, double now) {
+        using namespace Engine;
         char lines[24][96];
         int n = 0;
-        std::snprintf(lines[n++], 96, "%.0f FPS  (%.2f ms)", ImGui::GetIO().Framerate, 1000.0f / std::max(ImGui::GetIO().Framerate, 1.0f));
+        std::snprintf(lines[n++], 96, "%.0f FPS  (%.2f ms)", fps, 1000.0f / std::max(fps, 1.0f));
         std::snprintf(lines[n++], 96, "Draw calls  %u", RenderStats::DrawCalls);
         std::snprintf(lines[n++], 96, "Triangles   %u", RenderStats::Triangles);
         std::snprintf(lines[n++], 96, "Instances   %u", RenderStats::Instances);
@@ -4562,18 +4596,30 @@ private:
         std::snprintf(lines[n++], 96, "Entities    %zu", m_Scene.Registry().view<TagComponent>().size());
         std::snprintf(lines[n++], 96, "Camera      %.1f, %.1f, %.1f", m_Camera->Position.x, m_Camera->Position.y, m_Camera->Position.z);
 
-        if (m_MonoFont) ImGui::PushFont(m_MonoFont);
-        float w = 0.0f;
-        for (int i = 0; i < n; i++) w = std::max(w, ImGui::CalcTextSize(lines[i]).x);
-        const float lh = ImGui::GetTextLineHeight();
-        const ImVec2 pad(8.0f, 6.0f);
-        const ImVec2 mx(origin.x + size.x - 8.0f, origin.y + 8.0f + pad.y * 2 + lh * n);
-        const ImVec2 mn(mx.x - w - pad.x * 2, origin.y + 8.0f);
-        ImDrawList* dl = ImGui::GetWindowDrawList();
-        dl->AddRectFilled(mn, mx, IM_COL32(15, 16, 20, 175), 4.0f);
-        for (int i = 0; i < n; i++)
-            dl->AddText(ImVec2(mn.x + pad.x, mn.y + pad.y + lh * i), i == 0 ? IM_COL32(255, 255, 255, 235) : IM_COL32(205, 210, 220, 215), lines[i]);
-        if (m_MonoFont) ImGui::PopFont();
+        // rows by their label (the first 12 characters): present ones take the new text; a row missing now keeps its last
+        // text for 3 s (stats that come and go, e.g. occlusion culling resting, don't make the box jump)
+        for (int i = 0; i < n; i++) {
+            const std::string text = lines[i];
+            const std::string key = i == 0 ? std::string("FPS") : text.substr(0, 12);
+            auto it = std::find_if(m_StatsRows.begin(), m_StatsRows.end(), [&](const auto& r) { return r.first == key; });
+            if (it == m_StatsRows.end()) {
+                // a new row goes after the row before it in this frame's order
+                auto at = m_StatsRows.end();
+                if (i > 0) {
+                    const std::string prev = lines[i - 1];
+                    const std::string pk = i - 1 == 0 ? std::string("FPS") : prev.substr(0, 12);
+                    at = std::find_if(m_StatsRows.begin(), m_StatsRows.end(), [&](const auto& r) { return r.first == pk; });
+                    if (at != m_StatsRows.end()) ++at;
+                }
+                it = m_StatsRows.insert(at, { key, StatsRow{} });
+            }
+            it->second.Text = text;
+            it->second.Seen = now;
+        }
+        m_StatsRows.erase(std::remove_if(m_StatsRows.begin(), m_StatsRows.end(), [&](const auto& r) { return now - r.second.Seen > 3.0; }),
+                          m_StatsRows.end());
+        m_StatsShown.clear();
+        for (const auto& r : m_StatsRows) m_StatsShown.push_back(r.second.Text);
     }
 
     void DrawHierarchyPanel() {
@@ -7617,6 +7663,15 @@ private:
     bool  m_PendingNewScene = false, m_ToggleFullscreen = false, m_F11Down = false;
     char  m_HierarchyFilter[64] = {};
     ImFont* m_MonoFont = nullptr;                    // Console and the stats overlay
+    // The stats overlay, held steady: its text is refreshed 4 times a second, a row stays 3 s after its stat goes
+    // away, and the box widens at once but narrows only after it has been too wide for 3 s
+    struct StatsRow { std::string Text; double Seen = -1.0; };
+    std::vector<std::pair<std::string, StatsRow>> m_StatsRows;   // key, row (in the order rows were first seen)
+    std::vector<std::string> m_StatsShown;
+    double m_StatsNext = 0.0, m_StatsNarrowSince = -1.0;
+    float m_StatsWidth = 0.0f;
+    int m_StatsFrames = 0;
+    double m_StatsFrameStart = 0.0;
     std::vector<Engine::LogEntry> m_ConsoleLines;    // a copy, refreshed when new lines arrive
     uint64_t m_ConsoleSeen = ~0ull;
     bool  m_ConsoleInfo = true, m_ConsoleWarn = true, m_ConsoleError = true, m_ConsoleAutoScroll = true;
