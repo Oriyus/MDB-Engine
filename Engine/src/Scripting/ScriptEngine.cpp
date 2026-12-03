@@ -1488,7 +1488,7 @@ namespace Engine {
             const auto& c = RenderStats::LastFrame;
             return Lua->create_table_with("draw_calls", c.DrawCalls, "triangles", c.Triangles,
                 "instances", c.Instances, "culled", c.Culled, "shadow_skipped", c.ShadowSkipped, "particles", c.Particles,
-                "static_batches", c.StaticBatches, "static_merged", c.StaticMerged, "decals", c.Decals, "particle_motion", c.ParticleMotion, "scene_color_copies", c.SceneColorCopies, "foliage", c.Foliage,
+                "static_batches", c.StaticBatches, "static_merged", c.StaticMerged, "decals", c.Decals, "particle_motion", c.ParticleMotion, "scene_color_copies", c.SceneColorCopies, "atlas_lights_hidden", c.AtlasLightsHidden, "foliage", c.Foliage,
                 "lod_reduced", c.LodReduced, "lod_culled", c.LodCulled, "terrain_lod_reduced", c.TerrainLodReduced,
                 "lights", c.Lights, "lights_visible", c.LightsVisible, "lights_per_cluster", c.LightsPerCluster,
                 "shadowed_lights", c.ShadowedLights, "atlas_lights", c.AtlasLights, "atlas_smallest", c.AtlasSmallest,

@@ -130,6 +130,9 @@ namespace Engine {
         std::unique_ptr<DecalRenderer> Decals;
         std::vector<Decal> DecalList;                      // reused each frame (Scene::GatherDecals)
         uint32_t SceneColor = 0;                           // the Scene Color node's copy of the picture (RGBA16F, mips)
+        std::vector<glm::vec4> LightSpheres;               // OcclusionCulling::TestLights' input (reused)
+        std::vector<uint32_t> LightKeys;
+        uint64_t FrameNumber = 0;
         int SceneColorW = 0, SceneColorH = 0;
         std::unique_ptr<Shader> FoliageShader, FoliageArea;   // foliage.vert + lit.frag: grass lit like everything else (and with area lights)
         std::unique_ptr<FoliageRenderer> Foliage;
@@ -591,6 +594,7 @@ namespace Engine {
 
         // 1) Depth passes (all point lights + sun)
         // GPU occlusion culling needs the depth pre-pass and the boxes; the oracle (a measurement) replaces it
+        I.FrameNumber++;
         const bool occlusion = rendered && DepthPrepass && scene.OcclusionCulling && !I.Oracle && OcclusionCulling::Supported();
         if (!occlusion && I.Occlusion) I.Occlusion->Reset();
         I.Draws->WantBoxes = I.Oracle != nullptr || occlusion;   // the boxes only occlusion culling reads
@@ -629,6 +633,9 @@ namespace Engine {
         }
 #endif
         if (rendered) I.Probes->Update(scene, { I.Lit.get(), I.LitArea.get(), I.PointDepth.get(), I.SunDepth.get() }, I.Env.get(), I.Shadows.Settings);
+        // lamp shadows behind walls (OcclusionCulling::TestLights, a few frames old): only while occlusion culling runs
+        if (occlusion && I.Occlusion) I.Shadows.HiddenLights = I.Occlusion->HiddenLights();
+        else I.Shadows.HiddenLights.clear();
         { PROFILE_SCOPE("Build draw list"); scene.BuildDrawList(*I.Draws, view, shadows); }
         if (rendered) I.Probes->Fill(scene, camera, *I.Draws);
         else { I.Draws->Probes.clear(); I.Draws->ProbeTexture = 0; }
@@ -702,7 +709,26 @@ namespace Engine {
                 glColorMaski(1, GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
                 glDepthFunc(GL_LEQUAL);
                 glDepthMask(GL_FALSE);
-                if (culling) { PROFILE_SCOPE("Occlusion culling"); I.Occlusion->Phase2(*I.Draws, I.HDR->GetDepthAttachment()); }
+                if (culling) {
+                    PROFILE_SCOPE("Occlusion culling");
+                    I.Occlusion->Phase2(*I.Draws, I.HDR->GetDepthAttachment());
+                }
+                if (occlusion && I.Occlusion) {
+                    // each atlas light's reach against this frame's depth (read back a few frames later): its shadow
+                    // squares aren't redrawn while nothing seen is within it (Scene's GatherShadowViews)
+                    PROFILE_SCOPE("Occlusion culling");
+                    I.LightSpheres.clear();
+                    I.LightKeys.clear();
+                    for (const PointLightData& l : I.Draws->Lights) {
+                        if (l.AtlasEntry < 0 || l.AtlasEntry >= (int)I.Shadows.AtlasEntries.size()) continue;
+                        const auto& ae = I.Shadows.AtlasEntries[(size_t)l.AtlasEntry];
+                        if (ae.Tile == 0) continue;
+                        I.LightSpheres.push_back(glm::vec4(l.Pos, ae.Far + l.Extent));
+                        I.LightKeys.push_back(ae.Entity);
+                    }
+                    I.Occlusion->TestLights(I.LightSpheres, I.LightKeys, I.FrameNumber, I.HDR->GetDepthAttachment(),
+                                            view.GetViewProjection(), I.HDR->GetWidth(), I.HDR->GetHeight());
+                }
                 I.Gpu.Mark("depth pre-pass");
                 if (shadowCull) {
                     {

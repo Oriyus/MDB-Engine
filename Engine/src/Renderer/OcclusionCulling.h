@@ -74,6 +74,18 @@ namespace Engine {
         bool ShadowResting();
         void WakeShadows() { m_SRest = 0; m_SLow = 0; m_SRunFrames = 0; }   // the setting turned off: next time it starts afresh
 
+        // Lamp shadows behind walls: after Phase2, each shadowed light's reach (a sphere: xyz centre, w radius) is tested
+        // against this frame's pyramid as one box (phase 4): off the screen, wholly behind the camera or behind the depth
+        // everywhere it covers = no visible surface is within its reach, so its atlas squares need not be redrawn (they
+        // keep what they held; whatever would force a redraw stays pending until it shows: Scene's GatherShadowViews).
+        // Results come back kRing frames later without waiting (a frame stamp in the buffer tells a finished copy).
+        // keys: the lights' entt integrals. frame: the renderer's frame number. When Phase2 didn't run this frame
+        // (resting, nothing opaque) the pyramid is built here from depthTex, seen with viewProj (the jittered camera).
+        void TestLights(const std::vector<glm::vec4>& spheres, const std::vector<uint32_t>& keys, uint64_t frame,
+                        uint32_t depthTex, const glm::mat4& viewProj, uint32_t width, uint32_t height);
+        // The lights found hidden in the newest finished test (sorted keys; empty if none came back in time)
+        const std::vector<uint32_t>& HiddenLights() const { return m_Hidden; }
+
         // Counts from a few frames ago (read back without waiting): parts that could be culled, culled from the lit
         // pass, drawn in phase 0 and found visible in phase 1
         const Stats& LastStats() const { return m_Stats; }
@@ -124,6 +136,20 @@ namespace Engine {
         std::vector<uint32_t> m_SCmdData;
         Stats m_ShadowStats;
         int m_SRest = 0, m_SLow = 0, m_SRunFrames = 0;
+
+        // Light tests: entries, flags ([0] = stamp, then one per light), a ring of mapped copies with their keys
+        static constexpr int kMaxLights = 256;
+        uint32_t m_LEntries = 0, m_LFlags = 0;
+        uint32_t m_LRing[kRing] = {};
+        void* m_LRingPtr[kRing] = {};
+        std::vector<uint32_t> m_LKeys[kRing];
+        uint64_t m_LFrame[kRing] = {};
+        uint32_t m_LStamp[kRing] = {};
+        int m_LRingAt = 0;
+        uint32_t m_LNextStamp = 1;
+        std::vector<uint32_t> m_Hidden;
+        std::vector<Entry> m_LEntryData;
+        bool m_PyramidFresh = false;      // Phase2 built this frame's final pyramid (TestLights uses it, else builds one)
     };
 
 } // namespace Engine

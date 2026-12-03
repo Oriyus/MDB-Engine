@@ -1453,6 +1453,7 @@ namespace Engine {
         const uint32_t interval = (uint32_t)std::max(s.PointUpdateInterval, 1);
         const uint32_t frame = ctx.Frame++;
         ctx.PointLightsDrawn = 0;
+        ctx.AtlasLightsHidden = 0;
         // The atlas lights: a spot's one square, a cube's squares (faces it needs), cached the same way (new squares,
         // the light moving, turning, changing its cone or far plane, or something moving near it redraws at once).
         // Still cubes not shaded directly redraw at half the rate (there are more of them, and they are further away)
@@ -1462,6 +1463,12 @@ namespace Engine {
                 if (k < 0 || k >= (int)ctx.AtlasEntries.size()) continue;
                 ShadowContext::AtlasEntry& e = ctx.AtlasEntries[(size_t)k];
                 if (e.Tile == 0) continue;
+                // Nothing seen is within its reach: keep the squares as they are and leave the cache alone, so whatever
+                // would force a redraw (new squares, moved, something moved near it) still does once it shows
+                if (!ctx.HiddenLights.empty() && std::binary_search(ctx.HiddenLights.begin(), ctx.HiddenLights.end(), e.Entity)) {
+                    ctx.AtlasLightsHidden++;
+                    continue;
+                }
                 auto& c = e.Cache;
                 const glm::vec4 cone = lights[i].IsSpot() ? glm::vec4(lights[i].Dir, lights[i].CosOuter) : glm::vec4(0.0f, 0.0f, 0.0f, -2.0f);
                 const bool forced = !c.Valid || c.Pos != lights[i].Pos || c.Cone != cone || c.Range != e.Far || c.MovedNear;
@@ -2251,6 +2258,7 @@ namespace Engine {
             if (atlas >= RenderStats::ShadowedLights) {              // the biggest view again (every shadow is in the atlas)
                 RenderStats::ShadowedLights = atlas;
                 RenderStats::AtlasLights = atlas;
+                RenderStats::AtlasLightsHidden = shadows ? shadows->AtlasLightsHidden : 0;
                 RenderStats::AtlasSmallest = smallest;
                 RenderStats::AtlasLargest = largest;
                 if (shadows && shadows->Atlas)

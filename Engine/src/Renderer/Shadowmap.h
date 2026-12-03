@@ -144,6 +144,10 @@ namespace Engine {
         };
         mutable std::vector<AtlasEntry> AtlasEntries;
         mutable uint32_t AtlasLightsHeld = 0;       // stats: atlas lights with squares this frame
+        // Lights whose whole reach the camera can't see (OcclusionCulling::TestLights, a few frames old; sorted entt
+        // integrals): their squares are not redrawn (the renderer fills it; empty = none known)
+        std::vector<uint32_t> HiddenLights;
+        mutable uint32_t AtlasLightsHidden = 0;     // stats: atlas lights skipped for that this frame
         // The cached sun cascades (ShadowSettings::SunCacheFrom): the view each layer holds and whether it must be redrawn
         struct SunCascadeCache {
             glm::mat4 ViewProj{ 1.0f };

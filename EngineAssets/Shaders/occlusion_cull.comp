@@ -5,6 +5,8 @@
 // pyramid from last frame's camera (u_AcceptAll: no history, everything), 1 = the parts phase 0 left out against this
 // frame's first pyramid, 2 = every part against the final one (the lit pass). Parts without a command (Cmd ~0u) are
 // copied as they are in phases 0 and 2.
+// Phase 4 = lights' reach (OcclusionCulling::TestLights): Flags[1 + i] = visible (the shadow rules), Flags[0] = the
+// stamp in u_CmdBase (thread 0), so the CPU can tell a finished copy.
 // Phase 3 = sun shadow casters (OcclusionCulling::CullShadows): the box swept along Sweep.xyz (its shadow volume)
 // against this frame's pyramid from this frame's camera; off the screen or wholly behind the camera = hidden. Stats as
 // phase 2 (culled, tested).
@@ -71,6 +73,11 @@ void main() {
     int i = int(gl_GlobalInvocationID.x);
     if (i >= u_Count) return;
     Entry e = u_Entries[i];
+    if (u_Phase == 4) {
+        if (i == 0) u_Flags[0] = uint(u_CmdBase);
+        u_Flags[1 + i] = Visible(e) ? 1u : 0u;
+        return;
+    }
     if (e.Cmd == 0xFFFFFFFFu) {                               // never culled: copied where it was
         if (u_Phase != 1) u_Out[e.First + e.Slot] = e.Instance;
         return;

@@ -26,6 +26,7 @@ namespace Engine {
     void OcclusionCulling::BuildHiZ(uint32_t) {}
     void OcclusionCulling::Dispatch(int, const glm::mat4&, bool) {}
     void OcclusionCulling::ReadStats() {}
+    void OcclusionCulling::TestLights(const std::vector<glm::vec4>&, const std::vector<uint32_t>&, uint64_t, uint32_t, const glm::mat4&, uint32_t, uint32_t) {}
 #else
 
     namespace {
@@ -61,11 +62,25 @@ namespace Engine {
         glCreateBuffers(1, &m_SOut);
         glCreateBuffers(1, &m_SStats);
         glNamedBufferStorage(m_SStats, 16, nullptr, GL_DYNAMIC_STORAGE_BIT);
+        glCreateBuffers(1, &m_LEntries);
+        glNamedBufferStorage(m_LEntries, kMaxLights * sizeof(Entry), nullptr, GL_DYNAMIC_STORAGE_BIT);
+        glCreateBuffers(1, &m_LFlags);
+        glNamedBufferStorage(m_LFlags, (kMaxLights + 1) * 4, nullptr, 0);
+        glCreateBuffers(kRing, m_LRing);
+        for (int i = 0; i < kRing; i++) {
+            const GLbitfield f = GL_MAP_READ_BIT | GL_MAP_PERSISTENT_BIT | GL_MAP_COHERENT_BIT;
+            glNamedBufferStorage(m_LRing[i], (kMaxLights + 1) * 4, nullptr, f | GL_CLIENT_STORAGE_BIT);
+            m_LRingPtr[i] = glMapNamedBufferRange(m_LRing[i], 0, (kMaxLights + 1) * 4, f);
+        }
     }
 
     OcclusionCulling::~OcclusionCulling() {
         for (int i = 0; i < kRing; i++) if (m_RingPtr[i]) glUnmapNamedBuffer(m_Ring[i]);
         for (int i = 0; i < kRing; i++) if (m_SRingPtr[i]) glUnmapNamedBuffer(m_SRing[i]);
+        for (int i = 0; i < kRing; i++) if (m_LRingPtr[i]) glUnmapNamedBuffer(m_LRing[i]);
+        glDeleteBuffers(kRing, m_LRing);
+        glDeleteBuffers(1, &m_LEntries);
+        glDeleteBuffers(1, &m_LFlags);
         glDeleteBuffers(kRing, m_Ring);
         glDeleteBuffers(kRing, m_SRing);
         glDeleteBuffers(1, &m_SEntries);
@@ -379,6 +394,7 @@ namespace Engine {
     void OcclusionCulling::Phase2(DrawList& list, uint32_t depthTex) {
         if (list.Cull.Section < 0) return;
         BuildHiZ(depthTex);
+        m_PyramidFresh = true;
         Dispatch(2, m_ViewProj, false);
         list.Cull.Indices = m_Out[2];
         list.Cull.Section = 2;
@@ -395,6 +411,73 @@ namespace Engine {
         list.Cull.Section = -1;
         m_PrevViewProj = m_ViewProj;
         m_HasHistory = true;
+    }
+
+    void OcclusionCulling::TestLights(const std::vector<glm::vec4>& spheres, const std::vector<uint32_t>& keys, uint64_t frame,
+                                      uint32_t depthTex, const glm::mat4& viewProj, uint32_t width, uint32_t height) {
+        // The slot about to be reused holds the test of kRing calls ago: take it if its copy has landed (the stamp the
+        // shader wrote matches) and it is recent, else nothing counts as hidden
+        m_Hidden.clear();
+        {
+            const int s = m_LRingAt;
+            const uint32_t* v = (const uint32_t*)m_LRingPtr[s];
+            if (m_LStamp[s] != 0 && v && v[0] == m_LStamp[s] && frame - m_LFrame[s] <= (uint64_t)kRing + 2)
+                for (size_t i = 0; i < m_LKeys[s].size(); i++)
+                    if (v[1 + i] == 0u) m_Hidden.push_back(m_LKeys[s][i]);
+            std::sort(m_Hidden.begin(), m_Hidden.end());
+        }
+        const int s = m_LRingAt;
+        m_LStamp[s] = 0;
+        m_LKeys[s].clear();
+        const bool fresh = m_PyramidFresh;
+        m_PyramidFresh = false;
+        if (spheres.empty() || width == 0 || height == 0 || !EnsureShaders()) return;
+        glm::mat4 vp = m_ViewProj;
+        if (!fresh) {                    // opaque culling rests (or had nothing): this frame's pyramid, built here
+            EnsureHiZ(width, height);
+            BuildHiZ(depthTex);
+            vp = viewProj;
+            m_HasHistory = false;        // phase 0 must not use it with last frame's camera
+        }
+        const uint32_t n = (uint32_t)std::min<size_t>(spheres.size(), kMaxLights);
+        m_LEntryData.resize(n);
+        for (uint32_t i = 0; i < n; i++) {
+            Entry& e = m_LEntryData[i];
+            e.Center = glm::vec4(glm::vec3(spheres[i]), 1.0f);
+            e.Extent = glm::vec4(glm::vec3(spheres[i].w), 0.0f);
+            e.Sweep = glm::vec4(0.0f, 0.0f, 0.0f, 1.0f);       // the shadow rules: off the screen / behind = unseen
+            e.Instance = e.Cmd = e.First = e.Slot = 0;
+        }
+        glNamedBufferSubData(m_LEntries, 0, n * sizeof(Entry), m_LEntryData.data());
+        const uint32_t stamp = m_LNextStamp++;
+        if (m_LNextStamp == 0) m_LNextStamp = 1;
+
+        GLint program = 0;
+        glGetIntegerv(GL_CURRENT_PROGRAM, &program);
+        Shader& cs = *m_CullShader;
+        cs.SetMat4("u_ViewProj", vp);
+        cs.SetVec2("u_Screen", glm::vec2(m_Screen));
+        cs.SetInt("u_Levels", m_HiZLevels);
+        cs.SetInt("u_Phase", 4);
+        cs.SetInt("u_AcceptAll", 0);
+        cs.SetInt("u_Count", (int)n);
+        cs.SetInt("u_CmdBase", (int)stamp);                 // phase 4: the stamp thread 0 writes into flags[0]
+        cs.Bind();
+        glBindTextureUnit(kHiZUnit, m_HiZ);
+        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 11, m_LEntries);
+        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 12, m_LFlags);
+        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 13, m_Commands);    // unused in phase 4 (must be bound)
+        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 14, m_Out[2]);
+        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 15, m_StatsBuf);
+        glDispatchCompute((n + 63) / 64, 1, 1);
+        glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
+        glBindTextureUnit(kHiZUnit, 0);
+        glUseProgram((GLuint)program);
+        glCopyNamedBufferSubData(m_LFlags, m_LRing[s], 0, 0, (n + 1) * 4);
+        m_LStamp[s] = stamp;
+        m_LFrame[s] = frame;
+        m_LKeys[s].assign(keys.begin(), keys.begin() + n);
+        m_LRingAt = (s + 1) % kRing;
     }
 
     void OcclusionCulling::ReadStats() {

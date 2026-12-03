@@ -7,7 +7,7 @@ namespace Engine {
     // finished frame's numbers in LastFrame (what scripts and the game read).
     // The finished frame's numbers (RenderStats::LastFrame). Outside RenderStats: clang won't use a nested type's
     // default member initializers in a static member of the enclosing class
-    struct RenderCounts { uint32_t DrawCalls = 0, Triangles = 0, Instances = 0, Culled = 0, ShadowSkipped = 0, StaticBatches = 0, StaticMerged = 0, Particles = 0, Decals = 0, Foliage = 0, LodReduced = 0, LodCulled = 0, TerrainLodReduced = 0, Lights = 0, LightsVisible = 0, LightsPerCluster = 0, ShadowedLights = 0, AtlasLights = 0, AtlasSmallest = 0, AtlasLargest = 0, AtlasUsed = 0, SunCascades = 0, SunCascadesDrawn = 0, Probes = 0, ProbeBakes = 0, ProbeCacheLoads = 0, OcclusionTested = 0, OcclusionCulled = 0, OcclusionPhase0 = 0, OcclusionPhase1 = 0, ShadowCastersTested = 0, ShadowCastersCulled = 0, ScreenReflections = 0, ParticleMotion = 0, SceneColorCopies = 0; };
+    struct RenderCounts { uint32_t DrawCalls = 0, Triangles = 0, Instances = 0, Culled = 0, ShadowSkipped = 0, StaticBatches = 0, StaticMerged = 0, Particles = 0, Decals = 0, Foliage = 0, LodReduced = 0, LodCulled = 0, TerrainLodReduced = 0, Lights = 0, LightsVisible = 0, LightsPerCluster = 0, ShadowedLights = 0, AtlasLights = 0, AtlasSmallest = 0, AtlasLargest = 0, AtlasUsed = 0, SunCascades = 0, SunCascadesDrawn = 0, Probes = 0, ProbeBakes = 0, ProbeCacheLoads = 0, OcclusionTested = 0, OcclusionCulled = 0, OcclusionPhase0 = 0, OcclusionPhase1 = 0, ShadowCastersTested = 0, ShadowCastersCulled = 0, ScreenReflections = 0, ParticleMotion = 0, SceneColorCopies = 0, AtlasLightsHidden = 0; };
 
     struct RenderStats {
         using Counts = RenderCounts;
@@ -32,6 +32,7 @@ namespace Engine {
         static inline uint32_t LightsPerCluster = 0;   // the most in one cluster
         static inline uint32_t ShadowedLights = 0;   // lights with shadows (sharp cubes + atlas)
         static inline uint32_t AtlasLights = 0;      // lights with squares in the shadow atlas
+        static inline uint32_t AtlasLightsHidden = 0; // of them, not redrawn because nothing seen is within their reach
         static inline uint32_t AtlasSmallest = 0, AtlasLargest = 0;   // their squares, texels across
         static inline uint32_t AtlasUsed = 0;        // share of the atlas handed out, per mille
         static inline uint32_t SunCascades = 0, SunCascadesDrawn = 0;   // sun cascades in use, and redrawn (the rest were cached)
@@ -46,9 +47,9 @@ namespace Engine {
         static inline Counts LastFrame;
 
         static void Reset() {
-            LastFrame = { DrawCalls, Triangles, Instances, Culled, ShadowSkipped, StaticBatches, StaticMerged, Particles, Decals, Foliage, LodReduced, LodCulled, TerrainLodReduced, Lights, LightsVisible, LightsPerCluster, ShadowedLights, AtlasLights, AtlasSmallest, AtlasLargest, AtlasUsed, SunCascades, SunCascadesDrawn, Probes, ProbeBakes, ProbeCacheLoads, OcclusionTested, OcclusionCulled, OcclusionPhase0, OcclusionPhase1, ShadowCastersTested, ShadowCastersCulled, ScreenReflections, ParticleMotion, SceneColorCopies };
+            LastFrame = { DrawCalls, Triangles, Instances, Culled, ShadowSkipped, StaticBatches, StaticMerged, Particles, Decals, Foliage, LodReduced, LodCulled, TerrainLodReduced, Lights, LightsVisible, LightsPerCluster, ShadowedLights, AtlasLights, AtlasSmallest, AtlasLargest, AtlasUsed, SunCascades, SunCascadesDrawn, Probes, ProbeBakes, ProbeCacheLoads, OcclusionTested, OcclusionCulled, OcclusionPhase0, OcclusionPhase1, ShadowCastersTested, ShadowCastersCulled, ScreenReflections, ParticleMotion, SceneColorCopies, AtlasLightsHidden };
             DrawCalls = 0; Triangles = 0; Instances = 0; Culled = 0; ShadowSkipped = 0; StaticBatches = 0; StaticMerged = 0; Particles = 0; Decals = 0; Foliage = 0; LodReduced = 0; LodCulled = 0; TerrainLodReduced = 0; Lights = 0; LightsVisible = 0; LightsPerCluster = 0;
-            ShadowedLights = 0; AtlasLights = 0; AtlasSmallest = 0; AtlasLargest = 0; AtlasUsed = 0; SunCascades = 0; SunCascadesDrawn = 0; Probes = 0; ProbeBakes = 0; ProbeCacheLoads = 0; OcclusionTested = 0; OcclusionCulled = 0; OcclusionPhase0 = 0; OcclusionPhase1 = 0; ShadowCastersTested = 0; ShadowCastersCulled = 0; ScreenReflections = 0; ParticleMotion = 0; SceneColorCopies = 0;
+            ShadowedLights = 0; AtlasLights = 0; AtlasSmallest = 0; AtlasLargest = 0; AtlasUsed = 0; SunCascades = 0; SunCascadesDrawn = 0; Probes = 0; ProbeBakes = 0; ProbeCacheLoads = 0; OcclusionTested = 0; OcclusionCulled = 0; OcclusionPhase0 = 0; OcclusionPhase1 = 0; ShadowCastersTested = 0; ShadowCastersCulled = 0; ScreenReflections = 0; ParticleMotion = 0; SceneColorCopies = 0; AtlasLightsHidden = 0;
         }
     };
 
