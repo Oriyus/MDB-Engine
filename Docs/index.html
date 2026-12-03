@@ -949,7 +949,19 @@ audio.reverb_level()                                 -- the reverb's output peak
   <li><b>Free paths</b>: A*, then straightened (any angle), ending exactly at the target.</li>
   <li><b>Grid paths</b>: cell centres with step costs (orthogonal 1, diagonal configurable).</li>
   <li><b>Blocked cells</b> for units and doors; <b>reachable</b> sets for movement ranges.</li>
+  <li><b>Nav links</b> for ways the grid can't find by walking: a jump across a gap, a ladder, a drop from a ledge, a teleport (below).</li>
+  <li><b>Unit avoidance</b>: paths can steer round the cells other units stand on, or never enter them (below).</li>
 </ul>
+<h3>Nav links</h3>
+<p>A <b>Nav Link</b> component (Create &gt; Nav Link, or Add Component) joins two places: it starts at its entity and ends at <b>End</b> (in the entity's space, so it moves and turns with it). Each end snaps to the nav cell under it, or the nearest within 1.5 cells. <b>Both ways</b> (on by default) lets paths cross it backwards too (a drop is one way). <b>Cost</b> is what crossing it counts for path finding, in steps (a cell = 1); 0 = its length in cells. <b>Kind</b> is any name ("jump", "ladder", "drop", "teleport"): paths report it so a script knows what to play. The Viewport draws each link as an arc with arrows where it may be crossed towards, red while playing if an end found no cell; the Inspector shows the two cells it joins during Play.</p>
+<ul>
+  <li>Paths cross links like any step: A* follows them (with a lower heuristic when a link is cheaper than the distance it spans, so it still finds the cheapest way), and a free path is straightened up to the link's start, lands on its end and goes on from there. <code>path.links</code> lists each one crossed: <code>index</code> (<code>points[index]</code> is where it starts, <code>points[index + 1]</code> where it lands), <code>kind</code>, <code>from</code>, <code>to</code>, <code>cost</code>, <code>reverse</code> and the link's <code>entity</code>. Grid paths and <code>nav.reachable</code> count the link cost too.</li>
+  <li>Behaviour trees' <b>move_to</b> crosses links by itself: jumps and drops in an arc (a quarter of their length high), teleports at once, anything else in a straight line, at the node's speed.</li>
+  <li>Links are kept across bakes and re-bakes (their ends snap again), and follow their entities when they move.</li>
+</ul>
+<p>Example: <code>Scenes/nav_links.json</code>, two platforms with a gap and a ledge: a runner patrols on a behaviour tree (<code>BehaviorTrees/link_patrol.json</code>), jumping the gap, climbing the ladder and taking the one-way drop back.</p>
+<h3>Unit avoidance</h3>
+<p>Units are the entities with a Character Controller, living NPCs, and whatever a script adds with <code>nav.add_unit(e, radius)</code>. <code>find_path</code> and <code>reachable</code> take <code>avoid_units = true</code> (cells a unit stands on cost 4 steps more to enter, or the number given), so a path steers round a unit when the way round is short and goes past it when it isn't; <code>block_units = true</code> keeps out of them entirely (turn-based moves). <code>self = e</code> leaves the mover's own cells out; <code>units = { e, vec3, ... }</code> uses that list instead (with <code>unit_radius</code>, default 0.4 m). The start cell never counts, the cost reported is steps only, and free paths are straightened without cutting through a unit's cells.</p>
 <p>Baked lazily on first use (3.8 ms Release for the tactics level). Viewport &gt; View &gt; Navigation Grid draws it during Play. See <a href="#script-nav">Scripting › Navigation</a>.</p>
 </section>
 
@@ -1234,6 +1246,7 @@ function on_event(self, name, data) if name == "stream_loaded" then log(data.sce
 <table>
 <tr><th>Script</th><th>Checks</th></tr>
 <tr><td><code>nav_test.lua</code></td><td>Navigation grid (22 checks)</td></tr>
+<tr><td><code>nav_link_test.lua</code></td><td>Nav links and unit avoidance: a gap crossed by a jump link, path links reported, both ways / one way, grid cost, the cheaper link, disabled / removed, kept across a re-bake, move_to jumping it; units steered round, blocked, self, explicit lists, characters (28; <code>MDB_SCENE=demo.json</code>)</td></tr>
 <tr><td><code>nav_rebake_test.lua</code></td><td>Partial re-bakes: static walls added, moved and removed, a nav-obstacle door raised, a plain kinematic body ignored, blocked marks and far cells kept (17; <code>MDB_SCENE=demo.json</code>)</td></tr>
 <tr><td><code>save_polish_test.lua</code></td><td>Save meta, thumbnails (a <code>file:</code> path, renewed by each save, deleted with it), format version, not outdated, <code>saves.info</code> (12; <code>MDB_SCENE=demo.json</code>, <code>MDB_SAVE_DIR</code>)</td></tr>
 <tr><td><code>save_test.lua</code></td><td>Saves, loads, level changes, restart (46)</td></tr>
@@ -2427,8 +2440,21 @@ end
 local cell = nav.cell_at(pos)                   -- the cell under pos (right floor of a column)
 nav.set_blocked(cell, true)                     -- a unit stands here; paths go around
 local y = nav.height(pos)
-local ok = nav.line_clear(a, b)</code></pre>
-<p>Other: <code>nav.baked()</code>, <code>nav.cell_size()</code>, <code>nav.nearest(pos [, max_dist [, free]])</code>, <code>nav.cell_position(cell)</code>, <code>nav.is_blocked(cell)</code>, <code>nav.clear_blocked()</code>.</p>
+local ok = nav.line_clear(a, b)
+
+-- nav links (Nav Link components): jumps, ladders, drops, teleports
+local link = self:add_nav_link{ to = ledge_top, kind = "ladder", cost = 3, bidirectional = true }   -- to: world; end: local
+local p = nav.find_path(a, b)
+for _, l in ipairs(p.links) do log(l.kind, l.index, l.from, l.to, l.entity) end   -- points[l.index] -> points[l.index + 1]
+local walk_only = nav.find_path(a, b, { links = false })
+for _, l in ipairs(nav.links()) do log(l.kind, l.connected) end
+
+-- unit avoidance
+local around = nav.find_path(a, b, { avoid_units = true, self = me })          -- steer round other units
+local move = nav.find_path(a, b, { grid = true, block_units = true, self = me }) -- never through them
+nav.add_unit(crate, 0.6)                                                        -- counts as a unit too
+local occupied = nav.unit_cells{ self = me }</code></pre>
+<p>Other: <code>nav.baked()</code>, <code>nav.cell_size()</code>, <code>nav.nearest(pos [, max_dist [, free]])</code>, <code>nav.cell_position(cell)</code>, <code>nav.is_blocked(cell)</code>, <code>nav.clear_blocked()</code>, <code>nav.remove_unit(e)</code>. A link's settings: <code>e.nav_link</code> (<code>end_point</code> local, <code>to</code> world, read-only <code>from</code>, <code>bidirectional</code>, <code>cost</code>, <code>kind</code>, <code>enabled</code>), <code>has / remove("nav_link")</code>; unknown keys in <code>add_nav_link</code> are errors.</p>
 <p><b>When the level changes during play</b>, the grid follows by itself: a static body added, removed or moved, or a body marked <b>Nav obstacle</b> (Inspector > Rigid Body, kinematic or dynamic; <code>add_body{ nav_obstacle = true }</code>, read <code>e.body.nav_obstacle</code>) moving, re-bakes only the cells round it (a door's old and new place), at most every 0.2 s while it keeps moving and once more where it stops. Nav obstacles are part of the level for line of sight and cover too. <code>nav.bake{ auto_rebake = false, rebake_interval = 0.5 }</code> changes that; <code>nav.rebake(min, max)</code> bakes a box again by hand; <code>nav.rebake_count()</code> and <code>nav.last_rebake_ms()</code> tell how often and how long (a few columns: about 10 ms in a Debug build, against about 0.5 s for a whole 40 x 40 grid). Cell numbers after a changed column move when it gains or loses cells, so look cells up again (<code>nav.cell_at</code>) rather than keeping them across a change; blocked marks stay where they were.</p>
 </section>
 

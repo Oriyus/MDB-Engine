@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "root": 1,
+  "blackboard": { "post_a": [-7.0, 0.0, 3.0], "post_b": [6.0, 2.0, -8.0] },
+  "nodes": [
+    { "id": 1, "kind": "sequence", "name": "Patrol", "pos": [0, 0], "children": [2, 3, 4, 5] },
+    { "id": 2, "kind": "move_to", "name": "To the ledge", "target": "post_b", "speed": 3.0, "radius": 0.3, "pos": [-330, 120] },
+    { "id": 3, "kind": "wait", "seconds": 1.0, "pos": [-110, 120] },
+    { "id": 4, "kind": "move_to", "name": "Back west", "target": "post_a", "speed": 3.0, "radius": 0.3, "pos": [110, 120] },
+    { "id": 5, "kind": "wait", "seconds": 1.0, "pos": [330, 120] }
+  ]
+}

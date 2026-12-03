@@ -1,6 +1,7 @@
 #pragma once
 #include <glm/glm.hpp>
 #include <cstdint>
+#include <string>
 #include <vector>
 
 namespace Engine {
@@ -26,6 +27,28 @@ namespace Engine {
         bool Grid = false;              // combat: keep cell centres, start and end on cells, no smoothing
         bool Closest = true;            // goal unreachable: go to the reachable cell nearest to it
         float MaxCost = -1.0f;          // > 0: stop the path where its cost would go over this
+        bool Links = true;              // use nav links (jumps, ladders, teleports)
+        // Unit avoidance: these cells (other units standing there: NavGrid::CellsNear) cost AvoidCost more to enter, or
+        // can't be entered at all when AvoidCost <= 0. The start cell never counts; a blocked goal with Closest ends nearest it.
+        const std::vector<int>* AvoidCells = nullptr;
+        float AvoidCost = 4.0f;
+    };
+
+    // A nav link: a way between two places the grid doesn't connect (a jump across a gap, a ladder, a drop, a teleport).
+    // From NavLinkComponents (start = the entity, end = its End point) or scripts. Each end snaps to the cell under it or
+    // the nearest within 1.5 cells.
+    struct NavLinkDef {
+        glm::vec3 A{ 0.0f }, B{ 0.0f };   // world points
+        bool Both = true;               // usable from B to A too
+        float Cost = 0.0f;              // in steps; 0 = the distance in cells
+        std::string Kind = "jump";      // what scripts play to cross it
+        uint32_t Entity = 0xffffffffu;  // the owner (entt integral), for scripts
+    };
+
+    struct NavPathLink {
+        int Point = 0;                  // Points[Point] = where the link starts, Points[Point + 1] = where it lands
+        int Link = 0;                   // NavGrid::Links() index
+        bool Reverse = false;           // crossed from B to A
     };
 
     struct NavPath {
@@ -34,6 +57,7 @@ namespace Engine {
         std::vector<float> Costs;       // Grid paths: cost up to each point (Points[0] = 0)
         float Cost = 0.0f;              // total cost (in steps)
         bool Complete = true;           // false: the goal could not be reached, this ends nearest to it
+        std::vector<NavPathLink> Links; // the nav links it crosses, in order
     };
 
     struct NavReach {
@@ -76,8 +100,22 @@ namespace Engine {
         void ClearBlocked();
 
         bool FindPath(const glm::vec3& from, const glm::vec3& to, const NavPathOptions& options, NavPath& path) const;
-        // Every cell reachable from `start` within `budget` (cost), the start included, cheapest first
-        void Reachable(int start, float budget, float diagonal, std::vector<NavReach>& out) const;
+        // Every cell reachable from `start` within `budget` (cost), the start included, cheapest first (links included,
+        // avoid cells as in NavPathOptions)
+        void Reachable(int start, float budget, float diagonal, std::vector<NavReach>& out,
+            const std::vector<int>* avoidCells = nullptr, float avoidCost = 4.0f, bool links = true) const;
+
+        // ---- nav links (kept across bakes: their ends snap to cells again after every bake / re-bake)
+        struct Link {
+            NavLinkDef Def;
+            int CellA = -1, CellB = -1;   // -1: an end found no cell (not used)
+            float Cost = 1.0f;            // the cost used
+        };
+        void SetLinks(std::vector<NavLinkDef> links, uint64_t hash);
+        uint64_t LinksHash() const { return m_LinksHash; }
+        const std::vector<Link>& Links() const { return m_Links; }
+        // Cells a unit at p with this radius stands on (its own cell at least): unit avoidance
+        void CellsNear(const glm::vec3& p, float radius, std::vector<int>& out) const;
         // Can an agent walk straight from a to b (both on the grid)? Blocked cells stop it.
         bool LineClear(const glm::vec3& a, const glm::vec3& b) const;
 
@@ -126,7 +164,9 @@ namespace Engine {
         void ColumnHeights(const PhysicsWorld& physics, int ix, int iz, std::vector<float>& heights) const;
         int LinkTo(const PhysicsWorld& physics, int cell, int nx, int nz) const;
         void LinkCells(const PhysicsWorld& physics, const std::vector<int>& cells, const std::vector<int>& check);
-        bool LineClearFrom(int startCell, const glm::vec3& a, const glm::vec3& b, int goalCell) const;
+        // avoided: the last search's unit-avoidance cells stop the line too (string pulling round units)
+        bool LineClearFrom(int startCell, const glm::vec3& a, const glm::vec3& b, int goalCell, bool avoided = false) const;
+        void ResolveLinks();
 
         NavSettings m_Settings;
         bool m_Baked = false;
@@ -140,6 +180,10 @@ namespace Engine {
         std::vector<int> m_ColumnStart;      // m_W * m_D + 1 prefix sums into m_Cells (each column bottom to top)
         std::vector<Cell> m_Cells;
         std::vector<uint8_t> m_Blocked;
+        std::vector<Link> m_Links;
+        std::vector<uint8_t> m_HasLink;      // per cell: some usable link starts here
+        float m_LinkFactor = 1.0f;           // the A* heuristic x this: a link costing less than the way it spans keeps it admissible
+        uint64_t m_LinksHash = 0;
     };
 
 } // namespace Engine

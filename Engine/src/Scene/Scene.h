@@ -53,6 +53,7 @@ namespace Engine {
         std::optional<BehaviorTreeComponent>        Behavior;
         std::optional<LevelStreamComponent>         LevelStream;
         std::optional<ReverbZoneComponent>          ReverbZone;
+        std::optional<NavLinkComponent>             NavLink;
         std::optional<DecalComponent>               DecalBox;
         std::optional<VehicleComponent>             Vehicle;
         std::optional<ClothComponent>               Cloth;

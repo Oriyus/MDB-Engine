@@ -107,6 +107,7 @@ namespace Engine {
         struct ProbeRef { ScriptEntity E; };
         struct LightVolumeRef { ScriptEntity E; };
         struct ReverbZoneRef { ScriptEntity E; };
+        struct NavLinkRef { ScriptEntity E; };
         struct DecalRef { ScriptEntity E; };
         struct JointRef { ScriptEntity E; };
         struct RagdollRef { ScriptEntity E; };
@@ -218,6 +219,14 @@ namespace Engine {
         nlohmann::json RestoreScripts = nlohmann::json::object();   // uid -> on_load data, during Start
         bool Loading = false;                             // scene.is_loading()
         NavSettings NavConfig;                            // the last nav.bake settings (lazy bakes use them)
+        std::unordered_map<uint32_t, float> NavUnits;     // nav.add_unit: entities counted as units for unit avoidance (radius)
+        void SyncNavLinks();                              // the scene's NavLinkComponents into the grid (when they changed)
+        // Cells other units stand on (characters, living NPCs, nav.add_unit ones; not `self` nor its subtree), or the
+        // given list of entities / points
+        void UnitCells(entt::entity self, const sol::object& list, float radius, std::vector<int>& out);
+        // find_path / reachable options avoid_units (true = cost 4, a number = that cost), block_units, self, units, unit_radius:
+        // fills the cells and the cost (0 = blocked); false when not avoiding
+        bool UnitAvoidance(const sol::table& t, std::vector<int>& cells, float& cost);
         bool NavTried = false;                            // a lazy bake ran (and may have failed): don't retry every call
         float ViewAspect = 16.0f / 9.0f;
         ResourceRegistry Resources;
@@ -259,6 +268,8 @@ namespace Engine {
             struct Move {                                  // a running move_to
                 NavPath Path; size_t Next = 1; glm::vec3 Goal{ 0.0f }; float Offset = 0.0f, Repath = 0.0f;
                 float Stuck = 0.0f; glm::vec3 LastPos{ 0.0f };
+                // crossing a nav link: from -> to over HopTime seconds (an arc for jumps and drops; teleports at once)
+                bool Hopping = false; float HopT = 0.0f, HopTime = 0.0f, HopHeight = 0.0f; glm::vec3 HopFrom{ 0.0f }, HopTo{ 0.0f };
             };
             std::unordered_map<int, Move> Moves;
         };
@@ -1145,6 +1156,31 @@ namespace Engine {
                 e.Owner->Registry().emplace_or_replace<ReverbZoneComponent>(e.Handle, z);
                 return ReverbZoneRef{ e };
             },
+            "nav_link", sol::readonly_property([](const ScriptEntity& e) -> sol::optional<NavLinkRef> {
+                if (e.Has<NavLinkComponent>()) return NavLinkRef{ e };
+                return sol::nullopt;
+            }),
+            "add_nav_link", [](const ScriptEntity& e, sol::optional<sol::table> opts) {
+                if (!e.Valid()) throw std::runtime_error("entity no longer exists");
+                NavLinkComponent n;
+                if (opts) {
+                    for (auto& [k, v] : *opts) {
+                        const std::string key = k.is<std::string>() ? k.as<std::string>() : std::string("?");
+                        static const char* known[] = { "to", "end", "bidirectional", "cost", "kind", "enabled" };
+                        if (std::find_if(std::begin(known), std::end(known), [&](const char* x) { return key == x; }) == std::end(known))
+                            throw std::runtime_error("add_nav_link: unknown key '" + key + "'");
+                    }
+                    if (auto to = opts->get<sol::optional<glm::vec3>>("to"))   // a world point
+                        n.End = glm::vec3(glm::inverse(e.Owner->GetWorldMatrix(e.Handle)) * glm::vec4(*to, 1.0f));
+                    n.End = opts->get<sol::optional<glm::vec3>>("end").value_or(n.End);
+                    n.Bidirectional = opts->get<sol::optional<bool>>("bidirectional").value_or(true);
+                    n.Cost = std::max(opts->get<sol::optional<float>>("cost").value_or(0.0f), 0.0f);
+                    n.Kind = opts->get<sol::optional<std::string>>("kind").value_or(n.Kind);
+                    n.Enabled = opts->get<sol::optional<bool>>("enabled").value_or(true);
+                }
+                e.Owner->Registry().emplace_or_replace<NavLinkComponent>(e.Handle, n);
+                return NavLinkRef{ e };
+            },
             "ragdoll", sol::readonly_property([](const ScriptEntity& e) -> sol::optional<RagdollRef> {
                 if (e.Has<RagdollComponent>()) return RagdollRef{ e };
                 return sol::nullopt;
@@ -1361,6 +1397,7 @@ namespace Engine {
                 if (kind == "probe") return e.Has<ReflectionProbeComponent>();
                 if (kind == "light_volume") return e.Has<LightProbeVolumeComponent>();
                 if (kind == "reverb_zone") return e.Has<ReverbZoneComponent>();
+                if (kind == "nav_link") return e.Has<NavLinkComponent>();
                 if (kind == "decal") return e.Has<DecalComponent>();
                 if (kind == "behavior") return e.Has<BehaviorTreeComponent>();
                 if (kind == "joint") return e.Has<JointComponent>();
@@ -1389,6 +1426,7 @@ namespace Engine {
                 else if (kind == "probe") reg.remove<ReflectionProbeComponent>(e.Handle);
                 else if (kind == "light_volume") reg.remove<LightProbeVolumeComponent>(e.Handle);
                 else if (kind == "reverb_zone") reg.remove<ReverbZoneComponent>(e.Handle);
+                else if (kind == "nav_link") reg.remove<NavLinkComponent>(e.Handle);
                 else if (kind == "decal") reg.remove<DecalComponent>(e.Handle);
                 else if (kind == "behavior") reg.remove<BehaviorTreeComponent>(e.Handle);   // UpdateBehaviors stops the run
                 else if (kind == "joint") reg.remove<JointComponent>(e.Handle);
@@ -3262,6 +3300,27 @@ namespace Engine {
             "visible", sol::property(
                 [](const DecalRef& d) { return d.E.Get<DecalComponent>().Visible; },
                 [](const DecalRef& d, bool v) { d.E.Get<DecalComponent>().Visible = v; }));
+        lua.new_usertype<NavLinkRef>("NavLink", sol::no_constructor,
+            "end_point", sol::property(                       // in the entity's space
+                [](const NavLinkRef& n) { return n.E.Get<NavLinkComponent>().End; },
+                [](const NavLinkRef& n, const glm::vec3& v) { n.E.Get<NavLinkComponent>().End = v; }),
+            "to", sol::property(                              // the end in the world
+                [](const NavLinkRef& n) { return glm::vec3(n.E.Owner->GetWorldMatrix(n.E.Handle) * glm::vec4(n.E.Get<NavLinkComponent>().End, 1.0f)); },
+                [](const NavLinkRef& n, const glm::vec3& v) {
+                    n.E.Get<NavLinkComponent>().End = glm::vec3(glm::inverse(n.E.Owner->GetWorldMatrix(n.E.Handle)) * glm::vec4(v, 1.0f)); }),
+            "from", sol::readonly_property([](const NavLinkRef& n) { n.E.Get<NavLinkComponent>(); return glm::vec3(n.E.Owner->GetWorldMatrix(n.E.Handle)[3]); }),
+            "bidirectional", sol::property(
+                [](const NavLinkRef& n) { return n.E.Get<NavLinkComponent>().Bidirectional; },
+                [](const NavLinkRef& n, bool v) { n.E.Get<NavLinkComponent>().Bidirectional = v; }),
+            "cost", sol::property(
+                [](const NavLinkRef& n) { return n.E.Get<NavLinkComponent>().Cost; },
+                [](const NavLinkRef& n, float v) { n.E.Get<NavLinkComponent>().Cost = std::max(v, 0.0f); }),
+            "kind", sol::property(
+                [](const NavLinkRef& n) { return n.E.Get<NavLinkComponent>().Kind; },
+                [](const NavLinkRef& n, const std::string& v) { n.E.Get<NavLinkComponent>().Kind = v; }),
+            "enabled", sol::property(
+                [](const NavLinkRef& n) { return n.E.Get<NavLinkComponent>().Enabled; },
+                [](const NavLinkRef& n, bool v) { n.E.Get<NavLinkComponent>().Enabled = v; }));
         lua.new_usertype<ReverbZoneRef>("ReverbZone", sol::no_constructor,
             "size", sol::property(
                 [](const ReverbZoneRef& z) { return z.E.Get<ReverbZoneComponent>().Size; },
@@ -3527,10 +3586,89 @@ namespace Engine {
     // ---------------------------------------------------------------- navigation and picking
     bool ScriptEngine::Impl::EnsureNav() {
         if (!Nav || !Physics) return false;
-        if (Nav->IsBaked()) return true;
-        if (NavTried) return false;          // a lazy bake failed already: nav.bake() tries again
-        NavTried = true;
-        return Nav->Bake(*Physics, NavConfig);
+        if (!Nav->IsBaked()) {
+            if (NavTried) return false;          // a lazy bake failed already: nav.bake() tries again
+            NavTried = true;
+            if (!Nav->Bake(*Physics, NavConfig)) return false;
+        }
+        SyncNavLinks();
+        return true;
+    }
+
+    void ScriptEngine::Impl::SyncNavLinks() {
+        std::vector<NavLinkDef> links;
+        uint64_t h = 1469598103934665603ull;
+        auto mix = [&](const void* p, size_t n) {
+            const uint8_t* b = (const uint8_t*)p;
+            for (size_t i = 0; i < n; i++) { h ^= b[i]; h *= 1099511628211ull; }
+        };
+        for (auto [e, link] : ActiveScene->Registry().view<NavLinkComponent>().each()) {
+            if (!link.Enabled) continue;
+            const glm::mat4 w = ActiveScene->GetWorldMatrix(e);
+            NavLinkDef d;
+            d.A = glm::vec3(w[3]);
+            d.B = glm::vec3(w * glm::vec4(link.End, 1.0f));
+            d.Both = link.Bidirectional;
+            d.Cost = link.Cost;
+            d.Kind = link.Kind;
+            d.Entity = (uint32_t)entt::to_integral(e);
+            mix(&d.A, sizeof d.A); mix(&d.B, sizeof d.B); mix(&d.Both, 1); mix(&d.Cost, 4); mix(&d.Entity, 4);
+            mix(d.Kind.data(), d.Kind.size());
+            links.push_back(std::move(d));
+        }
+        if (h != Nav->LinksHash()) Nav->SetLinks(std::move(links), h);
+    }
+
+    bool ScriptEngine::Impl::UnitAvoidance(const sol::table& t, std::vector<int>& cells, float& cost) {
+        const sol::object avoid = t["avoid_units"];
+        const bool block = t.get<sol::optional<bool>>("block_units").value_or(false);
+        if (!block && (!avoid.valid() || avoid == sol::lua_nil || (avoid.is<bool>() && !avoid.as<bool>()))) return false;
+        cost = block ? 0.0f : (avoid.is<bool>() ? 4.0f : avoid.as<float>());
+        if (!block && cost <= 0.0f) return false;
+        entt::entity self = entt::null;
+        if (auto s = t.get<sol::optional<ScriptEntity>>("self"); s && s->Valid()) self = s->Handle;
+        UnitCells(self, t["units"], std::max(t.get<sol::optional<float>>("unit_radius").value_or(0.4f), 0.0f), cells);
+        std::sort(cells.begin(), cells.end());
+        cells.erase(std::unique(cells.begin(), cells.end()), cells.end());
+        return true;
+    }
+
+    void ScriptEngine::Impl::UnitCells(entt::entity self, const sol::object& list, float radius, std::vector<int>& out) {
+        auto& reg = ActiveScene->Registry();
+        auto inSelf = [&](entt::entity e) {
+            for (entt::entity p = e; p != entt::null; p = ActiveScene->GetParent(p))
+                if (p == self) return true;
+            return false;
+        };
+        auto add = [&](const glm::vec3& p, float r) { Nav->CellsNear(p, r, out); };
+        if (list.valid() && list.get_type() == sol::type::table) {    // the caller's own units
+            for (auto& [k, v] : list.as<sol::table>()) {
+                if (v.is<glm::vec3>()) add(v.as<glm::vec3>(), radius);
+                else if (v.is<ScriptEntity>()) {
+                    const ScriptEntity& u = v.as<ScriptEntity&>();
+                    if (u.Valid() && !inSelf(u.Handle)) add(glm::vec3(ActiveScene->GetWorldMatrix(u.Handle)[3]), radius);
+                }
+                else throw std::runtime_error("nav: units must be entities or vec3 points");
+            }
+            return;
+        }
+        std::vector<entt::entity> seen;
+        for (auto [e, c] : reg.view<CharacterControllerComponent>().each()) {
+            if (inSelf(e)) continue;
+            const glm::mat4 w = ActiveScene->GetWorldMatrix(e);
+            add(glm::vec3(w[3]), std::max(c.Radius * glm::length(glm::vec3(w[0])), radius));
+            seen.push_back(e);
+        }
+        for (auto [e, n] : reg.view<NpcComponent>().each()) {
+            if (n.Dead || inSelf(e) || std::find(seen.begin(), seen.end(), e) != seen.end()) continue;
+            add(glm::vec3(ActiveScene->GetWorldMatrix(e)[3]), radius);
+            seen.push_back(e);
+        }
+        for (auto& [id, r] : NavUnits) {
+            const entt::entity e = (entt::entity)id;
+            if (!reg.valid(e) || inSelf(e) || std::find(seen.begin(), seen.end(), e) != seen.end()) continue;
+            add(glm::vec3(ActiveScene->GetWorldMatrix(e)[3]), r > 0.0f ? r : radius);
+        }
     }
 
     // A ray from the game camera (the primary CameraComponent, as GameSession::UpdateGameCamera picks it)
@@ -3815,7 +3953,10 @@ namespace Engine {
                 o.Diagonal = t.get<sol::optional<float>>("diagonal").value_or(o.Diagonal);
                 o.Closest = t.get<sol::optional<bool>>("closest").value_or(o.Closest);
                 o.MaxCost = t.get<sol::optional<float>>("max_cost").value_or(o.MaxCost);
+                o.Links = t.get<sol::optional<bool>>("links").value_or(true);
             }
+            std::vector<int> avoid;
+            if (opts && UnitAvoidance(*opts, avoid, o.AvoidCost)) o.AvoidCells = &avoid;
             NavPath path;
             if (!Nav->FindPath(from, to, o, path)) return sol::make_object(*Lua, sol::lua_nil);
             sol::table points = Lua->create_table(), cells = Lua->create_table();
@@ -3823,6 +3964,17 @@ namespace Engine {
             for (size_t i = 0; i < path.Cells.size(); i++) cells[i + 1] = path.Cells[i];
             sol::table out = Lua->create_table_with("points", points, "cells", cells,
                 "cost", path.Cost, "complete", path.Complete);
+            sol::table links = Lua->create_table();             // the nav links crossed: points[index] -> points[index + 1]
+            for (size_t i = 0; i < path.Links.size(); i++) {
+                const NavGrid::Link& l = Nav->Links()[path.Links[i].Link];
+                const bool rev = path.Links[i].Reverse;
+                sol::table t = Lua->create_table_with("index", path.Links[i].Point + 1, "kind", l.Def.Kind, "cost", l.Cost,
+                    "reverse", rev, "from", path.Points[path.Links[i].Point], "to", path.Points[path.Links[i].Point + 1]);
+                const entt::entity owner = (entt::entity)l.Def.Entity;
+                if (ActiveScene->Registry().valid(owner)) t["entity"] = MakeEntity(owner);
+                links[i + 1] = t;
+            }
+            out["links"] = links;
             if (o.Grid) {
                 sol::table costs = Lua->create_table();
                 for (size_t i = 0; i < path.Costs.size(); i++) costs[i + 1] = path.Costs[i];
@@ -3843,8 +3995,12 @@ namespace Engine {
             }
             else throw std::runtime_error("nav.reachable: from must be a vec3 or a cell");
             const float diag = opts ? opts->get<sol::optional<float>>("diagonal").value_or(1.41421356f) : 1.41421356f;
+            std::vector<int> avoid;
+            float avoidCost = 4.0f;
+            const bool avoiding = opts && UnitAvoidance(*opts, avoid, avoidCost);
             std::vector<NavReach> reach;
-            Nav->Reachable(start, budget, diag, reach);
+            Nav->Reachable(start, budget, diag, reach, avoiding ? &avoid : nullptr, avoidCost,
+                opts ? opts->get<sol::optional<bool>>("links").value_or(true) : true);
             for (size_t i = 0; i < reach.size(); i++) {
                 sol::table r = Lua->create_table_with("cell", reach[i].Cell, "cost", reach[i].Cost,
                     "position", Nav->CellPosition(reach[i].Cell));
@@ -3876,6 +4032,39 @@ namespace Engine {
         });
         nav.set_function("is_blocked", [this](int cell) { return EnsureNav() && Nav->IsBlocked(cell); });
         nav.set_function("clear_blocked", [this]() { if (EnsureNav()) Nav->ClearBlocked(); });
+        // ---- nav links (NavLinkComponents) and units (unit avoidance)
+        nav.set_function("links", [this]() {
+            sol::table out = Lua->create_table();
+            if (!EnsureNav()) return out;
+            int i = 1;
+            for (const NavGrid::Link& l : Nav->Links()) {
+                sol::table t = Lua->create_table_with("kind", l.Def.Kind, "from", l.Def.A, "to", l.Def.B, "bidirectional", l.Def.Both,
+                    "cost", l.Cost, "connected", l.CellA >= 0 && l.CellB >= 0);
+                if (l.CellA >= 0) t["from_cell"] = l.CellA;
+                if (l.CellB >= 0) t["to_cell"] = l.CellB;
+                const entt::entity owner = (entt::entity)l.Def.Entity;
+                if (ActiveScene->Registry().valid(owner)) t["entity"] = MakeEntity(owner);
+                out[i++] = t;
+            }
+            return out;
+        });
+        nav.set_function("add_unit", [this](const ScriptEntity& e, sol::optional<float> radius) {
+            if (!e.Valid()) throw std::runtime_error("nav.add_unit: entity no longer exists");
+            NavUnits[(uint32_t)entt::to_integral(e.Handle)] = std::max(radius.value_or(0.4f), 0.0f);
+        });
+        nav.set_function("remove_unit", [this](const ScriptEntity& e) { NavUnits.erase((uint32_t)entt::to_integral(e.Handle)); });
+        // The cells units stand on (as find_path{ avoid_units } sees them), sorted
+        nav.set_function("unit_cells", [this](sol::optional<sol::table> opts) {
+            sol::table out = Lua->create_table();
+            if (!EnsureNav()) return out;
+            std::vector<int> cells;
+            float cost = 0.0f;
+            sol::table t = opts ? *opts : Lua->create_table();
+            t["avoid_units"] = true;
+            UnitAvoidance(t, cells, cost);
+            for (size_t i = 0; i < cells.size(); i++) out[i + 1] = cells[i];
+            return out;
+        });
 
         // ---- fog of war (Navigation/FogOfWar): needs the nav grid (baked on first use)
         sol::table fog = lua.create_named_table("fog");
@@ -5501,6 +5690,7 @@ namespace Engine {
         m.MouseDX = m.MouseDY = 0.0f;
         m.NavTried = false;
         m.NavConfig = NavSettings{};
+        m.NavUnits.clear();
         m.UIC.Reset();
         m.DragPayload = sol::object();
         m.SimPointer = false;
@@ -6011,6 +6201,18 @@ namespace Engine {
                 auto flat = [](glm::vec3 v) { v.y = 0.0f; return v; };
                 if (glm::length(flat(goal - pos)) <= std::max(n.Radius, 0.05f)) { StopMove(n, index); return BTStatus::Success; }
                 auto& mv = Run.Moves[index];
+                const bool character = M.Physics && reg.all_of<CharacterControllerComponent>(H);
+                if (mv.Hopping && !first) {                     // on a nav link: follow it to its end, no re-paths meanwhile
+                    mv.HopT = std::min(mv.HopT + dt, mv.HopTime);
+                    const float s = mv.HopTime > 0.0f ? mv.HopT / mv.HopTime : 1.0f;
+                    const glm::vec3 p = glm::mix(mv.HopFrom, mv.HopTo, s) + glm::vec3(0.0f, 4.0f * s * (1.0f - s) * mv.HopHeight, 0.0f);
+                    if (character) M.Physics->SetCharacterMove(H, glm::vec3(0.0f));
+                    TurnTowards(flat(mv.HopTo - mv.HopFrom), 540.0f * dt);
+                    S().SetWorldPosition(H, p);
+                    if (s >= 1.0f) { mv.Hopping = false; mv.Next++; mv.LastPos = p; mv.Stuck = 0.0f; mv.Repath = 0.0f; }
+                    return BTStatus::Running;
+                }
+                mv.Hopping = false;
                 mv.Repath -= dt;
                 if (first || mv.Path.Points.size() < 2 || mv.Repath <= 0.0f || glm::length(flat(goal - mv.Goal)) > std::max(n.Radius, 0.5f)) {
                     // a path over the nav grid (a straight line without one), again every second or when the goal moves
@@ -6023,7 +6225,22 @@ namespace Engine {
                     mv.Repath = 1.0f;
                     if (first) { mv.LastPos = pos; mv.Stuck = 0.0f; }
                 }
-                while (mv.Next + 1 < mv.Path.Points.size() && glm::length(flat(mv.Path.Points[mv.Next] - pos)) < 0.15f) mv.Next++;
+                while (mv.Next + 1 < mv.Path.Points.size() && glm::length(flat(mv.Path.Points[mv.Next] - pos)) < 0.15f) {
+                    mv.Next++;
+                    for (const NavPathLink& l : mv.Path.Links)          // reached a nav link's start: cross it
+                        if ((size_t)l.Point + 1 == mv.Next && M.Nav && l.Link < (int)M.Nav->Links().size()) {
+                            const std::string& kind = M.Nav->Links()[l.Link].Def.Kind;
+                            mv.Hopping = true;
+                            mv.HopT = 0.0f;
+                            mv.HopFrom = pos;
+                            mv.HopTo = mv.Path.Points[mv.Next] + glm::vec3(0.0f, mv.Offset, 0.0f);
+                            const float dist = glm::length(mv.HopTo - mv.HopFrom);
+                            mv.HopTime = kind == "teleport" ? 0.0f : std::max(dist / std::max(n.Speed, 0.1f), 0.25f);
+                            mv.HopHeight = (kind == "jump" || kind == "drop") ? 0.25f * dist + std::max(mv.HopTo.y - mv.HopFrom.y, 0.0f) : 0.0f;
+                            SetAnimParam(n.AnimParam, n.Speed);
+                            return BTStatus::Running;
+                        }
+                }
                 const glm::vec3 wp = mv.Path.Points[mv.Next] + glm::vec3(0.0f, mv.Offset, 0.0f);
                 glm::vec3 d = flat(wp - pos);
                 const float len = glm::length(d);
@@ -6031,7 +6248,7 @@ namespace Engine {
                 if (len > 1e-5f) d /= len;
                 TurnTowards(d, 540.0f * dt);
                 SetAnimParam(n.AnimParam, speed);
-                if (M.Physics && reg.all_of<CharacterControllerComponent>(H)) {
+                if (character) {
                     const float v = dt > 0.0f ? std::min(speed, len / dt) : speed;
                     M.Physics->SetCharacterMove(H, d * v);
                 }

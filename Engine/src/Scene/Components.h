@@ -732,6 +732,17 @@ namespace Engine {
         float EchoWet = 0.0f, EchoDelay = 0.3f, EchoDecay = 0.4f;  // as its echo (caves, canyons)
     };
 
+    // A nav link (Navigation/NavGrid NavLinkDef): from the entity's position to End (in the entity's space: moves and turns
+    // with it), a way the grid doesn't have: a jump across a gap, a ladder, a drop from a ledge, a teleport. Paths cross
+    // it and say so (nav.find_path's links), so a script can play the jump. JSON "navLink".
+    struct NavLinkComponent {
+        glm::vec3 End{ 0.0f, 0.0f, 3.0f };
+        bool Bidirectional = true;
+        float Cost = 0.0f;                    // in steps (1 = a cell); 0 = the distance in cells
+        std::string Kind = "jump";
+        bool Enabled = true;
+    };
+
     // Marks an entity as part of a prefab instance (see Scene/Prefab.h). Path is relative to the
     // asset directory, e.g. "Prefabs/coin.json". Node says which part of the prefab: 0 is the root,
     // other values are the keys of the prefab's child nodes.

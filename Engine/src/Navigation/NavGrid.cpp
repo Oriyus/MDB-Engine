@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <limits>
 #include <queue>
 
 namespace Engine {
@@ -26,25 +27,38 @@ namespace Engine {
         struct Search {
             std::vector<float> G;
             std::vector<int> Parent;
-            std::vector<uint32_t> Seen, Closed;
+            std::vector<int> Via;                 // the step into the cell: -1 a grid link, else link x 2 (+1 crossed backwards)
+            std::vector<uint32_t> Seen, Closed, Avoided;
+            std::vector<float> Extra;             // unit avoidance: the cost to enter (infinity = not at all) where Avoided == Gen
             uint32_t Gen = 0;
 
             void Begin(size_t n) {
                 if (G.size() != n) {
                     G.assign(n, 0.0f);
                     Parent.assign(n, -1);
+                    Via.assign(n, -1);
                     Seen.assign(n, 0);
                     Closed.assign(n, 0);
+                    Avoided.assign(n, 0);
+                    Extra.assign(n, 0.0f);
                     Gen = 0;
                 }
                 if (++Gen == 0) {                 // wrapped: start the stamps over
                     std::fill(Seen.begin(), Seen.end(), 0);
                     std::fill(Closed.begin(), Closed.end(), 0);
+                    std::fill(Avoided.begin(), Avoided.end(), 0);
                     Gen = 1;
                 }
             }
+            void Avoid(const std::vector<int>* cells, float cost, int start) {
+                if (!cells) return;
+                const float e = cost > 0.0f ? cost : std::numeric_limits<float>::infinity();
+                for (int c : *cells)
+                    if (c >= 0 && c < (int)Avoided.size() && c != start) { Avoided[c] = Gen; Extra[c] = e; }
+            }
+            float EnterCost(int c) const { return Avoided[c] == Gen ? Extra[c] : 0.0f; }
             bool Visited(int c) const { return Seen[c] == Gen; }
-            void Visit(int c, float g, int parent) { Seen[c] = Gen; G[c] = g; Parent[c] = parent; }
+            void Visit(int c, float g, int parent, int via = -1) { Seen[c] = Gen; G[c] = g; Parent[c] = parent; Via[c] = via; }
         };
         Search g_Search;
 
@@ -62,6 +76,63 @@ namespace Engine {
         m_ColumnStart.clear();
         m_Cells.clear();
         m_Blocked.clear();
+        m_HasLink.clear();
+        m_Links.clear();
+        m_LinksHash = 0;
+    }
+
+    void NavGrid::SetLinks(std::vector<NavLinkDef> links, uint64_t hash) {
+        m_Links.clear();
+        for (auto& d : links) { Link l; l.Def = std::move(d); m_Links.push_back(std::move(l)); }
+        m_LinksHash = hash;
+        ResolveLinks();
+    }
+
+    void NavGrid::ResolveLinks() {
+        m_HasLink.assign(m_Cells.size(), 0);
+        m_LinkFactor = 1.0f;
+        if (!m_Baked) return;
+        const float cs = m_Settings.CellSize;
+        auto snap = [&](const glm::vec3& p) {
+            const int c = CellAt(p);
+            return c >= 0 ? c : Nearest(p, cs * 1.5f, false);
+        };
+        for (Link& l : m_Links) {
+            l.CellA = snap(l.Def.A);
+            l.CellB = snap(l.Def.B);
+            if (l.CellA == l.CellB) l.CellB = -1;            // both ends on one cell: nothing to link
+            l.Cost = l.Def.Cost > 0.0f ? l.Def.Cost : std::max(glm::length(l.Def.B - l.Def.A) / cs, 0.5f);
+            if (l.CellA < 0 || l.CellB < 0) continue;
+            m_HasLink[l.CellA] = 1;
+            if (l.Def.Both) m_HasLink[l.CellB] = 1;
+            const glm::vec3 pa = m_Cells[l.CellA].Pos, pb = m_Cells[l.CellB].Pos;   // the octile distance it spans, in cells
+            const float dx = std::abs(pa.x - pb.x) / cs, dz = std::abs(pa.z - pb.z) / cs;
+            const float span = dx + dz;              // the octile distance at the dearest diagonal (2): admissible for any
+            if (span > 1e-3f) m_LinkFactor = std::min(m_LinkFactor, l.Cost / span);
+        }
+    }
+
+    void NavGrid::CellsNear(const glm::vec3& p, float radius, std::vector<int>& out) const {
+        if (!m_Baked) return;
+        const float cs = m_Settings.CellSize;
+        const int own = CellAt(p);
+        if (own >= 0) out.push_back(own);
+        const float reach = std::max(radius, 0.0f) + cs * 0.5f;   // a cell counts when the unit reaches past its middle half
+        const int x0 = std::max((int)std::floor((p.x - reach - m_Origin.x) / cs), 0);
+        const int z0 = std::max((int)std::floor((p.z - reach - m_Origin.y) / cs), 0);
+        const int x1 = std::min((int)std::floor((p.x + reach - m_Origin.x) / cs), m_W - 1);
+        const int z1 = std::min((int)std::floor((p.z + reach - m_Origin.y) / cs), m_D - 1);
+        for (int iz = z0; iz <= z1; iz++)
+            for (int ix = x0; ix <= x1; ix++) {
+                const int column = iz * m_W + ix;
+                for (int i = m_ColumnStart[column]; i < m_ColumnStart[column + 1]; i++) {
+                    const glm::vec3& c = m_Cells[i].Pos;
+                    if (i == own || c.y < p.y - m_Settings.MaxStep - 0.6f || c.y > p.y + m_Settings.AgentHeight * 0.5f) continue;
+                    // the unit's circle reaches into the cell's inner half
+                    const float dx = std::max(std::abs(c.x - p.x) - cs * 0.25f, 0.0f), dz = std::max(std::abs(c.z - p.z) - cs * 0.25f, 0.0f);
+                    if (dx * dx + dz * dz < radius * radius) out.push_back(i);
+                }
+            }
     }
 
     // ---- one column: every walkable height under its centre (bottom to top)
@@ -204,6 +275,7 @@ namespace Engine {
         m_Blocked.assign(m_Cells.size(), 0);
         m_Baked = true;
         m_BakeCount++;
+        ResolveLinks();
         m_BakeMs = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t0).count();
 
         int layered = 0;
@@ -280,6 +352,7 @@ namespace Engine {
 
         m_BakeCount++;
         m_RebakeCount++;
+        ResolveLinks();                                        // cell numbers changed
         m_RebakeMs = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t0).count();
         return true;
     }
@@ -357,7 +430,7 @@ namespace Engine {
 
     // Walk the segment column by column through the links. The agent's sides (radius) must not
     // leave the walkable area either: the column under each side must be linked from the centre's cell.
-    bool NavGrid::LineClearFrom(int cell, const glm::vec3& a, const glm::vec3& b, int goal) const {
+    bool NavGrid::LineClearFrom(int cell, const glm::vec3& a, const glm::vec3& b, int goal, bool avoided) const {
         if (cell < 0) return false;
         const float cs = m_Settings.CellSize;
         glm::vec2 d(b.x - a.x, b.z - a.z);
@@ -373,7 +446,7 @@ namespace Engine {
             while (jx != cx || jz != cz) {
                 const int dx = (jx > cx) - (jx < cx), dz = (jz > cz) - (jz < cz);
                 const int n = m_Cells[cur].Link[DirOf(dx, dz)];
-                if (n < 0 || (m_Blocked[n] && n != goal)) return false;
+                if (n < 0 || ((m_Blocked[n] || (avoided && g_Search.EnterCost(n) > 0.0f)) && n != goal)) return false;
                 cur = n;
                 cx += dx;
                 cz += dz;
@@ -403,17 +476,21 @@ namespace Engine {
         if (goal < 0) goal = Nearest(to, m_Settings.CellSize * 1.5f, false);
         if (start < 0 || goal < 0) return false;
         if (m_Blocked[goal] && goal != start && !o.Closest) return false;
+        const bool useLinks = o.Links && !m_Links.empty() && m_HasLink.size() == m_Cells.size();
 
         const float diag = std::clamp(o.Diagonal, 1.0f, 2.0f);
         const int gx = m_Cells[goal].Column % m_W, gz = m_Cells[goal].Column / m_W;
+        const float hScale = useLinks ? std::max(m_LinkFactor, 0.0f) : 1.0f;
         auto heuristic = [&](int c) {
             const int dx = std::abs(m_Cells[c].Column % m_W - gx), dz = std::abs(m_Cells[c].Column / m_W - gz);
             const int lo = std::min(dx, dz), hi = std::max(dx, dz);
-            return float(hi - lo) + float(lo) * diag;
+            return (float(hi - lo) + float(lo) * diag) * hScale;
         };
 
         Search& s = g_Search;
         s.Begin(m_Cells.size());
+        s.Avoid(o.AvoidCells, o.AvoidCost, start);
+        if (o.AvoidCells && o.AvoidCost <= 0.0f && s.EnterCost(goal) > 0.0f && !o.Closest) return false;
         std::priority_queue<Open, std::vector<Open>, std::greater<Open>> open;
         s.Visit(start, 0.0f, -1);
         open.push({ heuristic(start), start });
@@ -429,31 +506,48 @@ namespace Engine {
             const float h = heuristic(c);
             if (h < bestH || (h == bestH && s.G[c] < s.G[best])) { bestH = h; best = c; }
             if (c == goal) { found = true; break; }
-            for (int d = 0; d < 8; d++) {
-                const int n = m_Cells[c].Link[d];
-                if (n < 0 || s.Closed[n] == s.Gen || m_Blocked[n]) continue;
-                const float g = s.G[c] + (d < 4 ? 1.0f : diag);
-                if (s.Visited(n) && g >= s.G[n]) continue;
-                s.Visit(n, g, c);
+            auto step = [&](int n, float cost, int via) {
+                if (n < 0 || s.Closed[n] == s.Gen || m_Blocked[n]) return;
+                const float extra = s.EnterCost(n);
+                if (extra == std::numeric_limits<float>::infinity()) return;
+                const float g = s.G[c] + cost + extra;
+                if (s.Visited(n) && g >= s.G[n]) return;
+                s.Visit(n, g, c, via);
                 open.push({ g + heuristic(n), n });
-            }
+            };
+            for (int d = 0; d < 8; d++) step(m_Cells[c].Link[d], d < 4 ? 1.0f : diag, -1);
+            if (useLinks && m_HasLink[c])
+                for (int k = 0; k < (int)m_Links.size(); k++) {
+                    const Link& l = m_Links[k];
+                    if (l.CellA < 0 || l.CellB < 0) continue;
+                    if (l.CellA == c) step(l.CellB, l.Cost, k * 2);
+                    else if (l.CellB == c && l.Def.Both) step(l.CellA, l.Cost, k * 2 + 1);
+                }
         }
         if (!found && !o.Closest) return false;
         const int end = found ? goal : best;
 
-        for (int c = end; c >= 0; c = s.Parent[c]) path.Cells.push_back(c);
+        std::vector<int> via;                                   // per cell: the step into it (Search::Via)
+        for (int c = end; c >= 0; c = s.Parent[c]) { path.Cells.push_back(c); via.push_back(s.Via[c]); }
         std::reverse(path.Cells.begin(), path.Cells.end());
+        std::reverse(via.begin(), via.end());
         path.Complete = found;
 
-        // Costs along the cells, cut where they would pass MaxCost
+        // Costs along the cells (unit avoidance doesn't count: it only steers), cut where they would pass MaxCost
         std::vector<float> costs(path.Cells.size(), 0.0f);
         for (size_t i = 1; i < path.Cells.size(); i++) {
             const int a = path.Cells[i - 1], b = path.Cells[i];
-            const bool diagonal = m_Cells[a].Column % m_W != m_Cells[b].Column % m_W
-                && m_Cells[a].Column / m_W != m_Cells[b].Column / m_W;
-            costs[i] = costs[i - 1] + (diagonal ? diag : 1.0f);
+            float step;
+            if (via[i] >= 0) step = m_Links[via[i] / 2].Cost;
+            else {
+                const bool diagonal = m_Cells[a].Column % m_W != m_Cells[b].Column % m_W
+                    && m_Cells[a].Column / m_W != m_Cells[b].Column / m_W;
+                step = diagonal ? diag : 1.0f;
+            }
+            costs[i] = costs[i - 1] + step;
             if (o.MaxCost > 0.0f && costs[i] > o.MaxCost + 1e-4f) {
                 path.Cells.resize(i);
+                via.resize(i);
                 costs.resize(i);
                 path.Complete = false;
                 break;
@@ -462,27 +556,66 @@ namespace Engine {
         path.Cost = costs.back();
 
         if (o.Grid) {
-            for (int c : path.Cells) path.Points.push_back(m_Cells[c].Pos);
+            for (size_t i = 0; i < path.Cells.size(); i++) {
+                if (i > 0 && via[i] >= 0) path.Links.push_back({ (int)i - 1, via[i] / 2, (via[i] & 1) != 0 });
+                path.Points.push_back(m_Cells[path.Cells[i]].Pos);
+            }
             path.Costs = costs;
             return true;
         }
 
-        // Free movement: from the exact start to the exact goal, straightened wherever the grid allows
+        // Free movement: from the exact start to the exact goal, straightened wherever the grid allows. A link splits the
+        // path: the walk goes to the link's start point, the link lands on its end point, and the walk goes on from there.
         std::vector<glm::vec3> raw;
         for (int c : path.Cells) raw.push_back(m_Cells[c].Pos);
         raw.front() = glm::vec3(from.x, m_Cells[path.Cells.front()].Pos.y, from.z);
         if (path.Complete) raw.back() = glm::vec3(to.x, m_Cells[path.Cells.back()].Pos.y, to.z);
         const size_t last = raw.size() - 1;
+        auto ends = [&](size_t i, glm::vec3& a, glm::vec3& b) {   // a link step into cell i: where it starts and lands
+            const Link& l = m_Links[via[i] / 2];
+            const bool rev = (via[i] & 1) != 0;
+            const glm::vec3 la = rev ? l.Def.B : l.Def.A, lb = rev ? l.Def.A : l.Def.B;
+            a = glm::vec3(la.x, m_Cells[path.Cells[i - 1]].Pos.y, la.z);
+            b = glm::vec3(lb.x, m_Cells[path.Cells[i]].Pos.y, lb.z);
+        };
+        for (size_t i = 1; i <= last; i++)   // the walk aims at the link points (not at the exact start / goal)
+            if (via[i] >= 0) {
+                glm::vec3 a, b;
+                ends(i, a, b);
+                if (i - 1 > 0) raw[i - 1] = a;
+                if (i < last || !path.Complete) raw[i] = b;
+            }
+        auto pull = [&](size_t i, size_t last) {   // straighten raw[i..last] (already holding raw[i])
+            while (i < last) {
+                size_t j = last;
+                while (j > i + 1 && !LineClearFrom(path.Cells[i], raw[i], raw[j], path.Cells[j], o.AvoidCells != nullptr)) j--;
+                path.Points.push_back(raw[j]);
+                i = j;
+            }
+        };
+        auto add = [&](const glm::vec3& p) {
+            if (glm::length(p - path.Points.back()) > 1e-4f) path.Points.push_back(p);
+        };
         path.Points.push_back(raw[0]);
-        size_t i = 0;
-        while (i < last) {
-            size_t j = last;
-            while (j > i + 1 && !LineClearFrom(path.Cells[i], raw[i], raw[j], path.Cells[j])) j--;
-            path.Points.push_back(raw[j]);
-            i = j;
+        size_t segment = 0;
+        for (size_t i = 1; i <= last; i++) {
+            if (via[i] < 0) continue;
+            glm::vec3 a, b;
+            ends(i, a, b);
+            pull(segment, i - 1);
+            add(a);                                           // (the exact start, when the link begins on its cell)
+            path.Links.push_back({ (int)path.Points.size() - 1, via[i] / 2, (via[i] & 1) != 0 });
+            path.Points.push_back(b);
+            if (i == last && path.Complete) add(raw[i]);      // landed on the goal's cell: on to the goal
+            segment = i;
+            raw[i] = path.Points.back();
         }
-        if (path.Points.size() >= 2 && glm::length(path.Points[1] - path.Points[0]) < 1e-4f)
+        pull(segment, last);
+        if (path.Points.size() >= 2 && glm::length(path.Points[1] - path.Points[0]) < 1e-4f &&
+            (path.Links.empty() || path.Links[0].Point > 0)) {
             path.Points.erase(path.Points.begin());   // already standing there
+            for (auto& l : path.Links) l.Point--;
+        }
         return true;
     }
 
@@ -538,12 +671,15 @@ namespace Engine {
             }
     }
 
-    void NavGrid::Reachable(int start, float budget, float diagonal, std::vector<NavReach>& out) const {
+    void NavGrid::Reachable(int start, float budget, float diagonal, std::vector<NavReach>& out,
+        const std::vector<int>* avoidCells, float avoidCost, bool links) const {
         out.clear();
         if (!m_Baked || start < 0 || start >= (int)m_Cells.size()) return;
         const float diag = std::clamp(diagonal, 1.0f, 2.0f);
+        const bool useLinks = links && !m_Links.empty() && m_HasLink.size() == m_Cells.size();
         Search& s = g_Search;
         s.Begin(m_Cells.size());
+        s.Avoid(avoidCells, avoidCost, start);
         std::priority_queue<Open, std::vector<Open>, std::greater<Open>> open;
         s.Visit(start, 0.0f, -1);
         open.push({ 0.0f, start });
@@ -554,14 +690,20 @@ namespace Engine {
             if (s.Closed[c] == s.Gen) continue;
             s.Closed[c] = s.Gen;
             out.push_back({ c, s.G[c], s.Parent[c] });
-            for (int d = 0; d < 8; d++) {
-                const int n = m_Cells[c].Link[d];
-                if (n < 0 || s.Closed[n] == s.Gen || m_Blocked[n]) continue;
-                const float g = s.G[c] + (d < 4 ? 1.0f : diag);
-                if (g > budget + 1e-4f || (s.Visited(n) && g >= s.G[n])) continue;
+            auto step = [&](int n, float cost) {
+                if (n < 0 || s.Closed[n] == s.Gen || m_Blocked[n]) return;
+                const float g = s.G[c] + cost + s.EnterCost(n);
+                if (g > budget + 1e-4f || (s.Visited(n) && g >= s.G[n])) return;
                 s.Visit(n, g, c);
                 open.push({ g, n });
-            }
+            };
+            for (int d = 0; d < 8; d++) step(m_Cells[c].Link[d], d < 4 ? 1.0f : diag);
+            if (useLinks && m_HasLink[c])
+                for (const Link& l : m_Links) {
+                    if (l.CellA < 0 || l.CellB < 0) continue;
+                    if (l.CellA == c) step(l.CellB, l.Cost);
+                    else if (l.CellB == c && l.Def.Both) step(l.CellA, l.Cost);
+                }
         }
     }
 

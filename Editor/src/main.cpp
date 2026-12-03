@@ -2208,6 +2208,52 @@ public:
         }
     }
 
+    // Nav links: an arc from the entity to its end (arrows at the ends it may be crossed towards), the kind by it; red
+    // while playing if an end found no nav cell
+    void DrawNavLinks(const ImVec2& origin, const ImVec2& size) {
+        using namespace Engine;
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        const NavGrid* nav = m_PlayState != PlayState::Edit ? &m_Session->Navigation() : nullptr;
+        for (auto [e, n] : m_Scene.Registry().view<NavLinkComponent>().each()) {
+            if (m_Scene.IsEditorHidden(e)) continue;
+            const bool selected = IsSelected(e);
+            const glm::mat4 M = m_Scene.GetWorldMatrix(e);
+            const glm::vec3 a(M[3]), b(M * glm::vec4(n.End, 1.0f));
+            bool broken = false;
+            if (nav && nav->IsBaked())
+                for (const NavGrid::Link& l : nav->Links())
+                    if (l.Def.Entity == (uint32_t)entt::to_integral(e)) broken = l.CellA < 0 || l.CellB < 0;
+            ImU32 col = !n.Enabled ? IM_COL32(150, 150, 150, 120) : broken ? IM_COL32(255, 80, 70, 230)
+                : selected ? IM_COL32(90, 230, 255, 255) : IM_COL32(60, 190, 230, 170);
+            const float lift = 0.3f + 0.2f * glm::length(b - a);
+            constexpr int kSteps = 16;
+            ImVec2 pts[kSteps + 1];
+            bool ok = true;
+            for (int i = 0; i <= kSteps && ok; i++) {
+                const float t = (float)i / kSteps;
+                const glm::vec3 p = glm::mix(a, b, t) + glm::vec3(0.0f, 4.0f * t * (1.0f - t) * lift, 0.0f);
+                ok = ProjectToViewport(p, origin, size, pts[i]);
+            }
+            if (!ok) continue;
+            dl->AddPolyline(pts, kSteps + 1, col, 0, selected ? 2.5f : 1.5f);
+            auto arrow = [&](const ImVec2& tip, const ImVec2& from) {
+                ImVec2 d(tip.x - from.x, tip.y - from.y);
+                const float l = std::sqrt(d.x * d.x + d.y * d.y);
+                if (l < 1e-3f) return;
+                d.x /= l; d.y /= l;
+                const ImVec2 s(-d.y, d.x);
+                dl->AddTriangleFilled(tip, ImVec2(tip.x - d.x * 10 + s.x * 5, tip.y - d.y * 10 + s.y * 5),
+                    ImVec2(tip.x - d.x * 10 - s.x * 5, tip.y - d.y * 10 - s.y * 5), col);
+            };
+            arrow(pts[kSteps], pts[kSteps - 2]);
+            if (n.Bidirectional) arrow(pts[0], pts[2]);
+            dl->AddCircleFilled(pts[0], selected ? 4.0f : 3.0f, col);
+            dl->AddCircle(pts[kSteps], selected ? 5.0f : 4.0f, col, 0, 1.5f);
+            const ImVec2& mid = pts[kSteps / 2];
+            dl->AddText(ImVec2(mid.x + 4.0f, mid.y - 16.0f), col, broken ? (n.Kind + " (no cell)").c_str() : n.Kind.c_str());
+        }
+    }
+
     void DrawReflectionProbes(const ImVec2& origin, const ImVec2& size) {
         using namespace Engine;
         ImDrawList* dl = ImGui::GetWindowDrawList();
@@ -2546,6 +2592,14 @@ public:
                 ImVec2 a, b;
                 if (n >= 0 && project(p, a) && project(nav.CellPosition(n) + lift, b))
                     dl->AddLine(a, b, IM_COL32(220, 255, 230, 60), 1.0f);
+            }
+        }
+        for (const NavGrid::Link& l : nav.Links()) {      // nav links: the two cells they join
+            ImVec2 a, b;
+            if (l.CellA >= 0 && l.CellB >= 0 && project(nav.CellPosition(l.CellA) + lift, a) && project(nav.CellPosition(l.CellB) + lift, b)) {
+                dl->AddLine(a, b, IM_COL32(90, 230, 255, 200), 2.0f);
+                dl->AddCircleFilled(a, 3.0f, IM_COL32(90, 230, 255, 220));
+                dl->AddCircleFilled(b, 3.0f, IM_COL32(90, 230, 255, 220));
             }
         }
     }
@@ -3228,6 +3282,11 @@ private:
             SetLook(mr, "Soft Ball", glm::vec3(0.15f, 0.45f, 0.9f), 0.4f, 0.0f, glm::vec3(0.0f), "");
             place(e);
             e.Get<TransformComponent>().Position.y += 1.5f;
+        }
+        if (ImGui::MenuItem("Nav Link")) {                      // a jump / ladder / drop the nav grid doesn't have
+            Entity e = m_Scene.CreateEntity("Nav Link");
+            e.Add<NavLinkComponent>();
+            place(e);
         }
         if (ImGui::MenuItem("Reverb Zone")) {                   // room sound for the 3D sounds heard inside it
             Entity e = m_Scene.CreateEntity("Reverb Zone");
@@ -5846,6 +5905,7 @@ private:
         if (!m_ViewingGame && m_ShowGrassBlockers) DrawGrassBlockers(origin, size);
         if (!m_ViewingGame) DrawLevelStreams(origin, size);
         if (!m_ViewingGame) DrawReverbZones(origin, size);
+        if (!m_ViewingGame) DrawNavLinks(origin, size);
         if (!m_ViewingGame) DrawDecalBoxes(origin, size);
         if (!m_ViewingGame && m_ShowNavGrid && m_PlayState != PlayState::Edit) DrawNavGrid(origin, size);
         if (m_PlayState != PlayState::Edit)   // kept while paused: the scripts did not run again
@@ -7001,6 +7061,33 @@ private:
             ImGui::PopID();
         }
 
+        if (e.Has<NavLinkComponent>() && ImGui::CollapsingHeader("Nav Link", ImGuiTreeNodeFlags_DefaultOpen)) {
+            auto& n = e.Get<NavLinkComponent>();
+            ImGui::PushID("navlink");
+            ImGui::Checkbox("Enabled", &n.Enabled);
+            ImGui::DragFloat3("End", &n.End.x, 0.05f);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Where it lands, in this entity's space (it starts at the entity)");
+            ImGui::Checkbox("Both ways", &n.Bidirectional);
+            if (ImGui::DragFloat("Cost", &n.Cost, 0.1f, 0.0f, 1000.0f, n.Cost > 0.0f ? "%.1f steps" : "auto (its length)")) n.Cost = std::max(n.Cost, 0.0f);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("How dear crossing it is for path finding, in steps (a cell = 1); 0 = its length in cells");
+            char kind[64];
+            std::snprintf(kind, sizeof kind, "%s", n.Kind.c_str());
+            if (ImGui::InputText("Kind", kind, sizeof kind)) n.Kind = kind;
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Paths name it (nav.find_path links: jump, ladder, drop, teleport...), so scripts know what to play");
+            if (m_PlayState != PlayState::Edit) {
+                const NavGrid& nav = m_Session->Navigation();
+                bool found = false;
+                for (const NavGrid::Link& l : nav.Links())
+                    if (l.Def.Entity == (uint32_t)entt::to_integral(e.GetHandle())) {
+                        found = true;
+                        if (l.CellA >= 0 && l.CellB >= 0) ImGui::TextDisabled("Connects cells %d and %d (cost %.1f)", l.CellA, l.CellB, l.Cost);
+                        else ImGui::TextColored(ImVec4(1, 0.4f, 0.3f, 1), "An end is off the nav grid");
+                    }
+                if (!found) ImGui::TextDisabled(nav.IsBaked() ? "Not in the grid yet (disabled?)" : "The nav grid isn't baked");
+            }
+            if (ImGui::Button("Remove##nl")) e.Remove<NavLinkComponent>();
+            ImGui::PopID();
+        }
         if (e.Has<ReverbZoneComponent>() && ImGui::CollapsingHeader("Reverb Zone", ImGuiTreeNodeFlags_DefaultOpen)) {
             auto& z = e.Get<ReverbZoneComponent>();
             ImGui::PushID("reverbzone");
@@ -7626,6 +7713,7 @@ private:
             if (!e.Has<BehaviorTreeComponent>() && ImGui::MenuItem("Behavior Tree")) e.Add<BehaviorTreeComponent>();
             if (!e.Has<LevelStreamComponent>() && ImGui::MenuItem("Level Stream")) e.Add<LevelStreamComponent>();
             if (!e.Has<ReverbZoneComponent>() && ImGui::MenuItem("Reverb Zone")) e.Add<ReverbZoneComponent>();
+            if (!e.Has<NavLinkComponent>() && ImGui::MenuItem("Nav Link")) e.Add<NavLinkComponent>();
             if (!e.Has<ClothComponent>() && ImGui::MenuItem("Cloth")) {
                 e.Add<ClothComponent>();
                 if (!e.Has<MeshRendererComponent>()) e.Add<MeshRendererComponent>().DoubleSided = true;

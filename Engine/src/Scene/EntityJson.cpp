@@ -301,6 +301,14 @@ namespace Engine {
             if (r.EchoWet > 0.0f) jr["echo"] = { r.EchoWet, r.EchoDelay, r.EchoDecay };
             j["reverbZone"] = jr;
         }
+        if (e.Has<NavLinkComponent>()) {
+            auto& n = e.Get<NavLinkComponent>();
+            json jn = { { "end", n.End }, { "kind", n.Kind } };
+            if (!n.Bidirectional) jn["bidirectional"] = false;
+            if (n.Cost > 0.0f) jn["cost"] = n.Cost;
+            if (!n.Enabled) jn["enabled"] = false;
+            j["navLink"] = jn;
+        }
         if (e.Has<DecalComponent>()) {
             auto& d = e.Get<DecalComponent>();
             static const char* kShapes[] = { "circle", "square", "texture" };
@@ -853,6 +861,16 @@ namespace Engine {
             l.Auto = jl.value("auto", true);
             e.Add<LevelStreamComponent>(l);
         }
+        if (j.contains("navLink") && j["navLink"].is_object()) {
+            const auto& jn = j["navLink"];
+            NavLinkComponent n;
+            if (jn.contains("end")) n.End = jn["end"].get<glm::vec3>();
+            n.Kind = jn.value("kind", n.Kind);
+            n.Bidirectional = jn.value("bidirectional", true);
+            n.Cost = std::max(jn.value("cost", 0.0f), 0.0f);
+            n.Enabled = jn.value("enabled", true);
+            e.Add<NavLinkComponent>(n);
+        }
         if (j.contains("reverbZone") && j["reverbZone"].is_object()) {
             const auto& jr = j["reverbZone"];
             ReverbZoneComponent r;
@@ -1056,6 +1074,7 @@ namespace Engine {
         if (e.Has<BehaviorTreeComponent>())     e.Remove<BehaviorTreeComponent>();
         if (e.Has<LevelStreamComponent>())      e.Remove<LevelStreamComponent>();
         if (e.Has<ReverbZoneComponent>())       e.Remove<ReverbZoneComponent>();
+        if (e.Has<NavLinkComponent>())          e.Remove<NavLinkComponent>();
         if (e.Has<DecalComponent>())            e.Remove<DecalComponent>();
         if (e.Has<VehicleComponent>())          e.Remove<VehicleComponent>();
         if (e.Has<ClothComponent>())            e.Remove<ClothComponent>();
