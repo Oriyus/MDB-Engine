@@ -50,6 +50,7 @@ namespace Engine {
         std::optional<ReflectionProbeComponent>     Probe;
         std::optional<BehaviorTreeComponent>        Behavior;
         std::optional<LevelStreamComponent>         LevelStream;
+        std::optional<ReverbZoneComponent>          ReverbZone;
         std::optional<VehicleComponent>             Vehicle;
         std::optional<JointComponent>               Joint;
         std::optional<RagdollComponent>             Ragdoll;

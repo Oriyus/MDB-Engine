@@ -33,13 +33,17 @@ namespace Engine {
     struct Voice {
         ma_sound Sound{};
         ma_lpf_node Lpf{};
-        bool Initialized = false, LpfReady = false;
+        ma_splitter_node Split{};             // 3D voices: after the filter, one output to the bus and one to the reverb send
+        bool Initialized = false, LpfReady = false, SplitReady = false;
+        float Send = 1.0f;                    // the source's reverb amount
+        float SendSet = -1.0f;                // what the splitter's send output is set to
         AudioBus Bus = AudioBus::SFX;
         float Cutoff = 0.0f;                  // what Lpf is set to
         float Occlusion = 0.0f;               // eased share blocked x strength
         ~Voice() {
             if (Initialized) ma_sound_uninit(&Sound);
             if (LpfReady) ma_lpf_node_uninit(&Lpf, nullptr);
+            if (SplitReady) ma_splitter_node_uninit(&Split, nullptr);
         }
     };
 
@@ -66,6 +70,8 @@ namespace Engine {
         std::vector<std::array<Line, 8>> Combs;
         std::vector<std::array<Line, 4>> Passes;
         bool ReverbClear = true;              // lines are silent (cleared when the reverb turns off)
+        bool WetOnly = false;                 // the reverb send: plays only what the effects add (the dry sound is the bus's)
+        std::vector<float> Dry;               // WetOnly: the input, taken away at the end
 
         void Init(uint32_t channels, uint32_t rate) {
             Channels = std::max<uint32_t>(channels, 1);
@@ -112,6 +118,10 @@ namespace Engine {
         void Process(const float* in, float* out, uint32_t frames) {
             Take();
             const uint32_t C = Channels;
+            if (WetOnly) {
+                if (Dry.size() < (size_t)frames * C) Dry.resize((size_t)frames * C);
+                std::copy(in, in + (size_t)frames * C, Dry.begin());
+            }
             if (in != out) std::copy(in, in + (size_t)frames * C, out);
             if (P.LowPass > 0.0f)
                 for (uint32_t i = 0; i < frames; i++)
@@ -166,6 +176,7 @@ namespace Engine {
                 for (auto& lines : Passes) for (Line& l : lines) std::fill(l.Buf.begin(), l.Buf.end(), 0.0f);
                 ReverbClear = true;
             }
+            if (WetOnly) for (size_t i = 0, n = (size_t)frames * C; i < n; i++) out[i] -= Dry[i];
             float peak = 0.0f;
             for (size_t i = 0, n = (size_t)frames * C; i < n; i++) peak = std::max(peak, std::fabs(out[i]));
             // the meter falls by half every ~0.1 s between louder blocks
@@ -202,6 +213,11 @@ namespace Engine {
         BusFx Fx[kAudioBusCount];
         AudioBusEffects Effects[kAudioBusCount];    // what was asked (main thread)
         bool GroupsReady = false, FxReady = false;
+        FxNode SendNode{};                          // the reverb send (wet only), straight into the endpoint
+        BusFx SendFx;
+        bool SendReady = false;
+        AudioReverb Reverb;                         // the zones at the listener, eased
+        AudioBusEffects SendSet;                    // what SendFx was last given
         OcclusionQuery Occlude;
         glm::vec3 Listener{ 0.0f };
         bool Ready = false;
@@ -262,9 +278,89 @@ namespace Engine {
                     v->LpfReady = true;
                     ma_node_attach_output_bus(&v->Lpf, 0, &Groups[(int)bus], 0);
                     ma_node_attach_output_bus(&v->Sound, 0, &v->Lpf, 0);
+                    // ... -> splitter: output 0 to the bus, output 1 to the reverb send (volume = the send amount)
+                    if (SendReady) {
+                        const ma_splitter_node_config sc = ma_splitter_node_config_init(ma_engine_get_channels(&Engine));
+                        if (ma_splitter_node_init(ma_engine_get_node_graph(&Engine), &sc, nullptr, &v->Split) == MA_SUCCESS) {
+                            v->SplitReady = true;
+                            ma_node_attach_output_bus(&v->Split, 0, &Groups[(int)bus], 0);
+                            ma_node_attach_output_bus(&v->Split, 1, &SendNode.Base, 0);
+                            ma_node_attach_output_bus(&v->Lpf, 0, &v->Split, 0);
+                            SetSend(*v, 1.0f);
+                        }
+                    }
                 }
             }
             return v;
+        }
+
+        // The splitter's send output: the source's amount x its bus's volume (muted = 0), so the bus faders reach the reverb
+        void SetSend(Voice& v, float amount) {
+            v.Send = std::clamp(amount, 0.0f, 1.0f);
+            if (!v.SplitReady) return;
+            const int b = (int)v.Bus;
+            const float gain = v.Send * (Mix.Muted[b] ? 0.0f : Mix.Volume[b]);
+            if (gain == v.SendSet) return;
+            v.SendSet = gain;
+            ma_node_set_output_bus_volume(&v.Split, 1, gain);
+        }
+
+        // The Reverb Zones at the listener: each zone's weight (1 inside its box, fading to 0 over its blend distance
+        // outside), smallest zone first, each taking its share of what the smaller ones left; the settings blend by share,
+        // the wet by the total, the echo delay is the leading zone's (a moving delay would smear). Eased with 1 - exp(-4 dt).
+        void UpdateReverb(Scene& scene, float dt) {
+            struct Hit { float Volume, W; const ReverbZoneComponent* Z; entt::entity E; };
+            std::vector<Hit> hits;
+            for (auto [e, z] : scene.Registry().view<ReverbZoneComponent>().each()) {
+                const glm::mat4 m = scene.GetWorldMatrix(e);
+                const glm::vec3 half = z.Size * 0.5f;
+                const glm::vec3 local = glm::vec3(glm::inverse(m) * glm::vec4(Listener, 1.0f));
+                const glm::vec3 closest = glm::clamp(local, -half, half);
+                const float d = glm::length(glm::vec3(m * glm::vec4(closest, 1.0f)) - Listener);
+                float w = d <= 1e-4f ? 1.0f : (z.BlendDistance > 0.0f ? 1.0f - d / z.BlendDistance : 0.0f);
+                if (w <= 0.0f) continue;
+                const glm::vec3 axes(glm::length(glm::vec3(m[0])), glm::length(glm::vec3(m[1])), glm::length(glm::vec3(m[2])));
+                const glm::vec3 size = z.Size * axes;
+                hits.push_back({ size.x * size.y * size.z, std::min(w, 1.0f), &z, e });
+            }
+            std::sort(hits.begin(), hits.end(), [](const Hit& a, const Hit& b) { return a.Volume < b.Volume; });
+            AudioReverb t;
+            float left = 1.0f, best = 0.0f, room = 0.0f, damping = 0.0f;
+            for (const Hit& h : hits) {
+                const float share = h.W * left;
+                left -= share;
+                t.Wet += share * h.Z->Wet;
+                t.EchoWet += share * h.Z->EchoWet;
+                room += share * h.Z->Room;
+                damping += share * h.Z->Damping;
+                if (share > best) { best = share; t.Zone = h.E; t.EchoDelay = h.Z->EchoDelay; t.EchoDecay = h.Z->EchoDecay; }
+            }
+            t.Weight = 1.0f - left;
+            if (t.Weight > 0.0f) { t.Room = room / t.Weight; t.Damping = damping / t.Weight; }
+            else { t.Room = Reverb.Room; t.Damping = Reverb.Damping; t.EchoDelay = Reverb.EchoDelay; t.EchoDecay = Reverb.EchoDecay; }
+            const float k = dt > 0.0f ? 1.0f - std::exp(-dt * 4.0f) : 1.0f;
+            auto ease = [k](float& v, float to) { v += (to - v) * k; if (std::fabs(to - v) < 1e-4f) v = to; };
+            ease(Reverb.Wet, t.Wet);
+            ease(Reverb.Room, t.Room);
+            ease(Reverb.Damping, t.Damping);
+            ease(Reverb.EchoWet, t.EchoWet);
+            ease(Reverb.EchoDecay, t.EchoDecay);
+            ease(Reverb.Weight, t.Weight);
+            Reverb.EchoDelay = t.EchoDelay;
+            Reverb.Zone = t.Zone;
+            ApplySend();
+        }
+
+        void ApplySend() {
+            if (!SendReady) return;
+            AudioBusEffects fx;
+            fx.ReverbWet = Reverb.Wet; fx.ReverbRoom = Reverb.Room; fx.ReverbDamping = Reverb.Damping;
+            fx.EchoWet = Reverb.EchoWet; fx.EchoDelay = std::clamp(Reverb.EchoDelay, 0.01f, 2.0f); fx.EchoDecay = std::clamp(Reverb.EchoDecay, 0.0f, 0.95f);
+            if (fx == SendSet) return;
+            SendSet = fx;
+            std::lock_guard<std::mutex> lock(SendFx.M);
+            SendFx.Wanted = fx;
+            SendFx.Version.fetch_add(1, std::memory_order_release);
         }
 
         void ReapOneShots() {
@@ -348,6 +444,19 @@ namespace Engine {
                 ENGINE_WARN("Audio: can't create the bus effect nodes, effects are off");
             }
             else I.FxReady = true;
+            // The reverb send: wet only, into the endpoint (under the master volume)
+            I.SendFx.Init(channels, ma_engine_get_sample_rate(&I.Engine));
+            I.SendFx.WetOnly = true;
+            I.SendNode.Fx = &I.SendFx;
+            ma_node_config c = ma_node_config_init();
+            c.vtable = &g_FxVtable;
+            c.pInputChannels = &channels;
+            c.pOutputChannels = &channels;
+            if (ma_node_init(ma_engine_get_node_graph(&I.Engine), &c, nullptr, &I.SendNode.Base) == MA_SUCCESS) {
+                ma_node_attach_output_bus(&I.SendNode.Base, 0, ma_engine_get_endpoint(&I.Engine), 0);
+                I.SendReady = true;
+            }
+            else ENGINE_WARN("Audio: can't create the reverb send, reverb zones are off");
         }
         I.Ready = true;
         I.ApplyMix();
@@ -359,6 +468,7 @@ namespace Engine {
         Impl& I = *m_Impl;
         I.OneShots.clear();
         I.Sources.clear();
+        if (I.SendReady) ma_node_uninit(&I.SendNode.Base, nullptr);
         if (I.GroupsReady) for (auto& g : I.Groups) ma_sound_group_uninit(&g);
         if (I.FxReady) for (auto& n : I.FxNodes) ma_node_uninit(&n.Base, nullptr);
         if (I.Ready) ma_engine_uninit(&I.Engine);
@@ -392,6 +502,8 @@ namespace Engine {
         if (!I.Ready) return;
         I.ReapOneShots();
         auto& reg = scene.Registry();
+        I.UpdateReverb(scene, dt);
+        for (auto& v : I.OneShots) I.SetSend(*v, v->Send);   // bus faders moved
 
         for (auto it = I.Sources.begin(); it != I.Sources.end();) {
             if (!reg.valid(it->first) || !reg.all_of<AudioSourceComponent>(it->first)) it = I.Sources.erase(it);
@@ -430,6 +542,7 @@ namespace Engine {
                 I.SetOcclusion(*src.V, src.V->Occlusion + (target - src.V->Occlusion) * k);
                 ma_sound_set_volume(&src.V->Sound, std::max(a.Volume, 0.0f) * (1.0f - (1.0f - kClosedGain) * src.V->Occlusion));
             }
+            I.SetSend(*src.V, a.Spatial ? a.Reverb : 0.0f);
             if (fresh && (a.PlayOnStart || I.PendingPlay.count(e))) ma_sound_start(&src.V->Sound);
             else if (I.PendingPlay.count(e)) { ma_sound_seek_to_pcm_frame(&src.V->Sound, 0); ma_sound_start(&src.V->Sound); }
             else if (resume) ma_sound_start(&src.V->Sound);
@@ -456,6 +569,8 @@ namespace Engine {
 
     void AudioEngine::StopAll() {
         ClearEffects();
+        m_Impl->Reverb = AudioReverb{};      // no room sound until the zones are seen again
+        m_Impl->ApplySend();
         m_Impl->OneShots.clear();
         m_Impl->Sources.clear();
         m_Impl->PendingPlay.clear();
@@ -472,6 +587,8 @@ namespace Engine {
             if (paused) ma_sound_group_stop(&I.Groups[i]);
             else        ma_sound_group_start(&I.Groups[i]);
         }
+        // the send pulls the 3D voices too: stopped with them (a sound pulled by neither holds its place)
+        if (I.SendReady) ma_node_set_state(&I.SendNode.Base, paused ? ma_node_state_stopped : ma_node_state_started);
     }
 
     bool AudioEngine::IsPaused() const { return m_Impl->Paused; }
@@ -538,6 +655,9 @@ namespace Engine {
         auto it = m_Impl->Sources.find(e);
         return it != m_Impl->Sources.end() && it->second.V ? it->second.V->Occlusion : 0.0f;
     }
+
+    const AudioReverb& AudioEngine::CurrentReverb() const { return m_Impl->Reverb; }
+    float AudioEngine::ReverbLevel() const { return m_Impl->SendReady ? m_Impl->SendFx.Peak.load(std::memory_order_relaxed) : 0.0f; }
 
     uint32_t AudioEngine::VoiceCount() const {
         return (uint32_t)(m_Impl->OneShots.size() + m_Impl->Sources.size());

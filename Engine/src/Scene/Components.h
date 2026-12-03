@@ -620,6 +620,20 @@ namespace Engine {
         // How much level geometry between the listener and a 3D source muffles it (quieter, high frequencies cut),
         // 0..1; JSON "occlusion" only when not 1
         float Occlusion = 1.0f;
+        // How much of a 3D source goes to the reverb of the zone the listener is in (Reverb Zone), 0..1; JSON "reverb"
+        // only when not 1. 2D sources (music, UI) never send.
+        float Reverb = 1.0f;
+    };
+
+    // A box (Size, local axes incl. scale, centred on the entity) of room sound: while the listener is inside, every 3D
+    // sound sends to a reverb and echo with these settings (AudioSourceComponent::Reverb x Wet), fading out over
+    // BlendDistance outside it. Zones inside zones: the smaller one wins where both reach. JSON "reverbZone":
+    // { size, blend, wet, room, damping, echo [wet, delay, decay] only when the echo is on }.
+    struct ReverbZoneComponent {
+        glm::vec3 Size{ 10.0f, 5.0f, 10.0f };
+        float BlendDistance = 2.0f;
+        float Wet = 0.35f, Room = 0.7f, Damping = 0.5f;            // as AudioBusEffects' reverb
+        float EchoWet = 0.0f, EchoDelay = 0.3f, EchoDecay = 0.4f;  // as its echo (caves, canyons)
     };
 
     // Marks an entity as part of a prefab instance (see Scene/Prefab.h). Path is relative to the

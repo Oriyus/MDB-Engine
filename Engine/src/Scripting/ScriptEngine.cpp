@@ -99,6 +99,7 @@ namespace Engine {
         struct CharRef  { ScriptEntity E; };
         struct CameraRef { ScriptEntity E; };
         struct ProbeRef { ScriptEntity E; };
+        struct ReverbZoneRef { ScriptEntity E; };
         struct JointRef { ScriptEntity E; };
         struct RagdollRef { ScriptEntity E; };
         struct AudioRef  { ScriptEntity E; };
@@ -940,6 +941,32 @@ namespace Engine {
                 e.Owner->Registry().emplace_or_replace<ReflectionProbeComponent>(e.Handle, p);
                 return ProbeRef{ e };
             },
+            "reverb_zone", sol::readonly_property([](const ScriptEntity& e) -> sol::optional<ReverbZoneRef> {
+                if (e.Has<ReverbZoneComponent>()) return ReverbZoneRef{ e };
+                return sol::nullopt;
+            }),
+            "add_reverb_zone", [](const ScriptEntity& e, sol::optional<sol::table> opts) {
+                if (!e.Valid()) throw std::runtime_error("entity no longer exists");
+                ReverbZoneComponent z;
+                if (opts) {
+                    for (auto& [k, v] : *opts) {
+                        const std::string key = k.is<std::string>() ? k.as<std::string>() : std::string("?");
+                        static const char* known[] = { "size", "blend_distance", "wet", "room", "damping", "echo_wet", "echo_delay", "echo_decay" };
+                        if (std::find_if(std::begin(known), std::end(known), [&](const char* n) { return key == n; }) == std::end(known))
+                            throw std::runtime_error("add_reverb_zone: unknown key '" + key + "'");
+                    }
+                    z.Size = glm::max(opts->get<sol::optional<glm::vec3>>("size").value_or(z.Size), glm::vec3(0.01f));
+                    z.BlendDistance = std::max(opts->get<sol::optional<float>>("blend_distance").value_or(z.BlendDistance), 0.0f);
+                    z.Wet = std::clamp(opts->get<sol::optional<float>>("wet").value_or(z.Wet), 0.0f, 1.0f);
+                    z.Room = std::clamp(opts->get<sol::optional<float>>("room").value_or(z.Room), 0.0f, 1.0f);
+                    z.Damping = std::clamp(opts->get<sol::optional<float>>("damping").value_or(z.Damping), 0.0f, 1.0f);
+                    z.EchoWet = std::clamp(opts->get<sol::optional<float>>("echo_wet").value_or(z.EchoWet), 0.0f, 1.0f);
+                    z.EchoDelay = std::clamp(opts->get<sol::optional<float>>("echo_delay").value_or(z.EchoDelay), 0.01f, 2.0f);
+                    z.EchoDecay = std::clamp(opts->get<sol::optional<float>>("echo_decay").value_or(z.EchoDecay), 0.0f, 0.95f);
+                }
+                e.Owner->Registry().emplace_or_replace<ReverbZoneComponent>(e.Handle, z);
+                return ReverbZoneRef{ e };
+            },
             "ragdoll", sol::readonly_property([](const ScriptEntity& e) -> sol::optional<RagdollRef> {
                 if (e.Has<RagdollComponent>()) return RagdollRef{ e };
                 return sol::nullopt;
@@ -1100,6 +1127,7 @@ namespace Engine {
                     a.MaxDistance = opts->get_or<float>("max_distance", a.MaxDistance);
                     if (auto bus = opts->get<sol::optional<std::string>>("bus")) a.Bus = LuaAudioBus(*bus);
                     a.Occlusion = std::clamp(opts->get<sol::optional<float>>("occlusion").value_or(a.Occlusion), 0.0f, 1.0f);
+                    a.Reverb = std::clamp(opts->get<sol::optional<float>>("reverb").value_or(a.Reverb), 0.0f, 1.0f);
                 }
                 e.Owner->Registry().emplace_or_replace<AudioSourceComponent>(e.Handle, a);
                 if (Audio && a.PlayOnStart) Audio->PlaySource(e.Handle);   // also restarts a replaced source
@@ -1122,6 +1150,7 @@ namespace Engine {
                 if (kind == "animator") return e.Has<AnimatorComponent>();
                 if (kind == "particles") return e.Has<ParticleEmitterComponent>();
                 if (kind == "probe") return e.Has<ReflectionProbeComponent>();
+                if (kind == "reverb_zone") return e.Has<ReverbZoneComponent>();
                 if (kind == "behavior") return e.Has<BehaviorTreeComponent>();
                 if (kind == "joint") return e.Has<JointComponent>();
                 if (kind == "vehicle") return e.Has<VehicleComponent>();
@@ -1145,6 +1174,7 @@ namespace Engine {
                 else if (kind == "animator") reg.remove<AnimatorComponent>(e.Handle);
                 else if (kind == "particles") reg.remove<ParticleEmitterComponent>(e.Handle);
                 else if (kind == "probe") reg.remove<ReflectionProbeComponent>(e.Handle);
+                else if (kind == "reverb_zone") reg.remove<ReverbZoneComponent>(e.Handle);
                 else if (kind == "behavior") reg.remove<BehaviorTreeComponent>(e.Handle);   // UpdateBehaviors stops the run
                 else if (kind == "joint") reg.remove<JointComponent>(e.Handle);
                 else if (kind == "vehicle") reg.remove<VehicleComponent>(e.Handle);
@@ -1909,6 +1939,19 @@ namespace Engine {
             return Audio->BusLevel(busOf(bus));
         });
         audio.set_function("occlusion", [this](const ScriptEntity& e) { return Audio && e.Valid() ? Audio->SourceOcclusion(e.Handle) : 0.0f; });
+        // The room sound at the listener from the Reverb Zones (eased): { wet, room, damping, echo_wet, echo_delay,
+        // echo_decay, weight, zone (entity or nil) }
+        audio.set_function("reverb", [this](sol::this_state ts) {
+            sol::state_view L(ts);
+            sol::table t = L.create_table();
+            const AudioReverb r = Audio ? Audio->CurrentReverb() : AudioReverb{};
+            t["wet"] = r.Wet; t["room"] = r.Room; t["damping"] = r.Damping;
+            t["echo_wet"] = r.EchoWet; t["echo_delay"] = r.EchoDelay; t["echo_decay"] = r.EchoDecay;
+            t["weight"] = r.Weight;
+            if (r.Zone != entt::null && ActiveScene && ActiveScene->Registry().valid(r.Zone)) t["zone"] = Wrap(r.Zone);
+            return t;
+        });
+        audio.set_function("reverb_level", [this]() { return Audio ? Audio->ReverbLevel() : 0.0f; });
         auto soundOpts = [](const sol::optional<sol::table>& o, float& volume, float& pitch, AudioBus& bus) {
             volume = o ? o->get<sol::optional<float>>("volume").value_or(1.0f) : 1.0f;
             pitch = o ? o->get<sol::optional<float>>("pitch").value_or(1.0f) : 1.0f;
@@ -2334,6 +2377,9 @@ namespace Engine {
             "occlusion", sol::property(
                 [](const AudioRef& a) { return a.E.Get<AudioSourceComponent>().Occlusion; },
                 [](const AudioRef& a, float v) { a.E.Get<AudioSourceComponent>().Occlusion = std::clamp(v, 0.0f, 1.0f); }),
+            "reverb", sol::property(
+                [](const AudioRef& a) { return a.E.Get<AudioSourceComponent>().Reverb; },
+                [](const AudioRef& a, float v) { a.E.Get<AudioSourceComponent>().Reverb = std::clamp(v, 0.0f, 1.0f); }),
             "occluded", sol::readonly_property([this](const AudioRef& a) {   // how muffled it is now, 0..1
                 a.E.Get<AudioSourceComponent>();
                 return Audio ? Audio->SourceOcclusion(a.E.Handle) : 0.0f;
@@ -2706,6 +2752,31 @@ namespace Engine {
                 return FitRagdoll(*model, mr->LocalOffset, rc);
             });
 
+        lua.new_usertype<ReverbZoneRef>("ReverbZone", sol::no_constructor,
+            "size", sol::property(
+                [](const ReverbZoneRef& z) { return z.E.Get<ReverbZoneComponent>().Size; },
+                [](const ReverbZoneRef& z, const glm::vec3& v) { z.E.Get<ReverbZoneComponent>().Size = glm::max(v, glm::vec3(0.01f)); }),
+            "blend_distance", sol::property(
+                [](const ReverbZoneRef& z) { return z.E.Get<ReverbZoneComponent>().BlendDistance; },
+                [](const ReverbZoneRef& z, float v) { z.E.Get<ReverbZoneComponent>().BlendDistance = std::max(v, 0.0f); }),
+            "wet", sol::property(
+                [](const ReverbZoneRef& z) { return z.E.Get<ReverbZoneComponent>().Wet; },
+                [](const ReverbZoneRef& z, float v) { z.E.Get<ReverbZoneComponent>().Wet = std::clamp(v, 0.0f, 1.0f); }),
+            "room", sol::property(
+                [](const ReverbZoneRef& z) { return z.E.Get<ReverbZoneComponent>().Room; },
+                [](const ReverbZoneRef& z, float v) { z.E.Get<ReverbZoneComponent>().Room = std::clamp(v, 0.0f, 1.0f); }),
+            "damping", sol::property(
+                [](const ReverbZoneRef& z) { return z.E.Get<ReverbZoneComponent>().Damping; },
+                [](const ReverbZoneRef& z, float v) { z.E.Get<ReverbZoneComponent>().Damping = std::clamp(v, 0.0f, 1.0f); }),
+            "echo_wet", sol::property(
+                [](const ReverbZoneRef& z) { return z.E.Get<ReverbZoneComponent>().EchoWet; },
+                [](const ReverbZoneRef& z, float v) { z.E.Get<ReverbZoneComponent>().EchoWet = std::clamp(v, 0.0f, 1.0f); }),
+            "echo_delay", sol::property(
+                [](const ReverbZoneRef& z) { return z.E.Get<ReverbZoneComponent>().EchoDelay; },
+                [](const ReverbZoneRef& z, float v) { z.E.Get<ReverbZoneComponent>().EchoDelay = std::clamp(v, 0.01f, 2.0f); }),
+            "echo_decay", sol::property(
+                [](const ReverbZoneRef& z) { return z.E.Get<ReverbZoneComponent>().EchoDecay; },
+                [](const ReverbZoneRef& z, float v) { z.E.Get<ReverbZoneComponent>().EchoDecay = std::clamp(v, 0.0f, 0.95f); }));
         lua.new_usertype<ProbeRef>("ReflectionProbe", sol::no_constructor,
             "size", sol::property(
                 [](const ProbeRef& p) { return p.E.Get<ReflectionProbeComponent>().Size; },

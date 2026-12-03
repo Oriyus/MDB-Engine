@@ -257,6 +257,12 @@ namespace Engine {
             if (!l.Auto) jl["auto"] = false;
             j["levelStream"] = jl;
         }
+        if (e.Has<ReverbZoneComponent>()) {
+            auto& r = e.Get<ReverbZoneComponent>();
+            json jr = { { "size", r.Size }, { "blend", r.BlendDistance }, { "wet", r.Wet }, { "room", r.Room }, { "damping", r.Damping } };
+            if (r.EchoWet > 0.0f) jr["echo"] = { r.EchoWet, r.EchoDelay, r.EchoDecay };
+            j["reverbZone"] = jr;
+        }
         if (e.Has<NpcComponent>()) {
             auto& n = e.Get<NpcComponent>();
             json jn = { { "id", n.Id } };
@@ -359,6 +365,7 @@ namespace Engine {
                            { "minDistance", a.MinDistance },{ "maxDistance", a.MaxDistance } };
             if (a.Bus != AudioBus::SFX) j["audio"]["bus"] = AudioBusName(a.Bus);   // only when set (no new prefab overrides)
             if (a.Occlusion != 1.0f) j["audio"]["occlusion"] = a.Occlusion;
+            if (a.Reverb != 1.0f) j["audio"]["reverb"] = a.Reverb;
         }
         return j;
     }
@@ -743,6 +750,21 @@ namespace Engine {
             l.Auto = jl.value("auto", true);
             e.Add<LevelStreamComponent>(l);
         }
+        if (j.contains("reverbZone") && j["reverbZone"].is_object()) {
+            const auto& jr = j["reverbZone"];
+            ReverbZoneComponent r;
+            if (jr.contains("size")) r.Size = glm::max(jr["size"].get<glm::vec3>(), glm::vec3(0.01f));
+            r.BlendDistance = std::max(jr.value("blend", r.BlendDistance), 0.0f);
+            r.Wet = std::clamp(jr.value("wet", r.Wet), 0.0f, 1.0f);
+            r.Room = std::clamp(jr.value("room", r.Room), 0.0f, 1.0f);
+            r.Damping = std::clamp(jr.value("damping", r.Damping), 0.0f, 1.0f);
+            if (jr.contains("echo") && jr["echo"].is_array() && jr["echo"].size() == 3) {
+                r.EchoWet = std::clamp(jr["echo"][0].get<float>(), 0.0f, 1.0f);
+                r.EchoDelay = std::clamp(jr["echo"][1].get<float>(), 0.01f, 2.0f);
+                r.EchoDecay = std::clamp(jr["echo"][2].get<float>(), 0.0f, 0.95f);
+            }
+            e.Add<ReverbZoneComponent>(r);
+        }
         if (j.contains("npc")) {
             const auto& jn = j["npc"];
             NpcComponent n;
@@ -883,6 +905,7 @@ namespace Engine {
             s.MinDistance = ja.value("minDistance", 1.0f);
             s.MaxDistance = ja.value("maxDistance", 25.0f);
             s.Occlusion = std::clamp(ja.value("occlusion", 1.0f), 0.0f, 1.0f);
+            s.Reverb = std::clamp(ja.value("reverb", 1.0f), 0.0f, 1.0f);
             if (const std::string bus = ja.value("bus", std::string()); !bus.empty() && !AudioBusFromName(bus, s.Bus))
                 ENGINE_WARN("Unknown audio bus '{}' (sfx, music, voice, ui, ambience)", bus);
             e.Add<AudioSourceComponent>(s);
@@ -909,6 +932,7 @@ namespace Engine {
         if (e.Has<ReflectionProbeComponent>())  e.Remove<ReflectionProbeComponent>();
         if (e.Has<BehaviorTreeComponent>())     e.Remove<BehaviorTreeComponent>();
         if (e.Has<LevelStreamComponent>())      e.Remove<LevelStreamComponent>();
+        if (e.Has<ReverbZoneComponent>())       e.Remove<ReverbZoneComponent>();
         if (e.Has<VehicleComponent>())          e.Remove<VehicleComponent>();
         if (e.Has<JointComponent>())            e.Remove<JointComponent>();
         if (e.Has<RagdollComponent>())          e.Remove<RagdollComponent>();

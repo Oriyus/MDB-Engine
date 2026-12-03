@@ -2115,6 +2115,44 @@ public:
         }
     }
 
+    // Reverb Zones: their box (purple; brighter when selected or while the listener is in it during Play) and, when
+    // selected, the blend distance as a faint larger box
+    void DrawReverbZones(const ImVec2& origin, const ImVec2& size) {
+        using namespace Engine;
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        const AudioReverb& now = m_Session->Audio().CurrentReverb();
+        for (auto [e, z] : m_Scene.Registry().view<ReverbZoneComponent>().each()) {
+            if (m_Scene.IsEditorHidden(e)) continue;
+            const bool selected = IsSelected(e);
+            const bool heard = m_PlayState != PlayState::Edit && now.Zone == e;
+            const ImU32 col = selected || heard ? IM_COL32(210, 150, 255, 255) : IM_COL32(170, 110, 230, 140);
+            const glm::mat4 M = m_Scene.GetWorldMatrix(e);
+            auto box = [&](const glm::vec3& half, ImU32 c, float thick) {
+                glm::vec3 w[8];
+                for (int k = 0; k < 8; k++)
+                    w[k] = glm::vec3(M * glm::vec4(k & 1 ? half.x : -half.x, k & 2 ? half.y : -half.y, k & 4 ? half.z : -half.z, 1.0f));
+                static const int edges[12][2] = { {0,1},{2,3},{4,5},{6,7},{0,2},{1,3},{4,6},{5,7},{0,4},{1,5},{2,6},{3,7} };
+                for (const auto& ed : edges) {
+                    ImVec2 a, b;
+                    if (ProjectToViewport(w[ed[0]], origin, size, a) && ProjectToViewport(w[ed[1]], origin, size, b))
+                        dl->AddLine(a, b, c, thick);
+                }
+            };
+            box(z.Size * 0.5f, col, selected ? 2.0f : 1.0f);
+            if (selected && z.BlendDistance > 0.0f) {
+                const glm::vec3 axes(glm::length(glm::vec3(M[0])), glm::length(glm::vec3(M[1])), glm::length(glm::vec3(M[2])));
+                box(z.Size * 0.5f + z.BlendDistance / glm::max(axes, glm::vec3(1e-4f)), IM_COL32(170, 110, 230, 70), 1.0f);
+            }
+            ImVec2 c;
+            if ((selected || heard) && ProjectToViewport(glm::vec3(M * glm::vec4(0, z.Size.y * 0.5f, 0, 1)), origin, size, c)) {
+                char text[64];
+                if (heard) std::snprintf(text, sizeof(text), "reverb (heard %.0f%%)", now.Weight * 100.0f);
+                else std::snprintf(text, sizeof(text), "reverb %.2f", z.Wet);
+                dl->AddText(ImVec2(c.x + 4.0f, c.y - 16.0f), col, text);
+            }
+        }
+    }
+
     void DrawReflectionProbes(const ImVec2& origin, const ImVec2& size) {
         using namespace Engine;
         ImDrawList* dl = ImGui::GetWindowDrawList();
@@ -3062,6 +3100,12 @@ private:
             l.Radius = 0.03f;
             l.Range = 10.0f;
             place(e);
+        }
+        if (ImGui::MenuItem("Reverb Zone")) {                   // room sound for the 3D sounds heard inside it
+            Entity e = m_Scene.CreateEntity("Reverb Zone");
+            e.Add<ReverbZoneComponent>();
+            place(e);
+            e.Get<TransformComponent>().Position.y += 2.5f;   // the box's middle: standing on the ground
         }
         if (ImGui::MenuItem("Reflection Probe")) {              // local reflections and ambient light for a room
             Entity e = m_Scene.CreateEntity("Reflection Probe");
@@ -5524,6 +5568,7 @@ private:
         if (!m_ViewingGame && m_ShowLightGizmos) { DrawReflectionProbes(origin, size); DrawSunGizmos(origin, size); DrawPointLightGizmos(origin, size); }
         if (!m_ViewingGame && m_ShowGrassBlockers) DrawGrassBlockers(origin, size);
         if (!m_ViewingGame) DrawLevelStreams(origin, size);
+        if (!m_ViewingGame) DrawReverbZones(origin, size);
         if (!m_ViewingGame && m_ShowNavGrid && m_PlayState != PlayState::Edit) DrawNavGrid(origin, size);
         if (m_PlayState != PlayState::Edit)   // kept while paused: the scripts did not run again
             DrawScriptUI(ImGui::GetWindowDrawList(), m_GameFonts, m_Session->Scripts().UIItems(), origin, size, &m_UITextures);
@@ -6586,6 +6631,31 @@ private:
             ImGui::PopID();
         }
 
+        if (e.Has<ReverbZoneComponent>() && ImGui::CollapsingHeader("Reverb Zone", ImGuiTreeNodeFlags_DefaultOpen)) {
+            auto& z = e.Get<ReverbZoneComponent>();
+            ImGui::PushID("reverbzone");
+            if (ImGui::DragFloat3("Box", &z.Size.x, 0.05f, 0.01f, 10000.0f)) z.Size = glm::max(z.Size, glm::vec3(0.01f));
+            ImGui::DragFloat("Blend distance", &z.BlendDistance, 0.05f, 0.0f, 100.0f, "%.2f m");
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("How far outside the box the room sound fades out");
+            ImGui::SliderFloat("Reverb", &z.Wet, 0.0f, 1.0f);
+            ImGui::SliderFloat("Room size", &z.Room, 0.0f, 1.0f);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("How long the reverb rings");
+            ImGui::SliderFloat("Damping", &z.Damping, 0.0f, 1.0f);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Higher = a darker, softer room (curtains, wood); lower = bright (stone, tiles)");
+            ImGui::SliderFloat("Echo", &z.EchoWet, 0.0f, 1.0f);
+            if (z.EchoWet > 0.0f) {
+                ImGui::SliderFloat("Echo delay", &z.EchoDelay, 0.01f, 2.0f, "%.2f s");
+                ImGui::SliderFloat("Echo decay", &z.EchoDecay, 0.0f, 0.95f);
+            }
+            if (m_PlayState != PlayState::Edit) {
+                const AudioReverb& now = m_Session->Audio().CurrentReverb();
+                if (now.Zone == e.GetHandle()) ImGui::TextDisabled("Heard now: %.0f%% (reverb %.2f)", now.Weight * 100.0f, now.Wet);
+                else ImGui::TextDisabled("Not heard now");
+            }
+            if (ImGui::Button("Remove##rz")) e.Remove<ReverbZoneComponent>();
+            ImGui::PopID();
+        }
+
         if (e.Has<ReflectionProbeComponent>() && ImGui::CollapsingHeader("Reflection Probe", ImGuiTreeNodeFlags_DefaultOpen)) {
             auto& p = e.Get<ReflectionProbeComponent>();
             ImGui::PushID("reflectionprobe");
@@ -7053,6 +7123,8 @@ private:
                 ImGui::DragFloat("Fades out to", &a.MaxDistance, 0.5f, 0.1f, 500.0f, "%.1f m");
                 ImGui::SliderFloat("Occlusion##audio", &a.Occlusion, 0.0f, 1.0f);
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("How much walls between the listener and the source muffle it (quieter, duller). 0 = never");
+                ImGui::SliderFloat("Reverb send##audio", &a.Reverb, 0.0f, 1.0f);
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("How much of it goes to the room sound of the Reverb Zone the listener is in (3D sources only)");
                 if (m_PlayState != PlayState::Edit) ImGui::TextDisabled("Occluded now: %.0f%%", m_Session->Audio().SourceOcclusion(e.GetHandle()) * 100.0f);
             }
             ImGui::TextDisabled("Plays during Play. Assets/Sounds: .wav .mp3 .flac");
@@ -7090,6 +7162,7 @@ private:
             if (!e.Has<ReflectionProbeComponent>() && ImGui::MenuItem("Reflection Probe")) e.Add<ReflectionProbeComponent>();
             if (!e.Has<BehaviorTreeComponent>() && ImGui::MenuItem("Behavior Tree")) e.Add<BehaviorTreeComponent>();
             if (!e.Has<LevelStreamComponent>() && ImGui::MenuItem("Level Stream")) e.Add<LevelStreamComponent>();
+            if (!e.Has<ReverbZoneComponent>() && ImGui::MenuItem("Reverb Zone")) e.Add<ReverbZoneComponent>();
             if (!e.Has<JointComponent>() && ImGui::MenuItem("Joint")) e.Add<JointComponent>();
             if (!e.Has<VehicleComponent>() && ImGui::MenuItem("Vehicle")) e.Add<VehicleComponent>();
             {

@@ -21,6 +21,14 @@ namespace Engine {
         bool operator==(const AudioBusEffects&) const = default;
     };
 
+    // The room sound at the listener (Reverb Zones, blended): what the reverb send plays now
+    struct AudioReverb {
+        float Wet = 0.0f, Room = 0.7f, Damping = 0.5f;
+        float EchoWet = 0.0f, EchoDelay = 0.3f, EchoDecay = 0.4f;
+        entt::entity Zone = entt::null;            // the zone with the most say (null: none)
+        float Weight = 0.0f;                       // how much the zones cover the listener, 0..1
+    };
+
     // Sound through miniaudio. Two kinds:
     //  - one-shots: Play / PlayAt, fire and forget (coin pickups, impacts). Cleaned up when done.
     //  - sources: one per entity with an AudioSourceComponent, kept in step with it by Update()
@@ -34,6 +42,9 @@ namespace Engine {
     // with three rays from the listener (to its centre and half a metre either side); the share blocked x the source's
     // Occlusion eases in (about 0.15 s) and makes it quieter (down to 35%) and duller (a low-pass from 20 kHz down to
     // 700 Hz per source). A 3D one-shot is tested once when it starts.
+    // Reverb send: every 3D voice also feeds (after its occlusion filter, by AudioSourceComponent::Reverb x its bus's
+    // volume) one shared reverb + echo that plays only the effect, set each Update from the Reverb Zones around the
+    // listener (eased over about a quarter of a second).
     class AudioEngine {
     public:
         explicit AudioEngine(std::string assetDir);
@@ -85,6 +96,9 @@ namespace Engine {
         using OcclusionQuery = std::function<bool(const glm::vec3& from, const glm::vec3& to)>;
         void SetOcclusionQuery(OcclusionQuery query);
         float SourceOcclusion(entt::entity e) const;   // how muffled that entity's source is now, 0..1
+
+        const AudioReverb& CurrentReverb() const;  // the zones' room sound at the listener (as eased)
+        float ReverbLevel() const;                 // the reverb send's output peak lately (0..1), for meters and tests
 
         uint32_t VoiceCount() const;            // sounds currently alive (one-shots + sources)
         uint32_t VoiceCount(AudioBus bus) const;
