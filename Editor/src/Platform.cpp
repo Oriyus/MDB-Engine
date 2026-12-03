@@ -127,6 +127,71 @@ namespace Platform {
         return result;
     }
 
+    static std::string PickFileOnThisThread(const std::string& title, bool save, const std::string& filterName,
+                                            const std::string& pattern, const std::string& startIn, HWND owner) {
+        const HRESULT init = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        std::string result;
+        IFileDialog* dialog = nullptr;
+        const HRESULT made = save ? CoCreateInstance(CLSID_FileSaveDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(reinterpret_cast<IFileSaveDialog**>(&dialog)))
+                                  : CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(reinterpret_cast<IFileOpenDialog**>(&dialog)));
+        if (SUCCEEDED(made) && dialog) {
+            DWORD options = 0;
+            dialog->GetOptions(&options);
+            dialog->SetOptions(options | FOS_FORCEFILESYSTEM | (save ? FOS_OVERWRITEPROMPT : FOS_FILEMUSTEXIST));
+            dialog->SetTitle(Wide(title).c_str());
+            const std::wstring fname = Wide(filterName), fpat = Wide(pattern);
+            const COMDLG_FILTERSPEC spec[] = { { fname.c_str(), fpat.c_str() }, { L"All files", L"*.*" } };
+            dialog->SetFileTypes(2, spec);
+            const size_t dot = pattern.rfind('.');
+            if (dot != std::string::npos) dialog->SetDefaultExtension(Wide(pattern.substr(dot + 1)).c_str());
+            if (!startIn.empty()) {
+                std::filesystem::path p = std::filesystem::u8path(startIn);
+                std::error_code ec;
+                const bool isFolder = std::filesystem::is_directory(p, ec);
+                if (!isFolder) dialog->SetFileName(p.filename().wstring().c_str());
+                const auto u8 = (isFolder ? p : p.parent_path()).generic_u8string();
+                const std::string folder(u8.begin(), u8.end());
+                IShellItem* item = nullptr;
+                if (!folder.empty() && SUCCEEDED(SHCreateItemFromParsingName(Native(folder).c_str(), nullptr, IID_PPV_ARGS(&item)))) {
+                    dialog->SetFolder(item);
+                    item->Release();
+                }
+            }
+            if (SUCCEEDED(dialog->Show(owner))) {
+                IShellItem* item = nullptr;
+                if (SUCCEEDED(dialog->GetResult(&item))) {
+                    PWSTR path = nullptr;
+                    if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path))) {
+                        const auto u8 = std::filesystem::path(path).generic_u8string();
+                        result.assign(u8.begin(), u8.end());
+                        CoTaskMemFree(path);
+                    }
+                    item->Release();
+                }
+            }
+            dialog->Release();
+        }
+        if (SUCCEEDED(init)) CoUninitialize();
+        return result;
+    }
+
+    std::string PickFile(const std::string& title, bool save, const std::string& filterName, const std::string& pattern,
+                         const std::string& startIn) {
+        HWND owner = GetActiveWindow();
+        std::string result;
+        std::thread picker([&] { result = PickFileOnThisThread(title, save, filterName, pattern, startIn, owner); });
+        const HANDLE done = picker.native_handle();   // as PickFolder: keep the editor's messages going meanwhile
+        while (MsgWaitForMultipleObjects(1, &done, FALSE, INFINITE, QS_ALLINPUT) != WAIT_OBJECT_0) {
+            MSG msg;
+            while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+        picker.join();
+        return result;
+    }
+
     std::string ExeDir() {
         wchar_t exe[MAX_PATH * 4];
         const DWORD n = GetModuleFileNameW(nullptr, exe, (DWORD)std::size(exe));

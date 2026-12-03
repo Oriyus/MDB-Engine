@@ -73,7 +73,7 @@ namespace {
         std::string SettingsFile;             // the player's settings: %APPDATA%/<title>/settings.json (see the top)
         Engine::VideoSettings Video;          // the player's video settings (settings.json "video"), window ones applied below
         bool FullscreenArg = false, VSyncArg = false;   // --fullscreen / --windowed / --no-vsync win over saved settings
-        std::string FontRegular, FontBold;    // the project's UI fonts (full paths; empty: the engine's)
+        std::string FontRegular, FontBold, FontCjk;   // the project's UI fonts (full paths; empty: the engine's)
         Engine::LoadingScreen Loading;        // project.json "loadingScreen"
     };
 
@@ -111,6 +111,7 @@ namespace {
         c.Loading = project.Loading;
         if (!project.FontRegular.empty()) c.FontRegular = c.AssetDir + project.FontRegular;   // project.json "fonts"
         if (!project.FontBold.empty()) c.FontBold = c.AssetDir + project.FontBold;
+        if (!project.FontCjk.empty()) c.FontCjk = c.AssetDir + project.FontCjk;
         LOG_INFO("Project: {} ({})  Engine files: {}", project.Title, project.Root, c.EngineDir);
 
         for (size_t i = 1; i < args.size(); i++) {
@@ -174,7 +175,7 @@ public:
         using namespace Engine;
         ImGui::GetIO().IniFilename = nullptr;    // no imgui.ini next to a shipped game
         glClearColor(0.02f, 0.02f, 0.03f, 1.0f);   // only visible if the scene can't be shown
-        m_Fonts = LoadGameFonts(m_Cfg.FontRegular, m_Cfg.FontBold);
+        m_Fonts = LoadGameFonts(m_Cfg.FontRegular, m_Cfg.FontBold, m_Cfg.AssetDir, m_Cfg.FontCjk);
         if (const char* v = std::getenv("MDB_PROFILER_OVERLAY"); v && std::string(v) == "1") SetProfilerOverlay(true);
 
         m_Resources = std::make_unique<ResourceLibrary>(m_Cfg.AssetDir, m_Cfg.EngineDir);

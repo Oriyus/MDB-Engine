@@ -25,7 +25,27 @@ namespace Engine {
 
     // Large TTFs (the project's, given as full paths, else Segoe UI Bold / Regular or Arial), so text stays crisp when
     // scaled. Call before the first ImGui frame (it adds to the font atlas). Keeps the default font first.
-    UIFonts LoadGameFonts(const std::string& regularFile = {}, const std::string& boldFile = {});
+    // assetDir: the project's Assets, whose texts are searched for Chinese / Japanese / Korean characters
+    // (FindWideGlyphs); cjkFile: the project's font for them (full path; "" = Windows' own, none on the web).
+    UIFonts LoadGameFonts(const std::string& regularFile = {}, const std::string& boldFile = {},
+                          const std::string& assetDir = {}, const std::string& cjkFile = {});
+
+    // CJK text: baking every ideograph at 64 px would take an atlas of hundreds of MB, so the fonts get only the
+    // characters the project's texts use: every *.json under Assets/Localization (tables and localized files),
+    // Assets/Dialogues and Assets/UI, plus whole small blocks once any is used (kana, CJK punctuation, full-width
+    // forms, Hangul jamo). Hangul goes apart (Korean has its own font). Read at start: a text with new characters
+    // added while running shows them after a restart.
+    struct WideGlyphs {
+        std::vector<ImWchar> Cjk, Hangul;    // ImGui range lists (pairs, 0-terminated); empty = none
+        size_t Count = 0;                    // characters in both
+        bool Kana = false;                   // Japanese text: a Japanese font first (Han characters are drawn per region)
+        bool Empty() const { return Count == 0; }
+    };
+    WideGlyphs FindWideGlyphs(const std::string& assetDir);
+    // Merges them into the font added to the atlas last, at `size`, from cjkFile if it exists, else (Windows) Yu Gothic /
+    // Microsoft YaHei (Japanese text: Yu Gothic first) and Malgun Gothic for Hangul, bold faces for bold. Returns how
+    // many of the two sets found a font (0..2). Font files are read once and shared by every merge.
+    int MergeWideGlyphs(const WideGlyphs& glyphs, float size, bool bold, const std::string& cjkFile = {});
     inline ImFont* LoadGameFont() { return LoadGameFonts().Bold; }   // the older call
 
     // Images for ui.image, loaded on first use from the asset folder and kept. Loaded as plain

@@ -244,6 +244,11 @@ public:
             if (std::filesystem::exists("C:/Windows/Fonts/segoeui.ttf"))
                 io.Fonts->AddFontFromFileTTF("C:/Windows/Fonts/segoeui.ttf", 17.0f, nullptr, kEditorRanges);
             else io.Fonts->AddFontDefault();
+            {   // the project's Chinese / Japanese / Korean characters too (String Tables, dialogues, the Console)
+                const auto& project = Projects::Current();
+                MergeWideGlyphs(FindWideGlyphs(project.AssetDir()), 17.0f, false,
+                                project.FontCjk.empty() ? std::string() : project.AssetDir() + project.FontCjk);
+            }
             if (std::filesystem::exists("C:/Windows/Fonts/consola.ttf"))
                 m_MonoFont = io.Fonts->AddFontFromFileTTF("C:/Windows/Fonts/consola.ttf", 15.0f);
             ApplyEditorStyle();
@@ -251,7 +256,8 @@ public:
         {   // the project's UI fonts (project.json "fonts"), else the engine's; before the first ImGui frame builds the atlas
             const auto& project = Projects::Current();
             m_GameFonts = LoadGameFonts(project.FontRegular.empty() ? std::string() : project.AssetDir() + project.FontRegular,
-                                        project.FontBold.empty() ? std::string() : project.AssetDir() + project.FontBold);
+                                        project.FontBold.empty() ? std::string() : project.AssetDir() + project.FontBold,
+                                        project.AssetDir(), project.FontCjk.empty() ? std::string() : project.AssetDir() + project.FontCjk);
         }
         m_Session->Scripts().SetUIFonts(m_GameFonts.Bold, m_GameFonts.Regular);   // ui.label measures with them
         m_UIEditor.SetFonts(m_GameFonts);   // the UI Editor previews layouts with the game's fonts

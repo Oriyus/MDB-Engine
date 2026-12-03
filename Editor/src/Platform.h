@@ -18,6 +18,10 @@ namespace Platform {
 
     // The folder picker. Returns the chosen folder (absolute, UTF-8), or "" if cancelled.
     std::string PickFolder(const std::string& title, const std::string& startIn = "");
+    // The file picker: an existing file to open, or (save) a name to write, with one filter ("CSV files", "*.csv";
+    // a save adds its extension). startIn: a folder, or a file path to start from. "" if cancelled.
+    std::string PickFile(const std::string& title, bool save, const std::string& filterName, const std::string& pattern,
+                         const std::string& startIn = "");
 
     // The folder this executable is in (absolute, UTF-8, '/'-separated, no trailing slash)
     std::string ExeDir();

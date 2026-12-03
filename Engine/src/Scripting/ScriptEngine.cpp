@@ -1967,6 +1967,11 @@ namespace Engine {
         ui.set_function("text_width", [this](const std::string& text, sol::optional<float> size, sol::optional<bool> bold) {
             return UIC.TextWidth(text, size.value_or(UIC.Theme.TextSize), bold.value_or(false));
         });
+        ui.set_function("text_size", [this](const std::string& text, sol::optional<float> width, sol::optional<float> size, sol::optional<bool> bold) {
+            const glm::vec2 s = UIC.TextSize(text, width.value_or(0.0f), size.value_or(UIC.Theme.TextSize), bold.value_or(false));
+            return std::make_tuple(s.x, s.y);
+        });
+        ui.set_function("has_glyphs", [this](const std::string& text, sol::optional<bool> bold) { return UIC.HasGlyphs(text, bold.value_or(false)); });
         ui.set_function("simulate_pointer", [this](sol::optional<float> x, sol::optional<float> y, sol::optional<bool> down,
             sol::optional<float> wheel, sol::optional<bool> right) {
             if (!x) { SimPointer = false; return; }

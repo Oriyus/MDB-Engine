@@ -40,6 +40,7 @@ namespace Engine {
             bool Bold = false;
             bool SpaceBefore = false;
             bool Newline = false;           // a line break (Text empty)
+            bool BreakBefore = false;       // a line may break here though there is no space (between CJK characters)
             float Width = 0.0f;
         };
 
@@ -89,6 +90,66 @@ namespace Engine {
                 cur.Text += c;
             }
             flush();
+            return out;
+        }
+
+        // ---- Line breaks without spaces: Chinese, Japanese and Korean text may break between any two characters,
+        // except before closing punctuation (and small kana, the long-vowel mark) or after an opening bracket (the
+        // basic kinsoku rules)
+        uint32_t ReadCp(const std::string& s, size_t& i) {
+            const unsigned char c = (unsigned char)s[i++];
+            int extra = c >= 0xF0 ? 3 : c >= 0xE0 ? 2 : c >= 0xC0 ? 1 : 0;
+            uint32_t cp = extra == 3 ? (c & 0x07) : extra == 2 ? (c & 0x0F) : extra == 1 ? (c & 0x1F) : c;
+            while (extra-- > 0 && i < s.size() && ((unsigned char)s[i] & 0xC0) == 0x80) cp = (cp << 6) | ((unsigned char)s[i++] & 0x3F);
+            return cp;
+        }
+        bool IsWideCp(uint32_t c) {
+            return (c >= 0x1100 && c <= 0x11FF) || (c >= 0x2E80 && c <= 0x9FFF) || (c >= 0xA960 && c <= 0xA97F) ||
+                   (c >= 0xAC00 && c <= 0xD7AF) || (c >= 0xF900 && c <= 0xFAFF) || (c >= 0xFE30 && c <= 0xFE4F) ||
+                   (c >= 0xFF00 && c <= 0xFFEF) || c >= 0x20000;
+        }
+        bool NoBreakBefore(uint32_t c) {
+            static const uint32_t k[] = { 0x3001, 0x3002, 0x30FB, 0x30FC, 0x3005, 0x3009, 0x300B, 0x300D, 0x300F, 0x3011, 0x3015,
+                0x3041, 0x3043, 0x3045, 0x3047, 0x3049, 0x3063, 0x3083, 0x3085, 0x3087, 0x308E, 0x30A1, 0x30A3, 0x30A5, 0x30A7,
+                0x30A9, 0x30C3, 0x30E3, 0x30E5, 0x30E7, 0x30EE, 0x30F5, 0x30F6, 0xFF01, 0xFF09, 0xFF0C, 0xFF0E, 0xFF1A, 0xFF1B,
+                0xFF1F, 0xFF3D, 0xFF5D, 0x2019, 0x201D, 0x2026, '!', '?', ',', '.', ')', ':', ';' };
+            for (uint32_t x : k) if (x == c) return true;
+            return false;
+        }
+        bool NoBreakAfter(uint32_t c) {
+            return c == 0x3008 || c == 0x300A || c == 0x300C || c == 0x300E || c == 0x3010 || c == 0x3014 || c == 0xFF08 ||
+                   c == 0xFF3B || c == 0xFF5B || c == 0x2018 || c == 0x201C || c == '(';
+        }
+        // Splits pieces holding wide characters at every place a line may break there (BreakBefore, no space)
+        std::vector<Piece> SplitWide(std::vector<Piece> in) {
+            bool anyWide = false;
+            for (const Piece& p : in) {
+                for (unsigned char c : p.Text) if (c >= 0xE1) { anyWide = true; break; }
+                if (anyWide) break;
+            }
+            if (!anyWide) return in;
+            std::vector<Piece> out;
+            uint32_t prev = 0;                       // the last character before this one (0 = a space or line start)
+            for (Piece& p : in) {
+                if (p.Newline) { out.push_back(p); prev = 0; continue; }
+                if (p.SpaceBefore) prev = 0;
+                Piece seg = p;
+                seg.Text.clear();
+                for (size_t i = 0; i < p.Text.size();) {
+                    const size_t at = i;
+                    const uint32_t cp = ReadCp(p.Text, i);
+                    const bool breakHere = prev != 0 && (IsWideCp(cp) || IsWideCp(prev)) && !NoBreakBefore(cp) && !NoBreakAfter(prev);
+                    if (breakHere) {
+                        if (!seg.Text.empty()) out.push_back(seg);
+                        seg.Text.clear();
+                        seg.SpaceBefore = false;
+                        seg.BreakBefore = true;
+                    }
+                    seg.Text.append(p.Text, at, i - at);
+                    prev = cp;
+                }
+                if (!seg.Text.empty()) out.push_back(seg);
+            }
             return out;
         }
 
@@ -463,6 +524,25 @@ namespace Engine {
         return LayoutText(text, 0, 0, 0, o, false).x;
     }
 
+    glm::vec2 UIContext::TextSize(const std::string& text, float width, float size, bool bold) {
+        UITextOptions o;
+        o.Size = size;
+        o.Bold = bold;
+        return LayoutText(text, 0, 0, width, o, false);
+    }
+
+    bool UIContext::HasGlyphs(const std::string& source, bool bold) {
+        ImFont* font = FontFor(bold);
+        if (!font || !font->ContainerAtlas || !font->ContainerAtlas->IsBuilt()) return false;
+        const std::string& text = Localization::NeedsExpand(source) ? Localization::Get().Expand(source) : source;
+        for (size_t i = 0; i < text.size();) {
+            const uint32_t c = ReadCp(text, i);
+            if (c == ' ' || c == '\n' || c == '\t') continue;
+            if (!font->FindGlyphNoFallback((ImWchar)c)) return false;
+        }
+        return true;
+    }
+
     // Lays text out from (x, y), wrapping at `width` (0: only at line breaks). Returns the widest
     // line and the height. emit: also write the text items (lines aligned within `width`).
     glm::vec2 UIContext::LayoutText(const std::string& source, float x, float y, float width, const UITextOptions& o, bool emit) {
@@ -470,7 +550,7 @@ namespace Engine {
         const std::string& text = Localization::NeedsExpand(source) ? Localization::Get().Expand(source) : source;
         const float size = o.Size > 0.0f ? o.Size : Theme.TextSize;
         const glm::vec3 base = o.HasColor ? o.Color : (o.Muted ? Theme.MutedColor : Theme.TextColor);
-        std::vector<Piece> pieces = ParseMarkup(text, base, o.Bold);
+        std::vector<Piece> pieces = SplitWide(ParseMarkup(text, base, o.Bold));
         if (pieces.empty()) return glm::vec2(0.0f);
         for (Piece& p : pieces) p.Width = p.Newline ? 0.0f : Measure(p.Text, size, p.Bold);
         const float space = Measure(" ", size, false);
@@ -483,8 +563,8 @@ namespace Engine {
             if (pieces[i].Newline) { lines.emplace_back(); widths.push_back(0.0f); i++; continue; }
             size_t j = i + 1;
             float w = pieces[i].Width;
-            while (j < pieces.size() && !pieces[j].Newline && !pieces[j].SpaceBefore) w += pieces[j++].Width;
-            const float gap = lines.back().empty() ? 0.0f : space;
+            while (j < pieces.size() && !pieces[j].Newline && !pieces[j].SpaceBefore && !pieces[j].BreakBefore) w += pieces[j++].Width;
+            const float gap = lines.back().empty() || !pieces[i].SpaceBefore ? 0.0f : space;
             // (a hair of tolerance: Label lays text out at exactly its measured width, and float rounding must not
             // push the last word onto a line of its own)
             if (width > 0.0f && !lines.back().empty() && widths.back() + gap + w > width + 0.01f) {
@@ -496,7 +576,7 @@ namespace Engine {
                 if (k == i && first) pieces[k].SpaceBefore = false;     // no space at the start of a line
                 lines.back().push_back(k);
             }
-            widths.back() += (first ? 0.0f : space) + w;
+            widths.back() += (first ? 0.0f : gap) + w;
             i = j;
         }
 

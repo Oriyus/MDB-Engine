@@ -1,0 +1,21 @@
+{
+  "name": "한국어",
+  "strings": {
+    "menu.paused": "일시 정지",
+    "menu.resume": "계속하기",
+    "menu.settings": "설정",
+    "menu.restart": "다시 시작",
+    "menu.quit": "종료",
+    "menu.audio": "오디오",
+    "menu.controls": "조작",
+    "menu.language": "언어",
+    "menu.back": "뒤로",
+    "menu.volume": "음량",
+    "menu.master": "마스터",
+    "menu.muted": "음소거",
+    "menu.on": "켜기",
+    "options.title": "옵션",
+    "options.done": "완료",
+    "test.greeting": "안녕하세요, {name}님! 동전이 {count}개 있습니다."
+  }
+}

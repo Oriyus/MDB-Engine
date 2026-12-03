@@ -1,4 +1,5 @@
 #include "Runtime/GameUI.h"
+#include <imgui_internal.h>
 #include "Renderer/Texture.h"
 #include "Core/Log.h"
 #include "Runtime/Localization.h"
@@ -6,13 +7,117 @@
 
 #include <algorithm>
 #include <cfloat>
+#include <deque>
 #include <filesystem>
+#include <fstream>
+#include <map>
+#include <set>
 
 namespace Engine {
 
     // The project's fonts if it names them (project.json "fonts"), else Segoe UI on Windows and, elsewhere (the web
     // build), the open fonts in EngineAssets/Fonts
-    UIFonts LoadGameFonts(const std::string& regularFile, const std::string& boldFile) {
+    namespace {
+        void AddRanges(std::vector<ImWchar>& out, const std::set<uint32_t>& cps) {
+            uint32_t first = 0, last = 0;
+            bool open = false;
+            for (uint32_t c : cps) {
+                if (c > 0xFFFF) continue;            // ImWchar is 16-bit (no IMGUI_USE_WCHAR32)
+                if (open && c == last + 1) { last = c; continue; }
+                if (open) { out.push_back((ImWchar)first); out.push_back((ImWchar)last); }
+                first = last = c;
+                open = true;
+            }
+            if (open) { out.push_back((ImWchar)first); out.push_back((ImWchar)last); }
+            if (!out.empty()) out.push_back(0);
+        }
+        bool IsHangul(uint32_t c) { return (c >= 0x1100 && c <= 0x11FF) || (c >= 0x3130 && c <= 0x318F) || (c >= 0xA960 && c <= 0xA97F) || (c >= 0xAC00 && c <= 0xD7AF); }
+        bool IsCjk(uint32_t c) { return (c >= 0x2E80 && c <= 0x9FFF && !IsHangul(c)) || (c >= 0xF900 && c <= 0xFAFF) || (c >= 0xFE30 && c <= 0xFE4F) || (c >= 0xFF00 && c <= 0xFFEF); }
+    }
+
+    WideGlyphs FindWideGlyphs(const std::string& assetDir) {
+        WideGlyphs g;
+        if (assetDir.empty()) return g;
+        std::set<uint32_t> cjk, hangul;
+        namespace fs = std::filesystem;
+        std::error_code ec;
+        for (const char* folder : { "Localization", "Dialogues", "UI" }) {
+            const fs::path dir = fs::u8path(assetDir + folder);
+            if (!fs::is_directory(dir, ec)) continue;
+            for (auto it = fs::recursive_directory_iterator(dir, ec); it != fs::recursive_directory_iterator(); it.increment(ec)) {
+                if (ec || !it->is_regular_file(ec) || it->path().extension() != ".json") continue;
+                std::ifstream in(it->path(), std::ios::binary);
+                const std::string s((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+                for (size_t i = 0; i < s.size();) {
+                    const unsigned char c = (unsigned char)s[i];
+                    if (c < 0xE1) { i++; continue; }  // below U+1000: not wide (and cheap to skip)
+                    unsigned int cp = 0;
+                    const int n = ImTextCharFromUtf8(&cp, s.c_str() + i, s.c_str() + s.size());
+                    i += n > 0 ? n : 1;
+                    if (IsHangul(cp)) hangul.insert(cp);
+                    else if (IsCjk(cp)) cjk.insert(cp);
+                }
+            }
+        }
+        if (cjk.empty() && hangul.empty()) return g;
+        for (uint32_t c : cjk) if (c >= 0x3040 && c <= 0x30FF) g.Kana = true;
+        // small blocks whole, so text made at run time (counts, names) has its punctuation and kana
+        for (uint32_t c = 0x3000; c <= 0x303F; c++) cjk.insert(c);
+        for (uint32_t c = 0xFF01; c <= 0xFF65; c++) cjk.insert(c);
+        if (g.Kana) for (uint32_t c = 0x3041; c <= 0x30FF; c++) cjk.insert(c);
+        if (!hangul.empty()) for (uint32_t c = 0x3131; c <= 0x318E; c++) hangul.insert(c);
+        g.Count = cjk.size() + hangul.size();
+        AddRanges(g.Cjk, cjk);
+        AddRanges(g.Hangul, hangul);
+        return g;
+    }
+
+    int MergeWideGlyphs(const WideGlyphs& glyphs, float size, bool bold, const std::string& cjkFile) {
+        if (glyphs.Empty()) return 0;
+        // ImGui keeps pointers to the ranges and font data until the atlas is built: both live here for good
+        static std::deque<std::vector<ImWchar>> ranges;
+        static std::map<std::string, std::vector<char>> files;
+        auto data = [&](const std::string& path) -> std::vector<char>* {
+            if (auto it = files.find(path); it != files.end()) return it->second.empty() ? nullptr : &it->second;
+            std::vector<char>& d = files[path];
+            std::ifstream in(std::filesystem::u8path(path), std::ios::binary);
+            if (in) d.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+            return d.empty() ? nullptr : &d;
+        };
+        ImGuiIO& io = ImGui::GetIO();
+        int merged = 0;
+        auto merge = [&](const std::vector<ImWchar>& want, std::initializer_list<std::string> candidates) {
+            if (want.empty()) return;
+            for (const std::string& f : candidates) {
+                if (f.empty() || !std::filesystem::exists(std::filesystem::u8path(f))) continue;
+                std::vector<char>* d = data(f);
+                if (!d) continue;
+                ImFontConfig cfg;
+                cfg.MergeMode = true;
+                cfg.FontDataOwnedByAtlas = false;    // shared by every merge of this file
+                cfg.OversampleH = 1;                 // dense glyphs at 64 px: no need for horizontal oversampling
+                ranges.push_back(want);
+                io.Fonts->AddFontFromMemoryTTF(d->data(), (int)d->size(), size, &cfg, ranges.back().data());
+                merged++;
+                return;
+            }
+        };
+#ifdef __EMSCRIPTEN__
+        merge(glyphs.Cjk, { cjkFile });
+        merge(glyphs.Hangul, { cjkFile });
+#else
+        const std::string w = "C:/Windows/Fonts/";
+        const std::string ja = w + (bold ? "YuGothB.ttc" : "YuGothM.ttc"), zh = w + (bold ? "msyhbd.ttc" : "msyh.ttc");
+        if (glyphs.Kana) merge(glyphs.Cjk, { cjkFile, ja, zh, w + "msgothic.ttc" });
+        else merge(glyphs.Cjk, { cjkFile, zh, ja, w + "simsun.ttc" });
+        merge(glyphs.Hangul, { cjkFile, w + (bold ? "malgunbd.ttf" : "malgun.ttf"), w + "malgun.ttf" });
+#endif
+        return merged;
+    }
+
+    UIFonts LoadGameFonts(const std::string& regularFile, const std::string& boldFile, const std::string& assetDir,
+                          const std::string& cjkFile) {
+        const WideGlyphs wide = FindWideGlyphs(assetDir);
         ImGuiIO& io = ImGui::GetIO();
         if (io.Fonts->Fonts.empty()) io.Fonts->AddFontDefault();
         // Latin, Latin-1, Latin Extended-A and -B (c with caron, s with caron, d with stroke, Romanian...), Greek,
@@ -28,7 +133,13 @@ namespace Engine {
             for (const std::string& f : files)
                 if (!f.empty() && std::filesystem::exists(std::filesystem::u8path(f))) {
                     if (chosen) *chosen = f;
-                    return io.Fonts->AddFontFromFileTTF(f.c_str(), 64.0f, nullptr, kRanges);
+                    ImFont* font = io.Fonts->AddFontFromFileTTF(f.c_str(), 64.0f, nullptr, kRanges);
+                    // the project's Chinese / Japanese / Korean characters, into this font (each merge goes into the
+                    // font added last)
+                    static bool warned = false;
+                    if (font && !wide.Empty() && MergeWideGlyphs(wide, 64.0f, chosen != nullptr, cjkFile) == 0 && !std::exchange(warned, true))
+                        ENGINE_WARN("The texts use {} CJK characters but no font has them (project.json fonts.cjk names one)", wide.Count);
+                    return font;
                 }
             return nullptr;
         };

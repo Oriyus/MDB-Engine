@@ -25,7 +25,7 @@ function on_update(self, dt)
         local langs = loc.languages()
         local names = {}
         for _, l in ipairs(langs) do names[l.code] = l.name end
-        check("three tables, with their names", #langs == 3 and names.en == "English" and names.de == "Deutsch" and names.sr == "Српски", tostring(#langs))
+        check("five tables, with their names", #langs == 5 and names.en == "English" and names.de == "Deutsch" and names.sr == "Српски" and names.ja == "日本語" and names.ko == "한국어", tostring(#langs))
         check("the default language", loc.default_language() == "en" and loc.language() == "en", loc.language())
         check("a value with {name} parts", loc.get("test.greeting", { name = "Fox", count = 3 }) == "Hello, Fox! You have 3 coins.",
             loc.get("test.greeting", { name = "Fox", count = 3 }))

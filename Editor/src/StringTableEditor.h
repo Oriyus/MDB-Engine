@@ -39,6 +39,20 @@ public:
     std::string Form(const std::string& lang, const std::string& key, const std::string& category);
     void SetForm(const std::string& lang, const std::string& key, const std::string& category, const std::string& text);
     std::vector<std::string> Problems();
+
+    // Spreadsheets for translators (File > Export CSV / Import CSV). Export: UTF-8 with a BOM (Excel then reads it as
+    // UTF-8), RFC 4180 quoting, a header "key,<default>,<others>...", a row "@name" with each table's name, then a row
+    // per key; a plural key is a row per category, "key#one", "key#few", ... (every category any language needs, empty
+    // where a language doesn't use it). Import reads the same (also ';' or tab separated, with or without the BOM):
+    // a column of a language with no table makes one; an empty cell changes nothing; a key the tables lack is added;
+    // "key#cat" rows make the key plural where needed. One undo step; nothing is written until Save.
+    struct CsvResult {
+        int Changed = 0, KeysAdded = 0, LanguagesAdded = 0, Rows = 0;
+        std::vector<std::string> Problems;          // rows / columns skipped, with why
+    };
+    std::string ExportCsv();
+    bool ImportCsv(const std::string& text, CsvResult& result);   // false: no "key" header (nothing changed)
+    static std::vector<std::vector<std::string>> ParseCsv(const std::string& text);   // rows of cells (delimiter detected)
     void Commit();                                      // an undo step if anything changed since the last one
     bool Undo();
     bool Redo();
@@ -79,6 +93,7 @@ private:
     std::string m_Selected, m_RenameBuf, m_NewKeyBuf, m_Search;
     bool m_MissingOnly = false, m_AskNewLanguage = false, m_FocusNewKey = false;
     std::string m_NewCode, m_NewName, m_Error;
+    std::string m_CsvStatus;                            // the last import / export, shown under the menu bar
     std::string m_EditBuf;                              // scratch for text fields
 };
 

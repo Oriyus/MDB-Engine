@@ -13,9 +13,10 @@ namespace Engine {
     // project.json (every field optional):
     //   { "title": "My Game", "scene": "main.json", "width": 1280, "height": 720, "fullscreen": false,
     //     "vsync": true, "exclude": ["Scripts/*_test.lua"], "include": ["Dialogues/*"], "allAssets": false, "webTextures": true,
-    //     "fonts": { "regular": "Fonts/x-Regular.ttf", "bold": "Fonts/x-Bold.ttf" } }
+    //     "fonts": { "regular": "Fonts/x-Regular.ttf", "bold": "Fonts/x-Bold.ttf", "cjk": "Fonts/NotoSansJP.ttf" } }
     // "language": the string tables' default language (Assets/Localization/<code>.json; Runtime/Localization), else "en".
-    // "fonts": the game UI's two fonts (files under Assets; Runtime/GameUI LoadGameFonts), else the engine's own.
+    // "fonts": the game UI's two fonts (files under Assets; Runtime/GameUI LoadGameFonts), else the engine's own;
+    // "cjk": the font for the Chinese / Japanese / Korean characters the texts use (else Windows' own; the web has none).
     // "scene" is the start scene (in Assets/Scenes). "exclude" lists files under Assets that Build Game
     // leaves out ('*' matches anything, including '/'). Build Game ships only the assets the game uses (found by
     // following references from project.json and the files every game reads: Editor/src/AssetReferences
@@ -48,7 +49,7 @@ namespace Engine {
         std::vector<std::string> Include;      // shipped even if nothing seems to use them (same patterns)
         bool AllAssets = false;                // ship every asset, used or not
         bool WebTextures = true;               // web builds pack the BC7 texture cache
-        std::string FontRegular, FontBold;     // under Assets ("" = the engine's fonts)
+        std::string FontRegular, FontBold, FontCjk;     // under Assets ("" = the engine's fonts)
         std::string Language;                  // the default language of the string tables ("" = "en"; Runtime/Localization)
         LoadingScreen Loading;
 

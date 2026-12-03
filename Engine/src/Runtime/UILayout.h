@@ -218,6 +218,8 @@ namespace Engine {
         bool DragEndedLastFrame() const { return m_DragEndedLast; }
         void AddBlocker(float x, float y, float w, float h);   // 0..1 of the view: a ui.button outside the layout
         float TextWidth(const std::string& text, float size, bool bold);   // units, one line, markup removed
+        glm::vec2 TextSize(const std::string& text, float width, float size, bool bold);   // wrapped at width (0: line breaks only)
+        bool HasGlyphs(const std::string& text, bool bold);   // every character (but spaces) is in the font: no stand-ins
 
     private:
         struct Rect {

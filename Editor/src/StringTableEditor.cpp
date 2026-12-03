@@ -1,11 +1,13 @@
 #include "StringTableEditor.h"
 #include "Runtime/Localization.h"
 #include "Core/Log.h"
+#include "Platform.h"
 #include <imgui.h>
 #include <algorithm>
 #include <cfloat>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <set>
 #include <sstream>
 
@@ -445,6 +447,11 @@ void StringTableEditor::Draw(bool* open) {
         if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Y, false)) Redo();
     }
     DrawMenuBar();
+    if (!m_CsvStatus.empty()) {
+        ImGui::TextWrapped("%s", m_CsvStatus.c_str());
+        ImGui::SameLine();
+        if (ImGui::SmallButton("x##csv")) m_CsvStatus.clear();
+    }
 
     // the key list and new keys
     ImGui::SetNextItemWidth(220.0f);
@@ -481,6 +488,38 @@ void StringTableEditor::DrawMenuBar() {
         if (ImGui::MenuItem("Revert", nullptr, false, IsDirty())) Reload();
         ImGui::Separator();
         if (ImGui::MenuItem("New Language...")) { m_AskNewLanguage = true; m_NewCode.clear(); m_NewName.clear(); }
+        ImGui::Separator();
+        const std::string defaultCsv = m_AssetDir + "../strings.csv";   // beside project.json (not shipped with the game)
+        if (ImGui::MenuItem("Export CSV...")) {
+            const std::string path = Platform::PickFile("Export the string tables", true, "CSV files", "*.csv", defaultCsv);
+            if (!path.empty()) {
+                const std::string csv = ExportCsv();
+                std::ofstream out(fs::u8path(path), std::ios::binary);
+                out << csv;
+                m_CsvStatus = out ? "Exported " + std::to_string(m_Keys.size()) + " keys to " + path : "Couldn't write " + path;
+            }
+        }
+        ImGui::SetItemTooltip("Every key and language as a spreadsheet for translators (UTF-8; plural keys as key#one, key#other...)");
+        if (ImGui::MenuItem("Import CSV...")) {
+            const std::string path = Platform::PickFile("Import a translated spreadsheet", false, "CSV files", "*.csv;*.txt", defaultCsv);
+            if (!path.empty()) {
+                std::ifstream in(fs::u8path(path), std::ios::binary);
+                std::stringstream ss;
+                ss << in.rdbuf();
+                CsvResult r;
+                if (!in) m_CsvStatus = "Couldn't read " + path;
+                else if (!ImportCsv(ss.str(), r)) m_CsvStatus = "Not imported: " + (r.Problems.empty() ? std::string("?") : r.Problems[0]);
+                else {
+                    m_CsvStatus = "Imported " + std::to_string(r.Rows) + " rows: " + std::to_string(r.Changed) + " texts changed, " +
+                                  std::to_string(r.KeysAdded) + " keys and " + std::to_string(r.LanguagesAdded) + " languages added" +
+                                  (r.Problems.empty() ? std::string() : "; " + std::to_string(r.Problems.size()) + " skipped (see the Console)") +
+                                  ". Save to keep it.";
+                    for (const auto& p : r.Problems) ENGINE_WARN("String Tables import: {}", p);
+                }
+            }
+        }
+        ImGui::SetItemTooltip("Texts from a spreadsheet (as Export writes it): empty cells change nothing, new keys and language\n"
+                              "columns are added. One undo step; Save writes the tables.");
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("Edit")) {
@@ -634,6 +673,151 @@ void StringTableEditor::DrawNewLanguage() {
     ImGui::EndPopup();
 }
 
+// ------------------------------------------------------------------ CSV (translators' spreadsheets)
+namespace {
+    std::string CsvCell(const std::string& s) {
+        if (s.find_first_of(",;\t\"\r\n") == std::string::npos && (s.empty() || (s.front() != ' ' && s.back() != ' '))) return s;
+        std::string out = "\"";
+        for (char c : s) { if (c == '"') out += '"'; out += c; }
+        return out + "\"";
+    }
+    bool IsCategory(const std::string& c) {
+        return c == "zero" || c == "one" || c == "two" || c == "few" || c == "many" || c == "other";
+    }
+}
+
+std::vector<std::vector<std::string>> StringTableEditor::ParseCsv(const std::string& input) {
+    std::string text = input;
+    if (text.rfind("\xEF\xBB\xBF", 0) == 0) text.erase(0, 3);              // the BOM
+    // the separator: the first of , ; tab outside quotes on the header line
+    char sep = ',';
+    for (char c : text) {
+        if (c == '\n' || c == '"') break;
+        if (c == ',' || c == ';' || c == '\t') { sep = c; break; }
+    }
+    std::vector<std::vector<std::string>> rows;
+    std::vector<std::string> row;
+    std::string cell;
+    bool quoted = false, any = false;
+    for (size_t i = 0; i < text.size(); i++) {
+        const char c = text[i];
+        if (quoted) {
+            if (c == '"') {
+                if (i + 1 < text.size() && text[i + 1] == '"') { cell += '"'; i++; }
+                else quoted = false;
+            }
+            else cell += c;
+            continue;
+        }
+        if (c == '"') { quoted = true; any = true; }
+        else if (c == sep) { row.push_back(std::move(cell)); cell.clear(); any = true; }
+        else if (c == '\r') {}
+        else if (c == '\n') {
+            if (any || !cell.empty()) { row.push_back(std::move(cell)); rows.push_back(std::move(row)); }
+            row.clear(); cell.clear(); any = false;
+        }
+        else { cell += c; any = true; }
+    }
+    if (any || !cell.empty()) { row.push_back(std::move(cell)); rows.push_back(std::move(row)); }
+    return rows;
+}
+
+std::string StringTableEditor::ExportCsv() {
+    EnsureLoaded();
+    std::vector<const Table*> cols;
+    if (const Table* d = Find(m_Default)) cols.push_back(d);
+    for (const Table& t : m_Tables) if (t.Code != m_Default) cols.push_back(&t);
+    std::string out = "\xEF\xBB\xBF" "key";
+    for (const Table* t : cols) out += "," + CsvCell(t->Code);
+    out += "\r\n@name";
+    for (const Table* t : cols) out += "," + CsvCell(t->Name);
+    out += "\r\n";
+    static const char* order[] = { "zero", "one", "two", "few", "many", "other" };
+    for (const std::string& key : m_Keys) {
+        if (!IsPlural(key)) {
+            out += CsvCell(key);
+            for (const Table* t : cols) out += "," + CsvCell(t->Strings.contains(key) && t->Strings[key].is_string() ? t->Strings[key].get<std::string>() : std::string());
+            out += "\r\n";
+            continue;
+        }
+        std::set<std::string> cats;             // every category a language with this key uses
+        for (const Table* t : cols) if (t->Strings.contains(key)) for (const std::string& c : Categories(t->Code)) cats.insert(c);
+        for (const char* c : order) {
+            if (!cats.count(c)) continue;
+            out += CsvCell(key + "#" + c);
+            for (const Table* t : cols) {
+                std::string v;
+                if (t->Strings.contains(key)) {
+                    const ojson& j = t->Strings[key];
+                    if (j.is_object() && j.contains(c) && j[c].is_string()) v = j[c].get<std::string>();
+                    else if (j.is_string() && std::string(c) == "other") v = j.get<std::string>();
+                }
+                out += "," + CsvCell(v);
+            }
+            out += "\r\n";
+        }
+    }
+    return out;
+}
+
+bool StringTableEditor::ImportCsv(const std::string& text, CsvResult& r) {
+    EnsureLoaded();
+    r = CsvResult{};
+    const auto rows = ParseCsv(text);
+    if (rows.empty() || rows[0].empty()) { r.Problems.push_back("empty file"); return false; }
+    std::string head = rows[0][0];
+    std::transform(head.begin(), head.end(), head.begin(), [](unsigned char c) { return (char)std::tolower(c); });
+    if (head != "key") { r.Problems.push_back("the first cell must be \"key\" (the header row: key, then language codes)"); return false; }
+    // the language columns (an empty or bad header cell skips its column)
+    std::vector<std::string> codes;
+    std::map<std::string, std::string> names;
+    for (const auto& row : rows) if (!row.empty() && row[0] == "@name")
+        for (size_t c = 1; c < row.size() && c < rows[0].size(); c++) names[rows[0][c]] = row[c];
+    for (size_t c = 1; c < rows[0].size(); c++) {
+        std::string code = rows[0][c];
+        while (!code.empty() && code.back() == ' ') code.pop_back();
+        while (!code.empty() && code.front() == ' ') code.erase(0, 1);
+        if (code.empty()) { codes.push_back(""); continue; }
+        if (!Find(code)) {
+            if (AddLanguage(code, names.count(rows[0][c]) ? names[rows[0][c]] : code)) r.LanguagesAdded++;
+            else { r.Problems.push_back("column " + std::to_string(c + 1) + ": \"" + code + "\" isn't a language code"); code.clear(); }
+        }
+        codes.push_back(code);
+    }
+    for (size_t i = 1; i < rows.size(); i++) {
+        const auto& row = rows[i];
+        if (row.empty() || row[0].empty()) continue;
+        if (row[0] == "@name") {
+            for (size_t c = 1; c < row.size() && c - 1 < codes.size(); c++)
+                if (Table* t = Find(codes[c - 1]); t && !row[c].empty() && t->Name != row[c]) { t->Name = row[c]; r.Changed++; }
+            continue;
+        }
+        r.Rows++;
+        std::string key = row[0], cat;
+        if (const size_t hash = key.find('#'); hash != std::string::npos) { cat = key.substr(hash + 1); key = key.substr(0, hash); }
+        if (!ValidKey(key)) { r.Problems.push_back("row " + std::to_string(i + 1) + ": \"" + row[0] + "\" isn't a valid key"); continue; }
+        if (!cat.empty() && !IsCategory(cat)) { r.Problems.push_back("row " + std::to_string(i + 1) + ": \"" + cat + "\" isn't a plural category"); continue; }
+        if (std::find(m_Keys.begin(), m_Keys.end(), key) == m_Keys.end()) { if (AddKey(key)) r.KeysAdded++; }
+        for (size_t c = 1; c < row.size() && c - 1 < codes.size(); c++) {
+            const std::string& code = codes[c - 1];
+            if (code.empty() || row[c].empty()) continue;
+            if (cat.empty()) {
+                if (IsPlural(key)) { if (Form(code, key, "other") != row[c]) { SetForm(code, key, "other", row[c]); r.Changed++; } }
+                else if (!Has(code, key) || Text(code, key) != row[c]) { SetText(code, key, row[c]); r.Changed++; }
+            }
+            else {
+                const auto cats = Categories(code);
+                if (std::find(cats.begin(), cats.end(), cat) == cats.end()) continue;   // not a form this language has
+                if (!IsPlural(key)) SetPlural(key, true);
+                if (Form(code, key, cat) != row[c]) { SetForm(code, key, cat, row[c]); r.Changed++; }
+            }
+        }
+    }
+    RebuildKeys();
+    Commit();
+    return true;
+}
+
 // ------------------------------------------------------------------ self-test (MDB_STRINGS_TEST=1, Scripts/strings_test.lua)
 int RunStringTableSelfTest(const std::string& projectRoot, const std::string& projectAssets) {
     int pass = 0, fail = 0;
@@ -695,6 +879,34 @@ int RunStringTableSelfTest(const std::string& projectRoot, const std::string& pr
         StringTableEditor again(root);
         check("read back the same", again.Keys() == ed.Keys() && again.Text("sr", "items") == "{n} stvari" &&
               again.Form("sr", "items", "one") == "{n} stvar" && again.Text("de", "greeting") == "Hallo, {name}!" && !again.IsDirty());
+
+        // CSV: export, read back unchanged, then a translator's edited file
+        const std::string csv = again.ExportCsv();
+        const auto rows = StringTableEditor::ParseCsv(csv);
+        check("CSV export: BOM, the default language first", csv.rfind("\xEF\xBB\xBFkey,en,de,sr\r\n@name,English,Deutsch,Srpski\r\n", 0) == 0,
+              csv.substr(0, 60));
+        bool forms = false;
+        for (const auto& r : rows) if (r.size() == 4 && r[0] == "items#few" && r[3] == "{n} stvari" && r[1].empty()) forms = true;
+        check("CSV export: a plural key a row per category (empty where a language hasn't it)", forms);
+        StringTableEditor::CsvResult res;
+        check("CSV round trip changes nothing", again.ImportCsv(csv, res) && res.Changed == 0 && res.KeysAdded == 0 && res.Problems.empty() &&
+              !again.IsDirty(), std::to_string(res.Changed) + " changed");
+        const std::string edited =
+            "key;en;sr;fr\n@name;;;Fran\xC3\xA7" "ais\n"
+            "greeting;;\"Zdravo, \"\"{name}\"\"!\";\"Bonjour, {name}!\"\n"
+            "new.key;\"Line one, with a comma\nline two\";;\n"
+            "items#few;;{n} predmeta;\n"
+            "bad key;x;;\n";
+        check("CSV import (';', quotes, line breaks)", again.ImportCsv(edited, res) && res.Rows == 4 && res.LanguagesAdded == 1 &&
+              res.KeysAdded == 1 && res.Problems.size() == 1, std::to_string(res.Rows) + " rows, " + std::to_string(res.Problems.size()) + " problems");
+        check("imported texts", again.Text("sr", "greeting") == "Zdravo, \"{name}\"!" && again.Text("fr", "greeting") == "Bonjour, {name}!" &&
+              again.Text("en", "new.key") == "Line one, with a comma\nline two" && again.Form("sr", "items", "few") == "{n} predmeta");
+        check("empty cells leave texts alone", again.Text("en", "greeting") == "Hello, {name}!" &&
+              again.Form("sr", "items", "one") == "{n} stvar");
+        check("a new language column makes a table, named by @name", again.Languages().size() == 4 &&
+              again.ExportCsv().find("@name,English,Deutsch,Fran\xC3\xA7" "ais,Srpski\r\n") != std::string::npos);
+        check("one undo step", again.Undo() && !again.Has("en", "new.key") && again.Languages().size() == 3 && again.Text("sr", "greeting") == "Zdravo, {name}!");
+        check("no key header: refused", !again.ImportCsv("name,en\nx,y\n", res) && !res.Problems.empty());
     }
     auto& loc = Engine::Localization::Get();
     const std::string language = loc.Language();
