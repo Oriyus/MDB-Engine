@@ -164,7 +164,7 @@ namespace Engine {
     void Scene::GatherDecals(std::vector<Decal>& out) {
         out = Decals;
         for (auto [e, dc] : m_Registry.view<DecalComponent>().each()) {
-            if (!dc.Visible || dc.Alpha <= 0.0f || IsEditorHidden(e)) continue;
+            if (!dc.Visible || (dc.Alpha <= 0.0f && !dc.NormalMap) || IsEditorHidden(e)) continue;   // alpha 0 + a normal map = relief only
             Decal d;
             d.Kind = dc.Shape == Decal::Shape::Texture && !dc.Texture ? Decal::Shape::Square : dc.Shape;
             d.Texture = dc.Texture;
@@ -174,6 +174,9 @@ namespace Engine {
             d.Fill = dc.Fill;
             d.Softness = dc.Softness;
             d.Emission = dc.Emission;
+            d.NormalMap = dc.NormalMap;
+            d.NormalStrength = dc.NormalStrength;
+            d.OnGlass = dc.OnGlass;
             d.Box = GetWorldMatrix(e) * glm::scale(glm::mat4(1.0f), glm::max(dc.Size, glm::vec3(0.001f)));
             d.Position = glm::vec3(d.Box[3]);
             out.push_back(std::move(d));

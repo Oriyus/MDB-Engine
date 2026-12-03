@@ -1,5 +1,6 @@
 # Draws the example images into Examples/Assets/Textures (PNG with transparency): the UI coin icon, and a
-# fence (Cutout) and a stained-glass window (Blend) for see-through surfaces, light cookies, item icons and UI frames.
+# fence (Cutout) and a stained-glass window (Blend) for see-through surfaces, light cookies, item icons, UI frames
+# and a decal normal map.
 #   powershell -ExecutionPolicy Bypass -File Tools/generate_ui_images.ps1
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
@@ -199,3 +200,45 @@ $g.DrawRectangle((Pen (C 255 110 86 50) 2), 2, 2, 59, 59)
 $g.DrawLine((Pen (C 255 60 62 74) 2), 8, 8, 56, 8); $g.DrawLine((Pen (C 255 60 62 74) 2), 8, 8, 8, 56)
 $bmp.Save((Join-Path $out 'slot_frame.png'), [System.Drawing.Imaging.ImageFormat]::Png); $g.Dispose(); $bmp.Dispose()
 Write-Host "slot_frame.png"
+
+# ---- Decals/impact_normal.png: a tangent-space normal map (OpenGL style: green = up the image) of a dent with a
+# raised rim and cracks running out of it, flat at the edges (for normal-mapped decals: Scenes/decals.json)
+$decals = Join-Path $out 'Decals'
+New-Item -ItemType Directory -Force $decals | Out-Null
+$n = 256
+$hgt = New-Object 'double[,]' $n, $n
+$rng = New-Object System.Random 7
+$cracks = @(); for ($i = 0; $i -lt 7; $i++) { $cracks += @{ A = $i * 2 * [Math]::PI / 7 + $rng.NextDouble() * 0.5; Bend = ($rng.NextDouble() - 0.5) * 0.8; Len = 0.75 + $rng.NextDouble() * 0.2 } }
+for ($y = 0; $y -lt $n; $y++) {
+    for ($x = 0; $x -lt $n; $x++) {
+        $u = ($x + 0.5) / $n * 2 - 1; $v = ($y + 0.5) / $n * 2 - 1
+        $r = [Math]::Sqrt($u * $u + $v * $v)
+        $h = 0.0
+        if ($r -lt 0.42) { $h -= 0.55 * (1 - ($r / 0.42) * ($r / 0.42)) }
+        $h += 0.3 * [Math]::Exp(-[Math]::Pow(($r - 0.46) / 0.07, 2))
+        $ang = [Math]::Atan2($v, $u)
+        foreach ($c in $cracks) {
+            if ($r -lt 0.4 -or $r -gt $c.Len) { continue }
+            $da = $ang - ($c.A + $c.Bend * ($r - 0.4))
+            $da = [Math]::Atan2([Math]::Sin($da), [Math]::Cos($da))
+            $d = [Math]::Abs($da) * $r
+            $w = 0.018 * (1 - ($r - 0.4) / ($c.Len - 0.4))
+            if ($d -lt $w) { $h -= 0.12 * (1 - $d / $w) }
+        }
+        $h *= 1 - [Math]::Min(1, [Math]::Max(0, ($r - 0.85) / 0.15))
+        $hgt[$x, $y] = $h
+    }
+}
+$bmp = New-Object System.Drawing.Bitmap $n, $n
+$s = 18.0
+for ($y = 0; $y -lt $n; $y++) {
+    for ($x = 0; $x -lt $n; $x++) {
+        $dx = ($hgt[[Math]::Min($x + 1, $n - 1), $y] - $hgt[[Math]::Max($x - 1, 0), $y]) * $s
+        $dy = ($hgt[$x, [Math]::Min($y + 1, $n - 1)] - $hgt[$x, [Math]::Max($y - 1, 0)]) * $s
+        $nx = -$dx; $ny = $dy; $nz = 1.0                     # rows go down the image, green points up it
+        $l = [Math]::Sqrt($nx * $nx + $ny * $ny + $nz * $nz)
+        $bmp.SetPixel($x, $y, [System.Drawing.Color]::FromArgb(255, [int](($nx / $l * 0.5 + 0.5) * 255), [int](($ny / $l * 0.5 + 0.5) * 255), [int](($nz / $l * 0.5 + 0.5) * 255)))
+    }
+}
+$bmp.Save((Join-Path $decals 'impact_normal.png'), [System.Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose()
+Write-Host "Decals/impact_normal.png"

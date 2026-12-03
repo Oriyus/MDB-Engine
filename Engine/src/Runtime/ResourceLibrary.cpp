@@ -393,11 +393,14 @@ namespace Engine {
         r.TextureName = [this](const std::shared_ptr<Texture2D>& t) -> std::string {
             if (t && t == m_Checker) return "checker";
             for (const auto& [path, tex] : m_Textures) if (tex && t == tex) return "texture:" + path;
+            for (const auto& [key, tex] : m_DataTextures)        // linear maps from a file (not flipped or packed ones)
+                if (tex && t == tex && key.find('|') == std::string::npos) return "normal:" + key;
             return "";
         };
         r.FindTexture = [this](const std::string& n) -> std::shared_ptr<Texture2D> {
             if (n == "checker") return m_Checker;
             if (n.rfind("texture:", 0) == 0) return LoadTexture(n.substr(8));
+            if (n.rfind("normal:", 0) == 0) return LoadDataTexture(n.substr(7));   // linear (normal maps for decals)
             return nullptr;
         };
         r.LoadTerrain = [this](const std::string& path) { return LoadTerrain(path); };

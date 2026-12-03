@@ -6793,6 +6793,32 @@ private:
             }
             ImGui::DragFloat("Emission##decal", &d.Emission, 0.01f, 0.0f, 50.0f);
             ImGui::SetItemTooltip("Brightness: more than 1 glows (bloom)");
+            {   // relief: a normal map (linear) bends the shading of the surface under it
+                const auto registry = m_Resources->Registry();
+                std::string current = d.NormalMap ? registry.TextureName(d.NormalMap) : "(none)";
+                if (current.rfind("normal:", 0) == 0) current = current.substr(7);
+                if (ImGui::BeginCombo("Normal map##decal", current.c_str())) {
+                    if (ImGui::Selectable("(none)", !d.NormalMap)) d.NormalMap = nullptr;
+                    std::error_code ec;
+                    for (const auto& file : std::filesystem::recursive_directory_iterator(std::filesystem::u8path(Projects::Current().AssetDir()) / "Textures", ec)) {
+                        const std::string name = file.path().filename().string();
+                        if (name.find("normal") == std::string::npos && name.find("_n.") == std::string::npos) continue;
+                        const std::string rel = "Textures/" + std::filesystem::relative(file.path(), std::filesystem::u8path(Projects::Current().AssetDir()) / "Textures", ec).generic_string();
+                        if (AssetBrowser::KindOf(rel) != AssetBrowser::Kind::Texture) continue;
+                        if (ImGui::Selectable(rel.c_str(), current == rel))
+                            if (auto t = m_Resources->LoadDataTexture(rel)) d.NormalMap = t;
+                    }
+                    ImGui::EndCombo();
+                }
+                if (auto drop = AssetBrowser::AcceptDrop({ AssetBrowser::Kind::Texture }); !drop.empty())
+                    if (auto t = m_Resources->LoadDataTexture(drop)) d.NormalMap = t;
+                ImGui::SetItemTooltip("A tangent-space normal map (files named *normal*; or drop any image): the surface under the decal\n"
+                                      "is shaded as if bent by it, lit by the sun and the sky. With Alpha 0 the decal is only that relief.");
+                if (d.NormalMap) ImGui::SliderFloat("Relief##decal", &d.NormalStrength, 0.0f, 4.0f);
+            }
+            ImGui::Checkbox("On glass##decal", &d.OnGlass);
+            ImGui::SetItemTooltip("Also project onto see-through surfaces (glass, water) in the box. Costs a depth pass of the see-through\n"
+                                  "parts in frames that show such a decal.");
             if (ImGui::Button("Remove##decal")) e.Remove<DecalComponent>();
             ImGui::PopID();
         }

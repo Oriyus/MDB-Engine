@@ -718,10 +718,13 @@ scene.spawn_particles(self.position, { preset = "Sparks", count = 40 })   -- one
   <li>Drawn after the opaque scene and the sky, before glass. The renderer copies the depth buffer, draws each decal as a box, rebuilds each pixel's world position and keeps the ones inside.</li>
   <li>Fade on steep surfaces (walls, step risers) and towards the top and bottom of the box, so rings don't smear up walls.</li>
   <li>Shapes: circle, ring (an outlined circle), square (grid cells), texture. Outline thickness, inside fill, softness, emission (above 1 glows).</li>
-  <li>Not clickable; one instanced draw per texture. <code>scene.render_stats().decals</code> counts them.</li>
-  <li><b>Placed decals</b>: a <b>Decal</b> component (Create &gt; Decal, or Add Component) keeps one in the level, saved with the scene: a box on its entity (Box = width, reach, depth in the entity's space, scale included), any shape and setting of a scripted one. It projects along the box's own down axis, so turning the entity puts it on a wall or a slope, and it shows in Edit mode too. The selected one's box is outlined in amber with a line down the way it projects.</li>
+  <li>Not clickable; one instanced draw per texture (and normal map). <code>scene.render_stats().decals</code> counts them.</li>
+  <li><b>Normal maps</b> (relief): a tangent-space normal map (OpenGL style: green points up the image) bends the shading of the surface under the decal. The sun and the sky light it with the bent normal, compared with its own normal, and the result multiplies what is drawn there; the decal's colour then goes over that. With <b>alpha 0</b> a decal is only relief: cracks, dents, footprints. The relief doesn't know about shadows: in the shade it looks as if the sun reached it, only darker. Example: <code>Textures/Decals/impact_normal.png</code>, made by <code>Tools/generate_ui_images.ps1</code>.</li>
+  <li><b>On glass</b>: a decal with <i>on glass</i> is also projected onto see-through surfaces (glass, water) in its box, after the see-through pass. Their depth is drawn into a copy of the opaque depth, and the decal lands where a see-through surface is in front. This costs a depth pass of the see-through parts, only in frames that show such a decal with see-through parts in view (about 0.06 ms GPU at 1600 × 900 in the example). <code>render_stats().decals_on_glass</code> counts them.</li>
+  <li><b>Placed decals</b>: a <b>Decal</b> component (Create &gt; Decal, or Add Component) keeps one in the level, saved with the scene: a box on its entity (Box = width, reach, depth in the entity's space, scale included), any shape and setting of a scripted one, plus a normal map (Inspector: <i>Normal map</i> lists images named <code>*normal*</code>, or drop one; <i>Relief</i> = its strength) and <i>On glass</i>. It projects along the box's own down axis, so turning the entity puts it on a wall or a slope, and it shows in Edit mode too. The selected one's box is outlined in amber with a line down the way it projects.</li>
 </ul>
 <pre><code class="lua">decal.draw(target, { size = 3, shape = "ring", color = vec3(1, 0.3, 0.2), thickness = 0.08, fill = 0.25 })</code></pre>
+<p>Example: <code>Scenes/decals.json</code>: a dent and a relief-only crater on the floor, an impact on a wall (the box turned so its down axis goes into the wall) and a crack on a glass pane.</p>
 </section>
 
 <section class="doc" data-group="Engine" id="engine-physics">
@@ -1206,6 +1209,7 @@ function on_event(self, name, data) if name == "stream_loaded" then log(data.sce
 <tr><td><code>avoidance_test.lua</code></td><td>Characters steering round each other: head-on, crossing, round one that doesn't avoid and one standing still, eight swapping across a circle, priority, dodging away from a wall, a corridor, making way and holding ground (32; <code>MDB_SCENE=demo.json</code>)</td></tr>
 <tr><td><code>overlap_time_test.lua</code></td><td>Overlap queries (sphere, capsule, statics, triggers, ignore, characters, order, normals) and the time scale: half speed, hit-stop freezing and ending in real time, mouse delta (27; <code>MDB_SCENE=demo.json</code>)</td></tr>
 <tr><td><code>material_test.lua</code></td><td>Material files: values, variants, mesh slots from scripts, material.set, errors, save round trip (17; <code>MDB_SCENE=demo.json</code>)</td></tr>
+<tr><td><code>decal_relief_test.lua</code></td><td>Normal-mapped decals and decals on glass: settings, clamps, errors, relief-only decals drawn, the glass pass with a pane in view (not with it hidden, nor for decals that don't ask), <code>decal.draw</code> keys, saved in a prefab (14; <code>MDB_SCENE=demo.json</code>)</td></tr>
 <tr><td><code>decal_test.lua</code></td><td>Decal components (settings, clamps, errors, drawn with scripted decals, hidden, texture on and off, kept by a clone, removed) and particle motion vectors (moving sparks counted) (13; <code>MDB_SCENE=demo.json</code>)</td></tr>
 <tr><td><code>engine_features_test.lua</code></td><td>world_to_screen, decals, line of sight, cover, primitives, flash (22)</td></tr>
 <tr><td><code>fog_test.lua</code></td><td>Fog of war: reveal, explore, save / load, e.visible (17)</td></tr>
@@ -2035,6 +2039,9 @@ log(decal.count())
 local c = e:add_decal{ size = vec3(2, 1, 2), shape = "circle", color = vec3(0.2, 0.1, 0.05), alpha = 0.7, softness = 0.3 }
 c.texture = "Textures/stain.png"        -- an image: the shape becomes "texture" ("" clears it)
 c.visible = false                       -- shape, color, alpha, thickness, fill, softness, emission, size too
+c.normal_map = "Textures/Decals/impact_normal.png"   -- relief (read as linear data; "" clears it)
+c.normal_strength = 1.5                 -- 0..4
+c.on_glass = true                       -- also onto see-through surfaces in the box
 e:has("decal"); e:remove("decal")       -- add_decal's unknown keys, shapes and missing images are errors</code></pre>
 <table>
 <tr><th>Option</th><th>Meaning</th></tr>
@@ -2045,6 +2052,8 @@ e:has("decal"); e:remove("decal")       -- add_decal's unknown keys, shapes and 
 <tr><td><code>softness, emission</code></td><td>Edge blur (0.04), brightness (1; above 1 glows)</td></tr>
 <tr><td><code>rotation, height</code></td><td>Yaw in radians; how far up/down the box reaches (1 m)</td></tr>
 <tr><td><code>texture</code></td><td><code>"Textures/x.png"</code></td></tr>
+<tr><td><code>normal_map, normal_strength</code></td><td>A tangent-space normal map (relief; a missing file is an error) and its strength (1, at most 4). With <code>alpha = 0</code> the decal is only relief.</td></tr>
+<tr><td><code>on_glass</code></td><td>Also onto see-through surfaces in the box (false)</td></tr>
 </table>
 </section>
 

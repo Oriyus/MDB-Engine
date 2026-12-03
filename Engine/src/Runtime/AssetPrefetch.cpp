@@ -123,6 +123,7 @@ namespace Engine::AssetPrefetch {
                     return;
                 }
                 if (s.rfind("texture:", 0) == 0) { add(images, job.AssetDir + s.substr(8)); return; }
+                if (s.rfind("normal:", 0) == 0) { add(images, job.AssetDir + s.substr(7)); return; }
                 const std::string ext = LowerExt(s);
                 if (ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".tga" || ext == ".bmp") add(images, job.AssetDir + s);
                 else if (ext == ".terrain") add(terrains, job.AssetDir + s);

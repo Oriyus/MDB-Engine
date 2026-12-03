@@ -142,6 +142,8 @@ namespace Engine {
         std::unique_ptr<VolumetricFog> FogPass;
         std::chrono::steady_clock::time_point WindClock = std::chrono::steady_clock::now();   // advances Scene::WindTime
         uint32_t DepthCopy = 0, DepthCopyW = 0, DepthCopyH = 0;   // the scene depth, for decals to sample
+        uint32_t GlassDepth = 0, GlassDepthW = 0, GlassDepthH = 0, GlassFB = 0, GlassFBTex = 0;   // decals on glass: the see-through surfaces' depth
+        std::vector<Decal> GlassDecals;
         uint32_t SelDepth = 0, SelDepthW = 0, SelDepthH = 0;      // the depth of the solid scene, for the selection outline
         uint32_t ContactDepth = 0, ContactDepthW = 0, ContactDepthH = 0;   // the pre-pass depth, for contact shadows
 
@@ -169,6 +171,8 @@ namespace Engine {
 
         ~Impl() {
             if (DepthCopy) glDeleteTextures(1, &DepthCopy);
+            if (GlassDepth) glDeleteTextures(1, &GlassDepth);
+            if (GlassFB) glDeleteFramebuffers(1, &GlassFB);
             if (SceneColor) glDeleteTextures(1, &SceneColor);
             if (SelDepth) glDeleteTextures(1, &SelDepth);
             if (ContactDepth) glDeleteTextures(1, &ContactDepth);
@@ -895,8 +899,16 @@ namespace Engine {
             I.Gpu.Mark("sky");
             // Decals and fog both read the depth; it is copied once (after the opaque scene, the only depth writer)
             scene.GatherDecals(I.DecalList);                          // the scripts' and the placed ones
+            DecalRenderer::Light decalLight;                          // normal-mapped decals' relief: the sun against the sky
+            {
+                glm::vec3 sunColor(0.0f);
+                if (scene.SunLight(decalLight.SunDir, sunColor) && rendered) {
+                    const float lum = glm::dot(sunColor, glm::vec3(0.2126f, 0.7152f, 0.0722f));
+                    decalLight.Sun = std::min(lum / std::max(scene.AmbientIntensity, 0.05f), 20.0f);
+                }
+            }
             if (!I.DecalList.empty() && Mode != ViewMode::Solid)       // projected onto the opaque scene, under glass
-                I.Decals->Render(I.DecalList, view, depth(), I.HDR->GetWidth(), I.HDR->GetHeight(), *I.DecalShader);
+                I.Decals->Render(I.DecalList, view, depth(), I.HDR->GetWidth(), I.HDR->GetHeight(), *I.DecalShader, decalLight);
             I.Gpu.Mark("decals");
             {   // glass etc. over the sky; shader graphs there can read the opaque scene's depth (Scene Depth node)
                 PROFILE_SCOPE("Transparent pass");
@@ -929,6 +941,33 @@ namespace Engine {
                 scene.SeeThroughColor = 0;
             }
             I.Gpu.Mark("see-through");
+            // Decals on glass: only those that ask, and only with see-through parts in view. The see-through parts' depth
+            // (nearest, over the opaque depth) is drawn into a copy, and those decals are projected onto it where a
+            // see-through surface is in front of the opaque scene.
+            I.GlassDecals.clear();
+            if (!I.Draws->Transparent.empty() && Mode != ViewMode::Solid && !wireframe)
+                for (const Decal& d : I.DecalList) if (d.OnGlass) I.GlassDecals.push_back(d);
+            if (!I.GlassDecals.empty()) {
+                PROFILE_SCOPE("Decals on glass");
+                const uint32_t w = I.HDR->GetWidth(), h = I.HDR->GetHeight();
+                const uint32_t opaque = depth();
+                const uint32_t glass = I.CopyDepthInto(I.GlassDepth, I.GlassDepthW, I.GlassDepthH, w, h);
+                if (!I.GlassFB) glCreateFramebuffers(1, &I.GlassFB);
+                if (I.GlassFBTex != glass) {
+                    glNamedFramebufferTexture(I.GlassFB, GL_DEPTH_STENCIL_ATTACHMENT, glass, 0);
+                    glNamedFramebufferDrawBuffer(I.GlassFB, GL_NONE);
+                    I.GlassFBTex = glass;
+                }
+                glBindFramebuffer(GL_FRAMEBUFFER, I.GlassFB);
+                glEnable(GL_DEPTH_TEST);
+                glDepthFunc(GL_LESS);
+                glDepthMask(GL_TRUE);
+                glDisable(GL_BLEND);
+                scene.Render(view, *I.Prepass, *I.Draws, nullptr, nullptr, Scene::RenderPass::TransparentDepth);
+                I.HDR->Bind();
+                I.Decals->Render(I.GlassDecals, view, glass, w, h, *I.DecalShader, decalLight, opaque);
+                I.Gpu.Mark("decals on glass");
+            }
             if (VolFog.Enabled && rendered)                          // fog over the scene and the sky, under particles
                 I.FogPass->Render(scene, view, *I.VolFogMarch, *I.VolFogComposite, *I.Draws, &I.Shadows, I.Env.get(), depth(),
                                  I.HDR->GetWidth(), I.HDR->GetHeight(), VolFog);

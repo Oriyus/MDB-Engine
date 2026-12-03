@@ -7,7 +7,7 @@ namespace Engine {
     // finished frame's numbers in LastFrame (what scripts and the game read).
     // The finished frame's numbers (RenderStats::LastFrame). Outside RenderStats: clang won't use a nested type's
     // default member initializers in a static member of the enclosing class
-    struct RenderCounts { uint32_t DrawCalls = 0, Triangles = 0, Instances = 0, Culled = 0, ShadowSkipped = 0, StaticBatches = 0, StaticMerged = 0, Particles = 0, Decals = 0, Foliage = 0, LodReduced = 0, LodCulled = 0, TerrainLodReduced = 0, Lights = 0, LightsVisible = 0, LightsPerCluster = 0, ShadowedLights = 0, AtlasLights = 0, AtlasSmallest = 0, AtlasLargest = 0, AtlasUsed = 0, SunCascades = 0, SunCascadesDrawn = 0, Probes = 0, ProbeBakes = 0, ProbeCacheLoads = 0, OcclusionTested = 0, OcclusionCulled = 0, OcclusionPhase0 = 0, OcclusionPhase1 = 0, ShadowCastersTested = 0, ShadowCastersCulled = 0, ScreenReflections = 0, ParticleMotion = 0, SceneColorCopies = 0, AtlasLightsHidden = 0, TerrainLodMorphing = 0, GpuSceneParts = 0, GpuSceneDrawn = 0, GpuSceneCasters = 0; };
+    struct RenderCounts { uint32_t DrawCalls = 0, Triangles = 0, Instances = 0, Culled = 0, ShadowSkipped = 0, StaticBatches = 0, StaticMerged = 0, Particles = 0, Decals = 0, Foliage = 0, LodReduced = 0, LodCulled = 0, TerrainLodReduced = 0, Lights = 0, LightsVisible = 0, LightsPerCluster = 0, ShadowedLights = 0, AtlasLights = 0, AtlasSmallest = 0, AtlasLargest = 0, AtlasUsed = 0, SunCascades = 0, SunCascadesDrawn = 0, Probes = 0, ProbeBakes = 0, ProbeCacheLoads = 0, OcclusionTested = 0, OcclusionCulled = 0, OcclusionPhase0 = 0, OcclusionPhase1 = 0, ShadowCastersTested = 0, ShadowCastersCulled = 0, ScreenReflections = 0, ParticleMotion = 0, SceneColorCopies = 0, AtlasLightsHidden = 0, TerrainLodMorphing = 0, GpuSceneParts = 0, GpuSceneDrawn = 0, GpuSceneCasters = 0, DecalsOnGlass = 0; };
 
     struct RenderStats {
         using Counts = RenderCounts;
@@ -21,6 +21,7 @@ namespace Engine {
         static inline uint32_t StaticMerged = 0;  // objects they replace
         static inline uint32_t Particles = 0;     // particles drawn this frame
         static inline uint32_t Decals = 0;        // decals drawn this frame
+        static inline uint32_t DecalsOnGlass = 0; // of them, also drawn onto see-through surfaces
         static inline uint32_t ParticleMotion = 0; // particles drawn with motion vectors that moved since last frame
         static inline uint32_t SceneColorCopies = 0; // copies of the picture for Scene Color nodes (one per view that needs it)
         static inline uint32_t Foliage = 0;       // grass / flower clumps drawn this frame (FoliageRenderer)
@@ -50,8 +51,8 @@ namespace Engine {
         static inline Counts LastFrame;
 
         static void Reset() {
-            LastFrame = { DrawCalls, Triangles, Instances, Culled, ShadowSkipped, StaticBatches, StaticMerged, Particles, Decals, Foliage, LodReduced, LodCulled, TerrainLodReduced, Lights, LightsVisible, LightsPerCluster, ShadowedLights, AtlasLights, AtlasSmallest, AtlasLargest, AtlasUsed, SunCascades, SunCascadesDrawn, Probes, ProbeBakes, ProbeCacheLoads, OcclusionTested, OcclusionCulled, OcclusionPhase0, OcclusionPhase1, ShadowCastersTested, ShadowCastersCulled, ScreenReflections, ParticleMotion, SceneColorCopies, AtlasLightsHidden, TerrainLodMorphing, GpuSceneParts, GpuSceneDrawn, GpuSceneCasters };
-            DrawCalls = 0; Triangles = 0; Instances = 0; Culled = 0; ShadowSkipped = 0; StaticBatches = 0; StaticMerged = 0; Particles = 0; Decals = 0; Foliage = 0; LodReduced = 0; LodCulled = 0; TerrainLodReduced = 0; Lights = 0; LightsVisible = 0; LightsPerCluster = 0;
+            LastFrame = { DrawCalls, Triangles, Instances, Culled, ShadowSkipped, StaticBatches, StaticMerged, Particles, Decals, Foliage, LodReduced, LodCulled, TerrainLodReduced, Lights, LightsVisible, LightsPerCluster, ShadowedLights, AtlasLights, AtlasSmallest, AtlasLargest, AtlasUsed, SunCascades, SunCascadesDrawn, Probes, ProbeBakes, ProbeCacheLoads, OcclusionTested, OcclusionCulled, OcclusionPhase0, OcclusionPhase1, ShadowCastersTested, ShadowCastersCulled, ScreenReflections, ParticleMotion, SceneColorCopies, AtlasLightsHidden, TerrainLodMorphing, GpuSceneParts, GpuSceneDrawn, GpuSceneCasters, DecalsOnGlass };
+            DrawCalls = 0; Triangles = 0; Instances = 0; Culled = 0; ShadowSkipped = 0; StaticBatches = 0; StaticMerged = 0; Particles = 0; Decals = 0; DecalsOnGlass = 0; Foliage = 0; LodReduced = 0; LodCulled = 0; TerrainLodReduced = 0; Lights = 0; LightsVisible = 0; LightsPerCluster = 0;
             ShadowedLights = 0; AtlasLights = 0; AtlasSmallest = 0; AtlasLargest = 0; AtlasUsed = 0; SunCascades = 0; SunCascadesDrawn = 0; Probes = 0; ProbeBakes = 0; ProbeCacheLoads = 0; OcclusionTested = 0; OcclusionCulled = 0; OcclusionPhase0 = 0; OcclusionPhase1 = 0; ShadowCastersTested = 0; ShadowCastersCulled = 0; ScreenReflections = 0; ParticleMotion = 0; SceneColorCopies = 0; AtlasLightsHidden = 0; TerrainLodMorphing = 0; GpuSceneParts = 0; GpuSceneDrawn = 0; GpuSceneCasters = 0;
         }
     };

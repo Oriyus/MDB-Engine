@@ -23,6 +23,12 @@ namespace Engine {
         float Softness = 0.04f;            // edge blur (fraction of the half size)
         float Emission = 1.0f;             // brightness (> 1 glows with bloom)
         std::shared_ptr<Texture2D> Texture; // Shape::Texture: its alpha is the shape, its colour tints
+        // A tangent-space normal map (linear; +X along the box's X, green up the image = the box's -Z, as the texture
+        // shows): the surface under the decal is shaded as if bent by it (relief), its colour drawn over that. With
+        // Alpha 0 the decal is only the relief (cracks, dents).
+        std::shared_ptr<Texture2D> NormalMap;
+        float NormalStrength = 1.0f;
+        bool OnGlass = false;              // also projected onto see-through surfaces in its box (an extra depth pass)
         // Decal components: the unit box -> world (any rotation and scale, Size already in it); when set (Box[3][3] == 1)
         // it replaces Position / Yaw / Size
         glm::mat4 Box{ 0.0f };

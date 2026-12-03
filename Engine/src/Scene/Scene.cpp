@@ -1338,6 +1338,11 @@ namespace Engine {
         return false;
     }
 
+    bool Scene::SunLight(glm::vec3& dir, glm::vec3& color) {
+        bool shadows = false;
+        return FindSun(*this, dir, color, shadows);
+    }
+
     // ---------------------------------------------------------------- draw list (batching + instancing)
     namespace {
         // The six planes of a view-projection matrix (Gribb/Hartmann); a point p is inside when
@@ -2851,6 +2856,10 @@ namespace Engine {
         }
         if (pass == RenderPass::Selected) {     // the highlighted parts, blend state up to the caller
             drawBatches(list.Selected);
+            return;
+        }
+        if (pass == RenderPass::TransparentDepth) {
+            drawBatches(list.Transparent);
             return;
         }
 

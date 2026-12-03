@@ -112,7 +112,10 @@ namespace Engine {
         void RenderShadows(ShadowContext& ctx, const DrawList& list);
         // Opaque: opaque and cutout surfaces. Transparent: see-through (Blend) ones, sorted back to front,
         // drawn after the sky. Selected: the parts in DrawList::Selected (the editor's selection outline mask).
-        enum class RenderPass { Opaque, Transparent, Selected };
+        // TransparentDepth: the see-through parts with no state set (the caller's depth-only target: decals on glass)
+        enum class RenderPass { Opaque, Transparent, Selected, TransparentDepth };
+        // The first sun's direction (the way its light travels) and colour x intensity; false = none
+        bool SunLight(glm::vec3& dir, glm::vec3& color);
         void Render(const Camera& camera, Shader& shader, const DrawList& list, const ShadowContext* shadows = nullptr,
             const Environment* env = nullptr, RenderPass pass = RenderPass::Opaque);
 

@@ -272,6 +272,9 @@ namespace Engine {
             if (d.Fill != 0.0f) jd["fill"] = d.Fill;
             if (d.Softness != 0.04f) jd["softness"] = d.Softness;
             if (d.Emission != 1.0f) jd["emission"] = d.Emission;
+            if (d.NormalMap && res.TextureName) jd["normalMap"] = res.TextureName(d.NormalMap);
+            if (d.NormalStrength != 1.0f) jd["normalStrength"] = d.NormalStrength;
+            if (d.OnGlass) jd["glass"] = true;
             if (!d.Visible) jd["visible"] = false;
             j["decal"] = jd;
         }
@@ -790,6 +793,9 @@ namespace Engine {
             d.Fill = std::clamp(jd.value("fill", d.Fill), 0.0f, 1.0f);
             d.Softness = std::clamp(jd.value("softness", d.Softness), 0.0f, 1.0f);
             d.Emission = std::max(jd.value("emission", d.Emission), 0.0f);
+            if (jd.contains("normalMap") && res.FindTexture) d.NormalMap = res.FindTexture(jd.value("normalMap", std::string()));
+            d.NormalStrength = std::clamp(jd.value("normalStrength", d.NormalStrength), 0.0f, 4.0f);
+            d.OnGlass = jd.value("glass", false);
             d.Visible = jd.value("visible", true);
             e.Add<DecalComponent>(d);
         }

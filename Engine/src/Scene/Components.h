@@ -644,6 +644,9 @@ namespace Engine {
         glm::vec3 Color{ 1.0f };                     // sRGB
         float Alpha = 0.8f;
         float Thickness = 0.0f, Fill = 0.0f, Softness = 0.04f, Emission = 1.0f;
+        std::shared_ptr<Texture2D> NormalMap;        // relief (Decal::NormalMap)
+        float NormalStrength = 1.0f;
+        bool OnGlass = false;                        // also onto see-through surfaces
         bool Visible = true;
     };
 

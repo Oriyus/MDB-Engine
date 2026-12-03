@@ -34,15 +34,14 @@ namespace Engine {
     }
 
     void DecalRenderer::Render(const std::vector<Decal>& decals, const Camera& camera, uint32_t depthCopy,
-        uint32_t width, uint32_t height, Shader& shader) {
+        uint32_t width, uint32_t height, Shader& shader, const Light& light, uint32_t opaqueDepth) {
         if (decals.empty()) return;
 
-        // Untextured decals first (one draw), then one draw per texture
+        // Untextured decals first (one draw), then one draw per texture and normal map pair
         std::vector<size_t> order(decals.size());
         std::iota(order.begin(), order.end(), size_t(0));
-        std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) {
-            return decals[a].Texture.get() < decals[b].Texture.get();
-        });
+        auto key = [&](size_t i) { return std::make_pair(decals[i].Texture.get(), decals[i].NormalMap.get()); };
+        std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return key(a) < key(b); });
 
         std::vector<GpuDecal> gpu;
         gpu.reserve(decals.size());
@@ -55,7 +54,7 @@ namespace Engine {
             if (d.Box[3][3] == 1.0f) m = d.Box;          // a Decal component: its entity's placement
             const int shape = d.Kind == Decal::Shape::Square ? 1 : (d.Kind == Decal::Shape::Texture && d.Texture) ? 2 : 0;
             gpu.push_back({ m, glm::inverse(m), glm::vec4(d.Color, d.Alpha),
-                            glm::vec4((float)shape, d.Thickness, d.Fill, d.Softness), glm::vec4(d.Emission, 0, 0, 0) });
+                            glm::vec4((float)shape, d.Thickness, d.Fill, d.Softness), glm::vec4(d.Emission, d.NormalMap ? d.NormalStrength : 0.0f, 0, 0) });
         }
         const size_t bytes = gpu.size() * sizeof(GpuDecal);
         if (bytes > m_Capacity) m_Capacity = std::max(bytes, m_Capacity * 2);
@@ -68,10 +67,18 @@ namespace Engine {
         shader.SetVec2("u_ViewSize", glm::vec2((float)width, (float)height));
         shader.SetInt("u_Depth", 0);
         shader.SetInt("u_Texture", 1);                 // its own unit, even when unused
+        shader.SetInt("u_NormalMap", 2);
+        shader.SetInt("u_OpaqueDepth", 3);
+        shader.SetInt("u_GlassPass", opaqueDepth ? 1 : 0);
+        shader.SetVec3("u_SunDir", -glm::normalize(light.SunDir));   // towards the sun
+        shader.SetFloat("u_SunLight", light.Sun);
         glBindTextureUnit(0, depthCopy);
+        if (opaqueDepth) glBindTextureUnit(3, opaqueDepth);
 
+        // Premultiplied, and the destination scaled by 1 - alpha: a relief factor goes into alpha (the HDR target is
+        // floating point, so it may pass 1 or go below 0: brighter or darker than the surface was)
         glEnable(GL_BLEND);
-        glBlendFunci(0, GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        glBlendFunci(0, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
         glColorMaski(1, GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);   // not clickable: leave the entity IDs alone
         glDepthMask(GL_FALSE);
         glDisable(GL_DEPTH_TEST);                      // the shader compares against the depth itself
@@ -82,17 +89,21 @@ namespace Engine {
 
         size_t start = 0;
         while (start < order.size()) {
-            const Texture2D* tex = decals[order[start]].Texture.get();
+            const auto k = key(order[start]);
+            const Texture2D* tex = k.first;
             size_t end = start + 1;
-            while (end < order.size() && decals[order[end]].Texture.get() == tex) end++;
+            while (end < order.size() && key(order[end]) == k) end++;
             shader.SetInt("u_UseTexture", tex ? 1 : 0);
             if (tex) tex->Bind(1);
+            shader.SetInt("u_UseNormal", k.second ? 1 : 0);
+            if (k.second) k.second->Bind(2);
             shader.SetInt("u_Base", (int)start);
             glDrawArraysInstanced(GL_TRIANGLES, 0, 36, (GLsizei)(end - start));
             RenderStats::DrawCalls++;
             start = end;
         }
-        RenderStats::Decals += (uint32_t)decals.size();
+        if (opaqueDepth) RenderStats::DecalsOnGlass += (uint32_t)decals.size();
+        else RenderStats::Decals += (uint32_t)decals.size();
 
         glBindVertexArray(0);
         glCullFace(GL_BACK);

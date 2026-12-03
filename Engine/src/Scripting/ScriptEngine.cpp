@@ -382,6 +382,18 @@ namespace Engine {
             if (!t) throw std::runtime_error("can't load decal texture " + path);
             return t;
         }
+        // A decal's normal map: an image under Assets read as linear data ("normal:<path>"); a missing one is an error
+        std::shared_ptr<Texture2D> LuaDecalNormal(const std::string& path) const {
+            std::string name = path;
+            if (name.rfind("normal:", 0) != 0) name = "normal:" + (name.rfind("texture:", 0) == 0 ? name.substr(8) : name);
+            auto t = Resources.FindTexture ? Resources.FindTexture(name) : nullptr;
+            if (!t) throw std::runtime_error("can't load decal normal map " + path);
+            return t;
+        }
+        std::string DecalNormalName(const std::shared_ptr<Texture2D>& t) const {
+            std::string n = t && Resources.TextureName ? Resources.TextureName(t) : std::string();
+            return n.rfind("normal:", 0) == 0 ? n.substr(7) : n;
+        }
         // A physics query hit as a Lua table: entity, point, normal, distance, and bone (a ragdoll part's, else nil)
         sol::table HitTable(const RayHit& h) const {
             sol::table t = Lua->create_table_with("entity", Wrap(h.Entity), "point", h.Point, "normal", h.Normal, "distance", h.Distance);
@@ -985,7 +997,8 @@ namespace Engine {
                 if (opts) {
                     for (auto& [k, v] : *opts) {
                         const std::string key = k.is<std::string>() ? k.as<std::string>() : std::string("?");
-                        static const char* known[] = { "size", "shape", "texture", "color", "alpha", "thickness", "fill", "softness", "emission", "visible" };
+                        static const char* known[] = { "size", "shape", "texture", "color", "alpha", "thickness", "fill", "softness", "emission", "visible",
+                                                       "normal_map", "normal_strength", "on_glass" };
                         if (std::find_if(std::begin(known), std::end(known), [&](const char* n) { return key == n; }) == std::end(known))
                             throw std::runtime_error("add_decal: unknown key '" + key + "'");
                     }
@@ -999,6 +1012,9 @@ namespace Engine {
                     d.Softness = std::clamp(opts->get<sol::optional<float>>("softness").value_or(d.Softness), 0.0f, 1.0f);
                     d.Emission = std::max(opts->get<sol::optional<float>>("emission").value_or(d.Emission), 0.0f);
                     d.Visible = opts->get<sol::optional<bool>>("visible").value_or(true);
+                    if (auto nm = opts->get<sol::optional<std::string>>("normal_map")) d.NormalMap = nm->empty() ? nullptr : LuaDecalNormal(*nm);
+                    d.NormalStrength = std::clamp(opts->get<sol::optional<float>>("normal_strength").value_or(d.NormalStrength), 0.0f, 4.0f);
+                    d.OnGlass = opts->get<sol::optional<bool>>("on_glass").value_or(false);
                 }
                 e.Owner->Registry().emplace_or_replace<DecalComponent>(e.Handle, d);
                 return DecalRef{ e };
@@ -1506,7 +1522,7 @@ namespace Engine {
             const auto& c = RenderStats::LastFrame;
             return Lua->create_table_with("draw_calls", c.DrawCalls, "triangles", c.Triangles,
                 "instances", c.Instances, "culled", c.Culled, "shadow_skipped", c.ShadowSkipped, "particles", c.Particles,
-                "static_batches", c.StaticBatches, "static_merged", c.StaticMerged, "decals", c.Decals, "particle_motion", c.ParticleMotion, "scene_color_copies", c.SceneColorCopies, "atlas_lights_hidden", c.AtlasLightsHidden, "terrain_lod_morphing", c.TerrainLodMorphing, "foliage", c.Foliage,
+                "static_batches", c.StaticBatches, "static_merged", c.StaticMerged, "decals", c.Decals, "decals_on_glass", c.DecalsOnGlass, "particle_motion", c.ParticleMotion, "scene_color_copies", c.SceneColorCopies, "atlas_lights_hidden", c.AtlasLightsHidden, "terrain_lod_morphing", c.TerrainLodMorphing, "foliage", c.Foliage,
                 "lod_reduced", c.LodReduced, "lod_culled", c.LodCulled, "terrain_lod_reduced", c.TerrainLodReduced,
                 "lights", c.Lights, "lights_visible", c.LightsVisible, "lights_per_cluster", c.LightsPerCluster,
                 "shadowed_lights", c.ShadowedLights, "atlas_lights", c.AtlasLights, "atlas_smallest", c.AtlasSmallest,
@@ -2865,6 +2881,15 @@ namespace Engine {
             "emission", sol::property(
                 [](const DecalRef& d) { return d.E.Get<DecalComponent>().Emission; },
                 [](const DecalRef& d, float v) { d.E.Get<DecalComponent>().Emission = std::max(v, 0.0f); }),
+            "normal_map", sol::property(
+                [this](const DecalRef& d) { return DecalNormalName(d.E.Get<DecalComponent>().NormalMap); },
+                [this](const DecalRef& d, const std::string& v) { d.E.Get<DecalComponent>().NormalMap = v.empty() ? nullptr : LuaDecalNormal(v); }),
+            "normal_strength", sol::property(
+                [](const DecalRef& d) { return d.E.Get<DecalComponent>().NormalStrength; },
+                [](const DecalRef& d, float v) { d.E.Get<DecalComponent>().NormalStrength = std::clamp(v, 0.0f, 4.0f); }),
+            "on_glass", sol::property(
+                [](const DecalRef& d) { return d.E.Get<DecalComponent>().OnGlass; },
+                [](const DecalRef& d, bool v) { d.E.Get<DecalComponent>().OnGlass = v; }),
             "visible", sol::property(
                 [](const DecalRef& d) { return d.E.Get<DecalComponent>().Visible; },
                 [](const DecalRef& d, bool v) { d.E.Get<DecalComponent>().Visible = v; }));
@@ -3204,6 +3229,11 @@ namespace Engine {
                     if (!d.Texture) throw std::runtime_error("decal.draw: can't load texture " + *tex);
                     d.Kind = Decal::Shape::Texture;
                 }
+                if (auto nm = t.get<sol::optional<std::string>>("normal_map")) {
+                    d.NormalMap = LuaDecalNormal(*nm);
+                    d.NormalStrength = std::clamp(t.get<sol::optional<float>>("normal_strength").value_or(1.0f), 0.0f, 4.0f);
+                }
+                d.OnGlass = t.get<sol::optional<bool>>("on_glass").value_or(false);
             }
             ActiveScene->Decals.push_back(std::move(d));
         });
