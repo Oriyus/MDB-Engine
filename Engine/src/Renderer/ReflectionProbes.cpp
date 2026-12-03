@@ -197,7 +197,35 @@ namespace Engine {
         m_BakeAll = true;                        // lit.frag may have changed too
     }
 
+    void ReflectionProbes::AllocateCapture() {
+        if (m_FBO) return;
+        glCreateFramebuffers(1, &m_FBO);
+        glNamedFramebufferDrawBuffer(m_FBO, GL_COLOR_ATTACHMENT0);
+        glCreateVertexArrays(1, &m_VAO);
+        // The captures' own shadows: a small atlas (made on first use) and sun map
+        m_Atlas = std::make_unique<ShadowAtlas>(2048);
+        m_Sun = std::make_unique<DirectionalShadowMap>(1024);
+        m_Shadows.Atlas = m_Atlas.get();
+        m_Shadows.Sun = m_Sun.get();
+    }
+
+    void ReflectionProbes::PrepareCapture(const Shaders& shaders, const ShadowSettings& settings) {
+        AllocateCapture();
+        // Captures use a cheaper copy of the level's shadows (no caching across frames, no contact shadows)
+        m_Shadows.Settings = settings;
+        m_Shadows.Settings.AtlasSize = 2048;
+        m_Shadows.Settings.AtlasLights = std::min(settings.AtlasLights, 8);
+        m_Shadows.Settings.SunCacheFrom = 4;
+        m_Shadows.Settings.CascadeCount = std::min(settings.CascadeCount, 2);   // a 90 degree view at 256 px: two are plenty
+        m_Shadows.Settings.PointUpdateInterval = 1;
+        m_Shadows.Settings.ContactLength = 0.0f;
+        m_Shadows.Settings.CascadeDebug = false;
+        m_Shadows.PointDepth = shaders.PointDepth;
+        m_Shadows.SunDepth = shaders.SunDepth;
+    }
+
     void ReflectionProbes::Allocate() {
+        AllocateCapture();
         if (m_Array) return;
 #ifdef __EMSCRIPTEN__
         glCreateTextures(GL_TEXTURE_2D_ARRAY, 1, &m_Array);      // no cube arrays in WebGL2: six layers per probe
@@ -224,19 +252,10 @@ namespace Engine {
         glTextureParameteri(m_Capture, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
         glCreateTextures(GL_TEXTURE_2D, 1, &m_Depth);       // (a texture: the web build has no renderbuffers)
         glTextureStorage2D(m_Depth, 1, GL_DEPTH_COMPONENT32F, (GLsizei)CaptureSize, (GLsizei)CaptureSize);
-        glCreateFramebuffers(1, &m_FBO);
-        glNamedFramebufferDrawBuffer(m_FBO, GL_COLOR_ATTACHMENT0);
-        glCreateVertexArrays(1, &m_VAO);
 
         const std::string vs = m_ShaderDir + "cubebake.vert";
         m_Prefilter = std::make_unique<Shader>(vs, m_ShaderDir + "prefilter.frag");
         m_Irradiance = std::make_unique<Shader>(vs, m_ShaderDir + "irradiance.frag");
-
-        // The captures' own shadows: a small atlas (made on first use) and sun map
-        m_Atlas = std::make_unique<ShadowAtlas>(2048);
-        m_Sun = std::make_unique<DirectionalShadowMap>(1024);
-        m_Shadows.Atlas = m_Atlas.get();
-        m_Shadows.Sun = m_Sun.get();
     }
 
     void ReflectionProbes::Update(Scene& scene, const Shaders& shaders, const Environment* env, const ShadowSettings& settings) {
@@ -314,17 +333,7 @@ namespace Engine {
         }
         if (loaded) ENGINE_INFO("Reflection probes: {} from saved captures", loaded);
         if (pending.empty()) return;
-        // Captures use a cheaper copy of the level's shadows (no caching across frames, no contact shadows)
-        m_Shadows.Settings = settings;
-        m_Shadows.Settings.AtlasSize = 2048;
-        m_Shadows.Settings.AtlasLights = std::min(settings.AtlasLights, 8);
-        m_Shadows.Settings.SunCacheFrom = 4;
-        m_Shadows.Settings.CascadeCount = std::min(settings.CascadeCount, 2);   // a 90 degree view at 256 px: two are plenty
-        m_Shadows.Settings.PointUpdateInterval = 1;
-        m_Shadows.Settings.ContactLength = 0.0f;
-        m_Shadows.Settings.CascadeDebug = false;
-        m_Shadows.PointDepth = shaders.PointDepth;
-        m_Shadows.SunDepth = shaders.SunDepth;
+        PrepareCapture(shaders, settings);
         for (const Pending& p : pending) {
             // Bounces: each pass is lit by the probes as the pass before left them (this one included), so light that
             // came in once (a closed room lit by the sky in the first pass) dies away towards what really bounces
@@ -346,11 +355,10 @@ namespace Engine {
         }
     }
 
-    void ReflectionProbes::Bake(Scene& scene, const Shaders& shaders, const Environment* env, const glm::vec3& pos, uint32_t layer) {
+    void ReflectionProbes::DrawCube(Scene& scene, const Shaders& shaders, const Environment* env, const glm::vec3& pos,
+                                    uint32_t cube, uint32_t depth, uint32_t size) {
         const bool shadowsOn = m_Shadows.Settings.Enabled;
         for (Shader* s : { shaders.Lit, shaders.LitArea }) s->SetInt("u_ViewMode", 0);
-
-        // 1) The scene into each face of the capture
         for (int face = 0; face < 6; face++) {
             Camera cam(90.0f, 1.0f, 0.05f, 300.0f);
             const glm::mat4 v = glm::lookAt(glm::vec3(0.0f), kFaceDir[face], kFaceUp[face]);
@@ -360,13 +368,14 @@ namespace Engine {
             // this capture is drawn into its own cube, so there is no feedback loop; the array is written afterwards
             const uint32_t inView = RenderStats::Probes;
             Fill(scene, cam, *m_Draws);
+            if (FillExtra) FillExtra(scene, cam, *m_Draws);
             RenderStats::Probes = inView;            // the stat is the main view's
             if (shadowsOn) scene.RenderShadows(m_Shadows, *m_Draws);
 
-            glNamedFramebufferTextureLayer(m_FBO, GL_COLOR_ATTACHMENT0, m_Capture, 0, face);
-            glNamedFramebufferTexture(m_FBO, GL_DEPTH_ATTACHMENT, m_Depth, 0);
+            glNamedFramebufferTextureLayer(m_FBO, GL_COLOR_ATTACHMENT0, cube, 0, face);
+            glNamedFramebufferTexture(m_FBO, GL_DEPTH_ATTACHMENT, depth, 0);
             glBindFramebuffer(GL_FRAMEBUFFER, m_FBO);
-            glViewport(0, 0, (GLsizei)CaptureSize, (GLsizei)CaptureSize);
+            glViewport(0, 0, (GLsizei)size, (GLsizei)size);
             glDisable(GL_SCISSOR_TEST);
             glDisable(GL_BLEND);
             glEnable(GL_DEPTH_TEST);
@@ -385,6 +394,13 @@ namespace Engine {
             glBindFramebuffer(GL_FRAMEBUFFER, m_FBO);
             scene.Render(cam, lit, *m_Draws, ctx, env, Scene::RenderPass::Transparent);
         }
+        glNamedFramebufferTexture(m_FBO, GL_DEPTH_ATTACHMENT, 0, 0);
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    }
+
+    void ReflectionProbes::Bake(Scene& scene, const Shaders& shaders, const Environment* env, const glm::vec3& pos, uint32_t layer) {
+        // 1) The scene into each face of the capture
+        DrawCube(scene, shaders, env, pos, m_Capture, m_Depth, CaptureSize);
         glGenerateTextureMipmap(m_Capture);
 
         // 2) Prefiltered reflections (mips 0..4) and the diffuse irradiance (mip 5) into the probe's layer

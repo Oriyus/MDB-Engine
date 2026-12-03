@@ -187,6 +187,17 @@ namespace Engine {
         static constexpr int MaxProbes = 8;
         std::vector<Probe> Probes;
         uint32_t ProbeTexture = 0;        // the probes' cubemap array (ReflectionProbes)
+        // Light probe volumes for this view (LightProbeVolumes::Fill, the most specific first; desktop only)
+        struct Volume {
+            glm::mat4 Inv{ 1.0f };        // world -> the volume's box space (metres)
+            glm::vec4 Half{ 0.0f };       // xyz: half size, w: blend distance
+            glm::vec4 Grid{ 0.0f };       // points along x, y, z, first layer in VolumeTexture
+            glm::vec4 Params{ 0.0f };     // x: intensity
+        };
+        static constexpr int MaxVolumes = 4;
+        std::vector<Volume> Volumes;
+        uint32_t VolumeTexture = 0;       // the volumes' 3D atlas
+        glm::vec3 VolumeAtlas{ 1.0f };    // its size in texels
 
     private:
         uint32_t m_Buffers[2] = { 0, 0 };   // instances, indices

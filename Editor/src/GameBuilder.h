@@ -68,8 +68,8 @@ public:
 
     // The texture cache entries (Library/TextureCache, names without ".mdbtex") of the shipped images and of the
     // images inside shipped .glb files; *missing counts the images that have none
-    // The saved reflection probe captures (Library/ProbeCache/<id>.mdbprobe, Renderer/ReflectionProbes) of the probes in
-    // the shipped scenes that have one: paths relative to the project folder
+    // The saved reflection probe captures (Library/ProbeCache/<id>.mdbprobe, Renderer/ReflectionProbes) and light probe
+    // volume bakes (<id>.mdbvol, Renderer/LightProbeVolumes) of the shipped scenes that have one: paths relative to the project folder
     static std::vector<std::string> SavedProbes(const Engine::Project& project, const std::vector<std::string>& assets);
     static std::vector<std::string> CachedTextures(const Engine::Project& project, const std::string& engineDir,
                                                    const std::vector<std::string>& assets,

@@ -409,6 +409,19 @@ namespace Engine {
         uint32_t BakeRequest = 0;    // runtime: bumped to ask for a new bake (not saved)
     };
 
+    // A grid of light samples over a box (Renderer/LightProbeVolumes): surfaces inside, moving ones too, get the light
+    // that bounces around that spot instead of the sky's ambient light
+    struct LightProbeVolumeComponent {
+        glm::vec3 Size{ 10.0f, 4.0f, 10.0f };   // the box (local axes, scale applies)
+        float Spacing = 2.0f;                  // metres between points (grows if the grid would pass 32768 points)
+        float BlendDistance = 1.0f;            // fades out over this distance outside the box
+        float Intensity = 1.0f;
+        uint32_t BakeRequest = 0;              // runtime: bumped to ask for a new bake (not saved)
+        // runtime, written by the renderer: points in the grid, points baked of the bake running, usable
+        uint32_t Points = 0, Done = 0;
+        bool Ready = false, Baking = false;
+    };
+
     // An area light's shape (PointLightComponent::Shape; stored in scene files by name: "tube", "rect")
     enum class LightShape : int { Sphere = 0, Tube = 1, Rect = 2 };
     struct PointLightComponent {

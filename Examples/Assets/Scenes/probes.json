@@ -38,6 +38,8 @@
       "directionalLight": { "color": [1.0, 0.95, 0.85], "intensity": 3.0, "castShadows": true } },
     { "id": 7401000000000000014, "name": "Room Probe", "transform": { "position": [0, 1.5, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1] },
       "reflectionProbe": { "size": [8, 3, 8], "blendDistance": 0.3, "boxProjection": true, "intensity": 1.0, "diffuse": true } },
+    { "id": 7401000000000000016, "name": "Room Light Volume", "transform": { "position": [0, 1.5, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1] },
+      "lightVolume": { "size": [7.8, 2.9, 7.8], "spacing": 1.0, "blendDistance": 0.3, "intensity": 1.0 } },
     { "id": 7401000000000000015, "name": "Main Camera", "transform": { "position": [0, 1.6, 3.4], "rotation": [-0.12, 0, 0], "scale": [1, 1, 1] },
       "camera": { "fov": 70, "primary": true } }
   ],

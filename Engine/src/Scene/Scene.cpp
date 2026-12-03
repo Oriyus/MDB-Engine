@@ -775,6 +775,7 @@ namespace Engine {
         if (auto* c = m_Registry.try_get<TerrainComponent>(handle))          s.Terrain = *c;
         if (auto* c = m_Registry.try_get<GrassBlockerComponent>(handle))     s.GrassBlocker = *c;
         if (auto* c = m_Registry.try_get<ReflectionProbeComponent>(handle))  s.Probe = *c;
+        if (auto* c = m_Registry.try_get<LightProbeVolumeComponent>(handle)) s.LightVolume = *c;
         if (auto* c = m_Registry.try_get<BehaviorTreeComponent>(handle))     s.Behavior = *c;
         if (auto* c = m_Registry.try_get<LevelStreamComponent>(handle))      s.LevelStream = *c;
         if (auto* c = m_Registry.try_get<ReverbZoneComponent>(handle))       s.ReverbZone = *c;
@@ -815,6 +816,7 @@ namespace Engine {
         if (s.Terrain)          m_Registry.emplace<TerrainComponent>(e, *s.Terrain);
         if (s.GrassBlocker)     m_Registry.emplace<GrassBlockerComponent>(e, *s.GrassBlocker);
         if (s.Probe)            m_Registry.emplace<ReflectionProbeComponent>(e, *s.Probe);
+        if (s.LightVolume)      m_Registry.emplace<LightProbeVolumeComponent>(e, *s.LightVolume);
         if (s.Behavior)         m_Registry.emplace<BehaviorTreeComponent>(e, *s.Behavior);
         if (s.LevelStream)      m_Registry.emplace<LevelStreamComponent>(e, *s.LevelStream);
         if (s.ReverbZone)       m_Registry.emplace<ReverbZoneComponent>(e, *s.ReverbZone);
@@ -2654,6 +2656,25 @@ namespace Engine {
                 shader.SetVec4("u_ProbeParams" + idx, p.Params);
             }
         }
+
+        // Light probe volumes (unit 35, a 3D atlas; desktop only, not in shader graph programs)
+#ifndef __EMSCRIPTEN__
+        shader.SetInt("u_LightVolumes", 35);
+        const int volumes = (env && list.VolumeTexture) ? (int)std::min<size_t>(list.Volumes.size(), DrawList::MaxVolumes) : 0;
+        shader.SetInt("u_VolumeCount", volumes);
+        if (volumes > 0) {
+            glBindTextureUnit(35, list.VolumeTexture);
+            shader.SetVec3("u_VolumeAtlas", list.VolumeAtlas);
+            for (int i = 0; i < volumes; i++) {
+                const std::string idx = "[" + std::to_string(i) + "]";
+                const DrawList::Volume& v = list.Volumes[i];
+                shader.SetMat4("u_VolumeInv" + idx, v.Inv);
+                shader.SetVec4("u_VolumeHalf" + idx, v.Half);
+                shader.SetVec4("u_VolumeGrid" + idx, v.Grid);
+                shader.SetVec4("u_VolumeParams" + idx, v.Params);
+            }
+        }
+#endif
 
         // Point lights, built with the draw list. The direct slots (at most MaxDirect, the first entries of the list:
         // the most useful shadowed lights) are shaded from uniforms; every other light through the clusters (lights.glsl).

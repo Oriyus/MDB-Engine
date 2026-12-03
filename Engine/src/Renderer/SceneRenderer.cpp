@@ -18,6 +18,7 @@
 #include "Renderer/SSAO.h"
 #include "Renderer/Bloom.h"
 #include "Renderer/ReflectionProbes.h"
+#include "Renderer/LightProbeVolumes.h"
 #include "Scene/Scene.h"
 #include "Scene/Components.h"
 #include "Scene/SceneSerializer.h"
@@ -446,6 +447,7 @@ namespace Engine {
         std::unique_ptr<DrawList> Draws = std::make_unique<DrawList>();   // this frame's batches and instances
         std::unique_ptr<Environment> Env;
         std::unique_ptr<ReflectionProbes> Probes;   // reflection probes: captured scene cubemaps (ReflectionProbeComponent)
+        std::unique_ptr<LightProbeVolumes> Volumes; // light probe volumes: grids of baked light (LightProbeVolumeComponent)
         bool SSRVariant = false;                 // Lit / LitArea are compiled with MDB_SSR (screen-space reflections on)
         bool WebProbes = false;                  // the web build: Lit / LitArea are lit.frag's MDB_WEB_PROBES variant (the level has probes)
         std::unique_ptr<ShadowAtlas> Atlas;
@@ -466,6 +468,7 @@ namespace Engine {
             EnvPending = false;
             Splash::Status(EnvRequested.empty() ? std::string("Preparing the sky") : "Baking the sky (" + EnvRequested + ")");
             if (Probes) Probes->RequestBakeAll();    // the captures show the sky
+            if (Volumes) Volumes->RequestBakeAll();
             if (EnvRequested.empty()) Env->UseProcedural();
             else if (!Env->LoadHDR(AssetDir + "Environments/" + EnvRequested)) {
                 ENGINE_WARN("Environment '{}' could not be loaded, using the procedural sky", EnvRequested);
@@ -535,6 +538,9 @@ namespace Engine {
         I.Env = std::make_unique<Environment>(engineDir + "Shaders/");
         I.Probes = std::make_unique<ReflectionProbes>(engineDir + "Shaders/");
         I.Probes->SetCacheDir(assetDir.empty() ? std::string() : assetDir + "../Library/ProbeCache/");   // saved captures (Library is git-ignored)
+        I.Volumes = std::make_unique<LightProbeVolumes>(engineDir + "Shaders/");
+        I.Volumes->SetCacheDir(assetDir.empty() ? std::string() : assetDir + "../Library/ProbeCache/");
+        I.Probes->FillExtra = [v = I.Volumes.get()](Scene& s, const Camera& c, DrawList& l) { v->Fill(s, c, l); };   // captures see the volumes too
         I.EnvPending = true;      // the procedural sky, baked by the first Render, unless a scene asks for another first
                                   // (baking it here was thrown away by every scene with a sky map: about 35 ms at start)
 
@@ -638,7 +644,11 @@ namespace Engine {
             I.LitArea->Reload();
         }
 #endif
-        if (rendered) I.Probes->Update(scene, { I.Lit.get(), I.LitArea.get(), I.PointDepth.get(), I.SunDepth.get() }, I.Env.get(), I.Shadows.Settings);
+        if (rendered) {
+            const ReflectionProbes::Shaders capture{ I.Lit.get(), I.LitArea.get(), I.PointDepth.get(), I.SunDepth.get() };
+            I.Probes->Update(scene, capture, I.Env.get(), I.Shadows.Settings);
+            I.Volumes->Update(scene, *I.Probes, capture, I.Env.get(), I.Shadows.Settings);
+        }
         // lamp shadows behind walls (OcclusionCulling::TestLights, a few frames old): only while occlusion culling runs
         if (occlusion && I.Occlusion) I.Shadows.HiddenLights = I.Occlusion->HiddenLights();
         else I.Shadows.HiddenLights.clear();
@@ -664,8 +674,8 @@ namespace Engine {
             for (const ShadowView& sv : I.Draws->Views)
                 if (auto* c = entryOf(sv)) { c->Culled = c->Culled || sv.GpuCull; c->CullView = cameraView; }
         };
-        if (rendered) I.Probes->Fill(scene, camera, *I.Draws);
-        else { I.Draws->Probes.clear(); I.Draws->ProbeTexture = 0; }
+        if (rendered) { I.Probes->Fill(scene, camera, *I.Draws); I.Volumes->Fill(scene, camera, *I.Draws); }
+        else { I.Draws->Probes.clear(); I.Draws->ProbeTexture = 0; I.Draws->Volumes.clear(); I.Draws->VolumeTexture = 0; }
         I.Gpu.Mark("uploads");
         if (shadows && !shadowCull) {
             noteCulledLamps();
@@ -1077,6 +1087,7 @@ namespace Engine {
         SGProgram::ReloadAll();                // shader graph programs are made again from the new files on first use
         LightClusters::ReloadShader();
         I.Probes->ReloadShaders();
+        I.Volumes->ReloadShaders();
         if (I.Occlusion) I.Occlusion->Reload();
         if (I.Still) I.Still->Reload();
     }

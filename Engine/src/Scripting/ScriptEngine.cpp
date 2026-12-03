@@ -103,6 +103,7 @@ namespace Engine {
         struct CharRef  { ScriptEntity E; };
         struct CameraRef { ScriptEntity E; };
         struct ProbeRef { ScriptEntity E; };
+        struct LightVolumeRef { ScriptEntity E; };
         struct ReverbZoneRef { ScriptEntity E; };
         struct DecalRef { ScriptEntity E; };
         struct JointRef { ScriptEntity E; };
@@ -987,6 +988,27 @@ namespace Engine {
                 e.Owner->Registry().emplace_or_replace<ReflectionProbeComponent>(e.Handle, p);
                 return ProbeRef{ e };
             },
+            "light_volume", sol::readonly_property([](const ScriptEntity& e) -> sol::optional<LightVolumeRef> {
+                if (e.Has<LightProbeVolumeComponent>()) return LightVolumeRef{ e };
+                return sol::nullopt;
+            }),
+            "add_light_volume", [](const ScriptEntity& e, sol::optional<sol::table> opts) {
+                if (!e.Valid()) throw std::runtime_error("entity no longer exists");
+                LightProbeVolumeComponent v;
+                if (opts) {
+                    for (auto& [k, val] : *opts) {
+                        const std::string key = k.is<std::string>() ? k.as<std::string>() : std::string("?");
+                        if (key != "size" && key != "spacing" && key != "blend_distance" && key != "intensity")
+                            throw std::runtime_error("add_light_volume: unknown key '" + key + "'");
+                    }
+                    v.Size = glm::max(opts->get<sol::optional<glm::vec3>>("size").value_or(v.Size), glm::vec3(0.1f));
+                    v.Spacing = std::max(opts->get<sol::optional<float>>("spacing").value_or(v.Spacing), 0.1f);
+                    v.BlendDistance = std::max(opts->get<sol::optional<float>>("blend_distance").value_or(v.BlendDistance), 0.0f);
+                    v.Intensity = std::max(opts->get<sol::optional<float>>("intensity").value_or(v.Intensity), 0.0f);
+                }
+                e.Owner->Registry().emplace_or_replace<LightProbeVolumeComponent>(e.Handle, v);
+                return LightVolumeRef{ e };
+            },
             "decal", sol::readonly_property([](const ScriptEntity& e) -> sol::optional<DecalRef> {
                 if (e.Has<DecalComponent>()) return DecalRef{ e };
                 return sol::nullopt;
@@ -1228,6 +1250,7 @@ namespace Engine {
                 if (kind == "animator") return e.Has<AnimatorComponent>();
                 if (kind == "particles") return e.Has<ParticleEmitterComponent>();
                 if (kind == "probe") return e.Has<ReflectionProbeComponent>();
+                if (kind == "light_volume") return e.Has<LightProbeVolumeComponent>();
                 if (kind == "reverb_zone") return e.Has<ReverbZoneComponent>();
                 if (kind == "decal") return e.Has<DecalComponent>();
                 if (kind == "behavior") return e.Has<BehaviorTreeComponent>();
@@ -1253,6 +1276,7 @@ namespace Engine {
                 else if (kind == "animator") reg.remove<AnimatorComponent>(e.Handle);
                 else if (kind == "particles") reg.remove<ParticleEmitterComponent>(e.Handle);
                 else if (kind == "probe") reg.remove<ReflectionProbeComponent>(e.Handle);
+                else if (kind == "light_volume") reg.remove<LightProbeVolumeComponent>(e.Handle);
                 else if (kind == "reverb_zone") reg.remove<ReverbZoneComponent>(e.Handle);
                 else if (kind == "decal") reg.remove<DecalComponent>(e.Handle);
                 else if (kind == "behavior") reg.remove<BehaviorTreeComponent>(e.Handle);   // UpdateBehaviors stops the run
@@ -1535,6 +1559,7 @@ namespace Engine {
                 "atlas_largest", c.AtlasLargest, "atlas_used", c.AtlasUsed / 1000.0,
                 "sun_cascades", c.SunCascades, "sun_cascades_drawn", c.SunCascadesDrawn,
                 "probes", c.Probes, "probe_bakes", c.ProbeBakes, "probe_cache_loads", c.ProbeCacheLoads,
+                "light_volumes", c.LightVolumes, "light_volume_points", c.LightVolumePoints,
                 "occlusion_tested", c.OcclusionTested, "occlusion_culled", c.OcclusionCulled,
                 "occlusion_phase0", c.OcclusionPhase0, "occlusion_phase1", c.OcclusionPhase1,
                 "shadow_casters_tested", c.ShadowCastersTested, "shadow_casters_culled", c.ShadowCastersCulled,
@@ -2989,6 +3014,24 @@ namespace Engine {
                 [](const ProbeRef& p) { return p.E.Get<ReflectionProbeComponent>().Diffuse; },
                 [](const ProbeRef& p, bool v) { p.E.Get<ReflectionProbeComponent>().Diffuse = v; }),
             "bake", [](const ProbeRef& p) { p.E.Get<ReflectionProbeComponent>().BakeRequest++; });
+        lua.new_usertype<LightVolumeRef>("LightProbeVolume", sol::no_constructor,
+            "size", sol::property(
+                [](const LightVolumeRef& p) { return p.E.Get<LightProbeVolumeComponent>().Size; },
+                [](const LightVolumeRef& p, const glm::vec3& v) { p.E.Get<LightProbeVolumeComponent>().Size = glm::max(v, glm::vec3(0.1f)); }),
+            "spacing", sol::property(
+                [](const LightVolumeRef& p) { return p.E.Get<LightProbeVolumeComponent>().Spacing; },
+                [](const LightVolumeRef& p, float v) { p.E.Get<LightProbeVolumeComponent>().Spacing = std::max(v, 0.1f); }),
+            "blend_distance", sol::property(
+                [](const LightVolumeRef& p) { return p.E.Get<LightProbeVolumeComponent>().BlendDistance; },
+                [](const LightVolumeRef& p, float v) { p.E.Get<LightProbeVolumeComponent>().BlendDistance = std::max(v, 0.0f); }),
+            "intensity", sol::property(
+                [](const LightVolumeRef& p) { return p.E.Get<LightProbeVolumeComponent>().Intensity; },
+                [](const LightVolumeRef& p, float v) { p.E.Get<LightProbeVolumeComponent>().Intensity = std::max(v, 0.0f); }),
+            "points", sol::readonly_property([](const LightVolumeRef& p) { return p.E.Get<LightProbeVolumeComponent>().Points; }),
+            "baked", sol::readonly_property([](const LightVolumeRef& p) { return p.E.Get<LightProbeVolumeComponent>().Done; }),
+            "ready", sol::readonly_property([](const LightVolumeRef& p) { return p.E.Get<LightProbeVolumeComponent>().Ready; }),
+            "baking", sol::readonly_property([](const LightVolumeRef& p) { return p.E.Get<LightProbeVolumeComponent>().Baking; }),
+            "bake", [](const LightVolumeRef& p) { p.E.Get<LightProbeVolumeComponent>().BakeRequest++; });
 
         // ---- input (sampled once per frame, so pressed/released are exact frame edges)
         sol::table input = lua.create_named_table("input");

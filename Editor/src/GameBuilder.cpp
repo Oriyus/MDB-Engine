@@ -292,12 +292,17 @@ std::vector<std::string> GameBuilder::SavedProbes(const Engine::Project& project
         nlohmann::json j = nlohmann::json::parse(f, nullptr, false);
         if (j.is_discarded() || !j.contains("entities") || !j["entities"].is_array()) continue;
         for (const auto& e : j["entities"]) {
-            if (!e.is_object() || !e.contains("reflectionProbe") || !e.contains("id") || !e["id"].is_number_unsigned()) continue;
-            char name[32];
-            std::snprintf(name, sizeof(name), "%016llx.mdbprobe", (unsigned long long)e["id"].get<uint64_t>());
-            std::error_code ec;
-            if (!fs::exists(cache / name, ec) || !seen.insert(name).second) continue;
-            out.push_back(std::string("Library/ProbeCache/") + name);
+            if (!e.is_object() || !e.contains("id") || !e["id"].is_number_unsigned()) continue;
+            // reflection probe captures and light probe volume bakes (desktop only: the web player has no volumes)
+            for (const char* kind : { "reflectionProbe", "lightVolume" }) {
+                if (!e.contains(kind)) continue;
+                char name[32];
+                std::snprintf(name, sizeof(name), "%016llx.%s", (unsigned long long)e["id"].get<uint64_t>(),
+                              std::string(kind) == "lightVolume" ? "mdbvol" : "mdbprobe");
+                std::error_code ec;
+                if (!fs::exists(cache / name, ec) || !seen.insert(name).second) continue;
+                out.push_back(std::string("Library/ProbeCache/") + name);
+            }
         }
     }
     return out;

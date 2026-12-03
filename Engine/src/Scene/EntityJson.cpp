@@ -217,6 +217,10 @@ namespace Engine {
             j["reflectionProbe"] = { { "size", p.Size },{ "blendDistance", p.BlendDistance },{ "boxProjection", p.BoxProjection },
                                      { "intensity", p.Intensity },{ "diffuse", p.Diffuse } };
         }
+        if (e.Has<LightProbeVolumeComponent>()) {
+            const auto& v = e.Get<LightProbeVolumeComponent>();
+            j["lightVolume"] = { { "size", v.Size },{ "spacing", v.Spacing },{ "blendDistance", v.BlendDistance },{ "intensity", v.Intensity } };
+        }
         if (e.Has<VehicleComponent>()) {
             const auto& v = e.Get<VehicleComponent>();
             const VehicleComponent dv;
@@ -718,6 +722,15 @@ namespace Engine {
             p.Diffuse = jp.value("diffuse", p.Diffuse);
             e.Add<ReflectionProbeComponent>(p);
         }
+        if (j.contains("lightVolume") && j["lightVolume"].is_object()) {
+            const auto& jv = j["lightVolume"];
+            LightProbeVolumeComponent v;
+            if (jv.contains("size")) v.Size = glm::max(jv["size"].get<glm::vec3>(), glm::vec3(0.1f));
+            v.Spacing = std::max(jv.value("spacing", v.Spacing), 0.1f);
+            v.BlendDistance = std::max(jv.value("blendDistance", v.BlendDistance), 0.0f);
+            v.Intensity = std::max(jv.value("intensity", v.Intensity), 0.0f);
+            e.Add<LightProbeVolumeComponent>(v);
+        }
         if (j.contains("vehicle") && j["vehicle"].is_object()) {
             const auto& jv = j["vehicle"];
             VehicleComponent v;
@@ -964,6 +977,7 @@ namespace Engine {
         if (e.Has<TerrainComponent>())          e.Remove<TerrainComponent>();
         if (e.Has<GrassBlockerComponent>())     e.Remove<GrassBlockerComponent>();
         if (e.Has<ReflectionProbeComponent>())  e.Remove<ReflectionProbeComponent>();
+        if (e.Has<LightProbeVolumeComponent>()) e.Remove<LightProbeVolumeComponent>();
         if (e.Has<BehaviorTreeComponent>())     e.Remove<BehaviorTreeComponent>();
         if (e.Has<LevelStreamComponent>())      e.Remove<LevelStreamComponent>();
         if (e.Has<ReverbZoneComponent>())       e.Remove<ReverbZoneComponent>();

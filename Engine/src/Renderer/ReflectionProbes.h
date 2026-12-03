@@ -2,6 +2,7 @@
 #include "Renderer/Shadowmap.h"
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -56,6 +57,16 @@ namespace Engine {
         // The probes this camera may see (the nearest MaxProbes, smallest box first) into list.Probes / ProbeTexture
         void Fill(Scene& scene, const Camera& camera, DrawList& list);
         void RequestBakeAll() { m_BakeAll = true; }
+
+        // The capture itself, for others that capture the scene too (LightProbeVolumes): PrepareCapture makes the
+        // captures' draw list / shadow maps and takes a cheaper copy of the level's shadow settings; DrawCube draws the
+        // scene into the six faces of `cube` (a size x size cubemap, level 0; `depth` a DEPTH_COMPONENT32F 2D texture of
+        // that size) from pos, lit as a probe capture (probes, FillExtra), and leaves the default framebuffer bound.
+        void PrepareCapture(const Shaders& shaders, const ShadowSettings& settings);
+        void DrawCube(Scene& scene, const Shaders& shaders, const Environment* env, const glm::vec3& pos,
+                      uint32_t cube, uint32_t depth, uint32_t size);
+        // More lighting for capture cameras after the probes' Fill (SceneRenderer: the light probe volumes)
+        std::function<void(Scene&, const Camera&, DrawList&)> FillExtra;
         void ReloadShaders();
 
         uint32_t Texture() const { return m_Array; }
@@ -72,6 +83,7 @@ namespace Engine {
         bool LoadCached(uint64_t id, uint64_t key, uint32_t layer);
         void SaveCached(uint64_t id, uint64_t key, uint32_t layer);
         void Allocate();
+        void AllocateCapture();
         void Bake(Scene& scene, const Shaders& shaders, const Environment* env, const glm::vec3& pos, uint32_t layer);
 
         std::string m_ShaderDir;

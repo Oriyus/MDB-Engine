@@ -8,6 +8,7 @@
 #include "Renderer/Shader.h"
 #include "Renderer/Texture.h"
 #include "Renderer/Camera.h"
+#include "Renderer/LightProbeVolumes.h"
 #include "Renderer/LightClusters.h"
 #include "Renderer/OcclusionCulling.h"
 #include "Renderer/Mesh.h"
@@ -2013,6 +2014,14 @@ public:
                 const float d = std::sqrt((mouse.x - c.x) * (mouse.x - c.x) + (mouse.y - c.y) * (mouse.y - c.y));
                 if (d < kProbeIconRadius + 2.0f && d < bestDist) { bestDist = d; best = e; }
             }
+        if (m_ShowLightGizmos)
+            for (auto [e, v] : m_Scene.Registry().view<Engine::LightProbeVolumeComponent>().each()) {
+                if (m_Scene.IsEditorHidden(e)) continue;
+                ImVec2 c;
+                if (!ProjectToViewport(glm::vec3(m_Scene.GetWorldMatrix(e)[3]), origin, size, c)) continue;
+                const float d = std::sqrt((mouse.x - c.x) * (mouse.x - c.x) + (mouse.y - c.y) * (mouse.y - c.y));
+                if (d < kProbeIconRadius + 2.0f && d < bestDist) { bestDist = d; best = e; }
+            }
         // point lights: the lightbulb icon
         if (m_ShowLightGizmos) for (auto [e, light] : m_Scene.Registry().view<Engine::PointLightComponent>().each()) {
             if (m_Scene.IsEditorHidden(e)) continue;
@@ -2228,6 +2237,54 @@ public:
                 dl->AddCircleFilled(c, kProbeIconRadius, IM_COL32(40, 60, 80, 220), 20);
                 dl->AddCircleFilled(ImVec2(c.x - 2.5f, c.y - 2.5f), kProbeIconRadius * 0.4f, IM_COL32(230, 245, 255, 230), 12);
                 dl->AddCircle(c, kProbeIconRadius, col, 20, selected ? 2.0f : 1.2f);
+            }
+        }
+    }
+
+    // Light probe volumes: the box (amber), a diamond at its middle that picks it, and when selected the grid's points
+    // (green once baked, grey while not) and the blend box
+    void DrawLightVolumes(const ImVec2& origin, const ImVec2& size) {
+        using namespace Engine;
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        for (auto [e, v] : m_Scene.Registry().view<LightProbeVolumeComponent>().each()) {
+            if (m_Scene.IsEditorHidden(e)) continue;
+            const bool selected = IsSelected(e);
+            const ImU32 col = selected ? IM_COL32(255, 200, 90, 255) : IM_COL32(220, 170, 70, 140);
+            glm::vec3 t, s; glm::quat r;
+            Scene::Decompose(m_Scene.GetWorldMatrix(e), t, r, s);
+            const glm::mat4 M = glm::translate(glm::mat4(1.0f), t) * glm::mat4_cast(r);
+            const glm::vec3 half = glm::max(glm::abs(v.Size * s) * 0.5f, glm::vec3(0.05f));
+            auto box = [&](const glm::vec3& h, ImU32 c, float thick) {
+                glm::vec3 w[8];
+                for (int k = 0; k < 8; k++) w[k] = glm::vec3(M * glm::vec4(k & 1 ? h.x : -h.x, k & 2 ? h.y : -h.y, k & 4 ? h.z : -h.z, 1.0f));
+                static const int edges[12][2] = { {0,1},{2,3},{4,5},{6,7},{0,2},{1,3},{4,6},{5,7},{0,4},{1,5},{2,6},{3,7} };
+                for (const auto& ed : edges) {
+                    ImVec2 a, b;
+                    if (ProjectToViewport(w[ed[0]], origin, size, a) && ProjectToViewport(w[ed[1]], origin, size, b)) dl->AddLine(a, b, c, thick);
+                }
+            };
+            box(half, col, selected ? 2.0f : 1.0f);
+            if (selected) {
+                if (v.BlendDistance > 0.0f) box(half + glm::vec3(v.BlendDistance), (col & 0x00FFFFFFu) | (70u << 24), 1.0f);
+                uint32_t nx, ny, nz;
+                LightProbeVolumes::GridFor(half * 2.0f, v.Spacing, nx, ny, nz);
+                const uint32_t total = nx * ny * nz, step = std::max(1u, total / 3000);   // at most ~3000 dots
+                const ImU32 dot = v.Ready ? IM_COL32(120, 230, 140, 200) : IM_COL32(170, 170, 170, 160);
+                for (uint32_t i = 0; i < total; i += step) {
+                    const uint32_t ix = i % nx, iy = (i / nx) % ny, iz = i / (nx * ny);
+                    const glm::vec3 f((float)ix / (float)(nx - 1), (float)iy / (float)(ny - 1), (float)iz / (float)(nz - 1));
+                    ImVec2 p;
+                    if (ProjectToViewport(glm::vec3(M * glm::vec4(-half + f * half * 2.0f, 1.0f)), origin, size, p))
+                        dl->AddCircleFilled(p, 1.6f, (v.Baking && i >= v.Done) ? IM_COL32(170, 170, 170, 160) : dot, 6);
+                }
+            }
+            ImVec2 c;
+            if (ProjectToViewport(t, origin, size, c)) {
+                const float R = kProbeIconRadius;
+                const ImVec2 q[4] = { { c.x, c.y - R }, { c.x + R, c.y }, { c.x, c.y + R }, { c.x - R, c.y } };
+                dl->AddConvexPolyFilled(q, 4, IM_COL32(80, 60, 30, 220));
+                dl->AddPolyline(q, 4, col, ImDrawFlags_Closed, selected ? 2.0f : 1.2f);
+                dl->AddCircleFilled(c, 2.5f, col, 8);
             }
         }
     }
@@ -3162,6 +3219,12 @@ private:
             e.Add<ReflectionProbeComponent>();
             place(e);
             e.Get<TransformComponent>().Position.y += 1.5f;   // eye height: the capture point is the box's middle
+        }
+        if (ImGui::MenuItem("Light Probe Volume")) {            // bounced light for everything inside a box, moving things too
+            Entity e = m_Scene.CreateEntity("Light Probe Volume");
+            e.Add<LightProbeVolumeComponent>();
+            place(e);
+            e.Get<TransformComponent>().Position.y += 2.0f;   // the box standing on the ground
         }
         if (ImGui::MenuItem("Rect Light")) {
             Entity e = m_Scene.CreateEntity("Rect Light");
@@ -5716,7 +5779,7 @@ private:
         if (!m_ViewingGame) DrawJoints(origin, size);
         if (!m_ViewingGame) DrawRagdolls(origin, size);
         if (!m_ViewingGame && m_ShowFrustums) DrawCameraFrustums(origin, size);
-        if (!m_ViewingGame && m_ShowLightGizmos) { DrawReflectionProbes(origin, size); DrawSunGizmos(origin, size); DrawPointLightGizmos(origin, size); }
+        if (!m_ViewingGame && m_ShowLightGizmos) { DrawReflectionProbes(origin, size); DrawLightVolumes(origin, size); DrawSunGizmos(origin, size); DrawPointLightGizmos(origin, size); }
         if (!m_ViewingGame && m_ShowGrassBlockers) DrawGrassBlockers(origin, size);
         if (!m_ViewingGame) DrawLevelStreams(origin, size);
         if (!m_ViewingGame) DrawReverbZones(origin, size);
@@ -5822,6 +5885,8 @@ private:
                             if (inBox(glm::vec3(m_Scene.GetWorldMatrix(le)[3]))) AddToSelection(le);
                         for (auto [pe, pp] : m_Scene.Registry().view<Engine::ReflectionProbeComponent>().each())
                             if (inBox(glm::vec3(m_Scene.GetWorldMatrix(pe)[3]))) AddToSelection(pe);
+                        for (auto [ve, vv] : m_Scene.Registry().view<Engine::LightProbeVolumeComponent>().each())
+                            if (inBox(glm::vec3(m_Scene.GetWorldMatrix(ve)[3]))) AddToSelection(ve);
                     }
                     if (m_ShowGrassBlockers)
                         for (auto [ge, gb] : m_Scene.Registry().view<Engine::GrassBlockerComponent>().each())
@@ -6897,6 +6962,30 @@ private:
             ImGui::PopID();
         }
 
+        if (e.Has<LightProbeVolumeComponent>() && ImGui::CollapsingHeader("Light Probe Volume", ImGuiTreeNodeFlags_DefaultOpen)) {
+            auto& v = e.Get<LightProbeVolumeComponent>();
+            ImGui::PushID("lightvolume");
+            if (ImGui::DragFloat3("Box size", &v.Size.x, 0.05f, 0.1f, 2000.0f, "%.2f m")) v.Size = glm::max(v.Size, glm::vec3(0.1f));
+            ImGui::SetItemTooltip("The area it lights, centred on the entity (its rotation and scale apply)");
+            if (ImGui::DragFloat("Spacing", &v.Spacing, 0.02f, 0.1f, 50.0f, "%.2f m")) v.Spacing = std::max(v.Spacing, 0.1f);
+            ImGui::SetItemTooltip("Metres between the points that hold the light. Smaller: finer light, a longer bake");
+            ImGui::DragFloat("Blend distance", &v.BlendDistance, 0.01f, 0.0f, 100.0f, "%.2f m");
+            ImGui::DragFloat("Intensity", &v.Intensity, 0.01f, 0.0f, 10.0f, "%.2f");
+            uint32_t nx, ny, nz;
+            glm::vec3 t, s; glm::quat r;
+            Scene::Decompose(m_Scene.GetWorldMatrix(e.GetHandle()), t, r, s);
+            LightProbeVolumes::GridFor(glm::abs(v.Size * s), v.Spacing, nx, ny, nz);
+            ImGui::TextDisabled("%u x %u x %u = %u points", nx, ny, nz, nx * ny * nz);
+            if (v.Baking) {
+                ImGui::ProgressBar(v.Points ? (float)v.Done / (float)v.Points : 0.0f, ImVec2(-1, 0));
+            } else ImGui::TextDisabled(v.Ready ? "Baked" : "Not baked (Rendered view bakes it)");
+            if (ImGui::Button("Bake")) v.BakeRequest++;
+            ImGui::SetItemTooltip("Bake again (it bakes by itself when it moves, changes size or the sky changes)");
+            ImGui::SameLine();
+            if (ImGui::Button("Remove##lightvolume")) e.Remove<LightProbeVolumeComponent>();
+            ImGui::PopID();
+        }
+
         if (e.Has<GrassBlockerComponent>() && ImGui::CollapsingHeader("Grass Blocker", ImGuiTreeNodeFlags_DefaultOpen)) {
             auto& b = e.Get<GrassBlockerComponent>();
             ImGui::PushID("grassblocker");
@@ -7379,6 +7468,7 @@ private:
             if (!e.Has<FoliageComponent>() && ImGui::MenuItem("Foliage")) e.Add<FoliageComponent>();
             if (!e.Has<GrassBlockerComponent>() && ImGui::MenuItem("Grass Blocker")) e.Add<GrassBlockerComponent>();
             if (!e.Has<ReflectionProbeComponent>() && ImGui::MenuItem("Reflection Probe")) e.Add<ReflectionProbeComponent>();
+            if (!e.Has<LightProbeVolumeComponent>() && ImGui::MenuItem("Light Probe Volume")) e.Add<LightProbeVolumeComponent>();
             if (!e.Has<BehaviorTreeComponent>() && ImGui::MenuItem("Behavior Tree")) e.Add<BehaviorTreeComponent>();
             if (!e.Has<LevelStreamComponent>() && ImGui::MenuItem("Level Stream")) e.Add<LevelStreamComponent>();
             if (!e.Has<ReverbZoneComponent>() && ImGui::MenuItem("Reverb Zone")) e.Add<ReverbZoneComponent>();

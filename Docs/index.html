@@ -571,6 +571,20 @@ local s = scene.render_stats()   -- s.probes: probes the camera uses; s.probe_ba
                                  -- s.probe_cache_loads: taken from saved captures last frame</code></pre>
 <p>Example: <code>Scenes/probes.json</code> (a closed room with a doorway, a chrome and a gold ball). <code>Scripts/probe_test.lua</code> checks when probes are captured, when a saved capture is used, and the Lua side (18 checks: <code>MDB_SCENE=demo.json MDB_AUTOPLAY=1 MDB_TEST_SCRIPT=Scripts/probe_test.lua</code>).</p>
 </section>
+<section class="doc" data-group="Engine" id="engine-light-volumes">
+<h2>Light probe volumes</h2>
+<p>A <b>Light Probe Volume</b> (Create &gt; Light Probe Volume, or Add Component) fills a box with a grid of points, each holding the light that arrives there from six directions. Every surface inside the box, moving objects and characters included, takes its diffuse ambient light from the nearest points instead of the sky, so a character walking from a sunny yard into a dim room darkens with it and picks up the colour of the walls around it. Reflection probes give the same kind of light to the surfaces of a room, but one value for the whole box; a volume changes from point to point.</p>
+<p><b>Settings:</b> <b>Box size</b> (centred on the entity; its rotation and scale apply), <b>Spacing</b> (metres between points: smaller is finer and takes longer to bake; at most 64 points along an axis and 32,768 in all, the spacing grows to stay under that), <b>Blend distance</b> (it fades out over this distance outside the box) and <b>Intensity</b>. The Inspector shows the grid size and, while baking, a progress bar. Selected, the Viewport draws the grid's points: grey until baked, green once baked.</p>
+<p><b>Baking</b> happens in the Rendered view and in the game, a few points a frame (at most 12, or about 6 ms), so the editor keeps running. Each point is a small capture of the scene in every direction, lit like a reflection probe capture: the sun, the lamps, the sky and the reflection probes. A new volume is used once all its points are done; a volume baked again keeps its old light until each point is replaced. It bakes again when it moves, its box or spacing changes, the sky changes, or you press <b>Bake</b>. Intensity and blend changes need no bake. Bakes are saved in <code>Library/ProbeCache/&lt;id&gt;.mdbvol</code>, keyed like reflection probe captures, so opening a level bakes nothing if the still parts of the level haven't changed. <b>Build Game</b> ships them too.</p>
+<p>Where volumes overlap, the smaller one wins. The camera uses up to 4 nearby volumes at a time. A volume replaces the diffuse light reflection probes give inside its box; reflections still come from the probes.</p>
+<pre><code>local v = e:add_light_volume{ size = vec3(8, 3, 8), spacing = 1, blend_distance = 0.5, intensity = 1 }   -- unknown keys are errors
+e.light_volume.spacing = 2          -- size, spacing, blend_distance, intensity
+e.light_volume:bake()
+print(e.light_volume.points, e.light_volume.baked, e.light_volume.ready, e.light_volume.baking)
+e:has("light_volume"); e:remove("light_volume")
+local s = scene.render_stats()      -- s.light_volumes: volumes the camera uses; s.light_volume_points: points baked last frame</code></pre>
+<p><b>Limits:</b> desktop only (not in the web build), not on shader graph materials, light can leak through walls thinner than the spacing, points inside walls see through them (keep walls on the box's faces or between points), moving objects present at bake time are baked in too, and nothing re-bakes when a Static mesh changes while editing (only at the next load or move). Example: <code>Scenes/probes.json</code> ("Room Light Volume"). <code>Scripts/light_volume_test.lua</code> checks the baking (17 checks).</p>
+</section>
 
 <section class="doc" data-group="Engine" id="engine-ssr">
 <h2>Screen-space reflections</h2>

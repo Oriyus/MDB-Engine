@@ -48,6 +48,7 @@ namespace Engine {
         std::optional<TerrainComponent>             Terrain;
         std::optional<GrassBlockerComponent>        GrassBlocker;
         std::optional<ReflectionProbeComponent>     Probe;
+        std::optional<LightProbeVolumeComponent>    LightVolume;
         std::optional<BehaviorTreeComponent>        Behavior;
         std::optional<LevelStreamComponent>         LevelStream;
         std::optional<ReverbZoneComponent>          ReverbZone;

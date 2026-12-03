@@ -547,6 +547,54 @@ void ProbeLighting(vec3 P, vec3 N, vec3 R, float rough, float ambient, inout vec
 }
 #endif
 
+// Light probe volumes (LightProbeVolumes): grids of points over boxes, each point the cosine-weighted mean light from
+// six world directions (an ambient cube), in one 3D atlas: a volume is a slab of layers starting at u_VolumeGrid.w,
+// each layer 6 blocks of nx x ny texels (block f = direction f). Blended by the normal's squares, it replaces the sky's
+// diffuse light (and what the reflection probes gave) inside the box, fading out over the blend distance; the most
+// specific (smallest) volumes come first, each taking its share of what the earlier left. Bakes hold the ambient
+// intensity like probe captures (divided out here). Desktop only, not in shader graph programs (samplers).
+#if !defined(MDB_WEB) && !defined(MDB_GRAPH)
+uniform sampler3D u_LightVolumes;        // unit 35
+uniform int  u_VolumeCount;
+uniform mat4 u_VolumeInv[4];
+uniform vec4 u_VolumeHalf[4];            // xyz: half size, w: blend distance
+uniform vec4 u_VolumeGrid[4];            // points along x, y, z; first layer
+uniform vec4 u_VolumeParams[4];          // x: intensity
+uniform vec3 u_VolumeAtlas;
+
+vec3 VolumeDir(int i, vec3 g, float face) {
+    vec3 t = vec3(face * u_VolumeGrid[i].x + g.x + 0.5, g.y + 0.5, u_VolumeGrid[i].w + g.z + 0.5);
+    return textureLod(u_LightVolumes, t / u_VolumeAtlas, 0.0).rgb;
+}
+
+void VolumeLighting(vec3 P, vec3 N, float ambient, inout vec3 diffuseLight) {
+    if (u_VolumeCount <= 0) return;
+    vec3 diff = vec3(0.0);
+    float left = 1.0;
+    for (int i = 0; i < u_VolumeCount && i < 4; i++) {
+        vec3 lp = (u_VolumeInv[i] * vec4(P, 1.0)).xyz;
+        vec3 halfSize = u_VolumeHalf[i].xyz;
+        float outside = length(max(abs(lp) - halfSize, vec3(0.0)));
+        float w = 1.0;
+        if (outside > 0.0) {
+            if (outside >= u_VolumeHalf[i].w) continue;
+            w = 1.0 - smoothstep(0.0, u_VolumeHalf[i].w, outside);
+        }
+        w *= left;
+        vec3 n = u_VolumeGrid[i].xyz;
+        vec3 g = clamp((lp + halfSize) / (2.0 * halfSize) * (n - 1.0), vec3(0.0), n - 1.0);
+        vec3 n2 = N * N;
+        vec3 c = n2.x * VolumeDir(i, g, N.x >= 0.0 ? 0.0 : 1.0)
+               + n2.y * VolumeDir(i, g, N.y >= 0.0 ? 2.0 : 3.0)
+               + n2.z * VolumeDir(i, g, N.z >= 0.0 ? 4.0 : 5.0);
+        diff += w * c * u_VolumeParams[i].x / max(ambient, 1e-3);
+        left -= w;
+        if (left < 0.005) break;
+    }
+    diffuseLight = diff + diffuseLight * left;
+}
+#endif
+
 #ifdef MDB_GRAPH
 uniform float u_SceneWindTime;   // the scene clock (Time node)
 #endif
@@ -878,6 +926,9 @@ void main() {
     }
 #if !defined(MDB_WEB) || defined(MDB_WEB_PROBES)
     ProbeLighting(v_WorldPos, N, R, roughness, u_Ambient, diffuseLight, specularLight);
+#endif
+#if !defined(MDB_WEB) && !defined(MDB_GRAPH)
+    VolumeLighting(v_WorldPos, N, u_Ambient, diffuseLight);
 #endif
     vec3 ambientSpec = specularLight * u_Ambient;
 #if defined(MDB_SSR) && !defined(MDB_WEB) && !defined(MDB_GRAPH)
