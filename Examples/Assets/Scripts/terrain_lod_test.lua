@@ -1,5 +1,6 @@
 -- Checks terrain levels of detail (TerrainData::SelectLods, Scene::Lod.TerrainError): coarser chunks far away, none at
 -- error 0, more at a larger error or a smaller distance scale, fewer triangles drawn, heights untouched, the setting.
+-- Geomorphing is off here (levels change at once, so each step reads its own levels); terrain_morph_test.lua checks it.
 -- Run unattended:
 --   MDB_SCENE=terrain.json MDB_AUTOPLAY=1 MDB_TEST_SCRIPT=Scripts/terrain_lod_test.lua
 -- Prints "terrain_lod_test: PASS ..." / "FAIL ..." lines and a summary.
@@ -33,6 +34,7 @@ function on_create(self)
     cam:add_camera{ fov = 60, primary = true }
     cam:look_at(vec3(0, 0, -20))
     probeHeight = terrain.height(10, -30)
+    scene.terrain_morph(false)
 end
 
 function on_update(self, dt)

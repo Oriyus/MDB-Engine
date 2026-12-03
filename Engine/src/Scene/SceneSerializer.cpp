@@ -199,6 +199,7 @@ namespace Engine {
             root["settings"]["wind"] = { { "direction", m_Scene.Wind.Direction },{ "speed", m_Scene.Wind.Speed },{ "strength", m_Scene.Wind.Strength } };
             if (m_Scene.Lod.DistanceScale != 1.0f) root["settings"]["lod"]["distanceScale"] = m_Scene.Lod.DistanceScale;
             if (m_Scene.Lod.TerrainError != 1.0f) root["settings"]["lod"]["terrainError"] = m_Scene.Lod.TerrainError;
+            if (!m_Scene.Lod.TerrainMorph) root["settings"]["lod"]["terrainMorph"] = false;
             if (const auto& r = m_Scene.Reflections; !(r == Scene::ReflectionSettings{}))
                 root["settings"]["ssr"] = { { "enabled", r.Enabled },{ "intensity", r.Intensity },{ "maxDistance", r.MaxDistance },
                                             { "maxRoughness", r.MaxRoughness },{ "thickness", r.Thickness } };
@@ -295,6 +296,7 @@ namespace Engine {
                 if (auto it = root["settings"].find("lod"); it != root["settings"].end() && it->is_object()) {
                     lod.DistanceScale = std::max(it->value("distanceScale", lod.DistanceScale), 0.01f);
                     lod.TerrainError = std::max(it->value("terrainError", lod.TerrainError), 0.0f);
+                    lod.TerrainMorph = it->value("terrainMorph", true);
                 }
                 if (auto it = root["settings"].find("ssr"); it != root["settings"].end() && it->is_object()) {
                     ssr.Enabled = it->value("enabled", ssr.Enabled);

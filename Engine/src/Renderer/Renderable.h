@@ -48,6 +48,9 @@ namespace Engine {
         // A part (-1: all of it) as one indexed draw; false if it takes several draws or can't say (then it is never
         // occlusion-culled: Renderer/OcclusionCulling)
         virtual bool GetIndexedDraw(int32_t part, IndexedDraw& out) const { return false; }
+        // Right before any draw of it, also an indirect one through GetIndexedDraw's vertex array (terrain chunks set
+        // their geomorph values as constant vertex attributes here)
+        virtual void BeforeDraw() const {}
     };
 
 } // namespace Engine

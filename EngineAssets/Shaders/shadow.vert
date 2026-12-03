@@ -9,6 +9,21 @@ layout(location = 3) in ivec4 a_Bones;      // skinned meshes only
 layout(location = 4) in vec4 a_Weights;
 layout(location = 6) in vec4 a_Wind;         // wind weights (lit.vert)
 
+// Terrain geomorphing (TerrainData::SelectLods): per vertex the height change onto the next level's surface, the level
+// it goes at (99 never), its chunk edge (0..3 = -X, +X, -Z, +Z; -1 inside) and the normal's change; per chunk (constant
+// attributes, set before each chunk's draw) the edges' factors and the inside's factor + the level drawn. Other meshes
+// leave location 7 at its default 0: no change.
+layout(location = 7) in vec4 a_Morph;
+layout(location = 8) in vec3 a_MorphNormal;
+layout(location = 9) in vec4 a_MorphEdges;
+layout(location = 10) in vec2 a_MorphChunk;
+float TerrainMorph() {
+    if (a_Morph.x == 0.0 && a_MorphNormal == vec3(0.0)) return 0.0;
+    if (abs(a_Morph.y - a_MorphChunk.y) > 0.5) return 0.0;      // not one this level drops next
+    float e = a_Morph.z;
+    return e < -0.5 ? a_MorphChunk.x : e < 0.5 ? a_MorphEdges.x : e < 1.5 ? a_MorphEdges.y : e < 2.5 ? a_MorphEdges.z : a_MorphEdges.w;
+}
+
 // The same per-object data as lit.vert (DrawList)
 struct Instance {
     mat4  Model;
@@ -89,6 +104,7 @@ vec3 GraphOffset(vec3 worldPos, vec3 worldNormal, vec2 uv, float time) {
 void main() {
     Instance inst = FetchInstance(u_InstanceBase + gl_InstanceID);
     vec4 pos = vec4(a_Position, 1.0);
+    pos.y += a_Morph.x * TerrainMorph();      // terrain geomorphing, as lit.vert
     if (u_Skinned == 1) {
         mat4 skin = a_Weights.x * u_Bones[a_Bones.x] + a_Weights.y * u_Bones[a_Bones.y]
                   + a_Weights.z * u_Bones[a_Bones.z] + a_Weights.w * u_Bones[a_Bones.w];

@@ -102,7 +102,7 @@ namespace Engine {
         : Material(o.Material), m_Res(o.m_Res), m_SplatRes(o.m_SplatRes), m_Heights(o.m_Heights), m_Splat(o.m_Splat), m_Holes(o.m_Holes), m_EditRect(o.m_EditRect), m_EditPending(o.m_EditPending),
           m_Revision(o.m_Revision), m_HashRevision(o.m_HashRevision), m_Hash(o.m_Hash),
           m_RangeRevision(o.m_RangeRevision), m_Min(o.m_Min), m_Max(o.m_Max),
-          m_Chunks(o.m_Chunks), m_ChunksPerSide(o.m_ChunksPerSide), m_ChunkDirty(o.m_ChunkDirty), m_BuiltSize(o.m_BuiltSize),
+          m_Chunks(o.m_Chunks), m_ChunksPerSide(o.m_ChunksPerSide), m_EdgeX(o.m_EdgeX), m_EdgeZ(o.m_EdgeZ), m_ChunkDirty(o.m_ChunkDirty), m_BuiltSize(o.m_BuiltSize),
           m_SplatTex(o.m_SplatTex), m_SplatOwned(false), m_SplatDirty(o.m_SplatDirty), m_SplatRect(o.m_SplatRect) {}
 
     TerrainData::~TerrainData() = default;
@@ -719,18 +719,37 @@ namespace Engine {
 
         // One terrain chunk: its full-resolution vertices with the shared index lists (a part per level and stitch).
         // No CPU copies are kept (physics and grass read the heights).
+        // Geomorphing, per vertex (lit.vert / shadow.vert location 7, 8): x = height change onto the next level's
+        // surface, y = the level it goes at (99 = never), z = the chunk edge it lies on (0..3 = -X, +X, -Z, +Z; -1 inside);
+        // then the normal's change
+        struct MorphVertex { glm::vec4 Morph; glm::vec3 Normal; };
         class TerrainChunkMesh : public Renderable {
         public:
-            TerrainChunkMesh(const std::vector<Vertex>& vertices, std::shared_ptr<ChunkIndexSet> set,
-                const glm::vec3& mn, const glm::vec3& mx) : m_Set(std::move(set)), m_Min(mn), m_Max(mx) {
+            TerrainChunkMesh(const std::vector<Vertex>& vertices, const std::vector<MorphVertex>& morph,
+                std::shared_ptr<ChunkIndexSet> set, const glm::vec3& mn, const glm::vec3& mx) : m_Set(std::move(set)), m_Min(mn), m_Max(mx) {
                 auto vb = std::make_shared<VertexBuffer>(reinterpret_cast<const float*>(vertices.data()),
                     (uint32_t)(vertices.size() * sizeof(Vertex)));
                 vb->SetLayout({
                     { ShaderDataType::Float3 }, { ShaderDataType::Float3 }, { ShaderDataType::Float2 },
                     { ShaderDataType::UByte4Norm, 5 }, { ShaderDataType::UByte4Norm, 6 } });
+                auto mb = std::make_shared<VertexBuffer>(reinterpret_cast<const float*>(morph.data()),
+                    (uint32_t)(morph.size() * sizeof(MorphVertex)));
+                mb->SetLayout({ { ShaderDataType::Float4, 7 }, { ShaderDataType::Float3, 8 } });
                 m_VAO = std::make_unique<VertexArray>();
                 m_VAO->AddVertexBuffer(vb);
+                m_VAO->AddVertexBuffer(mb);
                 m_VAO->SetIndexBuffer(m_Set->Buffer);
+            }
+            // This frame's morph: the four edges' factors, the inside's, and the level drawn (SelectLods)
+            void SetMorph(const float* f, int level) const {
+                m_Edges = glm::vec4(f[0], f[1], f[2], f[3]);
+                m_Inside = glm::vec2(f[4], (float)level);
+            }
+            // Constant attributes 9 (edges) and 10 (inside, level): no other mesh reads them, and other meshes' morph
+            // attribute (7) is the default 0, so they never move
+            void BeforeDraw() const override {
+                glVertexAttrib4f(9, m_Edges.x, m_Edges.y, m_Edges.z, m_Edges.w);
+                glVertexAttrib4f(10, m_Inside.x, m_Inside.y, 0.0f, 0.0f);
             }
             void Draw() const override { DrawPart(0, 0); }
             void DrawInstanced(uint32_t count) const override { DrawPart(0, count); }
@@ -751,6 +770,7 @@ namespace Engine {
                 if (part >= m_Set->First.size()) part = 0;
                 const uint32_t count = m_Set->Count[part];
                 const void* offset = (const void*)(uintptr_t(m_Set->First[part]) * sizeof(uint32_t));
+                BeforeDraw();
                 RenderStats::DrawCalls++;
                 m_VAO->Bind();
                 if (instances == 0) {
@@ -766,10 +786,20 @@ namespace Engine {
             std::shared_ptr<ChunkIndexSet> m_Set;
             std::unique_ptr<VertexArray> m_VAO;
             glm::vec3 m_Min, m_Max;
+            mutable glm::vec4 m_Edges{ 0.0f };
+            mutable glm::vec2 m_Inside{ 0.0f };
         };
+
+        int TrailingZeros(int v) {
+            if (v == 0) return 99;
+            int t = 0;
+            while (!(v & 1)) { v >>= 1; t++; }
+            return t;
+        }
     }
 
-    uint32_t TerrainData::SelectLods(const glm::vec3& eye, const glm::vec3& axisScale, float pixelsPerMetre, float maxPixels) {
+    uint32_t TerrainData::SelectLods(const glm::vec3& eye, const glm::vec3& axisScale, float pixelsPerMetre, float maxPixels,
+                                      float dt, bool morph) {
         const int n = (int)m_ChunksPerSide;
         if (n == 0 || m_Chunks.size() != size_t(n) * n) return 0;
         std::vector<uint8_t> want(m_Chunks.size());
@@ -804,22 +834,191 @@ namespace Engine {
                     clampTo(x - 1, z); clampTo(x + 1, z); clampTo(x, z - 1); clampTo(x, z + 1);
                 }
         }
+        if (m_EdgeX.size() != size_t(n + 1) * n) { m_EdgeX.assign(size_t(n + 1) * n, 0.0f); m_EdgeZ.assign(size_t(n + 1) * n, 0.0f); }
+        m_Morphing = 0;
+        std::vector<uint8_t> before(m_Chunks.size());
+        std::vector<float> morphBefore(m_Chunks.size());
+        for (size_t i = 0; i < m_Chunks.size(); i++) { before[i] = m_Chunks[i].Level; morphBefore[i] = m_Chunks[i].Morph; }
+        auto at = [&](int x, int z) -> Chunk* { return (x < 0 || z < 0 || x >= n || z >= n) ? nullptr : &m_Chunks[size_t(z) * n + x]; };
+        // The edge on each side (0 -X, 1 +X, 2 -Z, 3 +Z) of chunk (x, z), and the neighbour there
+        auto edge = [&](int x, int z, int side) -> float& {
+            switch (side) {
+            case 0: return m_EdgeX[size_t(z) * (n + 1) + x];
+            case 1: return m_EdgeX[size_t(z) * (n + 1) + x + 1];
+            case 2: return m_EdgeZ[size_t(z) * n + x];
+            default: return m_EdgeZ[size_t(z + 1) * n + x];
+            }
+        };
+        auto across = [&](int x, int z, int side) { return at(x + (side == 1) - (side == 0), z + (side == 3) - (side == 2)); };
+        // An edge's morph is used while both sides are at the same level and both could draw the next one (else 0)
+        auto edgeLive = [&](const Chunk& c, const Chunk* o) {
+            return (!o || o->Level == c.Level) && c.Level + 1 < c.Levels && (!o || c.Level + 1 < o->Levels);
+        };
+        auto approach = [](float& v, float target, float step) {
+            const float old = v;
+            v = target > v ? std::min(target, v + step) : std::max(target, v - step);
+            return v != old;
+        };
+
+        const bool gated = morph && dt > 0.0f && maxPixels > 0.0f;
+        if (!gated) {
+            for (size_t i = 0; i < m_Chunks.size(); i++) { m_Chunks[i].Level = want[i]; m_Chunks[i].Wanted = want[i]; m_Chunks[i].Morph = 0.0f; }
+            std::fill(m_EdgeX.begin(), m_EdgeX.end(), 0.0f);
+            std::fill(m_EdgeZ.begin(), m_EdgeZ.end(), 0.0f);
+        }
+        else {
+            // How fast: a level per MorphSeconds, four times that while the level drawn is twice the error allowed
+            std::vector<float> step(m_Chunks.size());
+            for (size_t i = 0; i < m_Chunks.size(); i++) {
+                Chunk& c = m_Chunks[i];
+                c.Wanted = want[i];
+                c.Level = std::min<uint8_t>(c.Level, c.Levels - 1);
+                const glm::vec3 nearest = glm::clamp(eye, c.Min, c.Max);
+                const float distance = std::max(glm::length((nearest - eye) * axisScale), 1e-3f);
+                const bool urgent = c.Error[c.Level] * axisScale.y * pixelsPerMetre / distance > 2.0f * maxPixels;
+                step[i] = dt / MorphSeconds * (urgent ? 4.0f : 1.0f);
+                // inside: onto the coarser surface while it wants to go coarser, back while it wants finer or stays
+                if (approach(c.Morph, c.Wanted > c.Level && c.Level + 1 < c.Levels ? 1.0f : 0.0f, step[i])) m_Morphing++;
+            }
+            // edges: back to 0 if either side wants finer, else onto the coarser line if either wants coarser
+            for (int z = 0; z < n; z++)
+                for (int x = 0; x < n; x++)
+                    for (int side : { 0, 2 }) {
+                        const Chunk& c = *at(x, z);
+                        const Chunk* o = across(x, z, side);
+                        float& e = edge(x, z, side);
+                        if (!edgeLive(c, o)) { if (!o || o->Level == c.Level) e = 0.0f; continue; }
+                        const bool finer = c.Wanted < c.Level || (o && o->Wanted < o->Level);
+                        const bool coarser = c.Wanted > c.Level || (o && o->Wanted > o->Level);
+                        const size_t oi = o ? size_t(o - m_Chunks.data()) : size_t(z) * n + x;
+                        approach(e, !finer && coarser ? 1.0f : 0.0f, std::max(step[size_t(z) * n + x], step[oi]));
+                    }
+            for (int x = 0; x < n; x++) {                       // the +X border column and the +Z border row
+                for (int z = 0; z < n; z++) if (x == n - 1) {
+                    const Chunk& c = *at(x, z);
+                    float& e = edge(x, z, 1);
+                    if (!edgeLive(c, nullptr)) { e = 0.0f; continue; }
+                    approach(e, c.Wanted < c.Level ? 0.0f : c.Wanted > c.Level ? 1.0f : 0.0f, step[size_t(z) * n + x]);
+                }
+                const Chunk& c = *at(x, n - 1);
+                float& e = edge(x, n - 1, 3);
+                if (!edgeLive(c, nullptr)) { e = 0.0f; continue; }
+                approach(e, c.Wanted < c.Level ? 0.0f : c.Wanted > c.Level ? 1.0f : 0.0f, step[size_t(n - 1) * n + x]);
+            }
+            // Level changes, only where the morph is done (the dropped vertices already lie on the coarser surface, or
+            // the reappearing ones start there) and the neighbours stay within one level
+            for (int z = 0; z < n; z++)
+                for (int x = 0; x < n; x++) {
+                    Chunk& c = *at(x, z);
+                    const int L = c.Level;
+                    auto edgesAt = [&](float v) {
+                        for (int side = 0; side < 4; side++) {
+                            const Chunk* o = across(x, z, side);
+                            if (edgeLive(c, o) && edge(x, z, side) != v) return false;
+                        }
+                        return true;
+                    };
+                    auto neighbours = [&](int lo, int hi) {
+                        for (int side = 0; side < 4; side++) {
+                            const Chunk* o = across(x, z, side);
+                            if (o && (o->Level < lo || o->Level > hi)) return false;
+                        }
+                        return true;
+                    };
+                    if (c.Wanted > L && L + 1 < c.Levels && c.Morph >= 1.0f && edgesAt(1.0f) && neighbours(L, L + 2)) {
+                        c.Level = (uint8_t)(L + 1);
+                        c.Morph = 0.0f;
+                        for (int side = 0; side < 4; side++) {   // a coarser neighbour's edge, now shared: its next level's vertices unmoved
+                            const Chunk* o = across(x, z, side);
+                            if (!o || o->Level == L + 1) edge(x, z, side) = 0.0f;
+                        }
+                    }
+                    else if (c.Wanted < L && c.Morph <= 0.0f && edgesAt(0.0f) && neighbours(L - 2, L)) {
+                        c.Level = (uint8_t)(L - 1);
+                        c.Morph = 1.0f;                          // the vertices coming back start on the surface they leave
+                        for (int side = 0; side < 4; side++) {   // a finer neighbour's edge, now shared: folded = fully morphed
+                            const Chunk* o = across(x, z, side);
+                            if (!o || o->Level == L - 1) edge(x, z, side) = 1.0f;
+                        }
+                    }
+                }
+        }
+
         uint32_t reduced = 0;
         for (int z = 0; z < n; z++)
             for (int x = 0; x < n; x++) {
-                Chunk& c = m_Chunks[size_t(z) * n + x];
-                const uint8_t level = want[size_t(z) * n + x];
-                auto coarser = [&](int nx, int nz) {
-                    return nx >= 0 && nz >= 0 && nx < n && nz < n && want[size_t(nz) * n + nx] > level;
-                };
-                const uint8_t mask = (uint8_t)((coarser(x - 1, z) ? 1 : 0) | (coarser(x + 1, z) ? 2 : 0) |
-                                               (coarser(x, z - 1) ? 4 : 0) | (coarser(x, z + 1) ? 8 : 0));
-                c.LevelChanged = c.Level != level || c.Mask != mask;
-                c.Level = level;
+                const size_t i = size_t(z) * n + x;
+                Chunk& c = m_Chunks[i];
+                const uint8_t level = c.Level;
+                uint8_t mask = 0;
+                for (int side = 0; side < 4; side++) {
+                    const Chunk* o = across(x, z, side);
+                    if (o && o->Level > level) { mask |= (uint8_t)(1u << side); c.Drawn[side] = 1.0f; }   // folded
+                    else c.Drawn[side] = edgeLive(c, o) ? edge(x, z, side) : 0.0f;
+                }
+                c.Drawn[4] = level + 1 < c.Levels ? c.Morph : 0.0f;
+                // a morph moving changes the shape too: the shadows that see it are drawn again
+                c.LevelChanged = before[i] != level || c.Mask != mask || morphBefore[i] != c.Morph;
                 c.Mask = mask;
+                if (c.Geometry) static_cast<const TerrainChunkMesh*>(c.Geometry.get())->SetMorph(c.Drawn, level);
                 if (level > 0) reduced++;
             }
         return reduced;
+    }
+
+    glm::vec3 TerrainData::SampleNormal(int x, int z, float dx, float dz) const {
+        return glm::normalize(glm::vec3(-(At(x + 1, z) - At(x - 1, z)) / (2.0f * dx), 1.0f,
+                                        -(At(x, z + 1) - At(x, z - 1)) / (2.0f * dz)));
+    }
+
+    int TerrainData::MorphTarget(int x, int z, float& dh, glm::vec3* dn, float dx, float dz) const {
+        dh = 0.0f;
+        if (dn) *dn = glm::vec3(0.0f);
+        const int t = std::min(TrailingZeros(x), TrailingZeros(z));
+        if (t >= MaxLodLevels - 1) return 99;               // kept by every level
+        const int s = 2 << t;                               // the next level's spacing
+        const int x0 = x / s * s, z0 = z / s * s;
+        if (x0 + s > (int)m_Res - 1 || z0 + s > (int)m_Res - 1) return 99;
+        const float fx = float(x - x0) / s, fz = float(z - z0) / s;   // 0 or 1/2: on an edge or the a-d diagonal
+        auto surface = [&](float ha, float hb, float hc, float hd) {
+            return fz >= fx ? ha + fz * (hc - ha) + fx * (hd - hc) : ha + fx * (hb - ha) + fz * (hd - hb);
+        };
+        dh = surface(At(x0, z0), At(x0 + s, z0), At(x0, z0 + s), At(x0 + s, z0 + s)) - At(x, z);
+        if (dn) {
+            const glm::vec3 a = SampleNormal(x0, z0, dx, dz), b = SampleNormal(x0 + s, z0, dx, dz);
+            const glm::vec3 c = SampleNormal(x0, z0 + s, dx, dz), d = SampleNormal(x0 + s, z0 + s, dx, dz);
+            const glm::vec3 nrm = fz >= fx ? a + fz * (c - a) + fx * (d - c) : a + fx * (b - a) + fz * (d - b);
+            *dn = glm::normalize(nrm) - SampleNormal(x, z, dx, dz);
+        }
+        return t;
+    }
+
+    bool TerrainData::DrawnHeight(const glm::vec2& size, float x, float z, float& height) const {
+        const int n = (int)m_ChunksPerSide;
+        if (n == 0 || m_Chunks.size() != size_t(n) * n || size.x <= 0.0f || size.y <= 0.0f) return false;
+        const float g = (float)(m_Res - 1);
+        const float gx = (x / size.x + 0.5f) * g, gz = (z / size.y + 0.5f) * g;
+        if (gx < 0.0f || gz < 0.0f || gx > g || gz > g) return false;
+        const int cx = std::min((int)gx / (int)ChunkQuads, n - 1), cz = std::min((int)gz / (int)ChunkQuads, n - 1);
+        const Chunk& c = m_Chunks[size_t(cz) * n + cx];
+        if (!c.Geometry) return false;
+        const int sx = cx * (int)ChunkQuads, sz = cz * (int)ChunkQuads;
+        const int qx = std::min((int)ChunkQuads, (int)m_Res - 1 - sx), qz = std::min((int)ChunkQuads, (int)m_Res - 1 - sz);
+        const int s = 1 << c.Level;
+        const float lx = gx - sx, lz = gz - sz;
+        const int x0 = std::clamp((int)std::floor(lx / s) * s, 0, qx - s), z0 = std::clamp((int)std::floor(lz / s) * s, 0, qz - s);
+        auto corner = [&](int ix, int iz) {
+            float h = At(sx + ix, sz + iz), dh;
+            if (MorphTarget(sx + ix, sz + iz, dh) == c.Level) {
+                const int e = ix == 0 ? 0 : ix == qx ? 1 : iz == 0 ? 2 : iz == qz ? 3 : 4;
+                h += c.Drawn[e] * dh;
+            }
+            return h;
+        };
+        const float ha = corner(x0, z0), hb = corner(x0 + s, z0), hc = corner(x0, z0 + s), hd = corner(x0 + s, z0 + s);
+        const float fx = std::clamp((lx - x0) / s, 0.0f, 1.0f), fz = std::clamp((lz - z0) / s, 0.0f, 1.0f);
+        height = fz >= fx ? ha + fz * (hc - ha) + fx * (hd - hc) : ha + fx * (hb - ha) + fz * (hd - hb);
+        return true;
     }
 
     void TerrainData::UpdateGPU(const glm::vec2& size) {
@@ -841,6 +1040,8 @@ namespace Engine {
                 const int qx = std::min((int)ChunkQuads, (int)m_Res - 1 - sx), qz = std::min((int)ChunkQuads, (int)m_Res - 1 - sz);
                 verts.clear();
                 verts.reserve(size_t(qx + 1) * (qz + 1));
+                std::vector<MorphVertex> morph;
+                morph.reserve(size_t(qx + 1) * (qz + 1));
                 glm::vec3 mn(1e30f), mx(-1e30f);
                 for (int z = sz; z <= sz + qz; z++) {
                     for (int x = sx; x <= sx + qx; x++) {
@@ -851,6 +1052,12 @@ namespace Engine {
                         v.TexCoord = glm::vec2(x / g, z / g);
                         mn = glm::min(mn, v.Position); mx = glm::max(mx, v.Position);
                         verts.push_back(v);
+                        MorphVertex m;
+                        float dh;
+                        const int t = MorphTarget(x, z, dh, &m.Normal, dx, dz);
+                        const int e = x == sx ? 0 : x == sx + qx ? 1 : z == sz ? 2 : z == sz + qz ? 3 : -1;
+                        m.Morph = glm::vec4(dh, (float)t, (float)e, 0.0f);
+                        morph.push_back(m);
                     }
                 }
                 // Triangles a (x,z) c (x,z+1) d (x+1,z+1) and a d b (x+1,z): counter-clockwise from above, split a-d like
@@ -859,12 +1066,14 @@ namespace Engine {
                 if (ChunkHasHoles(sx, sz, qx, qz))
                     set = HoleIndexSet(*set, qx, [&](int x, int z) { return HoleAt(sx + x, sz + z); });
                 Chunk& ch = m_Chunks[ci];
-                ch.Geometry = std::make_shared<TerrainChunkMesh>(verts, set, mn, mx);   // a new one: copies keep the old
+                // the box holds the morphed surface too (it lies between samples of the same chunk)
+                ch.Geometry = std::make_shared<TerrainChunkMesh>(verts, morph, set, mn, mx);   // a new one: copies keep the old
                 ch.Min = mn;
                 ch.Max = mx;
                 ch.Levels = (uint8_t)set->Levels;
                 ch.Level = std::min<uint8_t>(ch.Level, ch.Levels - 1);
                 ch.Mask = 0;
+                ch.Morph = 0.0f;
                 ch.LevelChanged = true;
                 // Each level's error: the most a full-resolution sample is off that level's surface (made monotonic,
                 // so a coarser level never looks better than a finer one)

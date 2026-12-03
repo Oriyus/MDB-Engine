@@ -144,6 +144,12 @@ namespace Engine {
             uint8_t Levels = 1;                  // how many levels this chunk's shape allows
             uint8_t Level = 0, Mask = 0;         // runtime: drawn with these (SelectLods)
             bool LevelChanged = false;           // SelectLods changed Level or Mask this frame
+            // Geomorphing (SelectLods with morphing on): the vertices this level drops next (those of level Level but
+            // not Level + 1) slide onto the coarser surface by Morph (0..1) before the chunk goes coarser, and start
+            // there when it goes finer, so a level change never pops. Wanted = the level the error asks for.
+            float Morph = 0.0f;
+            uint8_t Wanted = 0;
+            float Drawn[5] = {};                 // what it was drawn with: the -X, +X, -Z, +Z edges' factors, the inside's
             int Part() const { return Level * 16 + Mask; }
         };
         void UpdateGPU(const glm::vec2& size);
@@ -152,7 +158,14 @@ namespace Engine {
         // pixelsPerMetre (pixels a metre at 1 m distance covers, height-scaled by heightScale), stays within maxPixels
         // (going coarser needs 80% of it, so a level doesn't flicker at the edge). maxPixels <= 0: always full detail.
         // Then neighbours are kept within one level and the stitch masks set. Returns how many chunks are coarser than 0.
-        uint32_t SelectLods(const glm::vec3& eye, const glm::vec3& axisScale, float pixelsPerMetre, float maxPixels);
+        // dt > 0 and morph: levels change only once the morph allows it (geomorphing, MorphSeconds per level); else at once.
+        static constexpr float MorphSeconds = 0.2f;
+        uint32_t SelectLods(const glm::vec3& eye, const glm::vec3& axisScale, float pixelsPerMetre, float maxPixels,
+                            float dt = 0.0f, bool morph = false);
+        uint32_t MorphingChunks() const { return m_Morphing; }      // chunks whose morph moved in the last SelectLods
+        // The surface as drawn now (levels and morphs of the last SelectLods), at a point of the entity's space; false
+        // off the terrain or before it was drawn. Exact at the samples the chunk's level keeps.
+        bool DrawnHeight(const glm::vec2& size, float x, float z, float& height) const;
         uint32_t ChunksPerSide() const { return m_ChunksPerSide; }
         uint32_t SplatTexture() const;                   // GL texture (RGBA8, linear), 0 before UpdateGPU
         TerrainMaterial Material;                        // filled each frame by Scene::BuildDrawList (DrawBatch::Terrain)
@@ -188,6 +201,14 @@ namespace Engine {
         // GPU side
         std::vector<Chunk> m_Chunks;
         uint32_t m_ChunksPerSide = 0;
+        // Geomorph factors of the edges between chunks (shared by both sides, so no cracks): m_EdgeX[cz * (n + 1) + cx]
+        // = the edge on chunk cx's -X side, m_EdgeZ[cz * n + cx] = the one on chunk cz's -Z side
+        std::vector<float> m_EdgeX, m_EdgeZ;
+        uint32_t m_Morphing = 0;
+        // A sample's morph: the level it goes at (dropped going from it to the next; 99 = never) and how far its height
+        // and normal move to lie on that next level's surface
+        int MorphTarget(int x, int z, float& dh, glm::vec3* dn = nullptr, float dx = 1.0f, float dz = 1.0f) const;
+        glm::vec3 SampleNormal(int x, int z, float dx, float dz) const;
         std::vector<uint8_t> m_ChunkDirty;                  // per chunk
         glm::vec2 m_BuiltSize{ 0.0f };
         struct GLTexture;

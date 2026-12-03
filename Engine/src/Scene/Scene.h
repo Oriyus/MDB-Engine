@@ -145,6 +145,9 @@ namespace Engine {
             // Terrain chunks: the most their coarser levels may be off the full surface, in pixels of a 1080-pixel-high
             // view (TerrainData::SelectLods; 0 = always full detail; Lua scene.terrain_lod_error). Saved when not 1.
             float TerrainError = 1.0f;
+            // Geomorphing: a chunk's vertices slide onto the coarser surface before its level changes (over
+            // TerrainData::MorphSeconds), so levels never pop (Lua scene.terrain_morph). Saved when off.
+            bool TerrainMorph = true;
         } Lod;
         // Screen-space reflections (lit.frag ScreenReflection): smooth surfaces reflect what is on screen, from last
         // frame's picture (needs TAA, the depth pre-pass and the Rendered view; desktop only). Saved as the "ssr"

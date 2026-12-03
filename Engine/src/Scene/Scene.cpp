@@ -1393,6 +1393,7 @@ namespace Engine {
                     RenderStats::DrawCalls++;
                     // triangles as without culling (the GPU knows how many it kept); phase 1 re-draws batches of phase 0
                     if (cull->Section != 1) RenderStats::Triangles += cull->Tris[(size_t)b.Cmd] * b.Count;
+                    b.Geometry->BeforeDraw();
                     glBindVertexArray(cull->Vaos[(size_t)b.Cmd]);
                     glBindBuffer(GL_DRAW_INDIRECT_BUFFER, cull->Commands);
                     glDrawElementsIndirect(GL_TRIANGLES, GL_UNSIGNED_INT,
@@ -2182,7 +2183,9 @@ namespace Engine {
                     glm::length(glm::vec3(world[2])));
                 const float pixelsPerMetre = 540.0f / std::tan(glm::radians(std::clamp(camera.GetFov(), 1.0f, 170.0f)) * 0.5f) *
                     std::max(Lod.DistanceScale, 0.01f);
-                RenderStats::TerrainLodReduced += data.SelectLods(eye, axisScale, pixelsPerMetre, Lod.TerrainError);
+                RenderStats::TerrainLodReduced += data.SelectLods(eye, axisScale, pixelsPerMetre, Lod.TerrainError,
+                                                                  WindTime - WindTimePrev, Lod.TerrainMorph);
+                RenderStats::TerrainLodMorphing += data.MorphingChunks();
             }
 
             for (const TerrainData::Chunk& ch : data.Chunks()) {

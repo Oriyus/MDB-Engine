@@ -3507,6 +3507,8 @@ private:
             ImGui::SetItemTooltip("Multiplies every Mesh Renderer's level-of-detail and cull distances:\n"
                 "2 keeps detail twice as far out, 0.5 switches to coarser levels at half the distance");
             ImGui::SliderFloat("Terrain error##lod", &m_Scene.Lod.TerrainError, 0.0f, 8.0f, "%.1f px");
+            ImGui::Checkbox("Morph terrain levels##lod", &m_Scene.Lod.TerrainMorph);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Terrain chunks slide into their next level of detail instead of popping");
             m_Scene.Lod.TerrainError = std::max(m_Scene.Lod.TerrainError, 0.0f);
             ImGui::SetItemTooltip("Terrain chunks use coarser triangles where the ground is off the full surface by at most\n"
                 "this many pixels (at 1080 lines). 0 draws every terrain at full detail.");

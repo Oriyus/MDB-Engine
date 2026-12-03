@@ -8,6 +8,21 @@ layout(location = 4) in vec4 a_Weights;
 layout(location = 5) in vec4 a_VertexColor; // sRGB-encoded RGBA8; white unless the model is architecture (Vertex::Color)
 layout(location = 6) in vec4 a_Wind;        // wind weights (Vertex::Wind): R main bend, G branch bend, B phase, A flutter
 
+// Terrain geomorphing (TerrainData::SelectLods): per vertex the height change onto the next level's surface, the level
+// it goes at (99 never), its chunk edge (0..3 = -X, +X, -Z, +Z; -1 inside) and the normal's change; per chunk (constant
+// attributes, set before each chunk's draw) the edges' factors and the inside's factor + the level drawn. Other meshes
+// leave location 7 at its default 0: no change.
+layout(location = 7) in vec4 a_Morph;
+layout(location = 8) in vec3 a_MorphNormal;
+layout(location = 9) in vec4 a_MorphEdges;
+layout(location = 10) in vec2 a_MorphChunk;
+float TerrainMorph() {
+    if (a_Morph.x == 0.0 && a_MorphNormal == vec3(0.0)) return 0.0;
+    if (abs(a_Morph.y - a_MorphChunk.y) > 0.5) return 0.0;      // not one this level drops next
+    float e = a_Morph.z;
+    return e < -0.5 ? a_MorphChunk.x : e < 0.5 ? a_MorphEdges.x : e < 1.5 ? a_MorphEdges.y : e < 2.5 ? a_MorphEdges.z : a_MorphEdges.w;
+}
+
 // Per-object data (DrawList): one entry per instance, so one draw call can place many objects
 struct Instance {
     mat4  Model;
@@ -106,6 +121,8 @@ void main() {
 
     vec4 pos = vec4(a_Position, 1.0);
     vec3 nrm = a_Normal;
+    float morph = TerrainMorph();
+    if (morph > 0.0) { pos.y += a_Morph.x * morph; nrm = normalize(nrm + a_MorphNormal * morph); }
     vec4 prevPos = pos;
     if (u_Skinned == 1) {
         mat4 skin = a_Weights.x * u_Bones[a_Bones.x] + a_Weights.y * u_Bones[a_Bones.y]

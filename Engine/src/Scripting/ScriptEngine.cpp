@@ -1488,7 +1488,7 @@ namespace Engine {
             const auto& c = RenderStats::LastFrame;
             return Lua->create_table_with("draw_calls", c.DrawCalls, "triangles", c.Triangles,
                 "instances", c.Instances, "culled", c.Culled, "shadow_skipped", c.ShadowSkipped, "particles", c.Particles,
-                "static_batches", c.StaticBatches, "static_merged", c.StaticMerged, "decals", c.Decals, "particle_motion", c.ParticleMotion, "scene_color_copies", c.SceneColorCopies, "atlas_lights_hidden", c.AtlasLightsHidden, "foliage", c.Foliage,
+                "static_batches", c.StaticBatches, "static_merged", c.StaticMerged, "decals", c.Decals, "particle_motion", c.ParticleMotion, "scene_color_copies", c.SceneColorCopies, "atlas_lights_hidden", c.AtlasLightsHidden, "terrain_lod_morphing", c.TerrainLodMorphing, "foliage", c.Foliage,
                 "lod_reduced", c.LodReduced, "lod_culled", c.LodCulled, "terrain_lod_reduced", c.TerrainLodReduced,
                 "lights", c.Lights, "lights_visible", c.LightsVisible, "lights_per_cluster", c.LightsPerCluster,
                 "shadowed_lights", c.ShadowedLights, "atlas_lights", c.AtlasLights, "atlas_smallest", c.AtlasSmallest,
@@ -1549,6 +1549,11 @@ namespace Engine {
         scene.set_function("terrain_lod_error", [this](sol::optional<float> v) {
             if (v) ActiveScene->Lod.TerrainError = std::max(*v, 0.0f);
             return ActiveScene->Lod.TerrainError;
+        });
+        // Terrain geomorphing (Scene::Lod.TerrainMorph): reads it, or sets it first
+        scene.set_function("terrain_morph", [this](sol::optional<bool> v) {
+            if (v) ActiveScene->Lod.TerrainMorph = *v;
+            return ActiveScene->Lod.TerrainMorph;
         });
         scene.set_function("raycast", [this](const glm::vec3& origin, const glm::vec3& dir, float maxDist,
             sol::optional<ScriptEntity> ignore) -> sol::object {
@@ -3197,6 +3202,24 @@ namespace Engine {
             float y;
             if (!TerrainSurfaceAt(*ActiveScene, x, z, y)) return sol::make_object(*Lua, sol::lua_nil);
             return sol::make_object(*Lua, y);
+        });
+        // The surface as the renderer draws it now (levels of detail and their morphs), which may differ from
+        // terrain.height by up to the level-of-detail error
+        terrain.set_function("drawn_height", [this](sol::object a, sol::optional<float> b) -> sol::object {
+            float x = 0.0f, z = 0.0f;
+            if (a.is<glm::vec3>()) { const glm::vec3 p = a.as<glm::vec3>(); x = p.x; z = p.z; }
+            else if (a.is<float>() && b) { x = a.as<float>(); z = *b; }
+            auto& reg = ActiveScene->Registry();
+            for (auto e : reg.view<TerrainComponent>()) {
+                const auto& t = reg.get<TerrainComponent>(e);
+                if (!t.Data) continue;
+                const glm::mat4 M = ActiveScene->GetWorldMatrix(e);
+                const glm::vec3 l = glm::vec3(glm::inverse(M) * glm::vec4(x, 0.0f, z, 1.0f));
+                float h;
+                if (!t.Data->DrawnHeight(t.Size, l.x, l.z, h)) continue;
+                return sol::make_object(*Lua, (M * glm::vec4(l.x, h, l.z, 1.0f)).y);
+            }
+            return sol::make_object(*Lua, sol::lua_nil);
         });
         terrain.set_function("normal", [this](sol::object a, sol::optional<float> b) -> sol::object {
             float x = 0.0f, z = 0.0f;
