@@ -742,9 +742,20 @@ self.animator:set_ik(1, { type = "look", bone = "b_Head_05", target = player, ma
 
 <section class="doc" data-group="Engine" id="engine-particles">
 <h2>Particles</h2>
-<p>CPU-simulated billboard particles. An emitter has a rate, burst, spread cone, shape (point, box…), gravity scale, drag, size and colour over life, emission brightness and optional texture/additive blending. <b>Softness</b> (metres, default 0.3) makes them soft particles: each one fades out as it nears the surface behind it, so big smoke and mist quads don't cut a hard line through walls and floors (0 = hard edges). <b>Fade in</b> (seconds, default 0) eases each new particle in from nothing, so slow mist and motes don't pop into view. <b>Sheet</b> (columns x rows, default 1 x 1) treats the texture as a sprite sheet (frames left to right, top row first): each particle starts on a random frame (and part-way into it, so they don't change frames in step), and <b>Sheet fps</b> (min, max) above 0 plays on through the frames, each particle at its own random pace between the two (flickering flames; 0 keeps the frame). In scene files: <code>"sheet": [2, 2], "sheetFps": [6, 11]</code> (a single number plays every particle at the same pace). Presets: <b>Fire, Smoke, Sparks, Magic, Dust, Embers</b>. Emitters preview live in Edit mode.</p>
+<p>Billboard particles (on the CPU, or on the GPU: below). An emitter has a rate, burst, spread cone, shape (point, box…), gravity scale, drag, size and colour over life, emission brightness and optional texture/additive blending. <b>Softness</b> (metres, default 0.3) makes them soft particles: each one fades out as it nears the surface behind it, so big smoke and mist quads don't cut a hard line through walls and floors (0 = hard edges). <b>Fade in</b> (seconds, default 0) eases each new particle in from nothing, so slow mist and motes don't pop into view. <b>Sheet</b> (columns x rows, default 1 x 1) treats the texture as a sprite sheet (frames left to right, top row first): each particle starts on a random frame (and part-way into it, so they don't change frames in step), and <b>Sheet fps</b> (min, max) above 0 plays on through the frames, each particle at its own random pace between the two (flickering flames; 0 keeps the frame). In scene files: <code>"sheet": [2, 2], "sheetFps": [6, 11]</code> (a single number plays every particle at the same pace). Presets: <b>Fire, Smoke, Sparks, Magic, Dust, Embers</b>. Emitters preview live in Edit mode.</p>
 <pre><code class="lua">self:add_particles("Fire")
 scene.spawn_particles(self.position, { preset = "Sparks", count = 40 })   -- one-shot, removes itself</code></pre>
+<h3>GPU particles, turbulence, stretch and collisions</h3>
+<p>Tick <b>Simulate on the GPU</b> (Lua <code>gpu = true</code>) and the emitter runs in compute shaders: its particles live in GPU buffers (Max particles slots, up to a million) and never come back to the CPU, so a fountain of 40,000 drops a second costs about half a millisecond. They aren't sorted, so they suit <b>Additive</b> effects (sparks, rain, magic) or soft "over" particles where the order hardly shows. The web build has no compute shaders: there the same emitters run on the CPU (keep their Max particles modest).</p>
+<ul>
+  <li><b>Turbulence</b> (m/s², CPU and GPU) swirls particles through a drifting curl-noise field whose <b>swirl size</b> is in metres (snow, motes, magic). Its swirls are divergence free, so particles don't bunch up.</li>
+  <li><b>Stretch</b> (seconds, CPU and GPU): a quad grows along its motion, as seen from the camera, by speed x stretch (rain streaks, sparks). A stretched quad ignores Spin.</li>
+  <li><b>Collide with the scene</b> (GPU, desktop): particles bounce off what the camera sees, using this frame's depth buffer (rain on the ground, a fountain in its basin, sparks off walls). <b>Bounce</b> is the share of the speed into the surface that comes back (0 = they stay there and slide). Out of view, or behind something, they pass through.</li>
+  <li>Presets <b>Rain</b> (a 20 x 20 m stretched shower) and <b>Snow</b> (turbulent flakes) suit GPU emitters.</li>
+</ul>
+<h3>Trails</h3>
+<p>A <b>Trail</b> (Add Component &gt; Trail) leaves a ribbon behind a moving entity: sword swipes, comet tails, tracer rounds. A point is recorded every <b>Point spacing</b> metres of travel and lasts <b>Time</b> seconds. The ribbon runs from the entity back through the points, smoothed, its width going from <b>Width</b> to <b>End width</b> and its colour and alpha from start to end. It faces the camera, or with <b>Faces: along the entity's X axis</b> it is a flat band spanned by that axis (put it on a blade's tip, X along the blade). An optional texture runs along it (u: head 0 to tail 1, v: across). Without one it has soft edges. Trails are drawn with the particles, additive by default, and work in the web build too.</p>
+<p>Example: <code>Scenes/particles.json</code> (a GPU fountain landing in its basin, GPU rain on the ground, turbulent motes, comets with trails, a spinning blade's swipe). Cost (Release, RTX 2060, 1600 x 900): about 150,000 GPU particles, particle pass 0.56 ms GPU, frame 3.0 ms.</p>
 </section>
 
 <section class="doc" data-group="Engine" id="engine-decals">
@@ -1910,7 +1921,7 @@ prefs.set("pan_speed", 1.5)               -- nil removes it</code></pre>
 
 <section class="doc" data-group="Scripting" id="script-particles">
 <h2>Particles</h2>
-<pre><code class="lua">self:add_particles("Fire")                         -- presets: Fire Smoke Sparks Magic Dust Embers
+<pre><code class="lua">self:add_particles("Fire")                         -- presets: Fire Smoke Sparks Magic Dust Embers Rain Snow
 self:add_particles{ preset = "Smoke", rate = 10, additive = false, texture = "texture:Textures/x.png" }
 
 local p = self.particles
@@ -1918,6 +1929,21 @@ p.rate = 40; p.emitting = false; p:burst(25); p:clear(); p:preset("Magic")
 p.start_color = vec3(1, 0.8, 0.2); p.end_color = vec3(1, 0, 0)
 p.softness = 1.0                                  -- metres of fade where it meets surfaces (0 = hard edges)
 p.fade_in = 2.0                                   -- seconds a new particle takes to fade in (0 = at once)
+self:add_particles{ preset = "Rain", gpu = true, collide = true }   -- also: max_particles, lifetime = { 1, 2 }, speed, size,
+                                                  -- direction, spread, gravity_scale, drag, shape ("point" | "sphere" | "box"),
+                                                  -- shape_size, turbulence, turbulence_scale, stretch, bounce
+p.gpu = true; p.on_gpu                            -- on_gpu: false on the web (simulated on the CPU there)
+p.turbulence = 2; p.turbulence_scale = 1.5; p.stretch = 0.03; p.collide = true; p.bounce = 0.3; p.max_particles = 50000
+print(p.count, p.lowest)                          -- live particles and the lowest one's height (GPU: read back ~4 frames late)
+print(scene.render_stats().gpu_particles)
+
+local tr = self:add_trail{ time = 0.5, width = 0.3, end_width = 0, color = vec3(1, 0.5, 0.1), end_color = vec3(1, 0, 0),
+                           alpha = 1, end_alpha = 0, emission = 3, min_distance = 0.05, additive = true,
+                           align = "camera",      -- or "local": flat along the entity's X axis
+                           texture = "Textures/x.png", emitting = true }   -- unknown keys are errors
+tr.width = 0.5; tr.emitting = false; tr:clear()
+print(tr.points, tr.length, scene.render_stats().trails)
+self:has("trail"); self:remove("trail")
 
 scene.spawn_particles(self.position, "Sparks")    -- one-shot effect, removes itself
 scene.ripple(self.position, 1.0)                  -- a ring over water whose shader graph has a Ripple Rings node</code></pre>

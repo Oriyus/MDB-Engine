@@ -568,12 +568,47 @@ namespace Engine {
         float FadeIn = 0.0f;
         bool  WorldSpace = true;          // particles stay where they were emitted (else they move with the entity)
         bool  DestroyWhenDone = false;    // remove the entity once it stops emitting and its particles are gone
+        // Simulated on the GPU (Renderer/GpuParticles: compute shaders, desktop; the web build runs these on the CPU):
+        // hundreds of thousands of particles, but not sorted (best Additive, or soft "over" particles where order hardly shows)
+        bool  Gpu = false;
+        float Turbulence = 0.0f;          // m/s2 of swirling push (a curl-noise field drifting with time; CPU and GPU)
+        float TurbulenceScale = 2.0f;     // metres: the size of its swirls
+        float Stretch = 0.0f;             // seconds: quads stretch along their motion by speed x this (sparks, rain)
+        bool  Collide = false;            // GPU only: bounce off what the camera sees (the depth buffer)
+        float Bounce = 0.3f;              // 0..1 of the speed into a surface that comes back off it
 
         // Runtime state (not saved)
         std::vector<Particle> Particles;
         float SpawnCarry = 0.0f;          // fractional particles owed by Rate
         bool  Started = false;            // the start Burst has been emitted
         int   PendingBurst = 0;           // queued by scripts / the Inspector
+        float GpuDt = 0.0f;               // GPU emitters: time and particles owed since the renderer last simulated them
+        int   GpuSpawn = 0;
+        bool  GpuReset = true;            // the renderer empties its buffers (new component, Play, clear())
+        uint32_t GpuAlive = 0;            // live particles and the lowest one's height, read back a few frames late
+        float GpuLowest = 0.0f;
+        float GpuQuiet = 0.0f;            // seconds since it last emitted (DestroyWhenDone)
+    };
+
+    // A ribbon left behind a moving entity: sword swipes, comet tails, tracer rounds (Scene/Particles.cpp; drawn with
+    // the particles). Points are recorded every MinDistance of travel and fade over Time seconds; the ribbon runs from
+    // the entity through them, smoothed (Catmull-Rom), its width and colour going from the head's to the tail's.
+    enum class TrailAlign : int { Camera = 0, Local = 1 };   // stored by name
+    struct TrailPoint { glm::vec3 Position{ 0.0f }; glm::vec3 Side{ 1.0f, 0.0f, 0.0f }; float Age = 0.0f; };
+    struct TrailComponent {
+        bool  Emitting = true;            // false: no new points (what is there fades out)
+        float Time = 0.5f;                // seconds a point lasts
+        float Width = 0.3f;               // metres at the head
+        float EndWidth = 0.0f;            // metres at the tail end
+        glm::vec4 StartColor{ 1.0f, 1.0f, 1.0f, 1.0f };   // sRGB-style + alpha, head
+        glm::vec4 EndColor{ 1.0f, 1.0f, 1.0f, 0.0f };     // tail
+        float Emission = 1.0f;
+        float MinDistance = 0.05f;        // metres between recorded points
+        std::shared_ptr<Texture2D> Texture;   // optional: u along the trail (head 0 .. tail 1), v across
+        bool  Additive = true;
+        TrailAlign Align = TrailAlign::Camera;   // Local: flat along the entity's own X axis (a blade's edge)
+        // Runtime (not saved)
+        std::vector<TrailPoint> Points;   // oldest first
     };
 
     // Grass and flowers over an area: GPU-instanced clumps (Renderer/FoliageRenderer, Shaders/foliage.vert with

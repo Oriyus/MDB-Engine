@@ -6,6 +6,7 @@
 #include "Scene/Components.h"
 #include "Renderer/Camera.h"
 #include "Renderer/ParticleRenderer.h"
+#include "Renderer/GpuParticles.h"
 
 #include <algorithm>
 #include <cmath>
@@ -77,6 +78,25 @@ namespace Engine {
         }
 
         glm::vec3 Linear(const glm::vec4& c) { return glm::pow(glm::max(glm::vec3(c), glm::vec3(0.0f)), glm::vec3(2.2f)); }
+
+        // The swirling field (the same as particle_sim.comp): the curl of a smooth vector potential
+        glm::vec3 Potential(const glm::vec3& p, float t) {
+            return glm::vec3(std::sin(p.y * 1.7f + t * 0.6f) * std::cos(p.z * 1.3f - t * 0.4f) + 0.5f * std::sin(p.z * 3.1f + t),
+                             std::sin(p.z * 1.9f - t * 0.5f) * std::cos(p.x * 1.1f + t * 0.7f) + 0.5f * std::sin(p.x * 2.9f - t),
+                             std::sin(p.x * 1.5f + t * 0.8f) * std::cos(p.y * 1.7f - t * 0.3f) + 0.5f * std::sin(p.y * 3.3f + t * 0.9f));
+        }
+        glm::vec3 Curl(const glm::vec3& p, float t) {
+            const float e = 0.05f;
+            const glm::vec3 dx = (Potential(p + glm::vec3(e, 0, 0), t) - Potential(p - glm::vec3(e, 0, 0), t)) / (2.0f * e);
+            const glm::vec3 dy = (Potential(p + glm::vec3(0, e, 0), t) - Potential(p - glm::vec3(0, e, 0), t)) / (2.0f * e);
+            const glm::vec3 dz = (Potential(p + glm::vec3(0, 0, e), t) - Potential(p - glm::vec3(0, 0, e), t)) / (2.0f * e);
+            return glm::vec3(dy.z - dz.y, dz.x - dx.z, dx.y - dy.x);
+        }
+
+        glm::vec3 CatmullRom(const glm::vec3& p0, const glm::vec3& p1, const glm::vec3& p2, const glm::vec3& p3, float t) {
+            const float t2 = t * t, t3 = t2 * t;
+            return 0.5f * ((2.0f * p1) + (-p0 + p2) * t + (2.0f * p0 - 5.0f * p1 + 4.0f * p2 - p3) * t2 + (-p0 + 3.0f * p1 - 3.0f * p2 + p3) * t3);
+        }
     }
 
     // ------------------------------------------------------------------ simulation
@@ -84,18 +104,42 @@ namespace Engine {
         if (dt <= 0.0f) return;
         dt = std::min(dt, 0.1f);                                  // a long hitch doesn't fire a huge wave
         std::vector<entt::entity> finished;
+        const bool gpu = GpuParticlesAvailable();
         for (auto [e, pe] : m_Registry.view<ParticleEmitterComponent>().each()) {
+            if (pe.Gpu && gpu) {                                  // the renderer simulates it: queue the time and the particles owed
+                if (!pe.Particles.empty()) pe.Particles.clear();
+                const int max = std::max(1, pe.MaxParticles);
+                pe.GpuDt = std::min(pe.GpuDt + dt, 0.1f);
+                int spawn = 0;
+                if (!pe.Started) { pe.Started = true; spawn += pe.Burst; }
+                spawn += pe.PendingBurst;
+                pe.PendingBurst = 0;
+                if (pe.Emitting && pe.Rate > 0.0f) {
+                    pe.SpawnCarry += pe.Rate * dt;
+                    const int n = (int)pe.SpawnCarry;
+                    pe.SpawnCarry -= (float)n;
+                    spawn += n;
+                }
+                pe.GpuSpawn = std::min(pe.GpuSpawn + spawn, max);
+                if (spawn > 0) pe.GpuQuiet = 0.0f; else pe.GpuQuiet += dt;
+                if (pe.DestroyWhenDone && !pe.Emitting && pe.GpuSpawn == 0 && pe.GpuQuiet > std::max(pe.Lifetime.x, pe.Lifetime.y) + 0.1f)
+                    finished.push_back(e);
+                continue;
+            }
             const glm::mat4 world = GetWorldMatrix(e);
             // Gravity in the particles' space (world, or the emitter's own when they move with it)
             glm::vec3 gravity(0.0f, -9.81f * pe.GravityScale, 0.0f);
             if (!pe.WorldSpace) gravity = glm::inverse(glm::mat3(world)) * gravity;
             const float keep = std::max(0.0f, 1.0f - pe.Drag * dt);
+            const float turb = pe.Turbulence, turbScale = std::max(pe.TurbulenceScale, 0.01f);
 
             for (size_t i = 0; i < pe.Particles.size();) {
                 Particle& p = pe.Particles[i];
                 p.Age += dt;
                 if (p.Age >= p.Life) { p = pe.Particles.back(); pe.Particles.pop_back(); continue; }
-                p.Velocity = (p.Velocity + gravity * dt) * keep;
+                p.Velocity += gravity * dt;
+                if (turb != 0.0f) p.Velocity += Curl(p.Position / turbScale, WindTime) * (turb * dt);
+                p.Velocity *= keep;
                 p.Position += p.Velocity * dt;
                 p.Rotation += p.Spin * dt;
                 i++;
@@ -112,13 +156,29 @@ namespace Engine {
             if (pe.DestroyWhenDone && !pe.Emitting && pe.Particles.empty()) finished.push_back(e);
         }
         for (auto e : finished) if (m_Registry.valid(e)) DestroyEntity(Entity(e, this));
+
+        // Trails: points age out; a new one each MinDistance the entity travels
+        for (auto [e, tr] : m_Registry.view<TrailComponent>().each()) {
+            for (TrailPoint& p : tr.Points) p.Age += dt;
+            size_t old = 0;
+            while (old < tr.Points.size() && tr.Points[old].Age >= tr.Time) old++;
+            if (old) tr.Points.erase(tr.Points.begin(), tr.Points.begin() + (std::ptrdiff_t)old);
+            if (!tr.Emitting) continue;
+            const glm::mat4 world = GetWorldMatrix(e);
+            const glm::vec3 pos(world[3]), x(world[0]);
+            const glm::vec3 side = glm::length(x) > 1e-6f ? glm::normalize(x) : glm::vec3(1, 0, 0);
+            if (tr.Points.empty() || glm::distance(pos, tr.Points.back().Position) >= std::max(tr.MinDistance, 0.001f))
+                tr.Points.push_back({ pos, side, 0.0f });
+            if (tr.Points.size() > 4096) tr.Points.erase(tr.Points.begin());
+        }
     }
 
     // ------------------------------------------------------------------ drawing
     void Scene::GatherParticles(const Camera& camera, std::vector<ParticleDraw>& draws) {
         draws.clear();
+        const bool gpu = GpuParticlesAvailable();
         for (auto [e, pe] : m_Registry.view<ParticleEmitterComponent>().each()) {
-            if (pe.Particles.empty()) continue;
+            if (pe.Particles.empty() || (pe.Gpu && gpu)) continue;   // GPU emitters: GpuParticles adds their draws
             const glm::mat4 world = GetWorldMatrix(e);
             ParticleDraw d;
             d.Texture = pe.Texture.get();
@@ -148,6 +208,7 @@ namespace Engine {
                 const int frames = std::max(1, pe.Sheet.x) * std::max(1, pe.Sheet.y);
                 const float frame = std::fmod(std::floor(p.Frame + p.Age * p.FrameRate), (float)frames);
                 inst.Extra = glm::vec4(p.Rotation, frame, 0.0f, 0.0f);
+                inst.Velocity = glm::vec4(pe.WorldSpace ? p.Velocity : glm::mat3(world) * p.Velocity, std::max(pe.Stretch, 0.0f));
                 d.Instances.push_back(inst);
             }
             // "Over" blending needs far particles first; adding light doesn't care about order
@@ -156,6 +217,57 @@ namespace Engine {
                     const glm::vec3 da = glm::vec3(a.PositionSize) - camera.Position, db = glm::vec3(b.PositionSize) - camera.Position;
                     return glm::dot(da, da) > glm::dot(db, db);
                 });
+            }
+            draws.push_back(std::move(d));
+        }
+
+        // Trails: the ribbon from the entity back through its points, smoothed, facing the camera (or along the entity's X)
+        struct RP { glm::vec3 P, Side; float Age; };
+        std::vector<RP> pts, fine;
+        for (auto [e, tr] : m_Registry.view<TrailComponent>().each()) {
+            if (IsEditorHidden(e) || tr.Time <= 0.0f) continue;
+            pts.clear();
+            if (tr.Emitting) {                                    // the head: where the entity is now
+                const glm::mat4 world = GetWorldMatrix(e);
+                const glm::vec3 x(world[0]);
+                pts.push_back({ glm::vec3(world[3]), glm::length(x) > 1e-6f ? glm::normalize(x) : glm::vec3(1, 0, 0), 0.0f });
+            }
+            for (auto it = tr.Points.rbegin(); it != tr.Points.rend(); ++it) {
+                if (!pts.empty() && glm::distance(pts.back().P, it->Position) < 1e-4f) continue;
+                pts.push_back({ it->Position, it->Side, it->Age });
+            }
+            if (pts.size() < 2) continue;
+            fine.clear();                                         // Catmull-Rom through the points: 3 steps a segment
+            for (size_t i = 0; i + 1 < pts.size(); i++) {
+                const RP& a = pts[i]; const RP& b = pts[i + 1];
+                const glm::vec3& p0 = i > 0 ? pts[i - 1].P : a.P;
+                const glm::vec3& p3 = i + 2 < pts.size() ? pts[i + 2].P : b.P;
+                for (int s = 0; s < 3; s++) {
+                    const float t = (float)s / 3.0f;
+                    fine.push_back({ CatmullRom(p0, a.P, b.P, p3, t), glm::normalize(glm::mix(a.Side, b.Side, t) + glm::vec3(1e-6f)),
+                                     glm::mix(a.Age, b.Age, t) });
+                }
+            }
+            fine.push_back(pts.back());
+            ParticleDraw d;
+            d.Texture = tr.Texture.get();
+            d.Additive = tr.Additive;
+            d.Distance = glm::length(fine[0].P - camera.Position);
+            d.Ribbon.reserve(fine.size() * 2);
+            const glm::vec3 c0 = Linear(tr.StartColor) * tr.Emission, c1 = Linear(tr.EndColor) * tr.Emission;
+            for (size_t i = 0; i < fine.size(); i++) {
+                const RP& p = fine[i];
+                const float u = std::clamp(p.Age / tr.Time, 0.0f, 1.0f);
+                const glm::vec3 tangent = fine[std::min(i + 1, fine.size() - 1)].P - fine[i > 0 ? i - 1 : 0].P;
+                glm::vec3 side = p.Side;
+                if (tr.Align == TrailAlign::Camera) {
+                    const glm::vec3 c = glm::cross(tangent, camera.Position - p.P);
+                    side = glm::length(c) > 1e-9f ? glm::normalize(c) : p.Side;
+                }
+                const float half = 0.5f * glm::mix(tr.Width, tr.EndWidth, u);
+                const glm::vec4 color(glm::mix(c0, c1, u), glm::mix(tr.StartColor.a, tr.EndColor.a, u));
+                d.Ribbon.push_back({ glm::vec4(p.P - side * half, u), color, glm::vec4(0.0f) });
+                d.Ribbon.push_back({ glm::vec4(p.P + side * half, u), color, glm::vec4(1.0f, 0.0f, 0.0f, 0.0f) });
             }
             draws.push_back(std::move(d));
         }
@@ -185,7 +297,7 @@ namespace Engine {
 
     uint32_t Scene::ParticleCount() const {
         uint32_t n = 0;
-        for (auto [e, pe] : m_Registry.view<const ParticleEmitterComponent>().each()) n += (uint32_t)pe.Particles.size();
+        for (auto [e, pe] : m_Registry.view<const ParticleEmitterComponent>().each()) n += (uint32_t)pe.Particles.size() + (pe.Gpu ? pe.GpuAlive : 0u);
         return n;
     }
 
@@ -195,12 +307,18 @@ namespace Engine {
             pe.Started = false;
             pe.SpawnCarry = 0.0f;
             pe.PendingBurst = 0;
+            pe.GpuReset = true;
+            pe.GpuSpawn = 0;
+            pe.GpuDt = 0.0f;
+            pe.GpuAlive = 0;
+            pe.GpuQuiet = 0.0f;
         }
+        for (auto [e, tr] : m_Registry.view<TrailComponent>().each()) tr.Points.clear();
     }
 
     // ------------------------------------------------------------------ presets
     const std::vector<std::string>& ParticlePresetNames() {
-        static const std::vector<std::string> names = { "Fire", "Smoke", "Sparks", "Magic", "Dust", "Embers" };
+        static const std::vector<std::string> names = { "Fire", "Smoke", "Sparks", "Magic", "Dust", "Embers", "Rain", "Snow" };
         return names;
     }
 
@@ -246,6 +364,20 @@ namespace Engine {
             p.StartColor = { 0.75f, 0.68f, 0.55f, 0.45f }; p.EndColor = { 0.8f, 0.75f, 0.65f, 0.0f };
             p.Emission = 1.0f; p.Additive = false;
         }
+        else if (name == "Rain") {                 // a 20 x 20 m shower above the emitter: best on the GPU (thousands of drops)
+            p.Rate = 4000.0f; p.MaxParticles = 12000; p.Lifetime = { 1.6f, 2.0f }; p.Speed = { 9.0f, 11.0f };
+            p.Direction = { 0.05f, -1.0f, 0.0f }; p.Spread = 2.0f; p.Shape = EmitShape::Box; p.ShapeSize = glm::vec3(20.0f, 0.0f, 20.0f);
+            p.Size = { 0.012f, 0.02f }; p.EndSize = 1.0f; p.Stretch = 0.035f; p.Softness = 0.0f;
+            p.StartColor = { 0.75f, 0.82f, 0.9f, 0.45f }; p.EndColor = { 0.75f, 0.82f, 0.9f, 0.45f };
+            p.Emission = 0.8f; p.Additive = true; p.Bounce = 0.05f;
+        }
+        else if (name == "Snow") {
+            p.Rate = 600.0f; p.MaxParticles = 8000; p.Lifetime = { 8.0f, 11.0f }; p.Speed = { 0.6f, 1.0f };
+            p.Direction = { 0.0f, -1.0f, 0.0f }; p.Spread = 10.0f; p.Shape = EmitShape::Box; p.ShapeSize = glm::vec3(20.0f, 0.0f, 20.0f);
+            p.Size = { 0.03f, 0.06f }; p.EndSize = 1.0f; p.Drag = 0.5f; p.Turbulence = 1.2f; p.TurbulenceScale = 3.0f;
+            p.StartColor = { 1.0f, 1.0f, 1.0f, 0.9f }; p.EndColor = { 1.0f, 1.0f, 1.0f, 0.0f }; p.FadeIn = 0.5f;
+            p.Emission = 1.0f; p.Additive = false; p.Bounce = 0.0f;
+        }
         else if (name == "Embers") {
             p.Rate = 8.0f; p.Lifetime = { 1.5f, 3.0f }; p.Speed = { 0.4f, 1.0f }; p.Spread = 20.0f;
             p.Shape = EmitShape::Box; p.ShapeSize = glm::vec3(1.0f, 0.0f, 1.0f);
@@ -258,6 +390,12 @@ namespace Engine {
         p.Particles = std::move(pe.Particles);
         p.Started = pe.Started;
         p.DestroyWhenDone = pe.DestroyWhenDone;
+        p.Gpu = pe.Gpu;                          // where it runs and whether it collides are the emitter's own too
+        p.Collide = pe.Collide;
+        if (name != "Rain" && name != "Snow") p.Bounce = pe.Bounce;
+        if (pe.Gpu) p.MaxParticles = std::max(p.MaxParticles, pe.MaxParticles);
+        p.GpuReset = pe.GpuReset;
+        p.GpuAlive = pe.GpuAlive;
         pe = std::move(p);
         return true;
     }

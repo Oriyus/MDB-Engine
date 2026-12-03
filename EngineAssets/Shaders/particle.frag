@@ -14,7 +14,8 @@ uniform int u_Motion;
 #endif
 
 uniform sampler2D u_Texture;   // unit 0, sRGB (decoded to linear by the GPU)
-uniform int u_UseTexture;      // 0: a soft round dot
+uniform int u_UseTexture;      // 0: a soft round dot (a ribbon: soft edges across)
+uniform int u_Ribbon;          // 1: drawn by ribbon.vert (v_UV.y runs across the trail)
 
 // Soft particles: a copy of the opaque scene's depth (unit 1) and the camera projection to compare distances
 uniform sampler2D u_Depth;
@@ -35,6 +36,8 @@ void main() {
         vec4 t = texture(u_Texture, v_UV);
         rgb *= t.rgb;
         a = t.a;
+    } else if (u_Ribbon == 1) {
+        a = 1.0 - smoothstep(0.55, 1.0, abs(v_UV.y * 2.0 - 1.0));
     } else {
         float d = length(v_UV * 2.0 - 1.0);
         a = 1.0 - smoothstep(0.0, 1.0, d);

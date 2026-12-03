@@ -18,6 +18,7 @@
 #include "Renderer/OcclusionCulling.h"
 #include "Renderer/GpuScene.h"
 #include "Scene/Particles.h"
+#include "Renderer/GpuParticles.h"
 #include "Navigation/NavGrid.h"
 #include "Navigation/FogOfWar.h"
 #include "Runtime/LevelStreaming.h"
@@ -116,6 +117,7 @@ namespace Engine {
         struct BehaviorRef { ScriptEntity E; };
         struct VehicleRef { ScriptEntity E; };
         struct ClothRef { ScriptEntity E; };
+        struct TrailRef { ScriptEntity E; };
 
         // Six-axis joints: axis names, and one axis's setting from Lua ("locked", "free" or { min, max })
         const char* kSixAxisNames[6] = { "move_x", "move_y", "move_z", "turn_x", "turn_y", "turn_z" };
@@ -973,6 +975,42 @@ namespace Engine {
                 e.Owner->Registry().emplace_or_replace<VehicleComponent>(e.Handle, v);
                 return VehicleRef{ e };
             },
+            "trail", sol::readonly_property([](const ScriptEntity& e) -> sol::optional<TrailRef> {
+                if (e.Has<TrailComponent>()) return TrailRef{ e };
+                return sol::nullopt;
+            }),
+            // add_trail{ time, width, end_width, color, end_color, alpha, end_alpha, emission, min_distance, texture, additive,
+            // align = "camera" | "local", emitting }: unknown keys are errors
+            "add_trail", [this](const ScriptEntity& e, sol::optional<sol::table> opts) {
+                if (!e.Valid()) throw std::runtime_error("entity no longer exists");
+                TrailComponent t;
+                if (opts) {
+                    static const std::set<std::string> known = { "time", "width", "end_width", "color", "end_color", "alpha", "end_alpha",
+                        "emission", "min_distance", "texture", "additive", "align", "emitting" };
+                    for (auto& [k, val] : *opts)
+                        if (!k.is<std::string>() || !known.count(k.as<std::string>()))
+                            throw std::runtime_error("add_trail: unknown key '" + (k.is<std::string>() ? k.as<std::string>() : std::string("?")) + "'");
+                    t.Time = std::max(opts->get<sol::optional<float>>("time").value_or(t.Time), 0.01f);
+                    t.Width = std::max(opts->get<sol::optional<float>>("width").value_or(t.Width), 0.0f);
+                    t.EndWidth = std::max(opts->get<sol::optional<float>>("end_width").value_or(t.EndWidth), 0.0f);
+                    if (auto c = opts->get<sol::optional<glm::vec3>>("color")) t.StartColor = glm::vec4(*c, t.StartColor.a);
+                    if (auto c = opts->get<sol::optional<glm::vec3>>("end_color")) t.EndColor = glm::vec4(*c, t.EndColor.a);
+                    t.StartColor.a = opts->get<sol::optional<float>>("alpha").value_or(t.StartColor.a);
+                    t.EndColor.a = opts->get<sol::optional<float>>("end_alpha").value_or(t.EndColor.a);
+                    t.Emission = std::max(opts->get<sol::optional<float>>("emission").value_or(t.Emission), 0.0f);
+                    t.MinDistance = std::max(opts->get<sol::optional<float>>("min_distance").value_or(t.MinDistance), 0.001f);
+                    if (auto tex = opts->get<sol::optional<std::string>>("texture"); tex && !tex->empty()) t.Texture = LuaDecalTexture(*tex);
+                    t.Additive = opts->get<sol::optional<bool>>("additive").value_or(t.Additive);
+                    if (auto a = opts->get<sol::optional<std::string>>("align")) {
+                        if (*a == "camera") t.Align = TrailAlign::Camera;
+                        else if (*a == "local") t.Align = TrailAlign::Local;
+                        else throw std::runtime_error("add_trail: align \"camera\" or \"local\"");
+                    }
+                    t.Emitting = opts->get<sol::optional<bool>>("emitting").value_or(t.Emitting);
+                }
+                e.Owner->Registry().emplace_or_replace<TrailComponent>(e.Handle, t);
+                return TrailRef{ e };
+            },
             "cloth", sol::readonly_property([](const ScriptEntity& e) -> sol::optional<ClothRef> {
                 if (e.Has<ClothComponent>()) return ClothRef{ e };
                 return sol::nullopt;
@@ -1222,6 +1260,37 @@ namespace Engine {
                     pe.Burst = t.get<sol::optional<int>>("burst").value_or(pe.Burst);
                     pe.Emitting = t.get<sol::optional<bool>>("emitting").value_or(pe.Emitting);
                     pe.Additive = t.get<sol::optional<bool>>("additive").value_or(pe.Additive);
+                    pe.Gpu = t.get<sol::optional<bool>>("gpu").value_or(pe.Gpu);
+                    pe.MaxParticles = std::max(1, t.get<sol::optional<int>>("max_particles").value_or(pe.MaxParticles));
+                    pe.Turbulence = t.get<sol::optional<float>>("turbulence").value_or(pe.Turbulence);
+                    pe.TurbulenceScale = std::max(0.01f, t.get<sol::optional<float>>("turbulence_scale").value_or(pe.TurbulenceScale));
+                    pe.Stretch = std::max(0.0f, t.get<sol::optional<float>>("stretch").value_or(pe.Stretch));
+                    pe.Collide = t.get<sol::optional<bool>>("collide").value_or(pe.Collide);
+                    pe.Bounce = std::clamp(t.get<sol::optional<float>>("bounce").value_or(pe.Bounce), 0.0f, 1.0f);
+                    // ranges: { min, max } or one number
+                    auto range = [&](const char* key, glm::vec2& out) {
+                        sol::object o = t[key];
+                        if (o.is<float>()) out = glm::vec2(o.as<float>());
+                        else if (o.is<sol::table>()) {
+                            sol::table r = o.as<sol::table>();
+                            out = glm::vec2(r.get_or(1, out.x), r.get_or(2, r.get_or(1, out.y)));
+                        }
+                    };
+                    range("lifetime", pe.Lifetime);
+                    range("speed", pe.Speed);
+                    if (auto v = t.get<sol::optional<glm::vec3>>("direction")) pe.Direction = *v;
+                    pe.Spread = t.get<sol::optional<float>>("spread").value_or(pe.Spread);
+                    pe.GravityScale = t.get<sol::optional<float>>("gravity_scale").value_or(pe.GravityScale);
+                    pe.Drag = t.get<sol::optional<float>>("drag").value_or(pe.Drag);
+                    range("size", pe.Size);
+                    if (auto s = t.get<sol::optional<std::string>>("shape")) {
+                        if (*s == "point") pe.Shape = EmitShape::Point;
+                        else if (*s == "sphere") pe.Shape = EmitShape::Sphere;
+                        else if (*s == "box") pe.Shape = EmitShape::Box;
+                        else throw std::runtime_error("add_particles: shape \"point\", \"sphere\" or \"box\"");
+                    }
+                    if (auto v = t.get<sol::optional<glm::vec3>>("shape_size")) pe.ShapeSize = *v;
+                    else if (auto r = t.get<sol::optional<float>>("shape_size")) pe.ShapeSize = glm::vec3(*r);
                     if (auto tex = t.get<sol::optional<std::string>>("texture"))
                         pe.Texture = Resources.FindTexture ? Resources.FindTexture(*tex) : nullptr;
                 }
@@ -1297,6 +1366,7 @@ namespace Engine {
                 if (kind == "joint") return e.Has<JointComponent>();
                 if (kind == "vehicle") return e.Has<VehicleComponent>();
                 if (kind == "cloth") return e.Has<ClothComponent>();
+                if (kind == "trail") return e.Has<TrailComponent>();
                 if (kind == "ragdoll") return e.Has<RagdollComponent>();
                 throw std::runtime_error("unknown component kind '" + kind + "'");
             },
@@ -1323,6 +1393,7 @@ namespace Engine {
                 else if (kind == "behavior") reg.remove<BehaviorTreeComponent>(e.Handle);   // UpdateBehaviors stops the run
                 else if (kind == "joint") reg.remove<JointComponent>(e.Handle);
                 else if (kind == "vehicle") reg.remove<VehicleComponent>(e.Handle);
+                else if (kind == "trail") reg.remove<TrailComponent>(e.Handle);
                 else if (kind == "cloth") reg.remove<ClothComponent>(e.Handle);   // (the Mesh Renderer stays, with the last shape)
                 else if (kind == "ragdoll") reg.remove<RagdollComponent>(e.Handle);
                 else throw std::runtime_error("unknown component kind '" + kind + "'");
@@ -1601,7 +1672,7 @@ namespace Engine {
                 "atlas_largest", c.AtlasLargest, "atlas_used", c.AtlasUsed / 1000.0,
                 "sun_cascades", c.SunCascades, "sun_cascades_drawn", c.SunCascadesDrawn,
                 "probes", c.Probes, "probe_bakes", c.ProbeBakes, "probe_cache_loads", c.ProbeCacheLoads,
-                "light_volumes", c.LightVolumes, "light_volume_points", c.LightVolumePoints, "sky_bakes", c.SkyBakes,
+                "light_volumes", c.LightVolumes, "light_volume_points", c.LightVolumePoints, "sky_bakes", c.SkyBakes, "gpu_particles", c.GpuParticles, "trails", c.Trails,
                 "occlusion_tested", c.OcclusionTested, "occlusion_culled", c.OcclusionCulled,
                 "occlusion_phase0", c.OcclusionPhase0, "occlusion_phase1", c.OcclusionPhase1,
                 "shadow_casters_tested", c.ShadowCastersTested, "shadow_casters_culled", c.ShadowCastersCulled,
@@ -2284,16 +2355,109 @@ namespace Engine {
             "end_color", sol::property(
                 [](const ParticlesRef& p) { return glm::vec3(p.E.Get<ParticleEmitterComponent>().EndColor); },
                 [](const ParticlesRef& p, const glm::vec3& v) { auto& c = p.E.Get<ParticleEmitterComponent>().EndColor; c = glm::vec4(v, c.a); }),
-            "count", sol::readonly_property([](const ParticlesRef& p) { return (int)p.E.Get<ParticleEmitterComponent>().Particles.size(); }),
+            "count", sol::readonly_property([](const ParticlesRef& p) {     // a GPU emitter's: as read back, a few frames late
+                const auto& pe = p.E.Get<ParticleEmitterComponent>();
+                return (int)pe.Particles.size() + (pe.Gpu ? (int)pe.GpuAlive : 0);
+            }),
+            // the height of its lowest live particle (world; GPU emitters: read back a few frames late), nil with none
+            "lowest", sol::readonly_property([this](const ParticlesRef& p) -> sol::optional<float> {
+                const auto& pe = p.E.Get<ParticleEmitterComponent>();
+                if (pe.Gpu && pe.Particles.empty()) { if (pe.GpuAlive) return pe.GpuLowest; return sol::nullopt; }
+                if (pe.Particles.empty()) return sol::nullopt;
+                const glm::mat4 world = ActiveScene->GetWorldMatrix(p.E.Handle);
+                float low = 1e30f;
+                for (const Particle& q : pe.Particles) low = std::min(low, pe.WorldSpace ? q.Position.y : (world * glm::vec4(q.Position, 1.0f)).y);
+                return low;
+            }),
+            "gpu", sol::property(
+                [](const ParticlesRef& p) { return p.E.Get<ParticleEmitterComponent>().Gpu; },
+                [](const ParticlesRef& p, bool v) { auto& pe = p.E.Get<ParticleEmitterComponent>(); if (pe.Gpu != v) { pe.Gpu = v; pe.GpuReset = true; } }),
+            "max_particles", sol::property(
+                [](const ParticlesRef& p) { return p.E.Get<ParticleEmitterComponent>().MaxParticles; },
+                [](const ParticlesRef& p, int v) { p.E.Get<ParticleEmitterComponent>().MaxParticles = std::max(v, 1); }),
+            "turbulence", sol::property(
+                [](const ParticlesRef& p) { return p.E.Get<ParticleEmitterComponent>().Turbulence; },
+                [](const ParticlesRef& p, float v) { p.E.Get<ParticleEmitterComponent>().Turbulence = v; }),
+            "turbulence_scale", sol::property(
+                [](const ParticlesRef& p) { return p.E.Get<ParticleEmitterComponent>().TurbulenceScale; },
+                [](const ParticlesRef& p, float v) { p.E.Get<ParticleEmitterComponent>().TurbulenceScale = std::max(v, 0.01f); }),
+            "stretch", sol::property(
+                [](const ParticlesRef& p) { return p.E.Get<ParticleEmitterComponent>().Stretch; },
+                [](const ParticlesRef& p, float v) { p.E.Get<ParticleEmitterComponent>().Stretch = std::max(v, 0.0f); }),
+            "collide", sol::property(
+                [](const ParticlesRef& p) { return p.E.Get<ParticleEmitterComponent>().Collide; },
+                [](const ParticlesRef& p, bool v) { p.E.Get<ParticleEmitterComponent>().Collide = v; }),
+            "bounce", sol::property(
+                [](const ParticlesRef& p) { return p.E.Get<ParticleEmitterComponent>().Bounce; },
+                [](const ParticlesRef& p, float v) { p.E.Get<ParticleEmitterComponent>().Bounce = std::clamp(v, 0.0f, 1.0f); }),
+            "on_gpu", sol::readonly_property([](const ParticlesRef& p) { return p.E.Get<ParticleEmitterComponent>().Gpu && GpuParticlesAvailable(); }),
             "burst", [](const ParticlesRef& p, sol::optional<int> n) {
                 auto& pe = p.E.Get<ParticleEmitterComponent>();
                 pe.PendingBurst += std::max(0, n.value_or(pe.Burst > 0 ? pe.Burst : 20));
             },
-            "clear", [](const ParticlesRef& p) { p.E.Get<ParticleEmitterComponent>().Particles.clear(); },
+            "clear", [](const ParticlesRef& p) {
+                auto& pe = p.E.Get<ParticleEmitterComponent>();
+                pe.Particles.clear();
+                pe.GpuReset = true;
+                pe.GpuSpawn = 0;
+            },
             "preset", [](const ParticlesRef& p, const std::string& name) {
                 if (!ApplyParticlePreset(p.E.Get<ParticleEmitterComponent>(), name))
                     throw std::runtime_error("unknown particle preset \"" + name + "\"");
             });
+        // ---- the Trail view handed out by e.trail
+        auto trailF = [](float TrailComponent::* m, float lo) {
+            return sol::property([m](const TrailRef& r) { return r.E.Get<TrailComponent>().*m; },
+                                 [m, lo](const TrailRef& r, float v) { r.E.Get<TrailComponent>().*m = std::max(v, lo); });
+        };
+        lua.new_usertype<TrailRef>("Trail", sol::no_constructor,
+            "time", trailF(&TrailComponent::Time, 0.01f),
+            "width", trailF(&TrailComponent::Width, 0.0f),
+            "end_width", trailF(&TrailComponent::EndWidth, 0.0f),
+            "emission", trailF(&TrailComponent::Emission, 0.0f),
+            "min_distance", trailF(&TrailComponent::MinDistance, 0.001f),
+            "color", sol::property(
+                [](const TrailRef& r) { return glm::vec3(r.E.Get<TrailComponent>().StartColor); },
+                [](const TrailRef& r, const glm::vec3& v) { auto& c = r.E.Get<TrailComponent>().StartColor; c = glm::vec4(v, c.a); }),
+            "end_color", sol::property(
+                [](const TrailRef& r) { return glm::vec3(r.E.Get<TrailComponent>().EndColor); },
+                [](const TrailRef& r, const glm::vec3& v) { auto& c = r.E.Get<TrailComponent>().EndColor; c = glm::vec4(v, c.a); }),
+            "alpha", sol::property(
+                [](const TrailRef& r) { return r.E.Get<TrailComponent>().StartColor.a; },
+                [](const TrailRef& r, float v) { r.E.Get<TrailComponent>().StartColor.a = v; }),
+            "end_alpha", sol::property(
+                [](const TrailRef& r) { return r.E.Get<TrailComponent>().EndColor.a; },
+                [](const TrailRef& r, float v) { r.E.Get<TrailComponent>().EndColor.a = v; }),
+            "additive", sol::property(
+                [](const TrailRef& r) { return r.E.Get<TrailComponent>().Additive; },
+                [](const TrailRef& r, bool v) { r.E.Get<TrailComponent>().Additive = v; }),
+            "emitting", sol::property(
+                [](const TrailRef& r) { return r.E.Get<TrailComponent>().Emitting; },
+                [](const TrailRef& r, bool v) { r.E.Get<TrailComponent>().Emitting = v; }),
+            "align", sol::property(
+                [](const TrailRef& r) { return std::string(r.E.Get<TrailComponent>().Align == TrailAlign::Local ? "local" : "camera"); },
+                [](const TrailRef& r, const std::string& v) {
+                    if (v == "camera") r.E.Get<TrailComponent>().Align = TrailAlign::Camera;
+                    else if (v == "local") r.E.Get<TrailComponent>().Align = TrailAlign::Local;
+                    else throw std::runtime_error("trail align: \"camera\" or \"local\"");
+                }),
+            "texture", sol::property(
+                [this](const TrailRef& r) {
+                    const auto& t = r.E.Get<TrailComponent>().Texture;
+                    std::string n = t && Resources.TextureName ? Resources.TextureName(t) : std::string();
+                    return n.rfind("texture:", 0) == 0 ? n.substr(8) : n;
+                },
+                [this](const TrailRef& r, const std::string& v) { r.E.Get<TrailComponent>().Texture = v.empty() ? nullptr : LuaDecalTexture(v); }),
+            "points", sol::readonly_property([](const TrailRef& r) { return (int)r.E.Get<TrailComponent>().Points.size(); }),
+            // its length along the recorded points (metres, from the entity back)
+            "length", sol::readonly_property([this](const TrailRef& r) {
+                const auto& t = r.E.Get<TrailComponent>();
+                glm::vec3 prev = glm::vec3(ActiveScene->GetWorldMatrix(r.E.Handle)[3]);
+                float len = 0.0f;
+                for (auto it = t.Points.rbegin(); it != t.Points.rend(); ++it) { len += glm::distance(prev, it->Position); prev = it->Position; }
+                return len;
+            }),
+            "clear", [](const TrailRef& r) { r.E.Get<TrailComponent>().Points.clear(); });
         lua.new_usertype<AnimatorRef>("Animator", sol::no_constructor,
             "clip", sol::property(                                // setting it cross-fades to that clip
                 [](const AnimatorRef& a) { return a.E.Get<AnimatorComponent>().Clip; },

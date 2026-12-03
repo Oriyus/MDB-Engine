@@ -1,0 +1,190 @@
+#version 450 core
+// GPU particle emitters (Renderer/GpuParticles; desktop only). One program, two passes per emitter and frame:
+//   u_Pass 0 (emit):   u_Count threads each take a slot off the dead list and start a particle there
+//   u_Pass 1 (update): every slot: age, die (back onto the dead list), move (gravity, drag, turbulence, collision with
+//                      the depth buffer) and write the live ones, compacted, as ParticleInstance for the indirect draw
+layout(local_size_x = 256) in;
+
+struct Sim {
+    vec4 PosAge;     // xyz position (world, or the emitter's space), w age (seconds; < 0 = new this frame)
+    vec4 VelLife;    // xyz velocity, w life (<= 0: a dead slot)
+    vec4 Misc;       // size at birth, rotation, spin, sheet frame at birth
+    vec4 Prev;       // xyz world position when last written (motion vectors), w frames a second
+};
+struct Instance { vec4 PositionSize; vec4 Color; vec4 Extra; vec4 Prev; vec4 Velocity; };   // = ParticleInstance
+
+layout(std430, binding = 11) buffer Particles { Sim u_P[]; };
+layout(std430, binding = 12) buffer Dead { uint u_Dead[]; };
+// [0..3] = the indirect draw command (6, live count, 0, 0); [4] = dead count; [5] = lowest live height (ordered int)
+layout(std430, binding = 13) buffer Counters { int u_C[]; };
+layout(std430, binding = 14) writeonly buffer Out { Instance u_Out[]; };
+
+uniform int   u_Pass;
+uniform int   u_Count;          // emit: particles to start
+uniform int   u_Max;
+uniform int   u_Seed;
+uniform float u_Dt;
+uniform float u_Time;
+// emitting
+uniform mat4  u_World;          // the emitter's world matrix
+uniform int   u_WorldSpace;
+uniform vec3  u_Dir;            // emit direction (the emitter's space)
+uniform float u_Spread;         // degrees
+uniform int   u_Shape;          // 0 point, 1 sphere, 2 box
+uniform vec3  u_ShapeSize;
+uniform vec2  u_Life, u_Speed, u_SizeRange, u_Spin, u_Fps;   // random between (spin: radians a second)
+uniform float u_Frames;
+// moving
+uniform vec3  u_Gravity;        // in the particles' space
+uniform float u_Drag;
+uniform float u_Turbulence, u_TurbulenceScale;
+uniform int   u_Collide;
+uniform float u_Bounce;
+uniform sampler2D u_Depth;      // the scene's depth (collisions)
+uniform mat4  u_ViewProj, u_InvViewProj;
+uniform vec3  u_CamPos;
+uniform vec2  u_DepthTexel;
+// looks
+uniform vec3  u_C0, u_C1;       // linear colour x emission, birth and death
+uniform float u_A0, u_A1, u_EndSize, u_FadeIn, u_Stretch;
+
+uint Hash(uint v) { uint s = v * 747796405u + 2891336453u; uint w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u; return (w >> 22u) ^ w; }
+float Rnd(inout uint s) { s = Hash(s); return float(s) * (1.0 / 4294967296.0); }
+float Range(inout uint s, vec2 r) { return mix(r.x, r.y, Rnd(s)); }
+
+// The swirling field: the curl of a smooth vector potential (divergence free: particles swirl, they don't bunch up).
+// Scene/Particles.cpp has the same for CPU emitters.
+vec3 Potential(vec3 p, float t) {
+    return vec3(sin(p.y * 1.7 + t * 0.6) * cos(p.z * 1.3 - t * 0.4) + 0.5 * sin(p.z * 3.1 + t),
+                sin(p.z * 1.9 - t * 0.5) * cos(p.x * 1.1 + t * 0.7) + 0.5 * sin(p.x * 2.9 - t),
+                sin(p.x * 1.5 + t * 0.8) * cos(p.y * 1.7 - t * 0.3) + 0.5 * sin(p.y * 3.3 + t * 0.9));
+}
+vec3 Curl(vec3 p, float t) {
+    const float e = 0.05;
+    vec3 dx = (Potential(p + vec3(e, 0, 0), t) - Potential(p - vec3(e, 0, 0), t)) / (2.0 * e);
+    vec3 dy = (Potential(p + vec3(0, e, 0), t) - Potential(p - vec3(0, e, 0), t)) / (2.0 * e);
+    vec3 dz = (Potential(p + vec3(0, 0, e), t) - Potential(p - vec3(0, 0, e), t)) / (2.0 * e);
+    return vec3(dy.z - dz.y, dz.x - dx.z, dx.y - dy.x);
+}
+
+vec3 InCone(inout uint s, vec3 dir, float spreadDeg) {
+    vec3 d = length(dir) > 1e-6 ? normalize(dir) : vec3(0, 1, 0);
+    float cosMax = cos(radians(clamp(spreadDeg, 0.0, 180.0)));
+    float cosT = mix(cosMax, 1.0, Rnd(s)), sinT = sqrt(max(0.0, 1.0 - cosT * cosT));
+    float phi = Rnd(s) * 6.28318530718;
+    vec3 helper = abs(d.y) < 0.99 ? vec3(0, 1, 0) : vec3(1, 0, 0);
+    vec3 t = normalize(cross(helper, d)), b = cross(d, t);
+    return normalize(d * cosT + (t * cos(phi) + b * sin(phi)) * sinT);
+}
+
+vec3 InShape(inout uint s) {
+    if (u_Shape == 1) {
+        vec3 p = vec3(Rnd(s), Rnd(s), Rnd(s)) * 2.0 - 1.0;
+        return (length(p) > 1e-6 ? normalize(p) : vec3(0)) * u_ShapeSize.x * pow(Rnd(s), 1.0 / 3.0);
+    }
+    if (u_Shape == 2) return (vec3(Rnd(s), Rnd(s), Rnd(s)) - 0.5) * u_ShapeSize;
+    return vec3(0.0);
+}
+
+vec3 WorldAt(vec2 uv, float depth) {
+    vec4 w = u_InvViewProj * vec4(vec3(uv, depth) * 2.0 - 1.0, 1.0);
+    return w.xyz / w.w;
+}
+
+int OrderedInt(float f) { int i = floatBitsToInt(f); return i >= 0 ? i : i ^ 0x7FFFFFFF; }
+
+void Emit(uint id) {
+    int left = atomicAdd(u_C[4], -1);
+    if (left <= 0) { atomicAdd(u_C[4], 1); return; }          // full: no free slot
+    uint slot = u_Dead[left - 1];
+    uint s = Hash(uint(u_Seed) ^ Hash(id * 9781u + 1u));
+    vec3 local = InShape(s);
+    vec3 dir = InCone(s, u_Dir, u_Spread);
+    float speed = Range(s, u_Speed);
+    Sim p;
+    if (u_WorldSpace == 1) {
+        p.PosAge.xyz = (u_World * vec4(local, 1.0)).xyz;
+        vec3 wd = mat3(u_World) * dir;
+        p.VelLife.xyz = (length(wd) > 1e-6 ? normalize(wd) : vec3(0, 1, 0)) * speed;
+    } else {
+        p.PosAge.xyz = local;
+        p.VelLife.xyz = dir * speed;
+    }
+    p.PosAge.w = -1.0;
+    p.VelLife.w = max(0.01, Range(s, u_Life));
+    bool spins = u_Spin.x != 0.0 || u_Spin.y != 0.0;
+    p.Misc = vec4(max(0.0, Range(s, u_SizeRange)), spins ? Rnd(s) * 6.28318530718 : 0.0, Range(s, u_Spin), Rnd(s) * (u_Frames - 0.001));
+    p.Prev = vec4(0.0, 0.0, 0.0, max(0.0, Range(s, u_Fps)));
+    u_P[slot] = p;
+}
+
+void Update(uint slot) {
+    Sim p = u_P[slot];
+    if (p.VelLife.w <= 0.0) return;
+    bool fresh = p.PosAge.w < 0.0;
+    if (fresh) p.PosAge.w = 0.0;
+    else {
+        p.PosAge.w += u_Dt;
+        if (p.PosAge.w >= p.VelLife.w) {                       // dies: back onto the dead list
+            p.VelLife.w = 0.0;
+            u_P[slot].VelLife.w = 0.0;
+            u_Dead[atomicAdd(u_C[4], 1)] = slot;
+            return;
+        }
+        vec3 v = p.VelLife.xyz + u_Gravity * u_Dt;
+        if (u_Turbulence != 0.0) v += Curl(p.PosAge.xyz / max(u_TurbulenceScale, 0.01), u_Time) * (u_Turbulence * u_Dt);
+        v *= max(0.0, 1.0 - u_Drag * u_Dt);
+        vec3 pos = p.PosAge.xyz + v * u_Dt;
+        if (u_Collide == 1) {                                  // the depth buffer as the ground: bounce off what is seen
+            vec3 wp = u_WorldSpace == 1 ? pos : (u_World * vec4(pos, 1.0)).xyz;
+            vec4 clip = u_ViewProj * vec4(wp, 1.0);
+            if (clip.w > 0.0 && all(lessThan(abs(clip.xy), vec2(clip.w)))) {
+                vec2 uv = clip.xy / clip.w * 0.5 + 0.5;
+                float d = textureLod(u_Depth, uv, 0.0).r;
+                vec3 surf = WorldAt(uv, d);
+                float behind = clip.w - (u_ViewProj * vec4(surf, 1.0)).w;
+                if (d < 1.0 && behind > 0.0 && behind < 0.25 + 0.02 * clip.w + length(v) * u_Dt) {
+                    vec3 px = WorldAt(uv + vec2(u_DepthTexel.x, 0.0), textureLod(u_Depth, uv + vec2(u_DepthTexel.x, 0.0), 0.0).r);
+                    vec3 py = WorldAt(uv + vec2(0.0, u_DepthTexel.y), textureLod(u_Depth, uv + vec2(0.0, u_DepthTexel.y), 0.0).r);
+                    vec3 n = cross(px - surf, py - surf);
+                    n = length(n) > 1e-9 ? normalize(n) : vec3(0, 1, 0);
+                    if (dot(n, u_CamPos - surf) < 0.0) n = -n;
+                    vec3 wv = u_WorldSpace == 1 ? v : mat3(u_World) * v;
+                    float into = dot(wv, n);
+                    if (into < 0.0) wv = (wv - n * into) * 0.85 - n * into * u_Bounce;   // a little friction along it
+                    wp = surf + n * 0.01;
+                    if (u_WorldSpace == 1) { pos = wp; v = wv; }
+                    else { mat4 inv = inverse(u_World); pos = (inv * vec4(wp, 1.0)).xyz; v = mat3(inv) * wv; }
+                }
+            }
+        }
+        p.PosAge.xyz = pos;
+        p.VelLife.xyz = v;
+        p.Misc.y += p.Misc.z * u_Dt;
+    }
+    // write it for the draw
+    float t = clamp(p.PosAge.w / p.VelLife.w, 0.0, 1.0);
+    vec3 wpos = u_WorldSpace == 1 ? p.PosAge.xyz : (u_World * vec4(p.PosAge.xyz, 1.0)).xyz;
+    vec3 wvel = u_WorldSpace == 1 ? p.VelLife.xyz : mat3(u_World) * p.VelLife.xyz;
+    float alpha = mix(u_A0, u_A1, t);
+    if (u_FadeIn > 0.0) {
+        float f = clamp(p.PosAge.w / min(u_FadeIn, p.VelLife.w), 0.0, 1.0);
+        alpha *= f * f * (3.0 - 2.0 * f);
+    }
+    Instance o;
+    o.PositionSize = vec4(wpos, p.Misc.x * mix(1.0, u_EndSize, t));
+    o.Color = vec4(mix(u_C0, u_C1, t), alpha);
+    o.Extra = vec4(p.Misc.y, mod(floor(p.Misc.w + p.PosAge.w * p.Prev.w), max(u_Frames, 1.0)), 0.0, 0.0);
+    o.Prev = vec4(fresh ? wpos : p.Prev.xyz, 0.0);
+    o.Velocity = vec4(wvel, u_Stretch);
+    u_Out[atomicAdd(u_C[1], 1)] = o;
+    atomicMin(u_C[5], OrderedInt(wpos.y));
+    p.Prev.xyz = wpos;
+    u_P[slot] = p;
+}
+
+void main() {
+    uint id = gl_GlobalInvocationID.x;
+    if (u_Pass == 0) { if (id < uint(u_Count)) Emit(id); }
+    else if (id < uint(u_Max)) Update(id);
+}

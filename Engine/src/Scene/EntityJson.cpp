@@ -139,6 +139,25 @@ namespace Engine {
             // one number when every particle plays at the same pace, else [min, max]
             if (p.SheetFps.x == p.SheetFps.y) { if (p.SheetFps.x > 0.0f) j["particles"]["sheetFps"] = p.SheetFps.x; }
             else j["particles"]["sheetFps"] = p.SheetFps;
+            const ParticleEmitterComponent dp;
+            if (p.Gpu) j["particles"]["gpu"] = true;
+            if (p.Turbulence != 0.0f) { j["particles"]["turbulence"] = p.Turbulence; j["particles"]["turbulenceScale"] = p.TurbulenceScale; }
+            if (p.Stretch > 0.0f) j["particles"]["stretch"] = p.Stretch;
+            if (p.Collide) j["particles"]["collide"] = true;
+            if (p.Bounce != dp.Bounce) j["particles"]["bounce"] = p.Bounce;
+        }
+        if (e.Has<TrailComponent>()) {
+            const auto& t = e.Get<TrailComponent>();
+            const TrailComponent d;
+            json jt = { { "time", t.Time }, { "width", t.Width }, { "endWidth", t.EndWidth }, { "startColor", t.StartColor },
+                        { "endColor", t.EndColor } };
+            if (t.Emission != d.Emission) jt["emission"] = t.Emission;
+            if (t.MinDistance != d.MinDistance) jt["minDistance"] = t.MinDistance;
+            if (t.Texture && res.TextureName) jt["texture"] = res.TextureName(t.Texture);
+            if (!t.Additive) jt["additive"] = false;
+            if (t.Align == TrailAlign::Local) jt["align"] = "local";
+            if (!t.Emitting) jt["emitting"] = false;
+            j["trail"] = jt;
         }
         if (e.Has<FoliageComponent>()) {
             auto& f = e.Get<FoliageComponent>();
@@ -618,6 +637,12 @@ namespace Engine {
             }
             p.WorldSpace = jp.value("worldSpace", p.WorldSpace);
             p.DestroyWhenDone = jp.value("destroyWhenDone", p.DestroyWhenDone);
+            p.Gpu = jp.value("gpu", p.Gpu);
+            p.Turbulence = jp.value("turbulence", p.Turbulence);
+            p.TurbulenceScale = std::max(jp.value("turbulenceScale", p.TurbulenceScale), 0.01f);
+            p.Stretch = std::max(jp.value("stretch", p.Stretch), 0.0f);
+            p.Collide = jp.value("collide", p.Collide);
+            p.Bounce = std::clamp(jp.value("bounce", p.Bounce), 0.0f, 1.0f);
             e.Add<ParticleEmitterComponent>(p);
         }
         if (j.contains("foliage")) {
@@ -776,6 +801,22 @@ namespace Engine {
             v.AntiRoll = jv.value("antiRoll", v.AntiRoll);
             v.MaxTilt = jv.value("maxTilt", v.MaxTilt);
             e.Add<VehicleComponent>(v);
+        }
+        if (j.contains("trail") && j["trail"].is_object()) {
+            const auto& jt = j["trail"];
+            TrailComponent t;
+            t.Time = std::max(jt.value("time", t.Time), 0.01f);
+            t.Width = std::max(jt.value("width", t.Width), 0.0f);
+            t.EndWidth = std::max(jt.value("endWidth", t.EndWidth), 0.0f);
+            if (jt.contains("startColor")) t.StartColor = jt["startColor"].get<glm::vec4>();
+            if (jt.contains("endColor")) t.EndColor = jt["endColor"].get<glm::vec4>();
+            t.Emission = std::max(jt.value("emission", t.Emission), 0.0f);
+            t.MinDistance = std::max(jt.value("minDistance", t.MinDistance), 0.001f);
+            if (jt.contains("texture") && res.FindTexture) t.Texture = res.FindTexture(jt["texture"].get<std::string>());
+            t.Additive = jt.value("additive", t.Additive);
+            t.Align = jt.value("align", std::string("camera")) == "local" ? TrailAlign::Local : TrailAlign::Camera;
+            t.Emitting = jt.value("emitting", t.Emitting);
+            e.Add<TrailComponent>(t);
         }
         if (j.contains("cloth") && j["cloth"].is_object()) {
             const auto& jc = j["cloth"];
@@ -1018,6 +1059,7 @@ namespace Engine {
         if (e.Has<DecalComponent>())            e.Remove<DecalComponent>();
         if (e.Has<VehicleComponent>())          e.Remove<VehicleComponent>();
         if (e.Has<ClothComponent>())            e.Remove<ClothComponent>();
+        if (e.Has<TrailComponent>())            e.Remove<TrailComponent>();
         if (e.Has<JointComponent>())            e.Remove<JointComponent>();
         if (e.Has<RagdollComponent>())          e.Remove<RagdollComponent>();
         if (e.Has<NpcComponent>())              e.Remove<NpcComponent>();

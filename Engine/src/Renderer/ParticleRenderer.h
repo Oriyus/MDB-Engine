@@ -9,28 +9,42 @@ namespace Engine {
     class Shader;
     class Texture2D;
 
-    // One particle as the GPU reads it (std430, storage buffer binding 2)
+    // One particle as the GPU reads it (std430, storage buffer binding 2; GpuParticles writes the same layout)
     struct ParticleInstance {
         glm::vec4 PositionSize{ 0.0f };   // xyz world position, w size (metres)
         glm::vec4 Color{ 1.0f };          // linear rgb (emission included), alpha
         glm::vec4 Extra{ 0.0f };          // x rotation (radians), y sprite-sheet frame
         glm::vec4 Prev{ 0.0f };           // xyz: its world position last frame (motion vectors)
+        glm::vec4 Velocity{ 0.0f };       // xyz world velocity, w stretch (seconds: the quad grows along its motion by speed x w)
     };
-    static_assert(sizeof(ParticleInstance) == 64, "must match particle.vert");
+    static_assert(sizeof(ParticleInstance) == 80, "must match particle.vert and particle_sim.comp");
 
-    // Everything one emitter draws this frame, built by Scene::GatherParticles
+    // One ribbon vertex (trails; storage buffer binding 2, two per point: left then right edge)
+    struct RibbonVertex {
+        glm::vec4 PositionU{ 0.0f };      // xyz world, w = u along the trail (head 0 .. tail 1)
+        glm::vec4 Color{ 1.0f };          // linear rgb (emission included), alpha
+        glm::vec4 Misc{ 0.0f };           // x = v across (0 left, 1 right)
+    };
+    static_assert(sizeof(RibbonVertex) == 48, "must match ribbon.vert");
+
+    // Everything one emitter (or one trail) draws this frame, built by Scene::GatherParticles / GpuParticles
     struct ParticleDraw {
         std::vector<ParticleInstance> Instances;   // alpha-blended ones already back to front
-        const Texture2D* Texture = nullptr;        // none: a soft round dot
+        std::vector<RibbonVertex> Ribbon;          // a trail instead: pairs of edge vertices, head first
+        uint32_t GpuInstances = 0;                 // a GPU emitter instead: its instance buffer and indirect draw command
+        uint32_t GpuIndirect = 0;
+        uint32_t GpuCount = 0;                     // its live particles as last read back (stats)
+        const Texture2D* Texture = nullptr;        // none: a soft round dot (a ribbon: plain)
         bool Additive = false;
         float Softness = 0.0f;                     // metres: fade near the scene behind (0 = hard edges)
         glm::ivec2 Sheet{ 1, 1 };                  // the texture's frames: columns, rows
         float Distance = 0.0f;                     // emitter to camera, for ordering emitters
+        bool Empty() const { return Instances.empty() && Ribbon.size() < 4 && !GpuIndirect; }
     };
 
-    // Draws camera-facing particle quads, one instanced call per emitter, after the see-through pass:
-    // depth tested but not written, premultiplied blending (additive or over). Soft particles read a copy of the
-    // scene depth and fade where they near it (ParticleDraw::Softness).
+    // Draws camera-facing particle quads (one instanced call per emitter; GPU emitters by an indirect call) and trail
+    // ribbons after the see-through pass: depth tested but not written, premultiplied blending (additive or over).
+    // Soft particles read a copy of the scene depth and fade where they near it (ParticleDraw::Softness).
     class ParticleRenderer {
     public:
         ParticleRenderer();
@@ -42,8 +56,8 @@ namespace Engine {
         // (not the attached one), or 0 to draw every particle with hard edges.
         // motion: write motion vectors (the HDR target's draw buffer 2 must be on) from last frame's unjittered
         // view-projection, where a particle is solid enough (alpha over 0.35) to be what TAA should follow
-        void Render(std::vector<ParticleDraw>& draws, const Camera& camera, Shader& shader, uint32_t depthTex = 0,
-                    bool motion = false, const glm::mat4& prevViewProj = glm::mat4(1.0f));
+        void Render(std::vector<ParticleDraw>& draws, const Camera& camera, Shader& shader, Shader& ribbonShader,
+                    uint32_t depthTex = 0, bool motion = false, const glm::mat4& prevViewProj = glm::mat4(1.0f));
 
     private:
         uint32_t m_Buffer = 0, m_VAO = 0;

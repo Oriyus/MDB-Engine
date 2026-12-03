@@ -6376,11 +6376,13 @@ private:
             if (ImGui::Button("Burst")) pe.PendingBurst += pe.Burst > 0 ? pe.Burst : 20;
             ImGui::SetItemTooltip("Emit a burst now (the Burst count, or 20)");
             ImGui::SameLine();
-            if (ImGui::Button("Clear")) pe.Particles.clear();
+            if (ImGui::Button("Clear")) { pe.Particles.clear(); pe.GpuReset = true; pe.GpuSpawn = 0; }
             ImGui::SameLine();
-            if (ImGui::Button("Restart")) { pe.Particles.clear(); pe.Started = false; pe.SpawnCarry = 0.0f; }
+            if (ImGui::Button("Restart")) { pe.Particles.clear(); pe.Started = false; pe.SpawnCarry = 0.0f; pe.GpuReset = true; pe.GpuSpawn = 0; }
             ImGui::SameLine();
-            ImGui::TextDisabled("%zu / %d alive", pe.Particles.size(), pe.MaxParticles);
+            ImGui::TextDisabled("%zu / %d alive", pe.Particles.size() + (pe.Gpu ? (size_t)pe.GpuAlive : 0), pe.MaxParticles);
+            if (ImGui::Checkbox("Simulate on the GPU", &pe.Gpu)) pe.GpuReset = true;
+            ImGui::SetItemTooltip("Compute shaders: hundreds of thousands of particles (not sorted: best additive).\nThe web build simulates them on the CPU.");
 
             ImGui::SeparatorText("Emission");
             ImGui::Checkbox("Emitting", &pe.Emitting);
@@ -6389,7 +6391,7 @@ private:
             ImGui::SetItemTooltip("On: particles stay where they were emitted. Off: they move with the entity.");
             ImGui::DragFloat("Rate", &pe.Rate, 0.5f, 0.0f, 2000.0f, "%.1f / s");
             ImGui::DragInt("Burst at start", &pe.Burst, 1.0f, 0, 5000);
-            ImGui::DragInt("Max particles", &pe.MaxParticles, 5.0f, 1, 20000);
+            ImGui::DragInt("Max particles", &pe.MaxParticles, pe.Gpu ? 100.0f : 5.0f, 1, pe.Gpu ? 1048576 : 20000);
             static const char* shapes[] = { "Point", "Sphere", "Box" };
             int shape = (int)pe.Shape;
             if (ImGui::Combo("Shape", &shape, shapes, IM_ARRAYSIZE(shapes))) pe.Shape = (EmitShape)shape;
@@ -6405,10 +6407,20 @@ private:
             ImGui::SetItemTooltip("1 = falls like a dropped object, negative = rises");
             ImGui::DragFloat("Drag", &pe.Drag, 0.01f, 0.0f, 20.0f);
             ImGui::DragFloat2("Spin", &pe.SpinSpeed.x, 1.0f, -1000.0f, 1000.0f, "%.0f deg/s");
+            ImGui::DragFloat("Turbulence", &pe.Turbulence, 0.05f, -50.0f, 50.0f, "%.2f m/s2");
+            ImGui::SetItemTooltip("A swirling push (curl noise, drifting over time): snow, dust motes, magic");
+            if (pe.Turbulence != 0.0f) ImGui::DragFloat("Swirl size", &pe.TurbulenceScale, 0.05f, 0.01f, 100.0f, "%.2f m");
+            if (pe.Gpu) {
+                ImGui::Checkbox("Collide with the scene", &pe.Collide);
+                ImGui::SetItemTooltip("Bounce off what the camera sees (the depth buffer): rain on the ground, sparks off walls.\nParticles out of view or behind something pass through.");
+                if (pe.Collide) ImGui::SliderFloat("Bounce", &pe.Bounce, 0.0f, 1.0f);
+            }
 
             ImGui::SeparatorText("Look");
             ImGui::DragFloat2("Size", &pe.Size.x, 0.005f, 0.0f, 50.0f, "%.3f m");
             ImGui::DragFloat("End size", &pe.EndSize, 0.01f, 0.0f, 20.0f, "x %.2f");
+            ImGui::DragFloat("Stretch", &pe.Stretch, 0.001f, 0.0f, 1.0f, "%.3f s");
+            ImGui::SetItemTooltip("Stretch along their motion by speed x this (sparks, rain streaks). 0 = round, turned by Spin.");
             ImGui::ColorEdit4("Start color", &pe.StartColor.x);
             ImGui::ColorEdit4("End color", &pe.EndColor.x);
             ImGui::DragFloat("Emission", &pe.Emission, 0.05f, 0.0f, 50.0f);
@@ -6445,6 +6457,48 @@ private:
             ImGui::Checkbox("Destroy when done", &pe.DestroyWhenDone);
             ImGui::SetItemTooltip("Remove the entity once it stops emitting and its particles are gone (one-shot effects)");
             if (ImGui::Button("Remove##particles")) e.Remove<ParticleEmitterComponent>();
+            ImGui::PopID();
+        }
+
+        if (e.Has<TrailComponent>() && ImGui::CollapsingHeader("Trail", ImGuiTreeNodeFlags_DefaultOpen)) {
+            auto& t = e.Get<TrailComponent>();
+            ImGui::PushID("trail");
+            ImGui::Checkbox("Emitting", &t.Emitting);
+            ImGui::SameLine();
+            ImGui::TextDisabled("%zu points", t.Points.size());
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Clear")) t.Points.clear();
+            ImGui::DragFloat("Time", &t.Time, 0.01f, 0.01f, 30.0f, "%.2f s");
+            ImGui::SetItemTooltip("How long a point of the trail lasts");
+            ImGui::DragFloat("Width", &t.Width, 0.005f, 0.0f, 50.0f, "%.3f m");
+            ImGui::DragFloat("End width", &t.EndWidth, 0.005f, 0.0f, 50.0f, "%.3f m");
+            ImGui::ColorEdit4("Start color", &t.StartColor.x);
+            ImGui::ColorEdit4("End color", &t.EndColor.x);
+            ImGui::DragFloat("Emission", &t.Emission, 0.05f, 0.0f, 50.0f);
+            ImGui::DragFloat("Point spacing", &t.MinDistance, 0.005f, 0.001f, 10.0f, "%.3f m");
+            ImGui::Checkbox("Additive", &t.Additive);
+            int align = (int)t.Align;
+            if (ImGui::Combo("Faces", &align, "The camera\0Along the entity's X axis\0")) t.Align = (TrailAlign)align;
+            ImGui::SetItemTooltip("Along X: a flat ribbon spanned by the entity's own X axis (a blade's edge)");
+            {
+                const auto registry = m_Resources->Registry();
+                std::string current = t.Texture ? registry.TextureName(t.Texture) : "(plain)";
+                if (current.rfind("texture:", 0) == 0) current = current.substr(8);
+                if (ImGui::BeginCombo("Texture##trail", current.c_str())) {
+                    if (ImGui::Selectable("(plain)", !t.Texture)) t.Texture = nullptr;
+                    std::error_code ec;
+                    for (const auto& file : std::filesystem::directory_iterator(std::filesystem::u8path(Projects::Current().AssetDir()) / "Textures", ec)) {
+                        const std::string rel = "Textures/" + file.path().filename().string();
+                        if (AssetBrowser::KindOf(rel) != AssetBrowser::Kind::Texture) continue;
+                        if (ImGui::Selectable(rel.c_str(), current == rel))
+                            if (auto tex = m_Resources->LoadTexture(rel)) t.Texture = tex;
+                    }
+                    ImGui::EndCombo();
+                }
+                if (auto drop = AssetBrowser::AcceptDrop({ AssetBrowser::Kind::Texture }); !drop.empty())
+                    if (auto tex = m_Resources->LoadTexture(drop)) t.Texture = tex;
+            }
+            if (ImGui::Button("Remove##trail")) e.Remove<TrailComponent>();
             ImGui::PopID();
         }
 
@@ -7564,6 +7618,7 @@ private:
                 }
             }
             if (!e.Has<ParticleEmitterComponent>() && ImGui::MenuItem("Particle Emitter")) e.Add<ParticleEmitterComponent>();
+            if (!e.Has<TrailComponent>() && ImGui::MenuItem("Trail")) e.Add<TrailComponent>();
             if (!e.Has<FoliageComponent>() && ImGui::MenuItem("Foliage")) e.Add<FoliageComponent>();
             if (!e.Has<GrassBlockerComponent>() && ImGui::MenuItem("Grass Blocker")) e.Add<GrassBlockerComponent>();
             if (!e.Has<ReflectionProbeComponent>() && ImGui::MenuItem("Reflection Probe")) e.Add<ReflectionProbeComponent>();

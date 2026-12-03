@@ -8,6 +8,7 @@
 #include "Renderer/Renderable.h"
 #include "Renderer/ShaderGraph.h"
 #include "Renderer/ParticleRenderer.h"
+#include "Renderer/GpuParticles.h"
 #include "Renderer/DecalRenderer.h"
 #include "Renderer/FoliageRenderer.h"
 #include "Renderer/VolumetricFog.h"
@@ -444,6 +445,8 @@ namespace Engine {
             return tex;
         }
         std::unique_ptr<ParticleRenderer> Particles;
+        std::unique_ptr<GpuParticles> GpuSim;              // GPU emitters (compute; desktop)
+        std::unique_ptr<Shader> RibbonShader;              // trails: ribbon.vert + particle.frag
         std::vector<ParticleDraw> ParticleDraws;           // reused each frame
         std::unique_ptr<DrawList> Draws = std::make_unique<DrawList>();   // this frame's batches and instances
         std::unique_ptr<Environment> Env;
@@ -506,6 +509,8 @@ namespace Engine {
         I.SunDepth = std::make_unique<Shader>(I.ShaderPath("shadow.vert"), I.ShaderPath("sun_shadow.frag"));
         I.ParticleShader = std::make_unique<Shader>(I.ShaderPath("particle.vert"), I.ShaderPath("particle.frag"));
         I.Particles = std::make_unique<ParticleRenderer>();
+        I.GpuSim = std::make_unique<GpuParticles>(I.EngineDir + "Shaders");
+        I.RibbonShader = std::make_unique<Shader>(I.ShaderPath("ribbon.vert"), I.ShaderPath("particle.frag"));
         I.DecalShader = rarely(I.ShaderPath("decal.vert"), I.ShaderPath("decal.frag"));
         I.Decals = std::make_unique<DecalRenderer>();
         I.FoliageShader = std::make_unique<Shader>(I.ShaderPath("foliage.vert"), I.ShaderPath("lit.frag"));
@@ -1030,16 +1035,20 @@ namespace Engine {
                                  I.HDR->GetWidth(), I.HDR->GetHeight(), VolFog);
             I.Gpu.Mark("volumetric fog");
             scene.GatherParticles(view, I.ParticleDraws);               // particles last: over glass and sky
+            {   // GPU emitters: simulated here (collisions read this frame's depth), drawn with the rest
+                const uint32_t simDepth = GpuParticles::WantsDepth(scene) ? depth() : 0;
+                I.GpuSim->Update(scene, view, simDepth, I.HDR->GetWidth(), I.HDR->GetHeight(), I.ParticleDraws);
+            }
             {   // soft particles read the opaque scene's depth (copied once a frame, shared with decals and fog)
                 bool soft = false;
-                for (const ParticleDraw& d : I.ParticleDraws) soft = soft || (d.Softness > 0.0f && !d.Instances.empty());
+                for (const ParticleDraw& d : I.ParticleDraws) soft = soft || (d.Softness > 0.0f && !d.Empty());
 #ifdef __EMSCRIPTEN__
                 const bool motion = false;                             // no blend state per draw buffer to count on
 #else
                 const bool motion = taa;                               // fast sparks follow their own motion in TAA
 #endif
                 if (motion) I.HDR->SetVelocityWrites(true);
-                I.Particles->Render(I.ParticleDraws, view, *I.ParticleShader, soft ? depth() : 0, motion, I.PrevViewProj);
+                I.Particles->Render(I.ParticleDraws, view, *I.ParticleShader, *I.RibbonShader, soft ? depth() : 0, motion, I.PrevViewProj);
                 if (motion) I.HDR->SetVelocityWrites(false);
             }
             I.Gpu.Mark("particles");
@@ -1127,7 +1136,7 @@ namespace Engine {
     void SceneRenderer::ReloadShaders() {
         Impl& I = *m_Impl;
         for (auto* s : { I.Lit.get(), I.LitArea.get(), I.FoliageArea.get(), I.PointDepth.get(), I.SunDepth.get(), I.Post.get(), I.SSAOShader.get(),
-                         I.SSAOBlur.get(), I.AOApply.get(), I.BloomDown.get(), I.BloomUp.get(), I.FXAA.get(), I.ParticleShader.get(), I.DecalShader.get(), I.FogShader.get(), I.FoliageShader.get(), I.VolFogMarch.get(), I.VolFogComposite.get(),
+                         I.SSAOBlur.get(), I.AOApply.get(), I.BloomDown.get(), I.BloomUp.get(), I.FXAA.get(), I.ParticleShader.get(), I.RibbonShader.get(), I.DecalShader.get(), I.FogShader.get(), I.FoliageShader.get(), I.VolFogMarch.get(), I.VolFogComposite.get(),
                          I.Wire.get(), I.SelectMask.get(), I.Outline.get(), I.Grid.get(), I.TAAResolve.get(), I.Prepass.get(), I.FoliagePrepass.get() })
             s->Reload();
         I.Env->ReloadSkyShader();
@@ -1137,6 +1146,7 @@ namespace Engine {
         I.Volumes->ReloadShaders();
         if (I.Occlusion) I.Occlusion->Reload();
         if (I.Still) I.Still->Reload();
+        I.GpuSim->Reload();
     }
 
     void SceneRenderer::RequestEnvironment(const std::string& hdrFile) {

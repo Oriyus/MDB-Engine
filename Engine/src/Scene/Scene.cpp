@@ -782,6 +782,7 @@ namespace Engine {
         if (auto* c = m_Registry.try_get<DecalComponent>(handle))            s.DecalBox = *c;
         if (auto* c = m_Registry.try_get<VehicleComponent>(handle))          s.Vehicle = *c;
         if (auto* c = m_Registry.try_get<ClothComponent>(handle))            { s.Cloth = *c; s.Cloth->Active = false; }
+        if (auto* c = m_Registry.try_get<TrailComponent>(handle))            { s.Trail = *c; s.Trail->Points.clear(); }
         if (auto* c = m_Registry.try_get<JointComponent>(handle))            s.Joint = *c;
         if (auto* c = m_Registry.try_get<RagdollComponent>(handle))          s.Ragdoll = *c;
         if (auto* c = m_Registry.try_get<NpcComponent>(handle))              s.Npc = *c;
@@ -824,6 +825,7 @@ namespace Engine {
         if (s.DecalBox)         m_Registry.emplace<DecalComponent>(e, *s.DecalBox);
         if (s.Vehicle)          m_Registry.emplace<VehicleComponent>(e, *s.Vehicle);
         if (s.Cloth)            m_Registry.emplace<ClothComponent>(e, *s.Cloth);
+        if (s.Trail)            m_Registry.emplace<TrailComponent>(e, *s.Trail);
         if (s.Joint)            m_Registry.emplace<JointComponent>(e, *s.Joint);
         if (s.Ragdoll)          m_Registry.emplace<RagdollComponent>(e, *s.Ragdoll);
         if (s.Npc)              m_Registry.emplace<NpcComponent>(e, *s.Npc);

@@ -1,0 +1,928 @@
+{
+ "version": 3,
+ "entities": [
+  {
+   "id": 7303000000000000000,
+   "name": "Ground",
+   "transform": {
+    "position": [
+     0,
+     0,
+     0
+    ],
+    "rotation": [
+     0,
+     0,
+     0
+    ],
+    "scale": [
+     3,
+     1,
+     3
+    ]
+   },
+   "meshRenderer": {
+    "localOffset": [
+     1,
+     0,
+     0,
+     0,
+     0,
+     1,
+     0,
+     0,
+     0,
+     0,
+     1,
+     0,
+     0,
+     0,
+     0,
+     1
+    ],
+    "geometry": "plane",
+    "materials": [
+     "Materials/Terrain/grass.mat"
+    ],
+    "static": true
+   },
+   "rigidBody": {
+    "type": 0,
+    "shape": 0,
+    "size": [
+     12,
+     0.02,
+     12
+    ],
+    "center": [
+     0,
+     -0.01,
+     0
+    ],
+    "mass": 1,
+    "friction": 0.6,
+    "restitution": 0,
+    "trigger": false
+   }
+  },
+  {
+   "id": 7303000000000000001,
+   "name": "Sun",
+   "transform": {
+    "position": [
+     0,
+     10,
+     0
+    ],
+    "rotation": [
+     -0.5,
+     0.8,
+     0
+    ],
+    "scale": [
+     1,
+     1,
+     1
+    ]
+   },
+   "directionalLight": {
+    "color": [
+     1,
+     0.9,
+     0.8
+    ],
+    "intensity": 1.5,
+    "castShadows": true
+   }
+  },
+  {
+   "id": 7303000000000000002,
+   "name": "Main Camera",
+   "transform": {
+    "position": [
+     0,
+     3.5,
+     13
+    ],
+    "rotation": [
+     -0.15,
+     0,
+     0
+    ],
+    "scale": [
+     1,
+     1,
+     1
+    ]
+   },
+   "camera": {
+    "fov": 55,
+    "primary": true
+   }
+  },
+  {
+   "id": 7303000000000000003,
+   "name": "Basin",
+   "transform": {
+    "position": [
+     -5,
+     0.15,
+     -3
+    ],
+    "rotation": [
+     0,
+     0,
+     0
+    ],
+    "scale": [
+     3,
+     0.3,
+     3
+    ]
+   },
+   "meshRenderer": {
+    "localOffset": [
+     1,
+     0,
+     0,
+     0,
+     0,
+     1,
+     0,
+     0,
+     0,
+     0,
+     1,
+     0,
+     0,
+     0,
+     0,
+     1
+    ],
+    "geometry": "cube",
+    "static": true,
+    "overrides": {
+     "color": [
+      0.5,
+      0.5,
+      0.52
+     ],
+     "roughness": 0.8
+    }
+   },
+   "rigidBody": {
+    "type": 0,
+    "shape": 0,
+    "size": [
+     1,
+     1,
+     1
+    ],
+    "center": [
+     0,
+     0,
+     0
+    ],
+    "mass": 1,
+    "friction": 0.6,
+    "restitution": 0,
+    "trigger": false
+   }
+  },
+  {
+   "id": 7303000000000000004,
+   "name": "Pillar",
+   "transform": {
+    "position": [
+     -5,
+     0.5,
+     -3
+    ],
+    "rotation": [
+     0,
+     0,
+     0
+    ],
+    "scale": [
+     0.4,
+     0.7,
+     0.4
+    ]
+   },
+   "meshRenderer": {
+    "localOffset": [
+     1,
+     0,
+     0,
+     0,
+     0,
+     1,
+     0,
+     0,
+     0,
+     0,
+     1,
+     0,
+     0,
+     0,
+     0,
+     1
+    ],
+    "geometry": "cube",
+    "static": true,
+    "overrides": {
+     "color": [
+      0.5,
+      0.5,
+      0.52
+     ],
+     "roughness": 0.8
+    }
+   },
+   "rigidBody": {
+    "type": 0,
+    "shape": 0,
+    "size": [
+     1,
+     1,
+     1
+    ],
+    "center": [
+     0,
+     0,
+     0
+    ],
+    "mass": 1,
+    "friction": 0.6,
+    "restitution": 0,
+    "trigger": false
+   }
+  },
+  {
+   "id": 7303000000000000005,
+   "name": "Fountain",
+   "transform": {
+    "position": [
+     -5,
+     0.9,
+     -3
+    ],
+    "rotation": [
+     0,
+     0,
+     0
+    ],
+    "scale": [
+     1,
+     1,
+     1
+    ]
+   },
+   "particles": {
+    "emitting": true,
+    "rate": 40000,
+    "burst": 0,
+    "maxParticles": 150000,
+    "lifetime": [
+     2.4,
+     3
+    ],
+    "speed": [
+     7,
+     8
+    ],
+    "direction": [
+     0,
+     1,
+     0
+    ],
+    "spread": 6,
+    "shape": 0,
+    "shapeSize": [
+     0.5,
+     0.5,
+     0.5
+    ],
+    "gravityScale": 1,
+    "drag": 0.1,
+    "size": [
+     0.015,
+     0.025
+    ],
+    "endSize": 0.8,
+    "startColor": [
+     0.6,
+     0.85,
+     1,
+     0.5
+    ],
+    "endColor": [
+     0.6,
+     0.85,
+     1,
+     0
+    ],
+    "emission": 0.45,
+    "spinSpeed": [
+     0,
+     0
+    ],
+    "texture": "",
+    "additive": true,
+    "worldSpace": true,
+    "destroyWhenDone": false,
+    "gpu": true,
+    "collide": true,
+    "bounce": 0.35,
+    "stretch": 0.015,
+    "softness": 0
+   }
+  },
+  {
+   "id": 7303000000000000006,
+   "name": "Rain",
+   "transform": {
+    "position": [
+     0,
+     12,
+     0
+    ],
+    "rotation": [
+     0,
+     0,
+     0
+    ],
+    "scale": [
+     1,
+     1,
+     1
+    ]
+   },
+   "particles": {
+    "emitting": true,
+    "rate": 6000,
+    "burst": 0,
+    "maxParticles": 20000,
+    "lifetime": [
+     1.6,
+     2
+    ],
+    "speed": [
+     9,
+     11
+    ],
+    "direction": [
+     0.05,
+     -1,
+     0
+    ],
+    "spread": 2,
+    "shape": 2,
+    "shapeSize": [
+     30,
+     0,
+     30
+    ],
+    "gravityScale": 0,
+    "drag": 0,
+    "size": [
+     0.012,
+     0.02
+    ],
+    "endSize": 1,
+    "startColor": [
+     0.75,
+     0.82,
+     0.9,
+     0.4
+    ],
+    "endColor": [
+     0.75,
+     0.82,
+     0.9,
+     0.4
+    ],
+    "emission": 0.8,
+    "spinSpeed": [
+     0,
+     0
+    ],
+    "texture": "",
+    "additive": true,
+    "worldSpace": true,
+    "destroyWhenDone": false,
+    "gpu": true,
+    "collide": true,
+    "bounce": 0.05,
+    "stretch": 0.035,
+    "softness": 0
+   }
+  },
+  {
+   "id": 7303000000000000007,
+   "name": "Motes",
+   "transform": {
+    "position": [
+     0,
+     1.5,
+     -5
+    ],
+    "rotation": [
+     0,
+     0,
+     0
+    ],
+    "scale": [
+     1,
+     1,
+     1
+    ]
+   },
+   "particles": {
+    "emitting": true,
+    "rate": 400,
+    "burst": 0,
+    "maxParticles": 5000,
+    "lifetime": [
+     6,
+     9
+    ],
+    "speed": [
+     0,
+     0.1
+    ],
+    "direction": [
+     0,
+     1,
+     0
+    ],
+    "spread": 180,
+    "shape": 1,
+    "shapeSize": [
+     3,
+     3,
+     3
+    ],
+    "gravityScale": 0,
+    "drag": 0.8,
+    "size": [
+     0.05,
+     0.09
+    ],
+    "endSize": 1,
+    "startColor": [
+     1,
+     0.8,
+     0.4,
+     1
+    ],
+    "endColor": [
+     1,
+     0.5,
+     0.2,
+     0
+    ],
+    "emission": 8,
+    "spinSpeed": [
+     0,
+     0
+    ],
+    "texture": "",
+    "additive": true,
+    "worldSpace": true,
+    "destroyWhenDone": false,
+    "gpu": true,
+    "turbulence": 2.5,
+    "turbulenceScale": 1.5,
+    "fadeIn": 0.6,
+    "softness": 0
+   }
+  },
+  {
+   "id": 7303000000000000008,
+   "name": "Comet",
+   "transform": {
+    "position": [
+     6.2,
+     1.2,
+     -2
+    ],
+    "rotation": [
+     0,
+     0,
+     0
+    ],
+    "scale": [
+     0.15,
+     0.15,
+     0.15
+    ]
+   },
+   "meshRenderer": {
+    "localOffset": [
+     1,
+     0,
+     0,
+     0,
+     0,
+     1,
+     0,
+     0,
+     0,
+     0,
+     1,
+     0,
+     0,
+     0,
+     0,
+     1
+    ],
+    "geometry": "sphere",
+    "overrides": {
+     "color": [
+      0.2,
+      0.7,
+      1
+     ],
+     "emissive": [
+      0.8,
+      2.8,
+      4
+     ]
+    }
+   },
+   "orbit": {
+    "center": [
+     4,
+     0,
+     -2
+    ],
+    "radius": 2.2,
+    "height": 1.2,
+    "speed": 1.4,
+    "angle": 0
+   },
+   "trail": {
+    "time": 1.2,
+    "width": 0.35,
+    "endWidth": 0,
+    "startColor": [
+     0.2,
+     0.7,
+     1,
+     1
+    ],
+    "endColor": [
+     0.2,
+     0.7,
+     1,
+     0
+    ],
+    "emission": 3
+   }
+  },
+  {
+   "id": 7303000000000000009,
+   "name": "Comet",
+   "transform": {
+    "position": [
+     7,
+     2,
+     -2
+    ],
+    "rotation": [
+     0,
+     0,
+     0
+    ],
+    "scale": [
+     0.15,
+     0.15,
+     0.15
+    ]
+   },
+   "meshRenderer": {
+    "localOffset": [
+     1,
+     0,
+     0,
+     0,
+     0,
+     1,
+     0,
+     0,
+     0,
+     0,
+     1,
+     0,
+     0,
+     0,
+     0,
+     1
+    ],
+    "geometry": "sphere",
+    "overrides": {
+     "color": [
+      1,
+      0.4,
+      0.1
+     ],
+     "emissive": [
+      4,
+      1.6,
+      0.4
+     ]
+    }
+   },
+   "orbit": {
+    "center": [
+     4,
+     0,
+     -2
+    ],
+    "radius": 3,
+    "height": 2,
+    "speed": -1,
+    "angle": 2.1
+   },
+   "trail": {
+    "time": 1.2,
+    "width": 0.35,
+    "endWidth": 0,
+    "startColor": [
+     1,
+     0.4,
+     0.1,
+     1
+    ],
+    "endColor": [
+     1,
+     0.4,
+     0.1,
+     0
+    ],
+    "emission": 3
+   }
+  },
+  {
+   "id": 7303000000000000010,
+   "name": "Comet",
+   "transform": {
+    "position": [
+     5.6,
+     2.8,
+     -2
+    ],
+    "rotation": [
+     0,
+     0,
+     0
+    ],
+    "scale": [
+     0.15,
+     0.15,
+     0.15
+    ]
+   },
+   "meshRenderer": {
+    "localOffset": [
+     1,
+     0,
+     0,
+     0,
+     0,
+     1,
+     0,
+     0,
+     0,
+     0,
+     1,
+     0,
+     0,
+     0,
+     0,
+     1
+    ],
+    "geometry": "sphere",
+    "overrides": {
+     "color": [
+      0.6,
+      1,
+      0.3
+     ],
+     "emissive": [
+      2.4,
+      4,
+      1.2
+     ]
+    }
+   },
+   "orbit": {
+    "center": [
+     4,
+     0,
+     -2
+    ],
+    "radius": 1.6,
+    "height": 2.8,
+    "speed": 2.2,
+    "angle": 4.2
+   },
+   "trail": {
+    "time": 1.2,
+    "width": 0.35,
+    "endWidth": 0,
+    "startColor": [
+     0.6,
+     1,
+     0.3,
+     1
+    ],
+    "endColor": [
+     0.6,
+     1,
+     0.3,
+     0
+    ],
+    "emission": 3
+   }
+  },
+  {
+   "id": 7303000000000000011,
+   "name": "Blade Hub",
+   "transform": {
+    "position": [
+     4,
+     1.2,
+     3.5
+    ],
+    "rotation": [
+     0,
+     0,
+     0
+    ],
+    "scale": [
+     0.2,
+     0.3,
+     0.2
+    ]
+   },
+   "spin": {
+    "speed": [
+     0,
+     7,
+     0
+    ]
+   },
+   "meshRenderer": {
+    "localOffset": [
+     1,
+     0,
+     0,
+     0,
+     0,
+     1,
+     0,
+     0,
+     0,
+     0,
+     1,
+     0,
+     0,
+     0,
+     0,
+     1
+    ],
+    "geometry": "cylinder",
+    "overrides": {
+     "color": [
+      0.3,
+      0.3,
+      0.32
+     ],
+     "metallic": 1,
+     "roughness": 0.3
+    }
+   }
+  },
+  {
+   "id": 7303000000000000012,
+   "name": "Blade",
+   "parent": 7303000000000000011,
+   "transform": {
+    "position": [
+     4,
+     0,
+     0
+    ],
+    "rotation": [
+     0,
+     0,
+     0
+    ],
+    "scale": [
+     7.5,
+     0.15,
+     1.2
+    ]
+   },
+   "meshRenderer": {
+    "localOffset": [
+     1,
+     0,
+     0,
+     0,
+     0,
+     1,
+     0,
+     0,
+     0,
+     0,
+     1,
+     0,
+     0,
+     0,
+     0,
+     1
+    ],
+    "geometry": "cube",
+    "overrides": {
+     "color": [
+      0.8,
+      0.82,
+      0.85
+     ],
+     "metallic": 1,
+     "roughness": 0.2
+    }
+   }
+  },
+  {
+   "id": 7303000000000000013,
+   "name": "Blade Tip",
+   "parent": 7303000000000000011,
+   "transform": {
+    "position": [
+     6,
+     0,
+     0
+    ],
+    "rotation": [
+     0,
+     0,
+     0
+    ],
+    "scale": [
+     1,
+     1,
+     1
+    ]
+   },
+   "trail": {
+    "time": 0.3,
+    "width": 0.9,
+    "endWidth": 0.9,
+    "startColor": [
+     0.7,
+     0.85,
+     1,
+     0.8
+    ],
+    "endColor": [
+     0.7,
+     0.85,
+     1,
+     0
+    ],
+    "emission": 2,
+    "align": "local",
+    "minDistance": 0.04
+   }
+  }
+ ],
+ "settings": {
+  "camera": {
+   "position": [
+    0,
+    4,
+    14
+   ],
+   "yaw": -90,
+   "pitch": -12,
+   "focusDistance": 14
+  },
+  "environment": {
+   "map": "",
+   "intensity": 1,
+   "showSky": true,
+   "blur": 0,
+   "rotation": 0
+  },
+  "sky": {
+   "physical": true,
+   "clouds": 0.85,
+   "cloudDensity": 1.4,
+   "haze": 2.5
+  }
+ }
+}

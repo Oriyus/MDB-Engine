@@ -56,6 +56,7 @@ namespace Engine {
         std::optional<DecalComponent>               DecalBox;
         std::optional<VehicleComponent>             Vehicle;
         std::optional<ClothComponent>               Cloth;
+        std::optional<TrailComponent>               Trail;
         std::optional<JointComponent>               Joint;
         std::optional<RagdollComponent>             Ragdoll;
         std::optional<NpcComponent>                 Npc;
