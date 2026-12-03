@@ -17,6 +17,7 @@ namespace Engine {
     Application::Application(const std::string& name) : Application([&] { WindowProps p; p.Title = name; return p; }()) {}
 
     Application::Application(const WindowProps& props) : m_Name(props.Title) {
+        Profiler::SetThreadName("Main");   // the frame's thread: its scopes make the profiler's tree
         s_Instance = this;
 
         WindowProps wp = props;

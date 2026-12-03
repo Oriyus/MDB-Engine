@@ -1255,6 +1255,7 @@ function on_event(self, name, data) if name == "stream_loaded" then log(data.sce
 <tr><td><code>goblin_ai_test.lua</code></td><td>The tactics goblins' behaviour tree on <code>tactics_test.json</code>. A goblin closes in and strikes for real damage. Badly hurt, it drinks a potion, or backs away without one. Armour comes from equipment, and the hero falls at 0 health (14).</td></tr>
 <tr><td><code>bt_subtree_test.lua</code></td><td>Sub-trees nested two deep: the blackboard is shared, the outer value wins, inner nodes are found by name, a missing file is a problem and a tree using itself fails. Then a tree saved in the middle of a wait goes on after a load, with its vec3 and entity blackboard values (15; <code>MDB_SCENE=demo.json</code>, <code>MDB_SAVE_DIR</code>)</td></tr>
 <tr><td><code>bt_test.lua</code></td><td>Behaviour trees: sequence, selector, reactive selector, parallel, inverter, repeat, timeout, cooldown, if, set, action code and script functions with <code>mem</code>, wait, move to (plain and with a character), look at, set param, play state, enabled, remove, a broken condition, issues, and the <code>fox_guard.json</code> example patrolling, chasing and going back (32; <code>MDB_SCENE=demo.json</code>)</td></tr>
+<tr><td><code>profiler_threads_test.lua</code></td><td>Threads and memory: Main's timeline (nested events in the frame, busy time), kept frames, a level read ahead on worker rows, rows reused by name, live / peak / totals, thread_allocs around spawning, the frame's, a scope's and an event's allocations, frees (19, 17 on the web)</td></tr>
 <tr><td><code>profiler_spike_test.lua</code></td><td>Spike capture: a slow script frame caught with its Scripts time, ordinary frames not, the auto limit, the newest 8 kept with every one counted and the slowest remembered, off (15; <code>MDB_SCENE=demo.json</code>)</td></tr>
 <tr><td><code>profiler_test.lua</code></td><td>The profiler: the window's hook records, frames and frame time, scopes with nesting / averages / calls, a scope under its parent, frame history, GPU stages, report, reset, switched off (13; <code>MDB_SCENE=demo.json MDB_OPEN_PROFILER=1</code>)</td></tr>
 <tr><td><code>water_test.lua</code></td><td>The Scene Color node and the water example: compiles, its settings, the picture copied only while such a surface is drawn (not for glass, not after), a parameter change (7; <code>MDB_SCENE=demo.json</code>)</td></tr>
@@ -1326,7 +1327,7 @@ MDBEditor.exe &gt; log.txt</code></pre>
 <tr><td><code>MDB_QUIT_AFTER=s</code></td><td>Close after s seconds</td></tr>
 <tr><td><code>MDB_TEXTURE_COMPRESSION=0</code></td><td>Keep textures uncompressed (RGBA8) and don't read the texture cache, to compare memory, looks and load times</td></tr>
 <tr><td><code>MDB_NO_VSYNC=1</code></td><td>An uncapped frame rate, for timing (vsync hides the real cost)</td></tr>
-<tr><td><code>MDB_OPEN_PROFILER=1</code></td><td>Open the Profiler window (which starts recording)</td></tr>
+<tr><td><code>MDB_OPEN_PROFILER=1</code></td><td>Open the Profiler window (which starts recording); <code>MDB_PROFILER_TAB=timeline|memory</code> opens it on that tab</td></tr>
 <tr><td><code>MDB_PROFILE=1</code></td><td>Keep the profiler on from the start (the Profiler window can't turn it off), and every 300 frames, log the average milliseconds per frame of each timed section (update, render passes, draw list, foliage, physics, UI panels), nested. Add a section in C++ with <code>PROFILE_SCOPE("Name")</code> (<code>Core/Profiler.h</code>). Profile in Release to see what a player gets; Debug is many times slower on per-object work.</td></tr>
 <tr><td><code>MDB_SAVE_DIR</code></td><td>Save slot folder while play-testing</td></tr>
 <tr><td><code>MDB_OPEN_DIALOGUE=Dialogues/x.json[#node]</code></td><td>Open the Dialogue Editor on a file (and select a node)</td></tr>
@@ -1478,11 +1479,13 @@ MDBEditor.exe &gt; log.txt</code></pre>
   <li><b>CPU</b>: every timed section of the engine and the editor as a tree (scene update, scripts, physics, the draw list, each render pass, the panels), biggest first: average (over about a second), the most in the graph's window, the last frame, calls per frame and a bar of its share of the frame. A section's time includes the ones under it. Hide idle leaves out sections that took no time lately.</li>
   <li><b>GPU</b>: the time the graphics card spent on each render stage (shadows, pre-pass, opaque, grass, fog, post...), from timer queries read a few frames late. A frame limited by the GPU shows up on the CPU side as time spent waiting in whichever call blocks, often "Swap" or "Shadow passes". Not in the web build.</li>
   <li><b>Frame</b>: draw calls, triangles, instances, lights, shadow atlas, grass, particles, decals, occlusion culling and texture memory.</li>
+  <li><b>Timeline</b>: one frame drawn along its time, a row per thread: the main thread's sections nested as bars, and below it what the worker threads did meanwhile (the texture worker compressing, a level being read ahead and its readers importing models, parallel loops). A bar outlined in white was still running when the frame ended. It shows the last frame; click a bar of the frame graph to look at that one (the last 120 are kept), or a spike's <i>Show timeline</i>. Wheel to zoom about the pointer, drag to pan, Fit to see the whole frame; hover a bar for its time and allocations.</li>
+  <li><b>Memory</b>: the C++ heap (every <code>new</code> / <code>delete</code> is counted): in use now and the most so far, allocations and bytes a frame with a graph, the sections that allocate most (Allocs is also a column on the CPU tab), and on NVIDIA cards the GPU's memory in use. Allocations made every frame are a common cause of slow frames and spikes.</li>
   <li><b>Spikes</b>: spike capture. With Capture set to Auto (twice the average frame, and at least 8 ms over it) or Over a number of milliseconds, every slower frame keeps a copy of its own section times, so a hitch shows where it went instead of only raising a Max. The newest 8 are listed plus the slowest since Clear; pick one to see its tree, Copy puts it on the clipboard.</li>
   <li><b>Freeze</b> holds what is shown, <b>Reset</b> starts the averages again, <b>Copy</b> puts a text report on the clipboard.</li>
 </ul>
 <p><b>In the Game</b>, <b>F3</b> shows a profiler overlay in the top-right corner (<code>MDB_PROFILER_OVERLAY=1</code> starts with it): the frame graph (spikes red, the spike limit as a line), the average and worst frame, the biggest CPU sections with their biggest parts, the GPU stages, and the last spike's biggest sections. Showing it switches the profiler on with automatic spike capture; hiding it switches it off. <code>MDB_PROFILE_SPIKES=auto</code> or <code>=&lt;ms&gt;</code> (Game and editor) captures spikes from the start and logs each one with its sections.</p>
-<p>Time things in a Release build: Debug is many times slower on per-object work. <code>MDB_PROFILE=1</code> keeps the profiler on from the start and also logs a report every 300 frames (the Game takes it too). Timed sections are added in C++ with <code>PROFILE_SCOPE("Name")</code>.</p>
+<p>Time things in a Release build: Debug is many times slower on per-object work. <code>MDB_PROFILE=1</code> keeps the profiler on from the start and also logs a report every 300 frames (the Game takes it too), with allocations per section, the heap and the busy worker threads; <code>MDB_COUNT_ALLOCS=0</code> turns allocation counting off. C++ code names a thread's row with <code>Profiler::SetThreadName("Name")</code>. Timed sections are added in C++ with <code>PROFILE_SCOPE("Name")</code>.</p>
 </section>
 
 <section class="doc" data-group="Editor" id="editor-assets">
@@ -2539,7 +2542,21 @@ for _, sp in ipairs(profiler.spikes()) do              -- the newest 8, oldest f
 end
 local w = profiler.worst_spike()         -- the slowest since clear_spikes(), or nil
 profiler.clear_spikes()
-local t0 = profiler.clock()              -- a wall clock in seconds, to time a piece of script</code></pre>
+local t0 = profiler.clock()              -- a wall clock in seconds, to time a piece of script
+
+-- threads: a row each in the timeline (the frame's thread is "Main")
+for _, th in ipairs(profiler.threads()) do log(th.name, th.busy, th.avg, th.alive) end
+local tl = profiler.timeline()           -- the last frame (timeline(1) the one before; 120 kept), or nil
+for _, row in ipairs(tl.threads) do
+    for _, e in ipairs(row.events) do log(row.name, e.name, e.start, e.ms, e.depth, e.allocs, e.open) end
+end
+
+-- memory: C++ allocations, counted always (scope tables also have allocs / last_allocs)
+local m = profiler.memory()              -- live, peak, allocs, frees, bytes, frame_allocs, frame_frees, frame_bytes,
+log(m.live / 1048576, m.frame_allocs)    --   avg_allocs, avg_bytes, gpu_used / gpu_total (KB, NVIDIA desktop)
+local a = profiler.thread_allocs()       -- bracket a piece of script: allocations it made
+spawn_things()
+log(profiler.thread_allocs() - a)</code></pre>
 <p>Switching it on from a script lasts after Stop; switch it off again when done.</p>
 </section>
 

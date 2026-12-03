@@ -2,6 +2,7 @@
 #include "Renderer/TextureCompress.h"
 #include "Renderer/Model.h"
 #include "Scene/SceneSerializer.h"
+#include "Core/Profiler.h"
 
 #include <assimp/Importer.hpp>
 #include <assimp/scene.h>
@@ -83,13 +84,15 @@ namespace Engine::AssetPrefetch {
             std::atomic<size_t> next{ 0 };
             auto run = [&] { for (size_t i; (i = next.fetch_add(1)) < count;) fn(i); };
             std::vector<std::thread> threads;
-            for (size_t k = 1; k < n; k++) threads.emplace_back(run);
+            for (size_t k = 1; k < n; k++) threads.emplace_back([&] { Profiler::SetThreadName("Asset reader"); run(); });
             run();
             for (auto& t : threads) t.join();
 #endif
         }
 
         void Run(Job& job) {
+            Profiler::SetThreadName("Asset prefetch");
+            PROFILE_SCOPE("Read a level ahead");
             const auto t0 = std::chrono::steady_clock::now();
             auto finish = [&] {
                 std::lock_guard<std::mutex> lock(g_Mutex);
@@ -153,6 +156,7 @@ namespace Engine::AssetPrefetch {
             const bool cache = !job.CacheDir.empty();
             Pool(models.size(), [&](size_t i) {
                 if (job.Stop) return;
+                PROFILE_SCOPE("Import model");
                 const std::string& path = models[i];
                 auto imp = std::make_unique<Assimp::Importer>();
                 const aiScene* sc = imp->ReadFile(path, ModelImportFlags());
@@ -201,6 +205,7 @@ namespace Engine::AssetPrefetch {
             files.insert(files.end(), terrains.begin(), terrains.end());
             Pool(files.size(), [&](size_t i) {
                 if (job.Stop) return;
+                PROFILE_SCOPE("Read image or terrain");
                 std::string bytes;
                 if (ReadAll(files[i], bytes)) {
                     const bool image = i < images.size();
@@ -230,6 +235,7 @@ namespace Engine::AssetPrefetch {
                 job.Total = job.Finished + (int)entries.size();
                 Pool(entries.size(), [&](size_t i) {
                     if (job.Stop) return;
+                    PROFILE_SCOPE("Read texture cache");
                     const std::string path = job.CacheDir + entries[i] + ".mdbtex";
                     std::string bytes;
                     if (ReadAll(path, bytes)) {

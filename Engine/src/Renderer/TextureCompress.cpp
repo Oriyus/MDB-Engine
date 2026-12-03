@@ -2,6 +2,7 @@
 #include "Core/Log.h"
 #include "Runtime/AssetPrefetch.h"
 #include "Core/Parallel.h"
+#include "Core/Profiler.h"
 
 #include <glad/glad.h>
 #include <bc7enc.h>
@@ -102,7 +103,7 @@ namespace Engine::TextureCompress {
                     Jobs.pop_front();
                     Running++;
                     lock.unlock();
-                    job();
+                    { PROFILE_SCOPE("Compress texture"); job(); }
                     lock.lock();
                     Running--;
                     if (Jobs.empty() && Running == 0) Idle.notify_all();
@@ -136,7 +137,7 @@ namespace Engine::TextureCompress {
         {
             std::lock_guard<std::mutex> lock(g_Worker.Mutex);
             g_Worker.Jobs.push_back(std::move(fn));
-            if (!g_Worker.Thread.joinable()) g_Worker.Thread = std::thread([] { g_Worker.Loop(); });
+            if (!g_Worker.Thread.joinable()) g_Worker.Thread = std::thread([] { Profiler::SetThreadName("Texture worker"); g_Worker.Loop(); });
         }
         g_Worker.Wake.notify_one();
 #endif

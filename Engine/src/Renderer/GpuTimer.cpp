@@ -2,6 +2,7 @@
 #include "Core/Profiler.h"
 
 #include <glad/glad.h>
+#include <algorithm>
 
 namespace Engine {
 
@@ -50,6 +51,48 @@ namespace Engine {
         f.Names[f.Count] = stage;
         f.Count++;
         f.Pending = f.Count > 1;
+    }
+
+} // namespace Engine
+
+#include <chrono>
+#include <cstring>
+#include <string>
+
+namespace Engine {
+
+    bool QueryGpuMemory(int64_t& usedKB, int64_t& totalKB) {
+#ifdef __EMSCRIPTEN__
+        (void)usedKB; (void)totalKB;
+        return false;
+#else
+        static int kind = -1;                      // 0 none, 1 NVX_gpu_memory_info (NVIDIA)
+        static int64_t used = 0, total = 0;
+        static std::chrono::steady_clock::time_point last{};
+        if (kind < 0) {
+            kind = 0;
+            GLint n = 0;
+            glGetIntegerv(GL_NUM_EXTENSIONS, &n);
+            for (GLint i = 0; i < n; i++) {
+                const char* e = (const char*)glGetStringi(GL_EXTENSIONS, (GLuint)i);
+                if (!e) continue;
+                if (!std::strcmp(e, "GL_NVX_gpu_memory_info")) { kind = 1; break; }
+            }
+        }
+        if (kind == 0) return false;
+        const auto now = std::chrono::steady_clock::now();
+        if (now - last > std::chrono::milliseconds(500) || total == 0) {
+            last = now;
+            GLint dedicated = 0, available = 0;
+            glGetIntegerv(0x9047 /* GPU_MEMORY_INFO_DEDICATED_VIDMEM_NVX */, &dedicated);
+            glGetIntegerv(0x9049 /* GPU_MEMORY_INFO_CURRENT_AVAILABLE_VIDMEM_NVX */, &available);
+            total = dedicated;
+            used = std::max<int64_t>(0, (int64_t)dedicated - available);
+        }
+        usedKB = used;
+        totalKB = total;
+        return true;
+#endif
     }
 
 } // namespace Engine

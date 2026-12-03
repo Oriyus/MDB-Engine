@@ -11,6 +11,13 @@ namespace Engine {
     // time with SetEnabled (the editor's Profiler window, Lua profiler.enabled) for the live figures below. Off, a scope
     // costs one branch. It times the CPU only: GL calls are counted as long as they take to submit (a GPU-bound frame
     // shows up as time in "Swap" or whichever call waits).
+    //
+    // Threads: a scope on any thread is also an event on that thread's row of the timeline (SetThreadName names the row;
+    // the thread named "Main" is the frame's, and only its scopes make the tree of live figures). The last
+    // TimelineFrames frames are kept: each row's events that ended in the frame, plus the ones still open at its end.
+    // Memory: every C++ allocation (operator new / delete, replaced in Profiler.cpp) is counted, always: live bytes, the
+    // peak, allocations and bytes per frame, and per scope (allocations made while it was open, its children's too).
+    // C allocations (malloc in C libraries, Lua's allocator, GL drivers) are not seen.
     class Profiler {
     public:
         static bool Enabled();                 // MDB_PROFILE=1, or switched on
@@ -21,6 +28,9 @@ namespace Engine {
         static void EndFrame();                // the Application calls it once per frame
         // GPU time of a stage (GpuTimer), averaged per frame and printed as "gpu:" lines in the same report
         static void AddGpu(const char* name, double seconds);
+        // This thread's row in the timeline ("Main": the thread that runs frames). A name a living thread already has
+        // gets a number (Parallel, Parallel 2...); a finished thread's row is taken by the next one of its name.
+        static void SetThreadName(const char* name);
 
         // Live figures (kept while enabled; cleared when switched on). Averages are exponential over about 60 frames;
         // Max is the most in the last History frames.
@@ -28,6 +38,7 @@ namespace Engine {
             const char* Name;
             int Parent, Depth;                 // index into the list (-1 = top level), nesting
             float LastMs, AvgMs, MaxMs, Calls; // Calls: per frame, averaged
+            float LastAllocs = 0.0f, AvgAllocs = 0.0f;   // C++ allocations while open, per frame (children's included)
         };
         struct GpuStage { const char* Name; float LastMs, AvgMs; };
         static constexpr int History = 240;
@@ -46,7 +57,7 @@ namespace Engine {
         // every spike. The newest MaxSpikes are kept, plus the slowest since the last ClearSpikes.
         static constexpr float kAutoSpikes = -1.0f;
         static constexpr int MaxSpikes = 8;
-        struct SpikeScope { const char* Name; int Parent, Depth; float Ms; int Calls; };   // Parent: index in Scopes
+        struct SpikeScope { const char* Name; int Parent, Depth; float Ms; int Calls; int Allocs = 0; };   // Parent: index in Scopes
         struct Spike {
             uint64_t Frame = 0;                // Frames() when it happened
             float Ms = 0.0f, AvgMs = 0.0f;     // the frame, and the average then
@@ -61,7 +72,56 @@ namespace Engine {
         static uint64_t SpikeCount();          // spikes since the last ClearSpikes (also those no longer kept)
         static void ClearSpikes();
         static std::string SpikeReport(const Spike& s, int maxLines = 0);   // the frame, then its scopes, biggest first
+
+        // ---- the timeline (kept while enabled)
+        struct TimelineEvent {
+            const char* Name;
+            float Start, Ms;                   // Start: ms after the frame began (< 0: it began in an earlier frame)
+            int Depth;                         // nesting on its thread
+            int Allocs;                        // C++ allocations while it was open
+            bool Open;                         // still running when the frame ended (Ms so far)
+        };
+        struct TimelineRow {
+            std::string Thread;
+            bool Main = false;
+            float BusyMs = 0.0f;               // time inside top-level events within the frame
+            std::vector<TimelineEvent> Events; // by start time
+        };
+        struct Timeline {
+            uint64_t Frame = 0;                // Frames() when it was kept
+            float Ms = 0.0f;                   // the frame
+            double Seconds = 0.0;              // when it began, since the program started
+            std::vector<TimelineRow> Rows;     // Main first, then the other threads that did something
+        };
+        static constexpr int TimelineFrames = 120;
+        static int TimelineCount();            // frames kept
+        static bool GetTimeline(int back, Timeline& out);   // back 0 = the last frame
+        static bool SpikeTimeline(const Spike& s, Timeline& out);   // that spike's frame (false if no longer kept)
+        struct ThreadInfo {
+            std::string Name;
+            bool Main = false, Alive = true;
+            float BusyMs = 0.0f, AvgBusyMs = 0.0f;   // last frame, average
+            float Events = 0.0f;               // a frame, averaged
+        };
+        static std::vector<ThreadInfo> Threads();   // every thread that has timed something
+
+        // ---- memory (counted always)
+        struct Memory {
+            int64_t Live = 0, Peak = 0;        // bytes held by C++ allocations now, the most so far
+            uint64_t Allocs = 0, Frees = 0;    // since the program started
+            uint64_t Bytes = 0;                // allocated since the program started
+            int FrameAllocs = 0, FrameFrees = 0;       // the last frame
+            int64_t FrameBytes = 0;
+            float AvgAllocs = 0.0f, AvgBytes = 0.0f;   // a frame, averaged over about 60
+        };
+        static Memory GetMemory();
+        static std::vector<float> AllocHistory();     // allocations per frame over the last History frames, oldest first
+        static uint64_t ThreadAllocs();               // this thread's allocations so far (a test can bracket some code)
     };
+
+    // Desktop NVIDIA: the GPU's memory in use (by every program) / dedicated (KB) from the driver (NVX_gpu_memory_info);
+    // false otherwise (the web, other drivers). Asked at most twice a second.
+    bool QueryGpuMemory(int64_t& usedKB, int64_t& totalKB);
 
     struct ProfileScope {
         bool On;

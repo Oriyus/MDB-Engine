@@ -59,6 +59,18 @@ namespace Engine {
             lines.push_back({ "GPU", "avg", "last", dim });
             for (size_t i = 0; i < gpu.size() && i < 6; i++) lines.push_back({ gpu[i].Name, ms(b1, gpu[i].AvgMs), ms(b2, gpu[i].LastMs), white });
         }
+        // other threads that were busy lately, and the C++ heap
+        for (const auto& th : Profiler::Threads()) {
+            if (th.Main || th.AvgBusyMs < 0.05f) continue;
+            std::snprintf(b1, sizeof(b1), "Thread %s", th.Name.c_str());
+            lines.push_back({ b1, ms(b2, th.AvgBusyMs), "", dim });
+        }
+        {
+            const Profiler::Memory m = Profiler::GetMemory();
+            std::snprintf(b1, sizeof(b1), "Heap %.1f MB", m.Live / (1024.0 * 1024.0));
+            std::snprintf(b2, sizeof(b2), "%.0f allocs/frame", m.AvgAllocs);
+            lines.push_back({ b1, "", b2, dim });
+        }
         const float limit = Profiler::SpikeLimit();
         const auto spikes = Profiler::Spikes();
         if (Profiler::SpikeThreshold() != 0.0f) {

@@ -4612,6 +4612,8 @@ namespace Engine {
             t["max"] = s.MaxMs;
             t["last"] = s.LastMs;
             t["calls"] = s.Calls;
+            t["allocs"] = s.AvgAllocs;
+            t["last_allocs"] = s.LastAllocs;
             return t;
         };
         prof.set_function("scopes", [this, scopeTable]() {
@@ -4671,6 +4673,7 @@ namespace Engine {
                 st["depth"] = s.Depth;
                 st["ms"] = s.Ms;
                 st["calls"] = s.Calls;
+                st["allocs"] = s.Allocs;
                 scopes[i++] = st;
             }
             t["scopes"] = scopes;
@@ -4689,6 +4692,66 @@ namespace Engine {
             return spikeTable(sp);
         });
         prof.set_function("clear_spikes", []() { Profiler::ClearSpikes(); });
+        // threads(): { name, main, alive, busy, avg, events } per thread that timed something (Main first)
+        prof.set_function("threads", [this]() {
+            sol::table t = Lua->create_table();
+            int i = 1;
+            for (const auto& th : Profiler::Threads()) {
+                sol::table r = Lua->create_table();
+                r["name"] = th.Name; r["main"] = th.Main; r["alive"] = th.Alive;
+                r["busy"] = th.BusyMs; r["avg"] = th.AvgBusyMs; r["events"] = th.Events;
+                t[i++] = r;
+            }
+            return t;
+        });
+        // timeline([back]): a kept frame (0 = the last) = { frame, ms, seconds, threads = { { name, main, busy,
+        // events = { { name, start, ms, depth, allocs, open } } } } }, or nil
+        prof.set_function("timeline", [this](sol::optional<int> back) -> sol::object {
+            Profiler::Timeline tl;
+            if (!Profiler::GetTimeline(back.value_or(0), tl)) return sol::lua_nil;
+            sol::table t = Lua->create_table();
+            t["frame"] = (double)tl.Frame; t["ms"] = tl.Ms; t["seconds"] = tl.Seconds;
+            sol::table rows = Lua->create_table();
+            int i = 1;
+            for (const auto& row : tl.Rows) {
+                sol::table r = Lua->create_table();
+                r["name"] = row.Thread; r["main"] = row.Main; r["busy"] = row.BusyMs;
+                sol::table evs = Lua->create_table();
+                int j = 1;
+                for (const auto& e : row.Events) {
+                    sol::table ev = Lua->create_table();
+                    ev["name"] = std::string(e.Name); ev["start"] = e.Start; ev["ms"] = e.Ms; ev["depth"] = e.Depth;
+                    ev["allocs"] = e.Allocs; ev["open"] = e.Open;
+                    evs[j++] = ev;
+                }
+                r["events"] = evs;
+                rows[i++] = r;
+            }
+            t["threads"] = rows;
+            return t;
+        });
+        prof.set_function("timeline_count", []() { return Profiler::TimelineCount(); });
+        // memory(): C++ allocations = { live, peak, allocs, frees, bytes (since start), frame_allocs, frame_frees,
+        // frame_bytes, avg_allocs, avg_bytes, gpu_used / gpu_total (KB; NVIDIA desktop only, else nil) }
+        prof.set_function("memory", [this]() {
+            const Profiler::Memory m = Profiler::GetMemory();
+            sol::table t = Lua->create_table();
+            t["live"] = (double)m.Live; t["peak"] = (double)m.Peak;
+            t["allocs"] = (double)m.Allocs; t["frees"] = (double)m.Frees; t["bytes"] = (double)m.Bytes;
+            t["frame_allocs"] = m.FrameAllocs; t["frame_frees"] = m.FrameFrees; t["frame_bytes"] = (double)m.FrameBytes;
+            t["avg_allocs"] = m.AvgAllocs; t["avg_bytes"] = m.AvgBytes;
+            int64_t used = 0, total = 0;
+            if (QueryGpuMemory(used, total)) { t["gpu_used"] = (double)used; t["gpu_total"] = (double)total; }
+            return t;
+        });
+        prof.set_function("alloc_history", [this]() {
+            sol::table t = Lua->create_table();
+            int i = 1;
+            for (float f : Profiler::AllocHistory()) t[i++] = f;
+            return t;
+        });
+        // thread_allocs(): this thread's C++ allocations so far (bracket a piece of script with two calls)
+        prof.set_function("thread_allocs", []() { return (double)Profiler::ThreadAllocs(); });
 
         sol::table loc = lua.create_named_table("loc");
         // loc.get(key, vars): vars.n (a number) picks a plural form; loc.plural(key, n, vars) the same with n given
