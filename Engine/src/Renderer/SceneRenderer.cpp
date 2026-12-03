@@ -19,6 +19,7 @@
 #include "Renderer/Bloom.h"
 #include "Renderer/ReflectionProbes.h"
 #include "Renderer/LightProbeVolumes.h"
+#include "Scene/Sky.h"
 #include "Scene/Scene.h"
 #include "Scene/Components.h"
 #include "Scene/SceneSerializer.h"
@@ -459,6 +460,11 @@ namespace Engine {
         std::unique_ptr<PostProcess> Final;
 
         bool EnvPending = false;
+        // The physical sky (Scene::Sky): on, the settings it was baked with (sun aside), the sun it was baked for, when
+        bool PhysOn = false;
+        uint64_t PhysHash = 0;
+        glm::vec3 PhysSun{ 0.0f };
+        std::chrono::steady_clock::time_point PhysClock{};
         std::string EnvRequested;                // "" = procedural
 
         std::string ShaderPath(const char* name) const { return EngineDir + "Shaders/" + name; }
@@ -562,7 +568,7 @@ namespace Engine {
     void SceneRenderer::Render(Scene& scene, const Camera& camera, uint32_t width, uint32_t height) {
         Impl& I = *m_Impl;
         I.Gpu.BeginFrame();
-        I.BakePendingEnvironment();
+        if (!scene.Sky.Physical) I.BakePendingEnvironment();   // (a physical sky leaves the panorama asked for until it is off)
         width = std::max(width, 1u);
         height = std::max(height, 1u);
         I.HDR->Resize(width, height);
@@ -572,6 +578,47 @@ namespace Engine {
         scene.WindTimePrev = scene.WindTime;
         scene.WindTime += std::clamp(std::chrono::duration<float>(now - I.WindClock).count(), 0.0f, 0.1f);
         I.WindClock = now;
+
+        // The time of day places the sun; the physical sky follows the sun light (drawn live, its ambient light baked
+        // again when the sun has moved 1.5 degrees, at most 4 times a second, or at once when a setting changed)
+        if (scene.Sky.TimeOfDay) ApplyTimeOfDay(scene, scene.Sky);
+        if (scene.Sky.Physical) {
+            const SkySettings& s = scene.Sky;
+            Environment::PhysicalSky p;
+            glm::vec3 dir, color;
+            if (scene.SunLight(dir, color)) p.SunDir = -dir;
+            else p.SunDir = s.TimeOfDay ? SkySunDirection(s) : glm::normalize(glm::vec3(0.5f, 0.6f, 0.4f));
+            // at night the light is the moon: the sky stays the sun's (below the horizon)
+            if (s.TimeOfDay) p.SunDir = SkySunDirection(s);
+            p.Haze = s.Haze; p.Exposure = s.Exposure; p.SunSize = s.SunSize;
+            p.Clouds = s.Clouds; p.CloudDensity = s.CloudDensity; p.Stars = s.Stars;
+            const float wa = glm::radians(scene.Wind.Direction);
+            p.CloudWind = glm::vec2(std::cos(wa), std::sin(wa)) * scene.Wind.Speed * s.CloudSpeed * 12.0f;   // faster up there
+            p.Time = scene.WindTime;
+            I.Env->SetPhysical(&p);
+            const float key[8] = { s.Haze, s.Exposure, s.SunSize, s.Clouds, s.CloudDensity, s.Stars ? 1.0f : 0.0f,
+                                   I.Env->RotationDegrees, 1.0f };
+            uint64_t h = 1469598103934665603ull;
+            for (float f : key) { uint32_t b; std::memcpy(&b, &f, 4); h = (h ^ b) * 1099511628211ull; }
+            const bool changed = !I.PhysOn || h != I.PhysHash;
+            const bool moved = glm::dot(p.SunDir, I.PhysSun) < std::cos(glm::radians(1.5f)) &&
+                               std::chrono::duration<float>(now - I.PhysClock).count() > 0.25f;
+            if (changed || moved) {
+                I.Env->BakePhysical(p);
+                RenderStats::SkyBakes++;
+                I.PhysSun = p.SunDir;
+                I.PhysClock = now;
+                if (changed) { I.Probes->RequestBakeAll(); I.Volumes->RequestBakeAll(); }   // a new sky, not the sun moving
+                I.PhysHash = h;
+                I.PhysOn = true;
+            }
+        }
+        else if (I.PhysOn) {
+            I.PhysOn = false;
+            I.Env->SetPhysical(nullptr);
+            I.EnvPending = true;                     // the panorama (or procedural sky) asked for, again
+            I.BakePendingEnvironment();
+        }
 
         const bool rendered = Mode == ViewMode::Rendered;
         const bool wireframe = Mode == ViewMode::Wireframe;

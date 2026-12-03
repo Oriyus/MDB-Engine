@@ -1559,7 +1559,7 @@ namespace Engine {
                 "atlas_largest", c.AtlasLargest, "atlas_used", c.AtlasUsed / 1000.0,
                 "sun_cascades", c.SunCascades, "sun_cascades_drawn", c.SunCascadesDrawn,
                 "probes", c.Probes, "probe_bakes", c.ProbeBakes, "probe_cache_loads", c.ProbeCacheLoads,
-                "light_volumes", c.LightVolumes, "light_volume_points", c.LightVolumePoints,
+                "light_volumes", c.LightVolumes, "light_volume_points", c.LightVolumePoints, "sky_bakes", c.SkyBakes,
                 "occlusion_tested", c.OcclusionTested, "occlusion_culled", c.OcclusionCulled,
                 "occlusion_phase0", c.OcclusionPhase0, "occlusion_phase1", c.OcclusionPhase1,
                 "shadow_casters_tested", c.ShadowCastersTested, "shadow_casters_culled", c.ShadowCastersCulled,
@@ -1585,6 +1585,49 @@ namespace Engine {
             return L.create_table_with("enabled", r.Enabled, "intensity", r.Intensity, "max_distance", r.MaxDistance,
                                        "max_roughness", r.MaxRoughness, "thickness", r.Thickness);
         });
+        // The physical sky and the time of day (Scene::Sky): sets what the table gives, returns every setting
+        scene.set_function("sky", [this](sol::optional<sol::table> t, sol::this_state s) {
+            auto& k = ActiveScene->Sky;
+            if (t) {
+                for (const auto& [kk, v] : *t) {
+                    const std::string key = kk.is<std::string>() ? kk.as<std::string>() : std::string("?");
+                    if (key == "physical") k.Physical = v.as<bool>();
+                    else if (key == "haze") k.Haze = std::clamp(v.as<float>(), 0.0f, 20.0f);
+                    else if (key == "exposure") k.Exposure = std::max(v.as<float>(), 0.0f);
+                    else if (key == "sun_size") k.SunSize = std::clamp(v.as<float>(), 0.05f, 20.0f);
+                    else if (key == "clouds") k.Clouds = std::clamp(v.as<float>(), 0.0f, 1.0f);
+                    else if (key == "cloud_density") k.CloudDensity = std::clamp(v.as<float>(), 0.0f, 2.0f);
+                    else if (key == "cloud_speed") k.CloudSpeed = v.as<float>();
+                    else if (key == "stars") k.Stars = v.as<bool>();
+                    else if (key == "time_of_day") k.TimeOfDay = v.as<bool>();
+                    else if (key == "hour") { k.Hour = std::fmod(v.as<float>(), 24.0f); if (k.Hour < 0.0f) k.Hour += 24.0f; }
+                    else if (key == "day_minutes") k.DayMinutes = std::max(v.as<float>(), 0.0f);
+                    else if (key == "latitude") k.Latitude = std::clamp(v.as<float>(), -90.0f, 90.0f);
+                    else if (key == "day_of_year") k.DayOfYear = std::clamp(v.as<float>(), 1.0f, 366.0f);
+                    else if (key == "north") k.North = v.as<float>();
+                    else if (key == "sun_intensity") k.SunIntensity = std::max(v.as<float>(), 0.0f);
+                    else if (key == "moon_intensity") k.MoonIntensity = std::max(v.as<float>(), 0.0f);
+                    else throw std::runtime_error("scene.sky: unknown key '" + key + "'");
+                }
+                if (k.TimeOfDay) ApplyTimeOfDay(*ActiveScene, k);   // the sun moves now, not at the next draw
+            }
+            sol::state_view L(s);
+            sol::table r = L.create_table();
+            r["physical"] = k.Physical; r["haze"] = k.Haze; r["exposure"] = k.Exposure; r["sun_size"] = k.SunSize;
+            r["clouds"] = k.Clouds; r["cloud_density"] = k.CloudDensity; r["cloud_speed"] = k.CloudSpeed; r["stars"] = k.Stars;
+            r["time_of_day"] = k.TimeOfDay; r["hour"] = k.Hour; r["day_minutes"] = k.DayMinutes; r["latitude"] = k.Latitude;
+            r["day_of_year"] = k.DayOfYear; r["north"] = k.North; r["sun_intensity"] = k.SunIntensity; r["moon_intensity"] = k.MoonIntensity;
+            return r;
+        });
+        // Towards the sun at the time of day (whether or not the clock places the light), and the sunlight's colour left
+        scene.set_function("sun_direction", [this]() { return SkySunDirection(ActiveScene->Sky); });
+        // The light the scene's sun gives: the direction it travels and its colour x intensity (nil without a lit sun)
+        scene.set_function("sun_light", [this]() -> std::tuple<sol::optional<glm::vec3>, sol::optional<glm::vec3>> {
+            glm::vec3 d, c;
+            if (!ActiveScene->SunLight(d, c)) return { sol::nullopt, sol::nullopt };
+            return { d, c };
+        });
+        scene.set_function("sky_transmittance", [this](const glm::vec3& dir) { return SkyTransmittance(dir, ActiveScene->Sky.Haze); });
         // Where point lights are sorted into clusters (Scene::GpuLightBinning): "gpu" (a compute shader, the default)
         // or "cpu"; sets it first if given, returns the one in use
         scene.set_function("light_binning", [this](sol::optional<std::string> mode) {

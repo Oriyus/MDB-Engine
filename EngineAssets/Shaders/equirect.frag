@@ -4,7 +4,10 @@ in vec3 v_Dir;
 out vec4 FragColor;
 
 uniform sampler2D u_Equirect;
-uniform int u_Procedural;
+uniform int u_Procedural;      // 0: the panorama, 1: the old procedural sky, 2: the physical sky (atmosphere.glsl)
+uniform float u_EnvRot;         // physical: the cube is baked turned back by the sky rotation (lit.frag turns it again)
+
+#include "atmosphere.glsl"
 
 const float PI = 3.14159265359;
 
@@ -28,6 +31,10 @@ void main() {
     vec3 c;
     if (u_Procedural == 1) {
         c = ProceduralSky(d);
+    } else if (u_Procedural == 2) {
+        float co = cos(u_EnvRot), si = sin(u_EnvRot);
+        vec3 w = vec3(co * d.x - si * d.z, d.y, si * d.x + co * d.z);   // the inverse of lit.frag's EnvDir
+        c = PhysicalSky(w, 40.0);
     } else {
         vec2 uv = vec2(atan(d.z, d.x) / (2.0 * PI) + 0.5, acos(clamp(d.y, -1.0, 1.0)) / PI);
         c = textureLod(u_Equirect, uv, 0.0).rgb;

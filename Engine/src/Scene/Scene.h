@@ -6,6 +6,7 @@
 #include "Renderer/DrawList.h"
 #include "Scene/Decal.h"
 #include "Scene/Fog.h"
+#include "Scene/Sky.h"
 #include <algorithm>
 #include <cstdint>
 #include <functional>
@@ -164,6 +165,7 @@ namespace Engine {
             float Thickness = 0.4f;     // metres: how far behind the depth seen a ray still counts as a hit
             bool operator==(const ReflectionSettings&) const = default;
         } Reflections;
+        SkySettings Sky;                   // the physical sky and the time of day (Scene/Sky.h; "sky" settings section)
         bool TintLodLevels = false;        // debug (Viewport > Debug > LOD Levels): colour parts by their level, not saved
         bool ClusterDebug = false;         // debug (Viewport > Debug > Light Clusters): tint by how many point lights each pixel weighs, not saved
 #ifdef __EMSCRIPTEN__

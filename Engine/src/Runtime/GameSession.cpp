@@ -189,6 +189,7 @@ namespace Engine {
         // scene.time_scale / scene.hitstop slow animation, scripts and physics alike (a single step stays one step)
         const float scale = m_Scripts->AdvanceTimeScale(realDt);
         const float stepDt = singleStep ? realDt : dt * scale;
+        AdvanceTimeOfDay(m_Scene.Sky, stepDt);              // the clock (Scene::Sky; the renderer places the sun)
         { PROFILE_SCOPE("Scene update"); m_Scene.OnUpdate(stepDt); }   // Spin / Orbit / animation
         m_Scripts->DispatchAnimationEvents(m_Scene);       // on_anim_event, "sound:" events
         { PROFILE_SCOPE("Level streaming"); m_Streams->Update(); }   // before the scripts: what streams in starts this frame

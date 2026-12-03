@@ -586,6 +586,28 @@ local s = scene.render_stats()      -- s.light_volumes: volumes the camera uses;
 <p><b>Limits:</b> desktop only (not in the web build), not on shader graph materials, light can leak through walls thinner than the spacing, points inside walls see through them (keep walls on the box's faces or between points), moving objects present at bake time are baked in too, and nothing re-bakes when a Static mesh changes while editing (only at the next load or move). Example: <code>Scenes/probes.json</code> ("Room Light Volume"). <code>Scripts/light_volume_test.lua</code> checks the baking (17 checks).</p>
 </section>
 
+<section class="doc" data-group="Engine" id="engine-sky">
+<h2>Physical sky and time of day</h2>
+<p>Scene Settings &gt; <b>Sky and Time of Day</b> (saved with the scene as the <code>sky</code> settings section; File &gt; New resets it).</p>
+<p><b>Physical sky</b> draws the sky as sunlight scattering in an earth-like atmosphere instead of the environment map: a deep blue overhead that pales to the horizon, orange and red when the sun is low, dark blue at dusk, and below the horizon a haze that fades into a dim ground. It follows the scene's sun light, so turning the Directional Light (or the clock below) changes it. The background is drawn live every frame with the sun disc, a cloud layer 2 km up that drifts with the scene wind, and at night the moon (opposite the sun) and twinkling stars. The ambient light and reflections of the sky (the IBL) are baked from it again when the sun has moved more than 1.5 degrees (at most 4 times a second) or a setting changed; reflection probes and light volumes are baked again only for a setting change, not for the sun moving.</p>
+<ul>
+  <li><b>Haze</b>: dust and moisture (1 = a clear day; more = a whiter sky, a brighter glow round the sun, redder sunsets). <b>Sky brightness</b>, <b>Sun size</b> (times the real half degree).</li>
+  <li><b>Clouds</b> (cover 0..1), <b>Cloud thickness</b>, <b>Cloud speed</b> (times Wind &gt; Speed, along Wind &gt; Direction). <b>Moon and stars</b>.</li>
+</ul>
+<p><b>Time of day</b> places the scene's first Directional Light by the clock: <b>Hour</b>, <b>Latitude</b> and <b>Day of year</b> give the sun's path (it rises in +X, east, and stands in +Z, south, at noon in the northern hemisphere; <b>North</b> turns the path about Y). The light's colour is what the atmosphere leaves of sunlight (white at noon, orange near the horizon), it fades out as the sun sets, and at night it becomes the moon: faint, bluish, from the opposite side. While it is on, rotating the light by hand does nothing. <b>Day length</b> is how many real minutes a whole day takes during Play (0 = the clock stands still); the editor puts the hour back when Play stops. It works with or without the physical sky.</p>
+<pre><code class="lua">scene.sky{ physical = true, haze = 1.5, clouds = 0.4, cloud_density = 1, cloud_speed = 1, stars = true,
+           exposure = 1, sun_size = 1 }
+scene.sky{ time_of_day = true, hour = 18.5, day_minutes = 10, latitude = 45, day_of_year = 172, north = 0,
+           sun_intensity = 3, moon_intensity = 0.06 }     -- unknown keys are errors; the sun moves at once
+local s = scene.sky()                -- every setting (s.hour moves while the clock runs)
+local d = scene.sun_direction()      -- towards the sun at s.hour (below the horizon at night)
+local dir, color = scene.sun_light() -- the light the scene's sun gives: the direction it travels, colour x intensity
+local t = scene.sky_transmittance(d) -- the share of sunlight left after the atmosphere (r, g, b)
+local n = scene.render_stats().sky_bakes   -- physical sky bakes last frame</code></pre>
+<p>Example: <code>Scenes/day_night.json</code> (the terrain demo from late afternoon, a day every 4 minutes). Cost (Release, RTX 2060, 1600 x 900): the live sky 0.3 ms GPU where it shows; baking 4 times a second made no measurable difference to the frame time.</p>
+<p><b>Limits:</b> single scattering only (no light bouncing between air and ground), one flat cloud layer (no volumetric clouds, no cloud shadows on the ground), no moon phases, the sky is the same from any height in the level, and the volumetric fog keeps its own colour.</p>
+</section>
+
 <section class="doc" data-group="Engine" id="engine-ssr">
 <h2>Screen-space reflections</h2>
 <p>Probes and the sky are captured once, so moving things (and small things a probe can't see) never show up in reflections. <b>Screen-space reflections</b> add what is on screen: a smooth floor reflects the balls standing on it, and a chrome ball the gold one next to it. Scene Settings &rsaquo; <b>Screen-Space Reflections</b> (off by default, saved in the scene as <code>"ssr"</code>).</p>

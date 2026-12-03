@@ -8,6 +8,10 @@ uniform samplerCube u_Env;
 uniform float u_Lod;
 uniform float u_Intensity;
 uniform float u_EnvRot;
+uniform int u_Physical;     // 1: the physical sky, drawn live (atmosphere.glsl), not the baked cube
+
+#define ATMO_SKY_FROM_ENV 1
+#include "atmosphere.glsl"
 
 vec3 EnvDir(vec3 d) {
     float c = cos(u_EnvRot), s = sin(u_EnvRot);
@@ -16,5 +20,7 @@ vec3 EnvDir(vec3 d) {
 
 void main() {
     EntityID = -1;    // the picking buffer has a second output, so write "no entity" for the sky
-    FragColor = vec4(textureLod(u_Env, EnvDir(normalize(v_Dir)), u_Lod).rgb * u_Intensity, 1.0);
+    vec3 d = normalize(v_Dir);
+    vec3 c = u_Physical == 1 ? PhysicalSky(d, 30000.0) : textureLod(u_Env, EnvDir(d), u_Lod).rgb;
+    FragColor = vec4(c * u_Intensity, 1.0);
 }

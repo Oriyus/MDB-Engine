@@ -200,6 +200,20 @@ namespace Engine {
             if (m_Scene.Lod.DistanceScale != 1.0f) root["settings"]["lod"]["distanceScale"] = m_Scene.Lod.DistanceScale;
             if (m_Scene.Lod.TerrainError != 1.0f) root["settings"]["lod"]["terrainError"] = m_Scene.Lod.TerrainError;
             if (!m_Scene.Lod.TerrainMorph) root["settings"]["lod"]["terrainMorph"] = false;
+            if (const auto& s = m_Scene.Sky; !(s == SkySettings{})) {
+                const SkySettings d;
+                json& j = root["settings"]["sky"];
+                auto put = [&](const char* key, float v, float dv) { if (v != dv) j[key] = v; };
+                if (s.Physical) j["physical"] = true;
+                put("haze", s.Haze, d.Haze); put("exposure", s.Exposure, d.Exposure); put("sunSize", s.SunSize, d.SunSize);
+                put("clouds", s.Clouds, d.Clouds); put("cloudDensity", s.CloudDensity, d.CloudDensity); put("cloudSpeed", s.CloudSpeed, d.CloudSpeed);
+                if (!s.Stars) j["stars"] = false;
+                if (s.TimeOfDay) j["timeOfDay"] = true;
+                put("hour", s.Hour, d.Hour); put("dayMinutes", s.DayMinutes, d.DayMinutes); put("latitude", s.Latitude, d.Latitude);
+                put("dayOfYear", s.DayOfYear, d.DayOfYear); put("north", s.North, d.North);
+                put("sunIntensity", s.SunIntensity, d.SunIntensity); put("moonIntensity", s.MoonIntensity, d.MoonIntensity);
+                if (j.is_null()) j = json::object();
+            }
             if (const auto& r = m_Scene.Reflections; !(r == Scene::ReflectionSettings{}))
                 root["settings"]["ssr"] = { { "enabled", r.Enabled },{ "intensity", r.Intensity },{ "maxDistance", r.MaxDistance },
                                             { "maxRoughness", r.MaxRoughness },{ "thickness", r.Thickness } };
@@ -285,6 +299,7 @@ namespace Engine {
         Scene::WindSettings wind = m_Scene.Wind;
         Scene::LodSettings lod;                         // a scene without the section: the default
         Scene::ReflectionSettings ssr;                  // the same
+        SkySettings sky;                                // the same
         try {
             if (root.contains("settings")) {
                 ReadSettings(root["settings"], parsedSettings, ambient);
@@ -297,6 +312,25 @@ namespace Engine {
                     lod.DistanceScale = std::max(it->value("distanceScale", lod.DistanceScale), 0.01f);
                     lod.TerrainError = std::max(it->value("terrainError", lod.TerrainError), 0.0f);
                     lod.TerrainMorph = it->value("terrainMorph", true);
+                }
+                if (auto it = root["settings"].find("sky"); it != root["settings"].end() && it->is_object()) {
+                    const json& j = *it;
+                    sky.Physical = j.value("physical", sky.Physical);
+                    sky.Haze = std::clamp(j.value("haze", sky.Haze), 0.0f, 20.0f);
+                    sky.Exposure = std::max(j.value("exposure", sky.Exposure), 0.0f);
+                    sky.SunSize = std::clamp(j.value("sunSize", sky.SunSize), 0.05f, 20.0f);
+                    sky.Clouds = std::clamp(j.value("clouds", sky.Clouds), 0.0f, 1.0f);
+                    sky.CloudDensity = std::clamp(j.value("cloudDensity", sky.CloudDensity), 0.0f, 2.0f);
+                    sky.CloudSpeed = j.value("cloudSpeed", sky.CloudSpeed);
+                    sky.Stars = j.value("stars", sky.Stars);
+                    sky.TimeOfDay = j.value("timeOfDay", sky.TimeOfDay);
+                    sky.Hour = std::clamp(j.value("hour", sky.Hour), 0.0f, 24.0f);
+                    sky.DayMinutes = std::max(j.value("dayMinutes", sky.DayMinutes), 0.0f);
+                    sky.Latitude = std::clamp(j.value("latitude", sky.Latitude), -90.0f, 90.0f);
+                    sky.DayOfYear = std::clamp(j.value("dayOfYear", sky.DayOfYear), 1.0f, 366.0f);
+                    sky.North = j.value("north", sky.North);
+                    sky.SunIntensity = std::max(j.value("sunIntensity", sky.SunIntensity), 0.0f);
+                    sky.MoonIntensity = std::max(j.value("moonIntensity", sky.MoonIntensity), 0.0f);
                 }
                 if (auto it = root["settings"].find("ssr"); it != root["settings"].end() && it->is_object()) {
                     ssr.Enabled = it->value("enabled", ssr.Enabled);
@@ -323,6 +357,7 @@ namespace Engine {
             m_Scene.Wind = wind;
             m_Scene.Lod = lod;
             m_Scene.Reflections = ssr;
+            m_Scene.Sky = sky;
             if (settings) *settings = parsedSettings;
         }
 

@@ -40,10 +40,37 @@ namespace Engine {
         m_Env = m_Irradiance = m_Prefilter = 0;
     }
 
-    void Environment::ReloadSkyShader() { m_Sky->Reload(); }
+    void Environment::ReloadSkyShader() {
+        m_Sky->Reload();
+        if (m_ToCube) m_ToCube->Reload();
+        if (m_IrradianceSh) m_IrradianceSh->Reload();
+        if (m_PrefilterSh) m_PrefilterSh->Reload();
+    }
+
+    void Environment::SetSkyUniforms(Shader& s, const PhysicalSky& p) {
+        s.SetVec3("u_SunDir", glm::normalize(p.SunDir));
+        s.SetFloat("u_Haze", std::max(p.Haze, 0.0f));
+        s.SetFloat("u_SkyExposure", std::max(p.Exposure, 0.0f));
+        s.SetFloat("u_SunSize", p.SunSize);
+        s.SetFloat("u_Clouds", std::clamp(p.Clouds, 0.0f, 1.0f));
+        s.SetFloat("u_CloudDensity", p.CloudDensity);
+        s.SetVec2("u_CloudWind", p.CloudWind);
+        s.SetFloat("u_SkyTime", p.Time);
+        s.SetInt("u_Stars", p.Stars ? 1 : 0);
+    }
+
+    void Environment::SetPhysical(const PhysicalSky* p) {
+        m_LivePhysical = p != nullptr;
+        if (p) m_Live = *p;
+    }
+
+    void Environment::BakePhysical(const PhysicalSky& p) {
+        Bake(0, 2, &p);
+        Name = "Physical sky";
+    }
 
     bool Environment::UseProcedural() {
-        Bake(0, true);
+        Bake(0, 1);
         Name = "Procedural sky";
         return true;
     }
@@ -71,7 +98,7 @@ namespace Engine {
         glTextureParameteri(tex, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
         stbi_image_free(pixels);
 
-        Bake(tex, false);
+        Bake(tex, 0);
         glDeleteTextures(1, &tex);
 
         const size_t slash = path.find_last_of("/\\");
@@ -80,16 +107,29 @@ namespace Engine {
         return true;
     }
 
-    void Environment::Bake(uint32_t equirect, bool procedural) {
-        DestroyMaps();
-        m_Env = MakeCube(kEnvSize, kEnvLevels);
-        m_Irradiance = MakeCube(kIrradianceSize, 1);
-        m_Prefilter = MakeCube(kPrefilterSize, kPrefilterLevels);
+    void Environment::Bake(uint32_t equirect, int mode, const PhysicalSky* phys) {
+        // The physical sky is smooth: a 256 px source is plenty, and it is baked again as the sun moves
+        const uint32_t envSize = mode == 2 ? 256u : kEnvSize;
+        if (envSize != m_EnvSize || !m_Env) {
+            DestroyMaps();
+            uint32_t levels = 1;
+            while ((envSize >> levels) > 0) levels++;
+            m_Env = MakeCube(envSize, levels);
+            m_Irradiance = MakeCube(kIrradianceSize, 1);
+            m_Prefilter = MakeCube(kPrefilterSize, kPrefilterLevels);
+            m_EnvSize = envSize;
+        }
+        m_BakeCount++;
 
         const std::string vs = m_ShaderDir + "cubebake.vert";
-        Shader toCube(vs, m_ShaderDir + "equirect.frag");
-        Shader irradiance(vs, m_ShaderDir + "irradiance.frag");
-        Shader prefilter(vs, m_ShaderDir + "prefilter.frag");
+        if (!m_ToCube) {
+            m_ToCube = std::make_unique<Shader>(vs, m_ShaderDir + "equirect.frag");
+            m_IrradianceSh = std::make_unique<Shader>(vs, m_ShaderDir + "irradiance.frag");
+            m_PrefilterSh = std::make_unique<Shader>(vs, m_ShaderDir + "prefilter.frag");
+        }
+        Shader& toCube = *m_ToCube;
+        Shader& irradiance = *m_IrradianceSh;
+        Shader& prefilter = *m_PrefilterSh;
 
         GLint viewport[4];
         glGetIntegerv(GL_VIEWPORT, viewport);
@@ -115,21 +155,29 @@ namespace Engine {
         // 1) panorama (or procedural sky) -> environment cubemap
         toCube.Bind();
         toCube.SetInt("u_Equirect", 0);
-        toCube.SetInt("u_Procedural", procedural ? 1 : 0);
+        toCube.SetInt("u_Procedural", mode);
+        if (mode == 2 && phys) {
+            SetSkyUniforms(toCube, *phys);
+            toCube.SetFloat("u_EnvRot", glm::radians(RotationDegrees));   // baked turned back: lit.frag turns it again
+        }
         if (equirect) glBindTextureUnit(0, equirect);
-        pass(toCube, m_Env, 0, kEnvSize);
+        pass(toCube, m_Env, 0, envSize);
         glGenerateTextureMipmap(m_Env);
 
         // 2) environment -> diffuse irradiance
         irradiance.Bind();
         irradiance.SetInt("u_Env", 0);
+        irradiance.SetFloat("u_Step", mode == 2 ? 0.07f : 0.0f);   // a smooth sky: fewer samples (0 = the default 0.04)
+        irradiance.SetFloat("u_SourceLod", mode == 2 ? 3.0f : 0.0f);
         glBindTextureUnit(0, m_Env);
         pass(irradiance, m_Irradiance, 0, kIrradianceSize);
 
         // 3) environment -> specular prefilter, one roughness per mip level
         prefilter.Bind();
         prefilter.SetInt("u_Env", 0);
-        prefilter.SetFloat("u_Resolution", (float)kEnvSize);
+        prefilter.SetFloat("u_Resolution", (float)envSize);
+        prefilter.SetFloat("u_SourceLod", 0.0f);
+        prefilter.SetInt("u_Samples", mode == 2 ? 256 : 0);
         for (uint32_t mip = 0; mip < kPrefilterLevels; mip++) {
             prefilter.SetFloat("u_Roughness", (float)mip / (float)(kPrefilterLevels - 1));
             pass(prefilter, m_Prefilter, mip, kPrefilterSize >> mip);
@@ -159,6 +207,8 @@ namespace Engine {
         m_Sky->SetFloat("u_Lod", Blur);
         m_Sky->SetFloat("u_Intensity", intensity);
         m_Sky->SetFloat("u_EnvRot", glm::radians(RotationDegrees));
+        m_Sky->SetInt("u_Physical", m_LivePhysical ? 1 : 0);
+        if (m_LivePhysical) SetSkyUniforms(*m_Sky, m_Live);
 
         glBindTextureUnit(0, m_Env);
         glDisable(GL_CULL_FACE);

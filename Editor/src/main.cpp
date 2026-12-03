@@ -1649,6 +1649,7 @@ public:
         m_Snapshot = m_Scene.Capture(m_Selected, m_SnapshotSelected);
         m_PlaySettings = GatherSettings();   // put back on Stop if a level change replaced them
         m_PlayMix = m_Session->Audio().GetMix();   // scripts' audio.set_volume lasts until Stop
+        m_PlaySky = m_Scene.Sky;                   // the clock runs during Play (and scripts may change the sky): Stop puts it back
         m_Session->Scripts().SetInputOverrides(nlohmann::json::object());   // every Play starts from input.json (input.set_bindings lasts one Play)
         m_PlayState = PlayState::Play;
     }
@@ -1656,6 +1657,7 @@ public:
     void StopPlay() {
         if (m_PlayState == PlayState::Edit) return;
         m_Session->Audio().SetMix(m_PlayMix);
+        m_Scene.Sky = m_PlaySky;
         m_Selection.clear();
         m_Selected = m_Scene.Restore(m_Snapshot, m_SnapshotSelected);
         m_Snapshot.clear();
@@ -3556,6 +3558,47 @@ private:
             ImGui::TextDisabled("Sways Mesh Renderers with Wind > 0 (trees).\nGrass fields have their own wind.");
         }
 
+        if (ImGui::CollapsingHeader("Sky and Time of Day")) {
+            auto& k = m_Scene.Sky;
+            ImGui::PushID("sky");
+            ImGui::Checkbox("Physical sky", &k.Physical);
+            ImGui::SetItemTooltip("An atmosphere lit by the sun light (it reddens at sunset, darkens at night) instead of\nthe environment map. The ambient light is baked from it as the sun moves");
+            if (k.Physical) {
+                ImGui::DragFloat("Haze", &k.Haze, 0.01f, 0.0f, 20.0f, "%.2f");
+                ImGui::SetItemTooltip("Dust and moisture in the air: 1 = a clear day, more = a whiter, hazier sky and redder sunsets");
+                ImGui::DragFloat("Sky brightness", &k.Exposure, 0.01f, 0.0f, 10.0f, "%.2f");
+                ImGui::DragFloat("Sun size", &k.SunSize, 0.01f, 0.05f, 20.0f, "%.2f");
+                ImGui::SliderFloat("Clouds", &k.Clouds, 0.0f, 1.0f, "%.2f");
+                if (k.Clouds > 0.0f) {
+                    ImGui::SliderFloat("Cloud thickness", &k.CloudDensity, 0.0f, 2.0f, "%.2f");
+                    ImGui::DragFloat("Cloud speed", &k.CloudSpeed, 0.01f, -10.0f, 10.0f, "%.2f");
+                    ImGui::SetItemTooltip("Times the scene wind (Wind > Speed, Direction)");
+                }
+                ImGui::Checkbox("Moon and stars", &k.Stars);
+            }
+            ImGui::Separator();
+            ImGui::Checkbox("Time of day", &k.TimeOfDay);
+            ImGui::SetItemTooltip("The first Directional Light follows the clock: where it is, its colour and brightness\n(at night it becomes the moon). Rotating it by hand does nothing while this is on");
+            if (k.TimeOfDay) {
+                int hh = (int)k.Hour, mm = (int)((k.Hour - (float)hh) * 60.0f);
+                char label[32];
+                std::snprintf(label, sizeof(label), "%02d:%02d", hh % 24, mm);
+                ImGui::SliderFloat("Hour", &k.Hour, 0.0f, 24.0f, label);
+                ImGui::DragFloat("Day length", &k.DayMinutes, 0.1f, 0.0f, 1440.0f, k.DayMinutes > 0.0f ? "%.1f min" : "stopped");
+                ImGui::SetItemTooltip("Real minutes a whole day takes during Play (0: the clock stands still)");
+                ImGui::SliderFloat("Latitude", &k.Latitude, -90.0f, 90.0f, "%.0f deg");
+                ImGui::SliderFloat("Day of year", &k.DayOfYear, 1.0f, 365.0f, "%.0f");
+                ImGui::SetItemTooltip("172: midsummer in the north (the sun highest, the longest day); 355: midwinter");
+                ImGui::SliderFloat("North", &k.North, -180.0f, 180.0f, "%.0f deg");
+                ImGui::SetItemTooltip("Turns the sun's path about Y (0: it rises in +X)");
+                ImGui::DragFloat("Sun intensity", &k.SunIntensity, 0.01f, 0.0f, 20.0f, "%.2f");
+                ImGui::DragFloat("Moon intensity", &k.MoonIntensity, 0.001f, 0.0f, 2.0f, "%.3f");
+                const glm::vec3 sd = Engine::SkySunDirection(k);
+                ImGui::TextDisabled("Sun %.0f deg above the horizon", glm::degrees(std::asin(std::clamp(sd.y, -1.0f, 1.0f))));
+            }
+            ImGui::PopID();
+        }
+
         if (ImGui::CollapsingHeader("Screen-Space Reflections")) {
             auto& r = m_Scene.Reflections;
             ImGui::Checkbox("Enabled##ssr", &r.Enabled);
@@ -3819,6 +3862,7 @@ private:
         m_Renderer->VolFog = Engine::VolumetricFogSettings{};   // a new scene has no fog (not the last scene's)
         m_Scene.Lod = Engine::Scene::LodSettings{};             // nor its level-of-detail scale
         m_Scene.Reflections = Engine::Scene::ReflectionSettings{};
+        m_Scene.Sky = Engine::SkySettings{};
         {
             Entity e = m_Scene.CreateEntity("Floor");
             e.Get<TransformComponent>().Position = glm::vec3(0.0f, -1.0f, 0.0f);
@@ -7677,6 +7721,7 @@ private:
     PlayCmd   m_PlayCmd = PlayCmd::None;     // set by the UI, applied at the start of the next frame
     Engine::SceneSnapshot m_Snapshot;
     Engine::SceneSettings m_PlaySettings;    // the render settings when Play started
+    Engine::SkySettings m_PlaySky;           // the sky when Play started
     Engine::AudioMix m_PlayMix;              // the mix when Play started: Stop puts it back (scripts may change it)
     Engine::AudioMix m_SavedMix;             // what audio.json holds: saved on quit if the editor mix differs
     int  m_SnapshotSelected = -1;
