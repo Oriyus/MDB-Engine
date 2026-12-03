@@ -473,6 +473,8 @@ public:
         UIPanelOptions po;
         po.X = 0.5f; po.Y = 0.47f; po.W = 380.0f;
         po.Padding = 22.0f;
+        po.Anim = "pop";                     // pops in as the menu opens
+        po.AnimTime = 0.16f;
         m_Menu.BeginPanel("pause", po);
         m_Menu.Label(Tr("menu.paused", "Paused"), MenuLabel(48.0f));
         m_Menu.Space(6.0f);
@@ -504,6 +506,8 @@ public:
         UIPanelOptions po;
         po.X = 0.5f; po.Y = 0.47f; po.W = 760.0f;
         po.Padding = 22.0f;
+        po.Anim = "fade";
+        po.AnimTime = 0.12f;
         m_Menu.BeginPanel("settings", po);
         m_Menu.Label(Tr("menu.settings", "Settings"), MenuLabel(44.0f));
         std::vector<std::string> tabs = { Tr("menu.audio", "Audio"), Tr("menu.controls", "Controls") };

@@ -1222,6 +1222,7 @@ function on_event(self, name, data) if name == "stream_loaded" then log(data.sce
 <tr><td><code>terrain_test.lua</code></td><td>Terrain on <code>terrain.json</code>: height lookups, physics agreeing with the drawn surface, navigation, grass on a layer, bodies resting on it (10)</td></tr>
 <tr><td><code>scatter_test.lua</code></td><td>The terrain Scatter brush's Fill on <code>terrain.json</code> (with <code>MDB_SELECT=Terrain MDB_TERRAIN_TOOL=scatter:... MDB_SCATTER_FILL=1</code>) (10)</td></tr>
 <tr><td><code>database_test.lua</code></td><td>The game database and NPCs on <code>tactics_test.json</code>: lookups, stats, inventory, equipment, effects, death and loot (34)</td></tr>
+<tr><td><code>ui_anim_test.lua</code></td><td>Panel transitions (slide and fade in, clickable once in, no clicks while going out, nothing drawn once gone, in again, pop), easing curves, tweens re-aimed half way, <code>UI/toast.json</code> sliding down and away (18; <code>MDB_SCENE=demo.json</code>)</td></tr>
 <tr><td><code>ui_layout_test.lua</code></td><td><code>ui.show</code> on <code>UI/test_layout.json</code>: text expressions, repeats, visible conditions, vars, a broken expression, a click on a repeated button (its on_click and event) (15)</td></tr>
 </table>
 <pre><code class="sh">set MDB_PROJECT=Examples &amp; set MDB_WINDOWED=1 &amp; set MDB_SCENE=tactics_test.json &amp; set MDB_AUTOPLAY=1
@@ -2200,8 +2201,18 @@ ui.end_panel()</code></pre>
 <tr><td><code>w, h</code></td><td>Size in units; 0 = fit the content (auto-width panels don't wrap text)</td></tr>
 <tr><td><code>title, close, padding</code></td><td>Header, an x button, inner padding</td></tr>
 <tr><td><code>color, alpha, image, slice</code></td><td>Flat panel colour, or a 9-slice frame image</td></tr>
+<tr><td><code>open, anim, anim_time, ease</code></td><td>A transition (below)</td></tr>
 </table>
 <p>Containers: <code>ui.begin_row([spacing])</code> (side by side, centred vertically), <code>ui.begin_column([width])</code> (a stack, e.g. inside a row), <code>ui.begin_scroll(id, height)</code>.</p>
+<p><b>Transitions.</b> A panel with <code>anim</code> plays it when it appears (it wasn't drawn last frame) and backwards when <code>open</code> turns false. Keep calling it with <code>open = false</code>: it goes out (taking no clicks or focus), then draws nothing until <code>open</code> is true again. <code>anim</code>: <code>fade</code>, <code>slide_up</code> / <code>slide_down</code> / <code>slide_left</code> / <code>slide_right</code> (from 40 units away, fading), <code>pop</code> (from 80% size); <code>anim_time</code> in seconds (0.2); <code>ease</code> (default <code>back</code> for pop, <code>out</code> for the rest). While it moves in, its widgets already take clicks where they will end up.</p>
+<pre><code class="lua">ui.begin_panel("inventory", { x = 0.5, y = 0.5, w = 420, open = show_bag, anim = "pop", anim_time = 0.25 })
+...
+ui.end_panel()
+ui.panel_anim("inventory")                  -- its progress, 0 (gone) .. 1 (in); nil if never drawn with anim</code></pre>
+<p><b>Tweens</b> ease any number: <code>ui.tween(id, target, seconds, ease, from)</code> returns the value, moving to a new target from wherever it is now (the first call returns the target, or <code>from</code>). Use them for anything the options take: a bar's fill, a panel's <code>x</code>, an <code>alpha</code>. Ids are shared by every script: prefix your own. <code>ui.ease(name, t)</code> gives a curve's value at t (0..1). Curves: <code>linear</code>, <code>in</code>, <code>out</code>, <code>in_out</code> (cubic), <code>smooth</code>, <code>back</code> (overshoots), <code>elastic</code>, <code>bounce</code>. Times follow the UI's clock: they stop while the game is paused.</p>
+<pre><code class="lua">local shown = ui.tween("hud.health", hero.health / hero.max, 0.4)     -- the bar catches up with a hit
+ui.bar(shown, { w = 200 })
+local x = ui.tween("hud.toast_x", toast and 0.5 or 1.3, 0.35, "back")  -- slides in from the right</code></pre>
 </section>
 
 <section class="doc" data-group="Scripting" id="script-ui-widgets">
@@ -2283,7 +2294,9 @@ local x, y, w, h = ui.last_rect()             -- the widget just placed (0..1)
 local width = ui.text_width("Hello", 18, true)
 local w, h = ui.text_size(text, 300)          -- wrapped at 300 units (optional size, bold): how much room it takes
 ui.has_glyphs("再開", true)                   -- every character is in the (bold) font: nothing drawn as '?'
-ui.simulate_pointer(0.5, 0.5, true)           -- tests: fake the pointer (call with no args to stop)</code></pre>
+ui.simulate_pointer(0.5, 0.5, true)           -- tests: fake the pointer (call with no args to stop)
+local n = ui.drawn_count()                    -- tests: items drawn so far this frame
+local items = ui.drawn_items(n + 1)           -- tests: { kind, text, x, y, w, h, alpha, size } of those after n</code></pre>
 </section>
 
 <section class="doc" data-group="Scripting" id="script-ui-layouts">
@@ -2294,6 +2307,7 @@ ui.simulate_pointer(0.5, 0.5, true)           -- tests: fake the pointer (call w
     if clicked == "resume" then paused = false end
     if clicked == "slot" then use_item(index) end
 end</code></pre>
+<p>A layout's panels take the same transitions: <b>Motion</b> in the UI Editor's properties (Animation, Open, Time, Ease), or the keys <code>anim</code>, <code>open</code> (usually a condition, e.g. <code>"toast_open"</code>), <code>anim_time</code>, <code>ease</code>. A panel with <code>open</code> false plays out instead of vanishing; one hidden by <code>visible</code> is simply gone. Example: <code>UI/toast.json</code>, a notice that slides down from the top while <code>toast_open</code>.</p>
 <ul>
   <li><b>Where values come from.</b> Text takes markup and <code>{=expr}</code>, for example <code>Gold: {=game.gold}</code>. Numbers and switches can be expressions, such as a bar's <code>hp / max_hp</code> or a button's disabled <code>game.gold &lt; 10</code>.
     <ul>

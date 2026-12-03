@@ -137,6 +137,12 @@ namespace Engine {
             if ((n.Type == "input" || n.Type == "slider") && (!n.Props.contains("bind") || !n.Props["bind"].is_string() || n.Props["bind"].get<std::string>().empty()))
                 out.push_back(label(n) + (n.Type == "input" ? " has no bind: what is typed isn't kept anywhere" : " has no bind: its value isn't kept anywhere"));
             if (n.IsContainer() && n.Children.empty()) out.push_back(label(n) + " is empty");
+            if (n.Type == "panel") {
+                const std::string anim = n.Props.value("anim", std::string()), ease = n.Props.value("ease", std::string());
+                float probe = 0.0f;
+                if (!UIPanelAnimKnown(anim)) out.push_back(label(n) + ": unknown anim '" + anim + "' (fade, slide_up, slide_down, slide_left, slide_right, pop)");
+                if (!ease.empty() && ease != "auto" && !UIEase(ease, 0.5f, probe)) out.push_back(label(n) + ": unknown ease '" + ease + "'");
+            }
             if (!n.IsContainer() && !n.Children.empty()) out.push_back(label(n) + " has children, which aren't drawn");
             if (n.Type == "button" && n.Name.empty() && !n.Props.contains("on_click") && !n.Props.contains("event"))
                 out.push_back("button '" + n.Props.value("text", std::string()) + "' has no name, on_click or event: nothing can tell it was clicked");
@@ -291,6 +297,14 @@ namespace Engine {
                     o.Alpha = Num(n, "alpha", -1.0f);
                     o.Image = Text(n, "image");
                     o.Slice = Num(n, "slice", -1.0f);
+                    o.Open = Bool(n, "open", true);
+                    o.Anim = Raw(n, "anim", "");
+                    o.AnimTime = Num(n, "anim_time", 0.2f);
+                    o.Ease = Raw(n, "ease", "");
+                    if (o.Ease == "auto") o.Ease.clear();
+                    float probe = 0.0f;
+                    if (!UIPanelAnimKnown(o.Anim)) o.Anim.clear();      // (Issues lists it)
+                    if (!o.Ease.empty() && !UIEase(o.Ease, 0.5f, probe)) o.Ease.clear();
                     const std::string id = Prefix + "/" + Key(n) + (index ? "#" + std::to_string(index) : std::string());
                     const bool open = UI.BeginPanel(id, o);
                     Nodes(n.Children, depth + 1);

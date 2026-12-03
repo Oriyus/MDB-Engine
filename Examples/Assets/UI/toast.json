@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "preview": {
+    "toast_open": true,
+    "toast_text": "Quest started: The well at night"
+  },
+  "widgets": [
+    {
+      "type": "panel",
+      "name": "toast",
+      "open": "toast_open",
+      "anim": "slide_down",
+      "anim_time": 0.3,
+      "x": 0.5,
+      "y": 0.04,
+      "anchor": "top",
+      "w": 0,
+      "padding": 12,
+      "children": [
+        { "type": "label", "text": "{b}{=toast_text}{/b}", "size": 18 }
+      ]
+    }
+  ]
+}

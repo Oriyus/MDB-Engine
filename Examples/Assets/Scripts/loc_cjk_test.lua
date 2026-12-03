@@ -57,8 +57,10 @@ function on_update(self, dt)
     local _, sh = ui.text_size("Hello world", hello + 0.5)
     check("breaks between Latin and CJK, not inside a word", math.floor(mh / one + 0.5) >= 2 and math.floor(lh / one + 0.5) == 1 and
           math.floor(sh / one + 0.5) == 2)
-    local kow, koh = ui.text_size(loc.get("test.greeting", { name = "A", count = 1 }), 200)
-    check("Korean breaks at spaces too", kow <= 200.01 and koh > one * 1.5)
+    local ko = "안녕하세요, A님! 동전이 1개 있습니다."
+    local kfull = ui.text_size(ko)
+    local kow, koh = ui.text_size(ko, kfull * 0.6)
+    check("Korean wraps too", kow <= kfull * 0.6 + 0.01 and koh > one * 1.5, string.format("%.0f of %.0f", kow, kfull))
 
     check("Korean falls back to the default table", loc.set_language("ko") and loc.get("test.long"):sub(1, 10) == "Travellers")
     check("Hangul text", loc.get("menu.restart") == "다시 시작")

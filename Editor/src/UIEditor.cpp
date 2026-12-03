@@ -986,6 +986,13 @@ void UIEditor::DrawWidget(UINode& n) {
         PropNumber(n, "Padding", "padding", -1.0f, 0.5f, -1.0f, 200.0f, "-1: the theme's");
         PropBool(n, "Close button", "close", false, "An x in the corner. Clicking it makes ui.show return the panel's name and runs On close.");
         PropExpr(n, "On close", "on_close", "Lua, e.g. open = false", "Lua statements run when its x is clicked");
+        ImGui::SeparatorText("Motion");
+        PropCombo(n, "Animation", "anim", { "none", "fade", "slide_up", "slide_down", "slide_left", "slide_right", "pop" });
+        Help("Played when the panel appears, and backwards when Open turns false (it then fades out instead of vanishing)");
+        PropBool(n, "Open", "open", true, "Make it a condition (the f button), e.g. show_options: false plays the animation out, then hides it");
+        PropNumber(n, "Time", "anim_time", 0.2f, 0.01f, 0.0f, 5.0f, "Seconds the animation takes");
+        PropCombo(n, "Ease", "ease", { "auto", "linear", "in", "out", "in_out", "smooth", "back", "elastic", "bounce" });
+        Help("The curve: auto = back (overshoot) for pop, out for the rest");
         ImGui::SeparatorText("Look");
         PropColor(n, "Colour", "color", ImVec4(0.055f, 0.065f, 0.09f, 1.0f));
         PropNumber(n, "Alpha", "alpha", -1.0f, 0.01f, -1.0f, 1.0f, "-1: the theme's");

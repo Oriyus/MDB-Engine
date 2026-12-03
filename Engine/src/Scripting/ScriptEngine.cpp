@@ -1818,7 +1818,50 @@ namespace Engine {
             o.Alpha = optF(opts, "alpha", -1.0f);
             o.Image = optS(opts, "image", "");
             o.Slice = optF(opts, "slice", -1.0f);
+            o.Open = optB(opts, "open", true);
+            o.Anim = optS(opts, "anim", "");
+            o.AnimTime = optF(opts, "anim_time", 0.2f);
+            o.Ease = optS(opts, "ease", "");
+            float probe = 0.0f;
+            if (!o.Ease.empty() && !UIEase(o.Ease, 0.5f, probe)) throw std::runtime_error("ui.begin_panel: unknown ease '" + o.Ease + "'");
+            if (!UIPanelAnimKnown(o.Anim)) throw std::runtime_error("ui.begin_panel: unknown anim '" + o.Anim + "'");
             return UIC.BeginPanel(id, o);
+        });
+        ui.set_function("panel_anim", [this](const std::string& id) -> sol::optional<float> {
+            const float t = UIC.PanelAnimation(id);
+            if (t < 0.0f) return sol::nullopt;
+            return t;
+        });
+        ui.set_function("tween", [this](const std::string& id, float target, sol::optional<float> seconds, sol::optional<std::string> ease,
+                                        sol::optional<float> from) {
+            const std::string e = ease.value_or("out");
+            float probe = 0.0f;
+            if (!UIEase(e, 0.5f, probe)) throw std::runtime_error("ui.tween: unknown ease '" + e + "'");
+            const float f = from.value_or(0.0f);
+            return UIC.TweenTo(id, target, seconds.value_or(0.25f), e, from ? &f : nullptr);
+        });
+        // Tests: the items drawn so far this frame, from `first` (1-based) on: { kind, text, x, y, w, h, alpha, size }
+        ui.set_function("drawn_items", [this](sol::optional<int> first, sol::this_state ts) {
+            static const char* kinds[] = { "text", "rect", "image", "button", "border", "clip_push", "clip_pop" };
+            sol::state_view lua(ts);
+            sol::table out = lua.create_table();
+            for (size_t i = (size_t)std::max(first.value_or(1) - 1, 0); i < UI.size(); i++) {
+                const ScriptUIItem& it = UI[i];
+                sol::table t = lua.create_table();
+                t["kind"] = kinds[(int)it.Kind];
+                t["text"] = it.Text;
+                t["x"] = it.X; t["y"] = it.Y; t["w"] = it.W; t["h"] = it.H;
+                t["alpha"] = it.Alpha;
+                t["size"] = it.Size;
+                out.add(t);
+            }
+            return out;
+        });
+        ui.set_function("drawn_count", [this]() { return (int)UI.size(); });
+        ui.set_function("ease", [](const std::string& name, float t) {
+            float out = 0.0f;
+            if (!UIEase(name, t, out)) throw std::runtime_error("ui.ease: unknown ease '" + name + "'");
+            return out;
         });
         ui.set_function("end_panel", [this]() { UIC.EndPanel(); });
         ui.set_function("begin_row", [this](sol::optional<float> spacing) { UIC.BeginRow(spacing.value_or(-1.0f)); });

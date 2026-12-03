@@ -68,7 +68,20 @@ namespace Engine {
         bool HasColor = false; glm::vec3 Color{ 0.0f };
         float Alpha = -1.0f;
         std::string Image; float Slice = -1.0f;
+        // Transitions: with Anim set, the panel plays it in when it appears (it wasn't drawn last frame) and out
+        // when Open turns false: it keeps drawing while it goes (taking no input), then draws nothing until Open
+        // is true again. Anim: "fade", "slide_up" / "slide_down" / "slide_left" / "slide_right" (from 40 units away,
+        // fading), "pop" (from 80% size). Ease: a UIEase name ("" = "back" for pop, "out" for the rest).
+        bool Open = true;
+        std::string Anim;
+        float AnimTime = 0.2f;
+        std::string Ease;
     };
+
+    // Easing curves for UI motion, t 0..1 -> 0..1 (back and elastic overshoot): linear, in, out, in_out (cubic),
+    // smooth, back, elastic, bounce. False for an unknown name.
+    bool UIEase(const std::string& name, float t, float& out);
+    bool UIPanelAnimKnown(const std::string& name);   // "", "none" or one of the panel animations
 
     struct UIButtonOptions {
         std::string Id;                          // default: the label (repeats in one panel are told apart by order)
@@ -167,6 +180,10 @@ namespace Engine {
 
         // ---- containers (each Begin needs its End)
         bool BeginPanel(const std::string& id, const UIPanelOptions& o);   // returns false when its x was clicked
+        float PanelAnimation(const std::string& id) const;   // a transition's progress 0 (gone) .. 1 (in); -1: none seen
+        // A value easing towards `target` over `seconds` (UI time, so it pauses with the game); a new target starts
+        // from where it is now. The first call returns the target (or `from` if given).
+        float TweenTo(const std::string& id, float target, float seconds, const std::string& ease, const float* from = nullptr);
         void EndPanel();
         void BeginRow(float spacing = -1.0f);    // children side by side, centred vertically
         void EndRow();
@@ -247,7 +264,17 @@ namespace Engine {
             bool AutoH = false;                  // panels: as tall as their content
             bool AutoW = false;                  // panels: as wide as their content
             float MaxRight = 0;                  // the right edge of the widest child (auto width)
+            // panels with a transition: what EndPanel does to their items
+            size_t FirstItem = 0;
+            bool Animated = false, Discard = false;
+            float FxAlpha = 1.0f, FxDx = 0.0f, FxDy = 0.0f, FxScale = 1.0f;
         };
+        struct PanelAnim { float T = 0.0f; };
+        std::unordered_map<std::string, PanelAnim> m_PanelAnims;
+        std::unordered_set<std::string> m_AnimDrawn, m_PrevAnimDrawn;   // animated panels drawn this / last frame
+        bool m_Inert = false;                    // inside a closing panel: no hover, focus or closing
+        struct Tween { float From = 0, To = 0, Start = 0, Duration = 0; std::string Ease; };
+        std::unordered_map<std::string, Tween> m_Tweens;
 
         // Emitting items (units in, 0..1 of the view out)
         ScriptUIItem& Emit(ScriptUIItem::Type type, float x, float y, float w, float h);

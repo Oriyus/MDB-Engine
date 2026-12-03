@@ -253,6 +253,69 @@ namespace Engine {
         Theme = UITheme{};
     }
 
+    // ------------------------------------------------------------------ motion
+    bool UIEase(const std::string& name, float t, float& out) {
+        t = std::clamp(t, 0.0f, 1.0f);
+        if (name == "linear") out = t;
+        else if (name == "in") out = t * t * t;
+        else if (name == "out" || name.empty()) out = 1.0f - (1.0f - t) * (1.0f - t) * (1.0f - t);
+        else if (name == "in_out") out = t < 0.5f ? 4.0f * t * t * t : 1.0f - std::pow(-2.0f * t + 2.0f, 3.0f) * 0.5f;
+        else if (name == "smooth") out = t * t * (3.0f - 2.0f * t);
+        else if (name == "back") {
+            const float c1 = 1.70158f, c3 = c1 + 1.0f, u = t - 1.0f;
+            out = 1.0f + c3 * u * u * u + c1 * u * u;
+        }
+        else if (name == "elastic") {
+            out = t <= 0.0f ? 0.0f : t >= 1.0f ? 1.0f
+                : std::pow(2.0f, -10.0f * t) * std::sin((t * 10.0f - 0.75f) * (2.0f * 3.14159265f / 3.0f)) + 1.0f;
+        }
+        else if (name == "bounce") {
+            const float n1 = 7.5625f, d1 = 2.75f;
+            float u = t;
+            if (u < 1.0f / d1) out = n1 * u * u;
+            else if (u < 2.0f / d1) { u -= 1.5f / d1; out = n1 * u * u + 0.75f; }
+            else if (u < 2.5f / d1) { u -= 2.25f / d1; out = n1 * u * u + 0.9375f; }
+            else { u -= 2.625f / d1; out = n1 * u * u + 0.984375f; }
+        }
+        else return false;
+        return true;
+    }
+
+    bool UIPanelAnimKnown(const std::string& a) {
+        return a.empty() || a == "none" || a == "fade" || a == "slide_up" || a == "slide_down" || a == "slide_left" ||
+               a == "slide_right" || a == "pop";
+    }
+
+    float UIContext::PanelAnimation(const std::string& id) const {
+        auto it = m_PanelAnims.find(id);
+        return it == m_PanelAnims.end() ? -1.0f : it->second.T;
+    }
+
+    float UIContext::TweenTo(const std::string& id, float target, float seconds, const std::string& ease, const float* from) {
+        auto [it, made] = m_Tweens.try_emplace(id);
+        Tween& tw = it->second;
+        auto now = [&]() {
+            if (tw.Duration <= 0.0f || m_Time - tw.Start >= tw.Duration) return tw.To;
+            float e = 0.0f;
+            UIEase(tw.Ease, (m_Time - tw.Start) / tw.Duration, e);
+            return tw.From + (tw.To - tw.From) * e;
+        };
+        if (made) {
+            tw.To = target;
+            tw.Ease = ease;
+            if (from) { tw.From = *from; tw.Start = m_Time; tw.Duration = seconds; }
+            return now();
+        }
+        if (target != tw.To) {                   // a new target: from where it is now
+            tw.From = now();
+            tw.To = target;
+            tw.Start = m_Time;
+            tw.Duration = seconds;
+            tw.Ease = ease;
+        }
+        return now();
+    }
+
     void UIContext::BeginFrame(std::vector<ScriptUIItem>& out, float aspect, const UIPointerState& p, float dt) {
         m_Out = &out;
         m_VW = kUnitH * std::max(aspect, 0.1f);
@@ -272,6 +335,9 @@ namespace Engine {
 
         m_PrevPanels = std::move(m_Panels);
         m_Panels.clear();
+        m_PrevAnimDrawn = std::move(m_AnimDrawn);
+        m_AnimDrawn.clear();
+        m_Inert = false;
         m_PrevRowDy = std::move(m_RowDy);
         m_RowDy.clear();
         m_RowCount.clear();
@@ -492,7 +558,7 @@ namespace Engine {
     }
 
     bool UIContext::Hover(const Rect& r) const {
-        return m_Inside && r.Contains(m_PX, m_PY) && Clip().Contains(m_PX, m_PY) && CurrentPanel() == m_HoverPanel;
+        return m_Inside && !m_Inert && r.Contains(m_PX, m_PY) && Clip().Contains(m_PX, m_PY) && CurrentPanel() == m_HoverPanel;
     }
 
     std::string UIContext::MakeId(const std::string& base) {
@@ -640,6 +706,30 @@ namespace Engine {
         b.Y = b.CurY = b.StartY = r.Y + pad;
         b.Spacing = Theme.Spacing;
         const size_t before = m_Out ? m_Out->size() : 0;
+        b.FirstItem = before;
+        // transitions (UIPanelOptions::Anim)
+        if (!o.Anim.empty() && o.Anim != "none") {
+            if (!UIPanelAnimKnown(o.Anim)) throw std::runtime_error("ui panel '" + id + "': unknown anim '" + o.Anim + "'");
+            PanelAnim& a = m_PanelAnims[id];
+            if (!m_PrevAnimDrawn.count(id)) a.T = 0.0f;   // appearing: from the start
+            m_AnimDrawn.insert(id);
+            const float step = o.AnimTime > 0.0f ? m_Dt / o.AnimTime : 1.0f;
+            a.T = std::clamp(a.T + (o.Open ? step : -step), 0.0f, 1.0f);
+            float e = 1.0f;
+            const std::string ease = !o.Ease.empty() ? o.Ease : (o.Anim == "pop" ? "back" : "out");
+            if (!UIEase(ease, a.T, e)) throw std::runtime_error("ui panel '" + id + "': unknown ease '" + ease + "'");
+            b.Animated = a.T < 1.0f;
+            b.Discard = !o.Open && a.T <= 0.0f;
+            const float kSlide = 40.0f;
+            b.FxAlpha = std::clamp(o.Anim == "pop" ? a.T * 2.0f : e, 0.0f, 1.0f);
+            if (o.Anim == "slide_up") b.FxDy = (1.0f - e) * kSlide;
+            else if (o.Anim == "slide_down") b.FxDy = -(1.0f - e) * kSlide;
+            else if (o.Anim == "slide_left") b.FxDx = (1.0f - e) * kSlide;
+            else if (o.Anim == "slide_right") b.FxDx = -(1.0f - e) * kSlide;
+            else if (o.Anim == "pop") b.FxScale = 0.8f + 0.2f * e;
+        }
+        else if (!o.Open) b.Discard = true;
+        m_Inert = !o.Open;
         const std::string& image = !o.Image.empty() ? o.Image : Theme.PanelImage;
         const float slice = o.Slice >= 0.0f ? o.Slice : Theme.PanelSlice;
         const glm::vec3 color = o.HasColor ? o.Color : (image.empty() ? Theme.PanelColor : glm::vec3(1.0f));
@@ -647,11 +737,11 @@ namespace Engine {
         EmitFrame(r, color, alpha, image, slice, Theme.Rounding);
         if (m_Out) for (size_t i = before; i < m_Out->size(); i++) b.Patch.push_back(i);
         m_Stack.push_back(std::move(b));
-        m_Panels.emplace_back(id, r);
+        if (!m_Inert) m_Panels.emplace_back(id, r);   // a closing panel takes no hover (what is under it gets it)
 
         bool open = true;
         Box& top = m_Stack.back();
-        if (o.Close) {
+        if (o.Close && !m_Inert) {
             m_ClosablePanels.push_back(id);
             if (m_BackPressed && !m_BackUsed && m_BackPanel == id) { open = false; m_BackUsed = true; }   // Back closes it
             const float s = 26.0f;
@@ -704,6 +794,25 @@ namespace Engine {
         }
         for (auto& [id, r] : m_Panels) if (id == b.Id) m_Last = r;   // ui.last_rect() after end_panel: the panel
         m_LastId.clear();
+        m_Inert = false;
+        if (!m_Out || b.FirstItem > m_Out->size()) return;
+        if (b.Discard) { m_Out->resize(b.FirstItem); return; }   // closed: nothing drawn
+        if (!b.Animated) return;
+        // the transition: every item of the panel faded, moved and scaled about the panel's middle (0..1 of the view)
+        const float w = b.AutoW ? m_PanelWidth[b.Id] : b.Outer.W, h = b.AutoH ? m_PanelHeight[b.Id] : b.Outer.H;
+        const float cx = (b.Outer.X + w * 0.5f) / m_VW, cy = (b.Outer.Y + h * 0.5f) / kUnitH;
+        const float dx = b.FxDx / m_VW, dy = b.FxDy / kUnitH, s = b.FxScale;
+        for (size_t i = b.FirstItem; i < m_Out->size(); i++) {
+            ScriptUIItem& it = (*m_Out)[i];
+            it.Alpha *= b.FxAlpha;
+            it.X = cx + (it.X - cx) * s + dx;
+            it.Y = cy + (it.Y - cy) * s + dy;
+            it.W *= s;
+            it.H *= s;
+            it.Size *= s;
+            it.Rounding *= s;
+            it.Thickness *= s;
+        }
     }
 
     void UIContext::BeginColumn(float width) {
@@ -1668,6 +1777,7 @@ namespace Engine {
     }
 
     bool UIContext::NavItemHere(const std::string& id, const Rect& r, NavKind kind, bool isDefault, bool disabled) {
+        if (m_Inert) return false;               // a closing panel's widgets can't be focused
         NavItem it;
         it.Id = id;
         it.R = r;
