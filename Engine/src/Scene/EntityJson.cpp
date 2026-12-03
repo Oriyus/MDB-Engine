@@ -263,6 +263,18 @@ namespace Engine {
             if (r.EchoWet > 0.0f) jr["echo"] = { r.EchoWet, r.EchoDelay, r.EchoDecay };
             j["reverbZone"] = jr;
         }
+        if (e.Has<DecalComponent>()) {
+            auto& d = e.Get<DecalComponent>();
+            static const char* kShapes[] = { "circle", "square", "texture" };
+            json jd = { { "size", d.Size }, { "shape", kShapes[std::clamp((int)d.Shape, 0, 2)] }, { "color", d.Color }, { "alpha", d.Alpha } };
+            if (d.Texture && res.TextureName) jd["texture"] = res.TextureName(d.Texture);
+            if (d.Thickness != 0.0f) jd["thickness"] = d.Thickness;
+            if (d.Fill != 0.0f) jd["fill"] = d.Fill;
+            if (d.Softness != 0.04f) jd["softness"] = d.Softness;
+            if (d.Emission != 1.0f) jd["emission"] = d.Emission;
+            if (!d.Visible) jd["visible"] = false;
+            j["decal"] = jd;
+        }
         if (e.Has<NpcComponent>()) {
             auto& n = e.Get<NpcComponent>();
             json jn = { { "id", n.Id } };
@@ -765,6 +777,22 @@ namespace Engine {
             }
             e.Add<ReverbZoneComponent>(r);
         }
+        if (j.contains("decal") && j["decal"].is_object()) {
+            const auto& jd = j["decal"];
+            DecalComponent d;
+            if (jd.contains("size")) d.Size = glm::max(jd["size"].get<glm::vec3>(), glm::vec3(0.001f));
+            const std::string shape = jd.value("shape", std::string("circle"));
+            d.Shape = shape == "square" ? Decal::Shape::Square : shape == "texture" ? Decal::Shape::Texture : Decal::Shape::Circle;
+            if (jd.contains("texture") && res.FindTexture) d.Texture = res.FindTexture(jd.value("texture", std::string()));
+            if (jd.contains("color")) d.Color = jd["color"].get<glm::vec3>();
+            d.Alpha = std::clamp(jd.value("alpha", d.Alpha), 0.0f, 1.0f);
+            d.Thickness = std::clamp(jd.value("thickness", d.Thickness), 0.0f, 1.0f);
+            d.Fill = std::clamp(jd.value("fill", d.Fill), 0.0f, 1.0f);
+            d.Softness = std::clamp(jd.value("softness", d.Softness), 0.0f, 1.0f);
+            d.Emission = std::max(jd.value("emission", d.Emission), 0.0f);
+            d.Visible = jd.value("visible", true);
+            e.Add<DecalComponent>(d);
+        }
         if (j.contains("npc")) {
             const auto& jn = j["npc"];
             NpcComponent n;
@@ -933,6 +961,7 @@ namespace Engine {
         if (e.Has<BehaviorTreeComponent>())     e.Remove<BehaviorTreeComponent>();
         if (e.Has<LevelStreamComponent>())      e.Remove<LevelStreamComponent>();
         if (e.Has<ReverbZoneComponent>())       e.Remove<ReverbZoneComponent>();
+        if (e.Has<DecalComponent>())            e.Remove<DecalComponent>();
         if (e.Has<VehicleComponent>())          e.Remove<VehicleComponent>();
         if (e.Has<JointComponent>())            e.Remove<JointComponent>();
         if (e.Has<RagdollComponent>())          e.Remove<RagdollComponent>();

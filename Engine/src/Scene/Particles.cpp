@@ -135,6 +135,9 @@ namespace Engine {
                 const float t = std::clamp(p.Age / p.Life, 0.0f, 1.0f);
                 const glm::vec3 pos = pe.WorldSpace ? p.Position : glm::vec3(world * glm::vec4(p.Position, 1.0f));
                 ParticleInstance inst;
+                inst.Prev = glm::vec4(p.HasDrawn ? p.Drawn : pos, 0.0f);   // last frame's place (new: none, no motion)
+                const_cast<Particle&>(p).Drawn = pos;
+                const_cast<Particle&>(p).HasDrawn = true;
                 inst.PositionSize = glm::vec4(pos, p.Size * glm::mix(1.0f, pe.EndSize, t));
                 float alpha = glm::mix(pe.StartColor.a, pe.EndColor.a, t);
                 if (pe.FadeIn > 0.0f) {                       // ease in from nothing over the first FadeIn seconds
@@ -155,6 +158,25 @@ namespace Engine {
                 });
             }
             draws.push_back(std::move(d));
+        }
+    }
+
+    void Scene::GatherDecals(std::vector<Decal>& out) {
+        out = Decals;
+        for (auto [e, dc] : m_Registry.view<DecalComponent>().each()) {
+            if (!dc.Visible || dc.Alpha <= 0.0f || IsEditorHidden(e)) continue;
+            Decal d;
+            d.Kind = dc.Shape == Decal::Shape::Texture && !dc.Texture ? Decal::Shape::Square : dc.Shape;
+            d.Texture = dc.Texture;
+            d.Color = dc.Color;
+            d.Alpha = dc.Alpha;
+            d.Thickness = dc.Thickness;
+            d.Fill = dc.Fill;
+            d.Softness = dc.Softness;
+            d.Emission = dc.Emission;
+            d.Box = GetWorldMatrix(e) * glm::scale(glm::mat4(1.0f), glm::max(dc.Size, glm::vec3(0.001f)));
+            d.Position = glm::vec3(d.Box[3]);
+            out.push_back(std::move(d));
         }
     }
 

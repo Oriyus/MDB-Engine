@@ -51,6 +51,7 @@ namespace Engine {
         std::optional<BehaviorTreeComponent>        Behavior;
         std::optional<LevelStreamComponent>         LevelStream;
         std::optional<ReverbZoneComponent>          ReverbZone;
+        std::optional<DecalComponent>               DecalBox;
         std::optional<VehicleComponent>             Vehicle;
         std::optional<JointComponent>               Joint;
         std::optional<RagdollComponent>             Ragdoll;
@@ -178,6 +179,8 @@ namespace Engine {
         float WindTime = 0.0f;             // seconds, advanced by SceneRenderer (runs in Edit mode too)
         float WindTimePrev = 0.0f;         // last frame's WindTime (motion vectors of swaying parts)
         uint32_t CameraCuts = 0;           // counts camera cuts made by sequences (Runtime/Sequence): the apps reset temporal history
+        // The scripts' decals plus every visible Decal component (not hidden in the editor), for the renderer
+        void GatherDecals(std::vector<Decal>& out);
         std::vector<Decal> Decals;         // this frame's decals (scripts add them with decal.draw; drawn by SceneRenderer)
         FogOfWarState Fog;                 // fog of war (fog.* in Lua, Navigation/FogOfWar; drawn by SceneRenderer)
         // Grass pushes from scripts (foliage.push), used and cleared by the foliage renderer on the next frame

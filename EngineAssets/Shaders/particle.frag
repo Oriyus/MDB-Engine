@@ -2,8 +2,16 @@
 
 in vec2 v_UV;
 in vec4 v_Color;
-
+in vec4 v_CurClip;
+in vec4 v_PrevClip;
 layout(location = 0) out vec4 FragColor;
+#ifndef MDB_WEB
+// Motion vector (UV this frame - last frame), written only while the pass has draw buffer 2 on: blended by its alpha,
+// which is 1 where the particle is solid enough to be what the pixel shows and 0 elsewhere (no mixing with the
+// target's "no motion here" marker)
+layout(location = 2) out vec4 Velocity;
+uniform int u_Motion;
+#endif
 
 uniform sampler2D u_Texture;   // unit 0, sRGB (decoded to linear by the GPU)
 uniform int u_UseTexture;      // 0: a soft round dot
@@ -41,4 +49,8 @@ void main() {
     if (a < 0.002) discard;
     // Premultiplied: additive blending (ONE, ONE) ignores alpha; "over" (ONE, 1 - alpha) uses it
     FragColor = vec4(rgb * a, a);
+#ifndef MDB_WEB
+    if (u_Motion == 1)
+        Velocity = vec4((v_CurClip.xy / v_CurClip.w - v_PrevClip.xy / v_PrevClip.w) * 0.5, 0.0, a > 0.35 ? 1.0 : 0.0);
+#endif
 }

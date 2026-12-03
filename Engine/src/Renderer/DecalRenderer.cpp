@@ -52,6 +52,7 @@ namespace Engine {
             glm::mat4 m = glm::translate(glm::mat4(1.0f), d.Position);
             m = glm::rotate(m, d.Yaw, glm::vec3(0.0f, 1.0f, 0.0f));
             m = glm::scale(m, size);
+            if (d.Box[3][3] == 1.0f) m = d.Box;          // a Decal component: its entity's placement
             const int shape = d.Kind == Decal::Shape::Square ? 1 : (d.Kind == Decal::Shape::Texture && d.Texture) ? 2 : 0;
             gpu.push_back({ m, glm::inverse(m), glm::vec4(d.Color, d.Alpha),
                             glm::vec4((float)shape, d.Thickness, d.Fill, d.Softness), glm::vec4(d.Emission, 0, 0, 0) });

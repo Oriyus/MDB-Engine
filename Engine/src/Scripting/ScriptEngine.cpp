@@ -100,6 +100,7 @@ namespace Engine {
         struct CameraRef { ScriptEntity E; };
         struct ProbeRef { ScriptEntity E; };
         struct ReverbZoneRef { ScriptEntity E; };
+        struct DecalRef { ScriptEntity E; };
         struct JointRef { ScriptEntity E; };
         struct RagdollRef { ScriptEntity E; };
         struct AudioRef  { ScriptEntity E; };
@@ -348,6 +349,20 @@ namespace Engine {
         void ReportError(const std::string& msg);
 
         ScriptEntity Wrap(entt::entity h) const { return ScriptEntity{ h, ActiveScene }; }
+        // Decal components from Lua: a shape name (an unknown one is an error), an image under Assets (a missing one too)
+        static Decal::Shape LuaDecalShape(const std::string& s) {
+            if (s == "circle") return Decal::Shape::Circle;
+            if (s == "square") return Decal::Shape::Square;
+            if (s == "texture") return Decal::Shape::Texture;
+            throw std::runtime_error("decal shape is \"circle\", \"square\" or \"texture\", not \"" + s + "\"");
+        }
+        std::shared_ptr<Texture2D> LuaDecalTexture(const std::string& path) const {
+            std::string name = path;
+            if (name.rfind("texture:", 0) != 0 && name != "checker") name = "texture:" + name;
+            auto t = Resources.FindTexture ? Resources.FindTexture(name) : nullptr;
+            if (!t) throw std::runtime_error("can't load decal texture " + path);
+            return t;
+        }
         // A physics query hit as a Lua table: entity, point, normal, distance, and bone (a ragdoll part's, else nil)
         sol::table HitTable(const RayHit& h) const {
             sol::table t = Lua->create_table_with("entity", Wrap(h.Entity), "point", h.Point, "normal", h.Normal, "distance", h.Distance);
@@ -941,6 +956,34 @@ namespace Engine {
                 e.Owner->Registry().emplace_or_replace<ReflectionProbeComponent>(e.Handle, p);
                 return ProbeRef{ e };
             },
+            "decal", sol::readonly_property([](const ScriptEntity& e) -> sol::optional<DecalRef> {
+                if (e.Has<DecalComponent>()) return DecalRef{ e };
+                return sol::nullopt;
+            }),
+            "add_decal", [this](const ScriptEntity& e, sol::optional<sol::table> opts) {
+                if (!e.Valid()) throw std::runtime_error("entity no longer exists");
+                DecalComponent d;
+                if (opts) {
+                    for (auto& [k, v] : *opts) {
+                        const std::string key = k.is<std::string>() ? k.as<std::string>() : std::string("?");
+                        static const char* known[] = { "size", "shape", "texture", "color", "alpha", "thickness", "fill", "softness", "emission", "visible" };
+                        if (std::find_if(std::begin(known), std::end(known), [&](const char* n) { return key == n; }) == std::end(known))
+                            throw std::runtime_error("add_decal: unknown key '" + key + "'");
+                    }
+                    d.Size = glm::max(opts->get<sol::optional<glm::vec3>>("size").value_or(d.Size), glm::vec3(0.001f));
+                    if (auto s = opts->get<sol::optional<std::string>>("shape")) d.Shape = LuaDecalShape(*s);
+                    if (auto t = opts->get<sol::optional<std::string>>("texture")) { d.Texture = LuaDecalTexture(*t); if (d.Texture) d.Shape = Decal::Shape::Texture; }
+                    d.Color = opts->get<sol::optional<glm::vec3>>("color").value_or(d.Color);
+                    d.Alpha = std::clamp(opts->get<sol::optional<float>>("alpha").value_or(d.Alpha), 0.0f, 1.0f);
+                    d.Thickness = std::clamp(opts->get<sol::optional<float>>("thickness").value_or(d.Thickness), 0.0f, 1.0f);
+                    d.Fill = std::clamp(opts->get<sol::optional<float>>("fill").value_or(d.Fill), 0.0f, 1.0f);
+                    d.Softness = std::clamp(opts->get<sol::optional<float>>("softness").value_or(d.Softness), 0.0f, 1.0f);
+                    d.Emission = std::max(opts->get<sol::optional<float>>("emission").value_or(d.Emission), 0.0f);
+                    d.Visible = opts->get<sol::optional<bool>>("visible").value_or(true);
+                }
+                e.Owner->Registry().emplace_or_replace<DecalComponent>(e.Handle, d);
+                return DecalRef{ e };
+            },
             "reverb_zone", sol::readonly_property([](const ScriptEntity& e) -> sol::optional<ReverbZoneRef> {
                 if (e.Has<ReverbZoneComponent>()) return ReverbZoneRef{ e };
                 return sol::nullopt;
@@ -1151,6 +1194,7 @@ namespace Engine {
                 if (kind == "particles") return e.Has<ParticleEmitterComponent>();
                 if (kind == "probe") return e.Has<ReflectionProbeComponent>();
                 if (kind == "reverb_zone") return e.Has<ReverbZoneComponent>();
+                if (kind == "decal") return e.Has<DecalComponent>();
                 if (kind == "behavior") return e.Has<BehaviorTreeComponent>();
                 if (kind == "joint") return e.Has<JointComponent>();
                 if (kind == "vehicle") return e.Has<VehicleComponent>();
@@ -1175,6 +1219,7 @@ namespace Engine {
                 else if (kind == "particles") reg.remove<ParticleEmitterComponent>(e.Handle);
                 else if (kind == "probe") reg.remove<ReflectionProbeComponent>(e.Handle);
                 else if (kind == "reverb_zone") reg.remove<ReverbZoneComponent>(e.Handle);
+                else if (kind == "decal") reg.remove<DecalComponent>(e.Handle);
                 else if (kind == "behavior") reg.remove<BehaviorTreeComponent>(e.Handle);   // UpdateBehaviors stops the run
                 else if (kind == "joint") reg.remove<JointComponent>(e.Handle);
                 else if (kind == "vehicle") reg.remove<VehicleComponent>(e.Handle);
@@ -1442,7 +1487,7 @@ namespace Engine {
             const auto& c = RenderStats::LastFrame;
             return Lua->create_table_with("draw_calls", c.DrawCalls, "triangles", c.Triangles,
                 "instances", c.Instances, "culled", c.Culled, "shadow_skipped", c.ShadowSkipped, "particles", c.Particles,
-                "static_batches", c.StaticBatches, "static_merged", c.StaticMerged, "decals", c.Decals, "foliage", c.Foliage,
+                "static_batches", c.StaticBatches, "static_merged", c.StaticMerged, "decals", c.Decals, "particle_motion", c.ParticleMotion, "foliage", c.Foliage,
                 "lod_reduced", c.LodReduced, "lod_culled", c.LodCulled, "terrain_lod_reduced", c.TerrainLodReduced,
                 "lights", c.Lights, "lights_visible", c.LightsVisible, "lights_per_cluster", c.LightsPerCluster,
                 "shadowed_lights", c.ShadowedLights, "atlas_lights", c.AtlasLights, "atlas_smallest", c.AtlasSmallest,
@@ -2752,6 +2797,47 @@ namespace Engine {
                 return FitRagdoll(*model, mr->LocalOffset, rc);
             });
 
+        lua.new_usertype<DecalRef>("DecalBox", sol::no_constructor,
+            "size", sol::property(
+                [](const DecalRef& d) { return d.E.Get<DecalComponent>().Size; },
+                [](const DecalRef& d, const glm::vec3& v) { d.E.Get<DecalComponent>().Size = glm::max(v, glm::vec3(0.001f)); }),
+            "shape", sol::property(
+                [](const DecalRef& d) { const auto s = d.E.Get<DecalComponent>().Shape;
+                                        return std::string(s == Decal::Shape::Square ? "square" : s == Decal::Shape::Texture ? "texture" : "circle"); },
+                [this](const DecalRef& d, const std::string& v) { d.E.Get<DecalComponent>().Shape = LuaDecalShape(v); }),
+            "texture", sol::property(
+                [this](const DecalRef& d) {
+                    const auto& t = d.E.Get<DecalComponent>().Texture;
+                    std::string n = t && Resources.TextureName ? Resources.TextureName(t) : std::string();
+                    return n.rfind("texture:", 0) == 0 ? n.substr(8) : n;
+                },
+                [this](const DecalRef& d, const std::string& v) {
+                    auto& c = d.E.Get<DecalComponent>();
+                    c.Texture = v.empty() ? nullptr : LuaDecalTexture(v);
+                    if (c.Texture) c.Shape = Decal::Shape::Texture;
+                    else if (c.Shape == Decal::Shape::Texture) c.Shape = Decal::Shape::Square;
+                }),
+            "color", sol::property(
+                [](const DecalRef& d) { return d.E.Get<DecalComponent>().Color; },
+                [](const DecalRef& d, const glm::vec3& v) { d.E.Get<DecalComponent>().Color = v; }),
+            "alpha", sol::property(
+                [](const DecalRef& d) { return d.E.Get<DecalComponent>().Alpha; },
+                [](const DecalRef& d, float v) { d.E.Get<DecalComponent>().Alpha = std::clamp(v, 0.0f, 1.0f); }),
+            "thickness", sol::property(
+                [](const DecalRef& d) { return d.E.Get<DecalComponent>().Thickness; },
+                [](const DecalRef& d, float v) { d.E.Get<DecalComponent>().Thickness = std::clamp(v, 0.0f, 1.0f); }),
+            "fill", sol::property(
+                [](const DecalRef& d) { return d.E.Get<DecalComponent>().Fill; },
+                [](const DecalRef& d, float v) { d.E.Get<DecalComponent>().Fill = std::clamp(v, 0.0f, 1.0f); }),
+            "softness", sol::property(
+                [](const DecalRef& d) { return d.E.Get<DecalComponent>().Softness; },
+                [](const DecalRef& d, float v) { d.E.Get<DecalComponent>().Softness = std::clamp(v, 0.0f, 1.0f); }),
+            "emission", sol::property(
+                [](const DecalRef& d) { return d.E.Get<DecalComponent>().Emission; },
+                [](const DecalRef& d, float v) { d.E.Get<DecalComponent>().Emission = std::max(v, 0.0f); }),
+            "visible", sol::property(
+                [](const DecalRef& d) { return d.E.Get<DecalComponent>().Visible; },
+                [](const DecalRef& d, bool v) { d.E.Get<DecalComponent>().Visible = v; }));
         lua.new_usertype<ReverbZoneRef>("ReverbZone", sol::no_constructor,
             "size", sol::property(
                 [](const ReverbZoneRef& z) { return z.E.Get<ReverbZoneComponent>().Size; },

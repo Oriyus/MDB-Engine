@@ -128,6 +128,7 @@ namespace Engine {
         std::unique_ptr<Shader> Lit, LitArea, PointDepth, SunDepth, Post, SSAOShader, SSAOBlur, BloomDown, BloomUp, FXAA, ParticleShader, DecalShader;
         std::unique_ptr<Shader> AOApply;                  // ao_apply.frag: AO multiplied into the opaque scene
         std::unique_ptr<DecalRenderer> Decals;
+        std::vector<Decal> DecalList;                      // reused each frame (Scene::GatherDecals)
         std::unique_ptr<Shader> FoliageShader, FoliageArea;   // foliage.vert + lit.frag: grass lit like everything else (and with area lights)
         std::unique_ptr<FoliageRenderer> Foliage;
         std::unique_ptr<Shader> VolFogMarch, VolFogComposite;   // volfog.frag (half resolution), volfog_composite.frag
@@ -826,8 +827,9 @@ namespace Engine {
             if (rendered) I.Env->DrawSkybox(view, scene.AmbientIntensity);
             I.Gpu.Mark("sky");
             // Decals and fog both read the depth; it is copied once (after the opaque scene, the only depth writer)
-            if (!scene.Decals.empty() && Mode != ViewMode::Solid)      // projected onto the opaque scene, under glass
-                I.Decals->Render(scene.Decals, view, depth(), I.HDR->GetWidth(), I.HDR->GetHeight(), *I.DecalShader);
+            scene.GatherDecals(I.DecalList);                          // the scripts' and the placed ones
+            if (!I.DecalList.empty() && Mode != ViewMode::Solid)       // projected onto the opaque scene, under glass
+                I.Decals->Render(I.DecalList, view, depth(), I.HDR->GetWidth(), I.HDR->GetHeight(), *I.DecalShader);
             I.Gpu.Mark("decals");
             {   // glass etc. over the sky; shader graphs there can read the opaque scene's depth (Scene Depth node)
                 PROFILE_SCOPE("Transparent pass");
@@ -844,7 +846,14 @@ namespace Engine {
             {   // soft particles read the opaque scene's depth (copied once a frame, shared with decals and fog)
                 bool soft = false;
                 for (const ParticleDraw& d : I.ParticleDraws) soft = soft || (d.Softness > 0.0f && !d.Instances.empty());
-                I.Particles->Render(I.ParticleDraws, view, *I.ParticleShader, soft ? depth() : 0);
+#ifdef __EMSCRIPTEN__
+                const bool motion = false;                             // no blend state per draw buffer to count on
+#else
+                const bool motion = taa;                               // fast sparks follow their own motion in TAA
+#endif
+                if (motion) I.HDR->SetVelocityWrites(true);
+                I.Particles->Render(I.ParticleDraws, view, *I.ParticleShader, soft ? depth() : 0, motion, I.PrevViewProj);
+                if (motion) I.HDR->SetVelocityWrites(false);
             }
             I.Gpu.Mark("particles");
             if (scene.Fog.Enabled && ShowFog && scene.Fog.Width > 0 && rendered)   // fog of war over everything but the sky

@@ -14,8 +14,9 @@ namespace Engine {
         glm::vec4 PositionSize{ 0.0f };   // xyz world position, w size (metres)
         glm::vec4 Color{ 1.0f };          // linear rgb (emission included), alpha
         glm::vec4 Extra{ 0.0f };          // x rotation (radians), y sprite-sheet frame
+        glm::vec4 Prev{ 0.0f };           // xyz: its world position last frame (motion vectors)
     };
-    static_assert(sizeof(ParticleInstance) == 48, "must match particle.vert");
+    static_assert(sizeof(ParticleInstance) == 64, "must match particle.vert");
 
     // Everything one emitter draws this frame, built by Scene::GatherParticles
     struct ParticleDraw {
@@ -39,7 +40,10 @@ namespace Engine {
 
         // draws: sorted here (farthest first). The HDR framebuffer must be bound. depthTex: a copy of the scene depth
         // (not the attached one), or 0 to draw every particle with hard edges.
-        void Render(std::vector<ParticleDraw>& draws, const Camera& camera, Shader& shader, uint32_t depthTex = 0);
+        // motion: write motion vectors (the HDR target's draw buffer 2 must be on) from last frame's unjittered
+        // view-projection, where a particle is solid enough (alpha over 0.35) to be what TAA should follow
+        void Render(std::vector<ParticleDraw>& draws, const Camera& camera, Shader& shader, uint32_t depthTex = 0,
+                    bool motion = false, const glm::mat4& prevViewProj = glm::mat4(1.0f));
 
     private:
         uint32_t m_Buffer = 0, m_VAO = 0;

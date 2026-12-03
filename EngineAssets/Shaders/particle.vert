@@ -6,15 +6,17 @@ struct Particle {
     vec4 PositionSize;   // xyz world position, w size
     vec4 Color;          // linear rgb (emission included), alpha
     vec4 Extra;          // x rotation (radians)
+    vec4 Prev;           // xyz its world position last frame (motion vectors)
 };
 #ifdef MDB_WEB
 #include "web_storage.glsl"
-uniform highp usampler2D u_SB2;      // the particles, 3 texels each
+uniform highp usampler2D u_SB2;      // the particles, 4 texels each
 Particle FetchParticle(int i) {
     Particle p;
-    p.PositionSize = SB_Vec4(u_SB2, i * 3);
-    p.Color = SB_Vec4(u_SB2, i * 3 + 1);
-    p.Extra = SB_Vec4(u_SB2, i * 3 + 2);
+    p.PositionSize = SB_Vec4(u_SB2, i * 4);
+    p.Color = SB_Vec4(u_SB2, i * 4 + 1);
+    p.Extra = SB_Vec4(u_SB2, i * 4 + 2);
+    p.Prev = SB_Vec4(u_SB2, i * 4 + 3);
     return p;
 }
 #else
@@ -27,8 +29,12 @@ uniform vec3 u_CamRight;
 uniform vec3 u_CamUp;
 uniform vec2 u_Sheet;          // the texture's frames: columns, rows (1, 1 = a single image)
 
+uniform mat4 u_CurViewProjection;    // motion vectors: unjittered, this frame and last
+uniform mat4 u_PrevViewProjection;
 out vec2 v_UV;
 out vec4 v_Color;
+out vec4 v_CurClip;
+out vec4 v_PrevClip;
 
 const vec2 kCorners[6] = vec2[](vec2(-1, -1), vec2(1, -1), vec2(1, 1), vec2(-1, -1), vec2(1, 1), vec2(-1, 1));
 
@@ -44,4 +50,7 @@ void main() {
     v_UV = (vec2(col, row) + c * 0.5 + 0.5) / sheet;
     v_Color = p.Color;
     gl_Position = u_ViewProjection * vec4(world, 1.0);
+    // the same corner of the quad round where the particle was last frame (the camera's turn is in the view-projection)
+    v_CurClip = u_CurViewProjection * vec4(world, 1.0);
+    v_PrevClip = u_PrevViewProjection * vec4(world - p.PositionSize.xyz + p.Prev.xyz, 1.0);
 }

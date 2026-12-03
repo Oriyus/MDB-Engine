@@ -19,7 +19,8 @@ namespace Engine {
         glDeleteVertexArrays(1, &m_VAO);
     }
 
-    void ParticleRenderer::Render(std::vector<ParticleDraw>& draws, const Camera& camera, Shader& shader, uint32_t depthTex) {
+    void ParticleRenderer::Render(std::vector<ParticleDraw>& draws, const Camera& camera, Shader& shader, uint32_t depthTex,
+                                  bool motion, const glm::mat4& prevViewProj) {
         draws.erase(std::remove_if(draws.begin(), draws.end(), [](const ParticleDraw& d) { return d.Instances.empty(); }), draws.end());
         if (draws.empty()) return;
         std::stable_sort(draws.begin(), draws.end(), [](const ParticleDraw& a, const ParticleDraw& b) { return a.Distance > b.Distance; });
@@ -35,6 +36,12 @@ namespace Engine {
         shader.SetInt("u_Depth", 1);
         shader.SetMat4("u_Projection", camera.GetProjection());
         if (depthTex) glBindTextureUnit(1, depthTex);
+#ifndef __EMSCRIPTEN__                                  // the web shader has no motion output (the uniforms are gone)
+        shader.SetInt("u_Motion", motion ? 1 : 0);
+        shader.SetMat4("u_CurViewProjection", camera.GetUnjitteredViewProjection());
+        shader.SetMat4("u_PrevViewProjection", prevViewProj);
+#endif
+        if (motion) glBlendFunci(2, GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);   // weight 0 or 1: keeps what was there, or replaces it
 
         glEnable(GL_BLEND);
         glDepthMask(GL_FALSE);
@@ -58,6 +65,9 @@ namespace Engine {
             glDrawArraysInstanced(GL_TRIANGLES, 0, 6, (GLsizei)d.Instances.size());
             RenderStats::DrawCalls++;
             RenderStats::Particles += (uint32_t)d.Instances.size();
+            if (motion)
+                for (const ParticleInstance& p : d.Instances)
+                    if (glm::vec3(p.Prev) != glm::vec3(p.PositionSize)) RenderStats::ParticleMotion++;
         }
 
         glBindVertexArray(0);

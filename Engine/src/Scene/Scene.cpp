@@ -776,6 +776,7 @@ namespace Engine {
         if (auto* c = m_Registry.try_get<BehaviorTreeComponent>(handle))     s.Behavior = *c;
         if (auto* c = m_Registry.try_get<LevelStreamComponent>(handle))      s.LevelStream = *c;
         if (auto* c = m_Registry.try_get<ReverbZoneComponent>(handle))       s.ReverbZone = *c;
+        if (auto* c = m_Registry.try_get<DecalComponent>(handle))            s.DecalBox = *c;
         if (auto* c = m_Registry.try_get<VehicleComponent>(handle))          s.Vehicle = *c;
         if (auto* c = m_Registry.try_get<JointComponent>(handle))            s.Joint = *c;
         if (auto* c = m_Registry.try_get<RagdollComponent>(handle))          s.Ragdoll = *c;
@@ -815,6 +816,7 @@ namespace Engine {
         if (s.Behavior)         m_Registry.emplace<BehaviorTreeComponent>(e, *s.Behavior);
         if (s.LevelStream)      m_Registry.emplace<LevelStreamComponent>(e, *s.LevelStream);
         if (s.ReverbZone)       m_Registry.emplace<ReverbZoneComponent>(e, *s.ReverbZone);
+        if (s.DecalBox)         m_Registry.emplace<DecalComponent>(e, *s.DecalBox);
         if (s.Vehicle)          m_Registry.emplace<VehicleComponent>(e, *s.Vehicle);
         if (s.Joint)            m_Registry.emplace<JointComponent>(e, *s.Joint);
         if (s.Ragdoll)          m_Registry.emplace<RagdollComponent>(e, *s.Ragdoll);

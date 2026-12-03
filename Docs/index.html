@@ -594,7 +594,7 @@ scene.render_stats().screen_reflections   -- true if the last frame traced them<
   <li><b>SSAO</b>: radius, bias, samples, strength (Viewport &gt; Debug shows it alone). Computed at half resolution (AO is soft, and that costs a quarter as much) and applied to the opaque scene before the sky, glass, volumetric fog and particles, so fog in front of a corner is not darkened, and before TAA, which smooths its noise (it no longer flickers through fog). Its blur and its upscaling respect depth, so the darkening of a corner does not bleed onto an object in front of it. With the depth pre-pass (the default) it is worked out before the lighting and dims only the light from the sky and the environment, so sunlight and lamps aren't darkened in creases.</li>
   <li><b>Bloom</b>: threshold with soft knee, radius, intensity, brightness ceiling (no fireflies).</li>
   <li><b>Tone mapping</b>: ACES (default) and others, exposure, gamma.</li>
-  <li><b>Temporal anti-aliasing (TAA)</b>, on by default: every frame is drawn shifted by a different fraction of a pixel (8 positions) and blended with the frames before it, following each surface as it moves. Edges, thin leaves, grass and noisy effects (volumetric fog) stay smooth and steady in motion instead of shimmering. To avoid smearing, the old frames are only allowed colours found around each pixel in the new frame. Animated characters follow their own limbs: each vertex is also placed with last frame's bone pose, so a running leg is tracked rather than smeared (desktop; in the web build limbs move with their character only). A thin object moving fast close to the camera can still look slightly soft. Viewport &gt; Debug &gt; Motion Vectors shows how far each pixel moved (red = sideways, green = up/down, 16 pixels = full colour). The editor's Wireframe / Solid / Textured views do not use it.</li>
+  <li><b>Temporal anti-aliasing (TAA)</b>, on by default: every frame is drawn shifted by a different fraction of a pixel (8 positions) and blended with the frames before it, following each surface as it moves. Edges, thin leaves, grass and noisy effects (volumetric fog) stay smooth and steady in motion instead of shimmering. To avoid smearing, the old frames are only allowed colours found around each pixel in the new frame. Animated characters follow their own limbs: each vertex is also placed with last frame's bone pose, so a running leg is tracked rather than smeared (desktop; in the web build limbs move with their character only). Particles write their own motion too (desktop), where they are solid enough to be what a pixel shows, so fast sparks are followed instead of leaving trails. A thin object moving fast close to the camera can still look slightly soft. Viewport &gt; Debug &gt; Motion Vectors shows how far each pixel moved (red = sideways, green = up/down, 16 pixels = full colour). The editor's Wireframe / Solid / Textured views do not use it.</li>
   <li><b>FXAA</b> anti-aliasing, used when TAA is off.</li>
 </ul>
 <p>All are saved with the scene and edited in Scene Settings &gt; Post Processing.</p>
@@ -708,7 +708,8 @@ scene.spawn_particles(self.position, { preset = "Sparks", count = 40 })   -- one
   <li>Drawn after the opaque scene and the sky, before glass. The renderer copies the depth buffer, draws each decal as a box, rebuilds each pixel's world position and keeps the ones inside.</li>
   <li>Fade on steep surfaces (walls, step risers) and towards the top and bottom of the box, so rings don't smear up walls.</li>
   <li>Shapes: circle, ring (an outlined circle), square (grid cells), texture. Outline thickness, inside fill, softness, emission (above 1 glows).</li>
-  <li>Not clickable and not saved; one instanced draw per texture. <code>scene.render_stats().decals</code> counts them.</li>
+  <li>Not clickable; one instanced draw per texture. <code>scene.render_stats().decals</code> counts them.</li>
+  <li><b>Placed decals</b>: a <b>Decal</b> component (Create &gt; Decal, or Add Component) keeps one in the level, saved with the scene: a box on its entity (Box = width, reach, depth in the entity's space, scale included), any shape and setting of a scripted one. It projects along the box's own down axis, so turning the entity puts it on a wall or a slope, and it shows in Edit mode too. The selected one's box is outlined in amber with a line down the way it projects.</li>
 </ul>
 <pre><code class="lua">decal.draw(target, { size = 3, shape = "ring", color = vec3(1, 0.3, 0.2), thickness = 0.08, fill = 0.25 })</code></pre>
 </section>
@@ -1176,6 +1177,7 @@ function on_event(self, name, data) if name == "stream_loaded" then log(data.sce
 <tr><td><code>avoidance_test.lua</code></td><td>Characters steering round each other: head-on, crossing, round one that doesn't avoid and one standing still, eight swapping across a circle, priority, dodging away from a wall, a corridor, making way and holding ground (32; <code>MDB_SCENE=demo.json</code>)</td></tr>
 <tr><td><code>overlap_time_test.lua</code></td><td>Overlap queries (sphere, capsule, statics, triggers, ignore, characters, order, normals) and the time scale: half speed, hit-stop freezing and ending in real time, mouse delta (27; <code>MDB_SCENE=demo.json</code>)</td></tr>
 <tr><td><code>material_test.lua</code></td><td>Material files: values, variants, mesh slots from scripts, material.set, errors, save round trip (17; <code>MDB_SCENE=demo.json</code>)</td></tr>
+<tr><td><code>decal_test.lua</code></td><td>Decal components (settings, clamps, errors, drawn with scripted decals, hidden, texture on and off, kept by a clone, removed) and particle motion vectors (moving sparks counted) (13; <code>MDB_SCENE=demo.json</code>)</td></tr>
 <tr><td><code>engine_features_test.lua</code></td><td>world_to_screen, decals, line of sight, cover, primitives, flash (22)</td></tr>
 <tr><td><code>fog_test.lua</code></td><td>Fog of war: reveal, explore, save / load, e.visible (17)</td></tr>
 <tr><td><code>terrain_save_test.lua</code></td><td>Terrains changed at run time in save games: a crater, a hole and paint saved, changed again, loaded back; physics on the loaded heights, untouched ground as the file has it (<code>MDB_SCENE=terrain.json</code>, <code>MDB_SAVE_DIR</code>)</td></tr>
@@ -1977,7 +1979,13 @@ for _, r in ipairs(nav.reachable(hero.position, 6)) do
 end
 -- an image (its alpha is the shape), turned and stretched
 decal.draw(pos, { size = vec3(2, 1, 1), texture = "Textures/coin_icon.png", rotation = math.pi / 4 })
-log(decal.count())</code></pre>
+log(decal.count())
+
+-- a decal kept in the level (a component: saved with the scene, drawn every frame by itself)
+local c = e:add_decal{ size = vec3(2, 1, 2), shape = "circle", color = vec3(0.2, 0.1, 0.05), alpha = 0.7, softness = 0.3 }
+c.texture = "Textures/stain.png"        -- an image: the shape becomes "texture" ("" clears it)
+c.visible = false                       -- shape, color, alpha, thickness, fill, softness, emission, size too
+e:has("decal"); e:remove("decal")       -- add_decal's unknown keys, shapes and missing images are errors</code></pre>
 <table>
 <tr><th>Option</th><th>Meaning</th></tr>
 <tr><td><code>size</code></td><td>A number (width and depth) or <code>vec3(width, height, depth)</code></td></tr>

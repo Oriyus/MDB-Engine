@@ -23,6 +23,9 @@ namespace Engine {
         float Softness = 0.04f;            // edge blur (fraction of the half size)
         float Emission = 1.0f;             // brightness (> 1 glows with bloom)
         std::shared_ptr<Texture2D> Texture; // Shape::Texture: its alpha is the shape, its colour tints
+        // Decal components: the unit box -> world (any rotation and scale, Size already in it); when set (Box[3][3] == 1)
+        // it replaces Position / Yaw / Size
+        glm::mat4 Box{ 0.0f };
     };
 
 } // namespace Engine

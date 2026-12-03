@@ -2117,6 +2117,33 @@ public:
 
     // Reverb Zones: their box (purple; brighter when selected or while the listener is in it during Play) and, when
     // selected, the blend distance as a faint larger box
+    // Decal components: the selected ones' boxes (amber), with an arrow down the box's -Y (the way it projects)
+    void DrawDecalBoxes(const ImVec2& origin, const ImVec2& size) {
+        using namespace Engine;
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        for (auto [e, d] : m_Scene.Registry().view<DecalComponent>().each()) {
+            if (m_Scene.IsEditorHidden(e) || !IsSelected(e)) continue;
+            const ImU32 col = IM_COL32(255, 200, 80, 230);
+            const glm::mat4 M = m_Scene.GetWorldMatrix(e);
+            const glm::vec3 half = d.Size * 0.5f;
+            glm::vec3 w[8];
+            for (int k = 0; k < 8; k++)
+                w[k] = glm::vec3(M * glm::vec4(k & 1 ? half.x : -half.x, k & 2 ? half.y : -half.y, k & 4 ? half.z : -half.z, 1.0f));
+            static const int edges[12][2] = { {0,1},{2,3},{4,5},{6,7},{0,2},{1,3},{4,6},{5,7},{0,4},{1,5},{2,6},{3,7} };
+            for (const auto& ed : edges) {
+                ImVec2 a, b;
+                if (ProjectToViewport(w[ed[0]], origin, size, a) && ProjectToViewport(w[ed[1]], origin, size, b))
+                    dl->AddLine(a, b, col, 1.5f);
+            }
+            ImVec2 top, bottom;
+            if (ProjectToViewport(glm::vec3(M * glm::vec4(0, half.y, 0, 1)), origin, size, top) &&
+                ProjectToViewport(glm::vec3(M * glm::vec4(0, -half.y, 0, 1)), origin, size, bottom)) {
+                dl->AddLine(top, bottom, col, 1.5f);
+                dl->AddCircleFilled(bottom, 3.5f, col);
+            }
+        }
+    }
+
     void DrawReverbZones(const ImVec2& origin, const ImVec2& size) {
         using namespace Engine;
         ImDrawList* dl = ImGui::GetWindowDrawList();
@@ -3099,6 +3126,11 @@ private:
             l.Size = glm::vec2(1.2f, 0.0f);
             l.Radius = 0.03f;
             l.Range = 10.0f;
+            place(e);
+        }
+        if (ImGui::MenuItem("Decal")) {                         // a mark projected onto whatever is under it
+            Entity e = m_Scene.CreateEntity("Decal");
+            e.Add<DecalComponent>();
             place(e);
         }
         if (ImGui::MenuItem("Reverb Zone")) {                   // room sound for the 3D sounds heard inside it
@@ -5569,6 +5601,7 @@ private:
         if (!m_ViewingGame && m_ShowGrassBlockers) DrawGrassBlockers(origin, size);
         if (!m_ViewingGame) DrawLevelStreams(origin, size);
         if (!m_ViewingGame) DrawReverbZones(origin, size);
+        if (!m_ViewingGame) DrawDecalBoxes(origin, size);
         if (!m_ViewingGame && m_ShowNavGrid && m_PlayState != PlayState::Edit) DrawNavGrid(origin, size);
         if (m_PlayState != PlayState::Edit)   // kept while paused: the scripts did not run again
             DrawScriptUI(ImGui::GetWindowDrawList(), m_GameFonts, m_Session->Scripts().UIItems(), origin, size, &m_UITextures);
@@ -6656,6 +6689,47 @@ private:
             ImGui::PopID();
         }
 
+        if (e.Has<DecalComponent>() && ImGui::CollapsingHeader("Decal", ImGuiTreeNodeFlags_DefaultOpen)) {
+            auto& d = e.Get<DecalComponent>();
+            ImGui::PushID("decal");
+            ImGui::Checkbox("Visible", &d.Visible);
+            if (ImGui::DragFloat3("Box", &d.Size.x, 0.02f, 0.001f, 1000.0f)) d.Size = glm::max(d.Size, glm::vec3(0.001f));
+            ImGui::SetItemTooltip("Width, height (how far it reaches up and down: Y is the way it projects) and depth, in the entity's space");
+            int shape = (int)d.Shape;
+            if (ImGui::Combo("Shape", &shape, "Circle\0Square\0Texture\0")) d.Shape = (Decal::Shape)shape;
+            if (d.Shape == Decal::Shape::Texture) {
+                const auto registry = m_Resources->Registry();
+                std::string current = d.Texture ? registry.TextureName(d.Texture) : "(none)";
+                if (current.rfind("texture:", 0) == 0) current = current.substr(8);
+                if (ImGui::BeginCombo("Texture##decal", current.c_str())) {
+                    if (ImGui::Selectable("(none)", !d.Texture)) d.Texture = nullptr;
+                    std::error_code ec;
+                    for (const auto& file : std::filesystem::directory_iterator(std::filesystem::u8path(Projects::Current().AssetDir()) / "Textures", ec)) {
+                        const std::string rel = "Textures/" + file.path().filename().string();
+                        if (AssetBrowser::KindOf(rel) != AssetBrowser::Kind::Texture) continue;
+                        if (ImGui::Selectable(rel.c_str(), current == rel))
+                            if (auto t = m_Resources->LoadTexture(rel)) d.Texture = t;
+                    }
+                    ImGui::EndCombo();
+                }
+                if (auto drop = AssetBrowser::AcceptDrop({ AssetBrowser::Kind::Texture }); !drop.empty())
+                    if (auto t = m_Resources->LoadTexture(drop)) d.Texture = t;
+                ImGui::SetItemTooltip("Its alpha is the shape, its colour is tinted by Color");
+            }
+            ImGui::ColorEdit3("Color##decal", &d.Color.x);
+            ImGui::SliderFloat("Alpha##decal", &d.Alpha, 0.0f, 1.0f);
+            if (d.Shape != Decal::Shape::Texture) {
+                ImGui::SliderFloat("Outline", &d.Thickness, 0.0f, 1.0f);
+                ImGui::SetItemTooltip("0 = filled; more = a ring / frame this wide (a share of the half size)");
+                if (d.Thickness > 0.0f) ImGui::SliderFloat("Inside", &d.Fill, 0.0f, 1.0f);
+                ImGui::SliderFloat("Softness##decal", &d.Softness, 0.0f, 1.0f);
+            }
+            ImGui::DragFloat("Emission##decal", &d.Emission, 0.01f, 0.0f, 50.0f);
+            ImGui::SetItemTooltip("Brightness: more than 1 glows (bloom)");
+            if (ImGui::Button("Remove##decal")) e.Remove<DecalComponent>();
+            ImGui::PopID();
+        }
+
         if (e.Has<ReflectionProbeComponent>() && ImGui::CollapsingHeader("Reflection Probe", ImGuiTreeNodeFlags_DefaultOpen)) {
             auto& p = e.Get<ReflectionProbeComponent>();
             ImGui::PushID("reflectionprobe");
@@ -7163,6 +7237,7 @@ private:
             if (!e.Has<BehaviorTreeComponent>() && ImGui::MenuItem("Behavior Tree")) e.Add<BehaviorTreeComponent>();
             if (!e.Has<LevelStreamComponent>() && ImGui::MenuItem("Level Stream")) e.Add<LevelStreamComponent>();
             if (!e.Has<ReverbZoneComponent>() && ImGui::MenuItem("Reverb Zone")) e.Add<ReverbZoneComponent>();
+            if (!e.Has<DecalComponent>() && ImGui::MenuItem("Decal")) e.Add<DecalComponent>();
             if (!e.Has<JointComponent>() && ImGui::MenuItem("Joint")) e.Add<JointComponent>();
             if (!e.Has<VehicleComponent>() && ImGui::MenuItem("Vehicle")) e.Add<VehicleComponent>();
             {

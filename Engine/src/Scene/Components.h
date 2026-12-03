@@ -3,6 +3,7 @@
 #include "Renderer/Texture.h"
 #include "Renderer/Material.h"
 #include "Audio/AudioMix.h"
+#include "Scene/Decal.h"
 
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
@@ -485,6 +486,8 @@ namespace Engine {
         float Size = 0.1f;                // size at birth (metres)
         float Rotation = 0.0f, Spin = 0.0f;   // radians, radians per second
         float Frame = 0.0f;               // its sprite-sheet frame at birth (random, with a random phase into it)
+        glm::vec3 Drawn{ 0.0f };          // world position when last drawn (motion vectors: where it was last frame)
+        bool HasDrawn = false;
         float FrameRate = 0.0f;           // its own frames per second (random within SheetFps)
     };
 
@@ -629,6 +632,21 @@ namespace Engine {
     // sound sends to a reverb and echo with these settings (AudioSourceComponent::Reverb x Wet), fading out over
     // BlendDistance outside it. Zones inside zones: the smaller one wins where both reach. JSON "reverbZone":
     // { size, blend, wet, room, damping, echo [wet, delay, decay] only when the echo is on }.
+    // A decal placed in the level (a painted mark, a puddle, a rug of moss, a target ring): Decal's shape projected
+    // through a box (Size, local axes incl. scale, centred on the entity) onto whatever is inside it, along the box's -Y
+    // (so turning the entity puts it on a wall). Drawn in Edit mode too, with the scripts' decal.draw ones. JSON "decal":
+    // { size, shape ("circle" / "square" / "texture"), texture, color, alpha, thickness / fill / softness / emission only
+    // when not default, visible only when false }.
+    struct DecalComponent {
+        glm::vec3 Size{ 2.0f, 1.0f, 2.0f };
+        Decal::Shape Shape = Decal::Shape::Circle;
+        std::shared_ptr<Texture2D> Texture;          // Shape::Texture: alpha = shape, colour tints
+        glm::vec3 Color{ 1.0f };                     // sRGB
+        float Alpha = 0.8f;
+        float Thickness = 0.0f, Fill = 0.0f, Softness = 0.04f, Emission = 1.0f;
+        bool Visible = true;
+    };
+
     struct ReverbZoneComponent {
         glm::vec3 Size{ 10.0f, 5.0f, 10.0f };
         float BlendDistance = 2.0f;
