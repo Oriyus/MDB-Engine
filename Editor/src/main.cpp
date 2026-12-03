@@ -4522,7 +4522,7 @@ private:
     // Stats drawn over the top-right corner of the viewport image
     void DrawStatsOverlay(const ImVec2& origin, const ImVec2& size) {
         using namespace Engine;
-        char lines[20][96];
+        char lines[24][96];
         int n = 0;
         std::snprintf(lines[n++], 96, "%.0f FPS  (%.2f ms)", ImGui::GetIO().Framerate, 1000.0f / std::max(ImGui::GetIO().Framerate, 1.0f));
         std::snprintf(lines[n++], 96, "Draw calls  %u", RenderStats::DrawCalls);
@@ -4539,6 +4539,9 @@ private:
         if (RenderStats::OcclusionTested > 0)
             std::snprintf(lines[n++], 96, "Occlusion   %u / %u hidden (%u + %u drawn)", RenderStats::OcclusionCulled, RenderStats::OcclusionTested,
                 RenderStats::OcclusionPhase0, RenderStats::OcclusionPhase1);
+        if (RenderStats::GpuSceneParts > 0)
+            std::snprintf(lines[n++], 96, "GPU scene   %u parts, %u drawn, %u in shadows", RenderStats::GpuSceneParts, RenderStats::GpuSceneDrawn,
+                RenderStats::GpuSceneCasters);
         if (RenderStats::ShadowCastersTested > 0)
             std::snprintf(lines[n++], 96, "Sun casters %u / %u culled", RenderStats::ShadowCastersCulled, RenderStats::ShadowCastersTested);
         if (RenderStats::Lights > 0)

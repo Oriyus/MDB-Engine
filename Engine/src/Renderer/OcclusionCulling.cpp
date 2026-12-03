@@ -27,6 +27,7 @@ namespace Engine {
     void OcclusionCulling::Dispatch(int, const glm::mat4&, bool) {}
     void OcclusionCulling::ReadStats() {}
     void OcclusionCulling::TestLights(const std::vector<glm::vec4>&, const std::vector<uint32_t>&, uint64_t, uint32_t, const glm::mat4&, uint32_t, uint32_t) {}
+    bool OcclusionCulling::Pyramid(uint32_t, const glm::mat4&, uint32_t, uint32_t, uint32_t&, int&, glm::uvec2&, glm::mat4&) { return false; }
 #else
 
     namespace {
@@ -395,6 +396,7 @@ namespace Engine {
         if (list.Cull.Section < 0) return;
         BuildHiZ(depthTex);
         m_PyramidFresh = true;
+        m_PyramidVP = m_ViewProj;
         Dispatch(2, m_ViewProj, false);
         list.Cull.Indices = m_Out[2];
         list.Cull.Section = 2;
@@ -411,6 +413,23 @@ namespace Engine {
         list.Cull.Section = -1;
         m_PrevViewProj = m_ViewProj;
         m_HasHistory = true;
+    }
+
+    bool OcclusionCulling::Pyramid(uint32_t depthTex, const glm::mat4& viewProj, uint32_t width, uint32_t height,
+                                   uint32_t& tex, int& levels, glm::uvec2& screen, glm::mat4& vp) {
+        if (!m_PyramidFresh) {
+            if (width == 0 || height == 0 || !EnsureShaders()) return false;
+            EnsureHiZ(width, height);
+            BuildHiZ(depthTex);
+            m_PyramidFresh = true;
+            m_PyramidVP = viewProj;
+            m_HasHistory = false;          // phase 0 must not use it with last frame's camera
+        }
+        tex = m_HiZ;
+        levels = m_HiZLevels;
+        screen = m_Screen;
+        vp = m_PyramidVP;
+        return true;
     }
 
     void OcclusionCulling::TestLights(const std::vector<glm::vec4>& spheres, const std::vector<uint32_t>& keys, uint64_t frame,
@@ -432,7 +451,7 @@ namespace Engine {
         const bool fresh = m_PyramidFresh;
         m_PyramidFresh = false;
         if (spheres.empty() || width == 0 || height == 0 || !EnsureShaders()) return;
-        glm::mat4 vp = m_ViewProj;
+        glm::mat4 vp = m_PyramidVP;
         if (!fresh) {                    // opaque culling rests (or had nothing): this frame's pyramid, built here
             EnsureHiZ(width, height);
             BuildHiZ(depthTex);

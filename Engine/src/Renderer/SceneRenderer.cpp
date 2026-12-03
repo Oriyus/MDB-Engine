@@ -3,6 +3,7 @@
 #include "Renderer/Shader.h"
 #include "Renderer/DrawList.h"
 #include "Renderer/OcclusionCulling.h"
+#include "Renderer/GpuScene.h"
 #include "Renderer/RenderStats.h"
 #include "Renderer/Renderable.h"
 #include "Renderer/ShaderGraph.h"
@@ -121,6 +122,7 @@ namespace Engine {
             return e && std::string(e) == "1" ? std::make_unique<OcclusionOracle>() : nullptr;
         }();
         std::unique_ptr<OcclusionCulling> Occlusion;   // GPU occlusion culling of the opaque passes (made on first use)
+        std::unique_ptr<GpuScene> Still;               // the GPU scene: still parts drawn from the GPU (made on first use)
         uint32_t ShadowCullLog = 0;
         uint64_t OcclusionLog = 0;
         std::string AssetDir;                    // the project's Assets (Environments)
@@ -636,6 +638,13 @@ namespace Engine {
         // lamp shadows behind walls (OcclusionCulling::TestLights, a few frames old): only while occlusion culling runs
         if (occlusion && I.Occlusion) I.Shadows.HiddenLights = I.Occlusion->HiddenLights();
         else I.Shadows.HiddenLights.clear();
+        // The GPU scene (Renderer/GpuScene): still parts during Play, handed over by BuildDrawList, which also culls them for
+        // the pre-pass and the shadow views; the lit pass's cull follows the pre-pass (against its Hi-Z pyramid)
+        if (!I.Still && GpuScene::Supported()) {
+            I.Still = std::make_unique<GpuScene>();
+            I.Still->SetShaderDir(I.EngineDir + "Shaders");
+        }
+        I.Draws->Gpu = I.Still.get();
         { PROFILE_SCOPE("Build draw list"); scene.BuildDrawList(*I.Draws, view, shadows); }
         if (rendered) I.Probes->Fill(scene, camera, *I.Draws);
         else { I.Draws->Probes.clear(); I.Draws->ProbeTexture = 0; }
@@ -712,6 +721,19 @@ namespace Engine {
                 if (culling) {
                     PROFILE_SCOPE("Occlusion culling");
                     I.Occlusion->Phase2(*I.Draws, I.HDR->GetDepthAttachment());
+                }
+                if (occlusion && I.Occlusion && I.Still && I.Still->Ready()) {
+                    // the GPU scene's lit pass: its parts against this frame's pyramid (Phase2's, or built for it)
+                    PROFILE_SCOPE("GPU scene");
+                    uint32_t tex = 0;
+                    int levels = 0;
+                    glm::uvec2 screen(0);
+                    glm::mat4 vp(1.0f);
+                    if (I.Occlusion->Pyramid(I.HDR->GetDepthAttachment(), view.GetViewProjection(), I.HDR->GetWidth(), I.HDR->GetHeight(),
+                                             tex, levels, screen, vp)) {
+                        I.Still->CullLit(tex, levels, screen, vp);
+                        I.Still->CameraSection = 0;
+                    }
                 }
                 if (occlusion && I.Occlusion) {
                     // each atlas light's reach against this frame's depth (read back a few frames later): its shadow
@@ -1001,6 +1023,7 @@ namespace Engine {
         LightClusters::ReloadShader();
         I.Probes->ReloadShaders();
         if (I.Occlusion) I.Occlusion->Reload();
+        if (I.Still) I.Still->Reload();
     }
 
     void SceneRenderer::RequestEnvironment(const std::string& hdrFile) {

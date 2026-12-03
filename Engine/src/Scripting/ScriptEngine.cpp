@@ -16,6 +16,7 @@
 #include "Renderer/RenderStats.h"
 #include "Renderer/LightClusters.h"
 #include "Renderer/OcclusionCulling.h"
+#include "Renderer/GpuScene.h"
 #include "Scene/Particles.h"
 #include "Navigation/NavGrid.h"
 #include "Navigation/FogOfWar.h"
@@ -1511,7 +1512,8 @@ namespace Engine {
                 "occlusion_tested", c.OcclusionTested, "occlusion_culled", c.OcclusionCulled,
                 "occlusion_phase0", c.OcclusionPhase0, "occlusion_phase1", c.OcclusionPhase1,
                 "shadow_casters_tested", c.ShadowCastersTested, "shadow_casters_culled", c.ShadowCastersCulled,
-                "screen_reflections", c.ScreenReflections != 0);
+                "screen_reflections", c.ScreenReflections != 0,
+                "gpu_scene_parts", c.GpuSceneParts, "gpu_scene_drawn", c.GpuSceneDrawn, "gpu_scene_casters", c.GpuSceneCasters);
         });
         // Screen-space reflections (Scene::Reflections): sets what the table gives (enabled, intensity, max_distance,
         // max_roughness, thickness), returns the settings
@@ -1547,6 +1549,11 @@ namespace Engine {
         scene.set_function("occlusion_culling", [this](sol::optional<bool> on) {
             if (on) ActiveScene->OcclusionCulling = *on;
             return ActiveScene->OcclusionCulling && OcclusionCulling::Supported();
+        });
+        // The GPU scene (Scene::GpuSceneEnabled): sets it first if given, returns whether it is on (and can be)
+        scene.set_function("gpu_scene", [this](sol::optional<bool> on) {
+            if (on) ActiveScene->GpuSceneEnabled = *on;
+            return ActiveScene->GpuSceneEnabled && GpuScene::Supported();
         });
         // GPU culling of sun shadow casters (Scene::ShadowCasterCulling): sets it first if given, returns whether it is on
         scene.set_function("shadow_culling", [this](sol::optional<bool> on) {

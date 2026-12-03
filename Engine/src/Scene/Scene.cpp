@@ -12,6 +12,7 @@
 #include "Renderer/Model.h"
 #include "Renderer/Mesh.h"
 #include "Renderer/DrawList.h"
+#include "Renderer/GpuScene.h"
 #include "Renderer/RenderStats.h"
 #include "Scene/Terrain.h"
 #include "Scene/Ragdoll.h"
@@ -21,6 +22,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <functional>
 #include <map>
 #include <tuple>
@@ -1266,6 +1268,60 @@ namespace Engine {
         return (int)std::lround((1.0f - s) * 1000.0f);
     }
 
+    // One drawn part's instance and batch states: the camera's, and the shadows' (only what alpha tests need). casts:
+    // its material casts shadows (the component's CastShadows and the views are the caller's)
+    struct PartBuild {
+        InstanceData Inst;
+        DrawBatch State, Shadow;
+        SurfaceAlpha Alpha;
+        const Material* Mat = nullptr;
+        bool Casts = false;
+    };
+    static void FillPart(const MeshRendererComponent& mr, const Renderable* geometry, uint32_t i, bool split, const InstanceData& base,
+                         const glm::vec3& lodTint, const glm::vec3& windMin, const glm::vec3& windMax,
+                         const std::vector<glm::mat4>* bones, const std::vector<glm::mat4>* prevBones, PartBuild& out) {
+        const Material* mat = PartMaterial(mr, geometry, i);
+        const SurfaceAlpha s = GetSurfaceAlpha(mr, i, geometry);
+        out.Mat = mat;
+        out.Alpha = s;
+
+        // The material's values, with the script overrides in their place
+        const PartLook look = LookOf(mr, *mat);
+        InstanceData& inst = out.Inst;
+        inst = base;
+        inst.Color = glm::vec4(look.Color * lodTint, s.Alpha);
+        inst.Surface = glm::vec4(look.Metallic, look.Roughness, mr.Wind, windMax.y - windMin.y);
+        glm::vec3 emissive = look.Emissive;
+        if (mr.FlashTime > 0.0f && mr.FlashDuration > 0.0f) emissive += mr.FlashColor * (mr.FlashTime / mr.FlashDuration);
+        inst.Emissive = glm::vec4(emissive, windMin.y);
+        if (mat->Unlit) inst.Info.y = 1;
+        SetSurfaceExtras(inst, mat);                       // UV scale / offset, normal strength
+        inst.Info.z = SpecularCode(mat);                   // lit.vert: specular = 1 - Info.z / 1000
+
+        DrawBatch& b = out.State;
+        b = DrawBatch{};
+        b.Geometry = geometry;
+        b.Part = split ? (int32_t)i : -1;
+        b.Albedo = s.Albedo;
+        b.Normal = mat->Normal.get();
+        b.MetalRough = mat->MetalRough.get();
+        b.Emissive = mat->Emissive.get();
+        b.Mode = s.Mode;
+        b.Cutoff = s.Cutoff;
+        b.DoubleSided = s.DoubleSided;
+        b.Bones = bones;
+        b.PrevBones = prevBones;
+        b.Graph = mat->Graph.get();
+
+        // Shadows only need the albedo, and only to alpha-test: opaque casters share batches
+        out.Casts = mat->CastShadows && !mat->Unlit;
+        DrawBatch& sh = out.Shadow;
+        sh = b;
+        sh.Normal = sh.MetalRough = sh.Emissive = nullptr;
+        if (sh.Graph && !sh.Graph->WritesAlpha && !sh.Graph->HasVertexOffset) sh.Graph = nullptr;   // only a graph's alpha matters here
+        if (s.Mode == AlphaMode::Opaque) { sh.Albedo = nullptr; sh.Cutoff = 0.5f; }
+    }
+
     // First directional light, if any. dir = the direction the light travels.
     static bool FindSun(Scene& scene, glm::vec3& dir, glm::vec3& color, bool& shadows) {
         auto& reg = scene.Registry();
@@ -1608,6 +1664,7 @@ namespace Engine {
     }
 
     void Scene::ClearStaticBatches() {
+        m_DrawEpoch++;
         m_StaticBatches.clear();
         m_StaticActive = false;
         m_StaticDirty = false;
@@ -1797,6 +1854,148 @@ namespace Engine {
         return level;
     }
 
+    // What the GPU scene must notice about a member: its transform (and its parent's place, if it has one), and
+    // everything of its Mesh Renderer that goes into its instance data or batch states (material files by revision)
+    uint64_t Scene::GpuSignature(entt::entity e, const MeshRendererComponent& mr) {
+        uint64_t h = 0x9E3779B97F4A7C15ull;
+        auto mix = [&](uint64_t v) { h ^= v + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2); };
+        auto mixBytes = [&](const void* p, size_t n) {
+            const unsigned char* c = (const unsigned char*)p;
+            for (size_t i = 0; i + 8 <= n; i += 8) { uint64_t v; std::memcpy(&v, c + i, 8); mix(v); }
+            if (n % 8) { uint64_t v = 0; std::memcpy(&v, c + n - n % 8, n % 8); mix(v); }
+        };
+        const TransformComponent& t = m_Registry.get<TransformComponent>(e);
+        mixBytes(&t.Position, sizeof(glm::vec3) * 3);
+        if (const auto* p = m_Registry.try_get<ParentComponent>(e)) {   // a child: where its parents put it too
+            mix(p->Parent);
+            const glm::mat4 w = GetWorldMatrix(e);
+            mixBytes(&w, sizeof(w));
+        }
+        mix((uint64_t)(uintptr_t)mr.Geometry.get());
+        mixBytes(&mr.LocalOffset, sizeof(mr.LocalOffset));
+        mix((uint64_t)mr.Materials.size());
+        for (const MaterialSlot& s : mr.Materials) { mix((uint64_t)(uintptr_t)s.Asset.get()); mix(s.Asset ? s.Asset->Revision : 0u); }
+        const MeshOverrides& o = mr.Overrides;
+        mix(o.Color ? 1 : 0); if (o.Color) mixBytes(&*o.Color, sizeof(glm::vec3));
+        mix(o.Emissive ? 1 : 0); if (o.Emissive) mixBytes(&*o.Emissive, sizeof(glm::vec3));
+        mix(o.Metallic ? 1 : 0); if (o.Metallic) mixBytes(&*o.Metallic, 4);
+        mix(o.Roughness ? 1 : 0); if (o.Roughness) mixBytes(&*o.Roughness, 4);
+        const float f[] = { mr.Opacity, mr.AlphaCutoff, mr.Wind, mr.CullDistance };
+        mixBytes(f, sizeof(f));
+        mix(((uint64_t)mr.Alpha << 0) | ((uint64_t)mr.CastShadows << 8) | ((uint64_t)mr.DoubleSided << 9) | ((uint64_t)mr.Static << 10) |
+            ((uint64_t)mr.UseModelMaterials << 11) | ((uint64_t)mr.Merged << 12) | ((uint64_t)mr.Hidden << 13) |
+            ((uint64_t)(mr.FlashTime > 0.0f) << 14) | ((uint64_t)mr.Lods.size() << 16));
+        return h;
+    }
+
+    GpuScene* Scene::UpdateGpuScene(DrawList& list, const std::vector<uint32_t>* highlight) {
+        GpuScene* gs = list.Gpu;
+        if (!gs) return nullptr;
+        // Only while playing (Static then means it stays put), without the LOD tint, and on the desktop
+        if (!GpuScene::Supported() || !GpuSceneEnabled || !m_StaticActive || TintLodLevels || !gs->Usable()) {
+            if (!gs->Empty()) gs->Clear();
+            gs->CameraSection = -1;
+            gs->Epoch = ~0ull;
+            return nullptr;
+        }
+        if (gs->Epoch != m_DrawEpoch) {               // a new or restored scene: entity handles mean something else now
+            gs->Clear();
+            gs->Epoch = m_DrawEpoch;
+            gs->NextRebuild = 0;
+        }
+        auto isHighlighted = [&](entt::entity e) {
+            return highlight && std::binary_search(highlight->begin(), highlight->end(), (uint32_t)entt::to_integral(e));
+        };
+        // Members that changed (moved, recoloured, hidden, destroyed, selected...) leave at once: the draw list draws them
+        // again from this build, seeing where they stood (a move is a move: motion vectors, shadow caches)
+        const auto& members = gs->Members();
+        for (size_t m = 0; m < members.size(); m++) {
+            const GpuScene::Member& mem = members[m];
+            if (!mem.Alive) continue;
+            const entt::entity e = (entt::entity)mem.Key;
+            const MeshRendererComponent* mr = m_Registry.valid(e) ? m_Registry.try_get<MeshRendererComponent>(e) : nullptr;
+            if (mr && m_Registry.all_of<TransformComponent>(e) && !isHighlighted(e) && !IsEditorHidden(e) && GpuSignature(e, *mr) == mem.Signature)
+                continue;
+            const GpuScene::Member left = mem;
+            gs->Kill(m);
+            DrawList::Resident& res = list.ResidentAt(left.Key & 0xFFFFFu, false);
+            res.Key = left.Key;
+            res.Seen = list.BuildCount - 1;
+            res.World = left.World;
+            res.Moving = false;
+            res.NormalOk = false;
+            res.Still = 0;
+            res.GpuWait = list.BuildCount + GpuScene::Cooldown;
+        }
+
+        // Let the waiting ones in: everything rebuilt from the members still there and the Static parts that stood still
+        if (gs->JoinWanted && list.BuildCount >= gs->NextRebuild) {
+            PROFILE_SCOPE("GPU scene rebuild");
+            gs->JoinWanted = false;
+            gs->NextRebuild = list.BuildCount + GpuScene::RebuildInterval;
+            std::vector<GpuScene::Member> next;
+            std::vector<GpuScene::Part> parts;
+            static const glm::vec3 kWhite(1.0f);
+            for (auto [entity, tc, mr] : m_Registry.view<TransformComponent, MeshRendererComponent>().each()) {
+                const uint32_t key = (uint32_t)entt::to_integral(entity), index = (uint32_t)entt::to_entity(entity);
+                const bool member = gs->Contains(index, key);
+                DrawList::Resident* res = index < list.Residents.size() ? &list.Residents[index] : nullptr;
+                if (!member && !(res && res->Key == key && res->Still >= GpuScene::StillBuilds && res->GpuWait <= list.BuildCount)) continue;
+                const bool eligible = mr.Geometry && mr.Static && !mr.Merged && !mr.Hidden && mr.Lods.empty() && mr.CullDistance <= 0.0f &&
+                    mr.FlashTime <= 0.0f && !isHighlighted(entity) && !IsEditorHidden(entity) && !GetBonePalette(entity, mr);
+                auto refuse = [&]() { if (res && res->Key == key) res->GpuWait = list.BuildCount + 1000000; };   // never (until it changes)
+                if (!eligible) { if (!member) refuse(); continue; }
+
+                static const glm::mat4 kIdentity(1.0f);
+                const glm::mat4 world = mr.LocalOffset == kIdentity ? GetWorldMatrix(entity) : GetWorldMatrix(entity) * mr.LocalOffset;
+                const Renderable* geometry = mr.Geometry.get();
+                glm::vec3 mn, mx;
+                geometry->GetLocalBounds(mn, mx);
+                glm::vec3 center, extent;
+                Frustum::WorldBox(world, mn, mx, center, extent);
+                const float radius = glm::length(glm::vec3(world * glm::vec4((mx - mn) * 0.5f, 0.0f)));
+
+                InstanceData base;
+                base.Model = world;
+                base.PrevModel = world;
+                base.Normal = glm::mat4(glm::transpose(glm::inverse(glm::mat3(world))));
+                base.Info = glm::ivec4((int)key, 0, 0, geometry->HasVertexWind() ? 1 : 0);
+                glm::vec3 windMin(0.0f), windMax(1.0f);
+                if (mr.Wind != 0.0f) geometry->GetLocalBounds(windMin, windMax);
+
+                const uint32_t n = PartCount(mr, geometry);
+                const bool split = SplitParts(mr) && geometry->SubmeshCount() > 1;
+                const size_t first = parts.size();
+                bool ok = true;
+                for (uint32_t i = 0; i < n && ok; i++) {
+                    PartBuild pb;
+                    FillPart(mr, geometry, i, split, base, kWhite, windMin, windMax, nullptr, nullptr, pb);
+                    IndexedDraw d;
+                    ok = pb.Alpha.Mode != AlphaMode::Blend && !pb.State.Graph && geometry->GetIndexedDraw(pb.State.Part, d) && d.Count > 0;
+                    GpuScene::Part p;
+                    p.Inst = pb.Inst;
+                    p.Camera = pb.State;
+                    p.Shadow = pb.Shadow;
+                    p.Casts = mr.CastShadows && pb.Casts;
+                    p.Center = center;
+                    p.Extent = extent;
+                    p.Radius = radius;
+                    parts.push_back(p);
+                }
+                if (!ok) { parts.resize(first); if (!member) refuse(); continue; }
+                GpuScene::Member m;
+                m.Key = key;
+                m.Signature = GpuSignature(entity, mr);
+                m.World = world;
+                m.FirstPart = (uint32_t)first;
+                m.Parts = (uint32_t)(parts.size() - first);
+                next.push_back(m);
+            }
+            gs->Rebuild(std::move(next), std::move(parts));
+        }
+        return gs;
+    }
+
     void Scene::BuildDrawList(DrawList& list, const Camera& camera, const ShadowContext* shadows) {
         const ShadowSettings* shadowSettings = (shadows && shadows->Settings.Enabled) ? &shadows->Settings : nullptr;
         const uint32_t sunSize = (shadows && shadows->Sun) ? shadows->Sun->GetSize() : 2048u;
@@ -1927,8 +2126,10 @@ namespace Engine {
         const std::vector<uint32_t>* highlight = (list.Highlight && !list.Highlight->empty()) ? list.Highlight : nullptr;
         static const glm::vec3 kLodTint[] = { { 0.35f, 1.0f, 0.35f }, { 1.0f, 1.0f, 0.25f }, { 1.0f, 0.55f, 0.15f },
                                               { 1.0f, 0.2f, 0.2f }, { 0.9f, 0.3f, 1.0f } };
+        GpuScene* gs = UpdateGpuScene(list, highlight);   // still parts drawn from the GPU: skipped below
         auto drawables = m_Registry.view<TransformComponent, MeshRendererComponent>();
         for (auto entity : drawables) {
+            if (gs && gs->Contains((uint32_t)entt::to_entity(entity), (uint32_t)entt::to_integral(entity))) continue;
             auto& mr = drawables.get<MeshRendererComponent>(entity);
             const bool highlighted = highlight &&
                 std::binary_search(highlight->begin(), highlight->end(), (uint32_t)entt::to_integral(entity));
@@ -1990,6 +2191,8 @@ namespace Engine {
             DrawList::Resident& res = list.ResidentAt((uint32_t)entt::to_entity(entity), false);
             {
                 if (res.Key == moveKey && res.Seen + 1 == list.BuildCount) { prevWorld = res.World; isNew = false; wasMoving = res.Moving; }
+                res.Still = !isNew && res.World == world ? res.Still + 1 : 0;
+                if (res.Key != moveKey) res.GpuWait = 0;
                 if (res.Key != moveKey || res.World != world) res.NormalOk = false;
                 res.Key = moveKey;
                 res.Seen = list.BuildCount;
@@ -2025,6 +2228,11 @@ namespace Engine {
                 }
             }
 
+            // A Static part that stood still may move to the GPU scene (UpdateGpuScene lets it in, or finds it can't be)
+            if (gs && mr.Static && !mr.Merged && !bones && res.Still >= GpuScene::StillBuilds && res.GpuWait <= list.BuildCount &&
+                mr.Lods.empty() && mr.CullDistance <= 0.0f && mr.FlashTime <= 0.0f && !highlighted)
+                gs->JoinWanted = true;
+
             if (lodCulled) { list.LodCulled++; continue; }
             if (geometry != mr.Geometry.get()) list.LodReduced++;
 
@@ -2051,48 +2259,24 @@ namespace Engine {
             glm::vec3 boxCenter(0.0f), boxExtent(-1.0f);
             const bool split = SplitParts(mr) && geometry->SubmeshCount() > 1;   // drawn submesh by submesh
             for (uint32_t i = 0; i < parts; i++) {
-                const Material* mat = PartMaterial(mr, geometry, i);
-                const SurfaceAlpha s = GetSurfaceAlpha(mr, i, geometry);
-
-                // The material's values, with the script overrides in their place
-                const PartLook look = LookOf(mr, *mat);
-                InstanceData inst = base;
-                inst.Color = glm::vec4(look.Color * lodTint, s.Alpha);
-                inst.Surface = glm::vec4(look.Metallic, look.Roughness, mr.Wind, windMax.y - windMin.y);
-                glm::vec3 emissive = look.Emissive;
-                if (mr.FlashTime > 0.0f && mr.FlashDuration > 0.0f) emissive += mr.FlashColor * (mr.FlashTime / mr.FlashDuration);
-                inst.Emissive = glm::vec4(emissive, windMin.y);
-                if (mat->Unlit) inst.Info.y = 1;
-                SetSurfaceExtras(inst, mat);                       // UV scale / offset, normal strength
-                inst.Info.z = SpecularCode(mat);                   // lit.vert: specular = 1 - Info.z / 1000
+                PartBuild pb;
+                FillPart(mr, geometry, i, split, base, lodTint, windMin, windMax, bones, prevBones, pb);
+                const SurfaceAlpha& s = pb.Alpha;
 
                 DrawList::Item item;
-                item.Instance = list.AddInstance(inst);
+                item.Instance = list.AddInstance(pb.Inst);
                 if (anyShadow && shadowBoxes) {              // shadow caster culling: the box goes with the shadow items
                     if (!boxKnown) { Frustum::WorldBox(world, mn, mx, boxCenter, boxExtent); boxKnown = true; }
                     item.BoxCenter = boxCenter;
                     item.BoxExtent = boxExtent;
                 }
-                DrawBatch& b = item.State;
-                b.Geometry = geometry;
-                b.Part = split ? (int32_t)i : -1;
-                b.Albedo = s.Albedo;
-                b.Normal = mat ? mat->Normal.get() : nullptr;
-                b.MetalRough = mat ? mat->MetalRough.get() : nullptr;
-                b.Emissive = mat ? mat->Emissive.get() : nullptr;
-                b.Mode = s.Mode;
-                b.Cutoff = s.Cutoff;
-                b.DoubleSided = s.DoubleSided;
-                b.Bones = bones;
-                b.PrevBones = prevBones;
-                b.Graph = mat->Graph.get();
+                item.State = pb.State;
+                const DrawBatch& b = item.State;
+                (void)b;
 
-                if (anyShadow && (!mat || (mat->CastShadows && !mat->Unlit))) {
-                    // Shadows only need the albedo, and only to alpha-test: opaque casters share batches
+                if (anyShadow && pb.Casts) {
                     DrawList::Item sh = item;
-                    sh.State.Normal = sh.State.MetalRough = sh.State.Emissive = nullptr;
-                    if (sh.State.Graph && !sh.State.Graph->WritesAlpha && !sh.State.Graph->HasVertexOffset) sh.State.Graph = nullptr;   // only a graph's alpha matters here
-                    if (s.Mode == AlphaMode::Opaque) { sh.State.Albedo = nullptr; sh.State.Cutoff = 0.5f; }
+                    sh.State = pb.Shadow;
                     for (size_t v = 0; v < views.size(); v++) if (inView[v]) shadow[v].push_back(sh);
                 }
                 if (!visible) continue;
@@ -2269,6 +2453,13 @@ namespace Engine {
             }
         }
         { PROFILE_SCOPE("Upload"); list.Upload(); }
+        if (gs) {   // the GPU scene's parts per view: the pre-pass and the shadow views (the lit pass after the pre-pass)
+            PROFILE_SCOPE("GPU scene");
+            gs->CullViews(list, camera.GetViewProjection(), camera.Position, smallObjects, lodDistanceFactor);
+            RenderStats::GpuSceneParts = std::max(RenderStats::GpuSceneParts, (uint32_t)gs->PartCount());
+            RenderStats::GpuSceneDrawn = std::max(RenderStats::GpuSceneDrawn, gs->LastDrawn());
+            RenderStats::GpuSceneCasters = std::max(RenderStats::GpuSceneCasters, gs->LastCasters());
+        }
         RenderStats::Culled += list.Culled;
         RenderStats::ShadowSkipped += list.ShadowSkipped;
         RenderStats::LodReduced += list.LodReduced;
@@ -2317,6 +2508,16 @@ namespace Engine {
             }
         };
 
+        // The GPU scene's still casters in this view (its section, if it has one)
+        auto drawStill = [&](Shader& sh, size_t v) {
+            GpuScene* gs = list.Gpu;
+            if (!gs || gs->ShadowBatches().empty()) return;
+            const int s = gs->ShadowSection(v);
+            if (s < 0) return;
+            DrawList::GpuCull& c = gs->Bind(s);
+            drawCasters(sh, gs->ShadowBatches(), &c);
+            list.Bind();
+        };
         bool inAtlas = false;                    // the atlas's scissor is on
         bool stillDrawn[4] = { false, false, false, false };   // a cached cascade's static layer was drawn this frame
         for (size_t v = 0; v < views.size(); v++) {
@@ -2336,6 +2537,7 @@ namespace Engine {
                 inAtlas = true;
                 sh.SetMat4("u_LightVP", view.ViewProj);
                 drawCasters(sh, list.ShadowViews[v]);
+                drawStill(sh, v);
             }
             else if (view.Light < 0) {
                 if (!ctx.Sun || !ctx.SunDepth) continue;
@@ -2360,6 +2562,7 @@ namespace Engine {
                     list.Bind();
                 }
                 else drawCasters(sh, list.ShadowViews[v]);
+                drawStill(sh, v);
             }
         }
         if (inAtlas) ctx.Atlas->EndTiles();
@@ -2624,9 +2827,16 @@ namespace Engine {
                 drawBatches(list.Opaque);
                 gpuCull = nullptr;
                 glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, list.IndexBufferID());
-                return;
             }
-            drawBatches(list.Opaque);
+            else drawBatches(list.Opaque);
+            // Then the GPU scene's still parts, from its own instances and this pass's section (not again in occlusion
+            // culling's phase 1: the pre-pass has them from phase 0)
+            if (GpuScene* gs = list.Gpu; gs && gs->CameraSection >= 0 && list.Cull.Section != 1 && !gs->CameraBatches().empty()) {
+                gpuCull = &gs->Bind(gs->CameraSection);
+                drawBatches(gs->CameraBatches());
+                gpuCull = nullptr;
+                list.Bind();
+            }
             return;
         }
         if (pass == RenderPass::Selected) {     // the highlighted parts, blend state up to the caller

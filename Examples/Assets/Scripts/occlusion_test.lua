@@ -27,6 +27,7 @@ end
 function on_update(self, dt)
     frame = frame + 1
     if phase == 1 then
+        scene.gpu_scene(false)   -- the draw list's own culling (the GPU scene would take every still part: gpu_scene_test)
         check("occlusion culling is on by default", scene.occlusion_culling() == true)
         cam = scene.spawn("Occlusion camera", vec3(0, 0, 0))
         cam:add_camera({ primary = true, fov = 60, near = 0.1 })

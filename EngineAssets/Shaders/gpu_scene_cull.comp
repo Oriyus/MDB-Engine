@@ -1,0 +1,86 @@
+#version 450 core
+// The GPU scene's per-view culling (Renderer/GpuScene): one thread per still part (x) and section (y). A part inside the
+// section's view frustum (and a light's reach, the camera's small-object distance, and for the lit section this
+// frame's Hi-Z pyramid) is added to its batch's indirect command and its instance index written to the section's
+// compacted list, after its batch's First. Sections: 0 = the camera's lit pass, 1 = its pre-pass, 2.. = shadow views.
+layout(local_size_x = 64) in;
+
+struct Record { vec4 Center; vec4 Extent; uvec4 Info; };   // Center.w = radius; Info: camera cmd, shadow cmd, instance, alive
+struct View { vec4 Planes[6]; vec4 Sphere; vec4 Params; };  // Sphere: a light's reach (w < 0 none) / the camera's position;
+                                                            // Params: x kind (0 pre-pass, 1 lit, 2 shadow), y small-object share x tan 30, z distance factor
+struct Command { uint Count; uint InstanceCount; uint FirstIndex; uint BaseVertex; uint BaseInstance; };
+
+layout(std430, binding = 11) readonly buffer Records { Record u_Records[]; };
+layout(std430, binding = 12) readonly buffer Views { View u_Views[]; };
+layout(std430, binding = 13) buffer Commands { Command u_Commands[]; };
+layout(std430, binding = 14) writeonly buffer Out { uint u_Out[]; };
+layout(std430, binding = 15) readonly buffer Firsts { uint u_Firsts[]; };
+layout(std430, binding = 16) buffer Stats { uint u_Stats[4]; };    // lit drawn, pre-pass drawn, shadow pairs drawn
+
+layout(binding = 31) uniform sampler2D u_HiZ;
+uniform mat4 u_ViewProj;               // the pyramid's camera
+uniform vec2 u_Screen;
+uniform int u_Levels;
+uniform int u_Count;
+uniform int u_SectionBase;
+uniform int u_CmdCount;
+uniform int u_Stride;
+
+// As occlusion_cull.comp: the box's nearest depth against the farthest depth over its screen rectangle
+bool HiZVisible(vec3 c, vec3 e) {
+    vec3 x = e * 1.02 + 0.02;
+    vec2 mn = vec2(1e30), mx = vec2(-1e30);
+    float zNear = 1.0;
+    for (int k = 0; k < 8; k++) {
+        vec3 p = c + x * vec3((k & 1) != 0 ? 1.0 : -1.0, (k & 2) != 0 ? 1.0 : -1.0, (k & 4) != 0 ? 1.0 : -1.0);
+        vec4 q = u_ViewProj * vec4(p, 1.0);
+        if (q.w <= 1e-4) return true;                          // reaches behind the camera
+        vec3 ndc = q.xyz / q.w;
+        mn = min(mn, ndc.xy);
+        mx = max(mx, ndc.xy);
+        zNear = min(zNear, ndc.z * 0.5 + 0.5);
+    }
+    if (mx.x < -1.0 || mx.y < -1.0 || mn.x > 1.0 || mn.y > 1.0) return true;
+    if (zNear <= 0.0) return true;
+    vec2 a = clamp((mn * 0.5 + 0.5) * u_Screen, vec2(0.0), u_Screen - 1.0);
+    vec2 b = clamp((mx * 0.5 + 0.5) * u_Screen, vec2(0.0), u_Screen - 1.0);
+    float span = max(b.x - a.x, b.y - a.y);
+    int level = span <= 1.0 ? 0 : int(ceil(log2(span)));
+    int mip = clamp(level - 1, 0, u_Levels - 1);
+    ivec2 size = textureSize(u_HiZ, mip);
+    int shift = mip + 1;
+    ivec2 p0 = min(ivec2(a) >> shift, size - 1), p1 = min(ivec2(b) >> shift, size - 1);
+    float far = 0.0;
+    for (int y = p0.y; y <= p1.y; y++)
+        for (int x2 = p0.x; x2 <= p1.x; x2++) far = max(far, texelFetch(u_HiZ, ivec2(x2, y), mip).r);
+    return zNear <= far + 1e-6;
+}
+
+void main() {
+    int i = int(gl_GlobalInvocationID.x);
+    if (i >= u_Count) return;
+    int s = u_SectionBase + int(gl_GlobalInvocationID.y);
+    uvec4 info = u_Records[i].Info;
+    if (info.w == 0u) return;                                  // taken out (it changed)
+    vec4 center = u_Records[i].Center;
+    vec3 c = center.xyz, e = u_Records[i].Extent.xyz;
+    vec4 params = u_Views[s].Params, sphere = u_Views[s].Sphere;
+    int kind = int(params.x);
+    uint cmd = kind == 2 ? info.y : info.x;
+    if (cmd == 0xFFFFFFFFu) return;                            // casts no shadow
+    for (int k = 0; k < 6; k++) {
+        vec4 p = u_Views[s].Planes[k];
+        if (dot(p.xyz, c) + p.w + dot(abs(p.xyz), e) < 0.0) return;
+    }
+    if (kind == 2) {
+        if (sphere.w >= 0.0 && length(c - sphere.xyz) - center.w >= sphere.w) return;   // beyond the light's reach
+    } else if (params.y > 0.0) {                               // the camera's small-object culling
+        if (length(c - sphere.xyz) * params.z > max(center.w, 0.001) / params.y) return;
+    }
+    if (kind == 1 && !HiZVisible(c, e)) return;
+    if (kind == 1) atomicAdd(u_Stats[0], 1u);
+    else if (kind == 0) atomicAdd(u_Stats[1], 1u);
+    else atomicAdd(u_Stats[2], 1u);
+    uint slot = atomicAdd(u_Commands[s * u_CmdCount + int(cmd)].InstanceCount, 1u);
+    u_Out[s * u_Stride + int(u_Firsts[cmd] + slot)] = info.z;
+}

@@ -267,6 +267,8 @@ void ProfilerWindow::DrawCounts() {
     line("Particles", "%.0f", c.Particles);
     line("Decals", "%.0f", c.Decals);
     line("Occlusion culled", "%.0f", c.OcclusionCulled);
+    line("GPU scene parts", "%.0f", c.GpuSceneParts);
+    line("  drawn by the lit pass", "%.0f", c.GpuSceneDrawn);
     line("Textures on the GPU (MB)", "%.1f", Texture2D::GpuBytes() / (1024.0 * 1024.0));
     line("  of it compressed (MB)", "%.1f", Texture2D::CompressedBytes() / (1024.0 * 1024.0));
     ImGui::EndTable();

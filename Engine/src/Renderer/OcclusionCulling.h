@@ -86,6 +86,11 @@ namespace Engine {
         // The lights found hidden in the newest finished test (sorted keys; empty if none came back in time)
         const std::vector<uint32_t>& HiddenLights() const { return m_Hidden; }
 
+        // This frame's pyramid from the whole pre-pass (Phase2's, else built here from depthTex seen with viewProj), for
+        // the GPU scene's lit pass: its texture, levels, the screen and the camera it was drawn with. False: none
+        bool Pyramid(uint32_t depthTex, const glm::mat4& viewProj, uint32_t width, uint32_t height,
+                     uint32_t& tex, int& levels, glm::uvec2& screen, glm::mat4& vp);
+
         // Counts from a few frames ago (read back without waiting): parts that could be culled, culled from the lit
         // pass, drawn in phase 0 and found visible in phase 1
         const Stats& LastStats() const { return m_Stats; }
@@ -150,6 +155,7 @@ namespace Engine {
         std::vector<uint32_t> m_Hidden;
         std::vector<Entry> m_LEntryData;
         bool m_PyramidFresh = false;      // Phase2 built this frame's final pyramid (TestLights uses it, else builds one)
+        glm::mat4 m_PyramidVP{ 1.0f };    // the camera that pyramid was drawn with
     };
 
 } // namespace Engine

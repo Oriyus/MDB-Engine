@@ -11,6 +11,7 @@ namespace Engine {
 
     class Renderable;
     class Texture2D;
+    class GpuScene;
 
     // Per-object data for one drawn part, stored once per frame in a storage buffer (binding 0).
     // Every view refers to it through an index list (binding 1): lit.vert / shadow.vert read
@@ -130,6 +131,9 @@ namespace Engine {
         std::vector<DrawBatch> Selected;    // the highlighted parts inside the view (editor outline), albedo only for alpha tests
         // Input, kept across Clear: entity handles (entt integral, sorted) to collect into Selected. Null or empty: none.
         const std::vector<uint32_t>* Highlight = nullptr;
+        // Input, kept across Clear: the GPU scene this list hands still parts to (Renderer/GpuScene; the main view only,
+        // so probe captures and previews keep drawing everything themselves). Null: none.
+        GpuScene* Gpu = nullptr;
         // What the draw list keeps of each drawn entity from build to build (kept across Clear), in a flat table by entity
         // index (Residents; terrains in TerrainResidents), so nothing is hashed or allocated per object per frame: its key
         // (the entt integral: a reused index is a new entity), the build it was last seen in, its world matrix then (with
@@ -140,6 +144,8 @@ namespace Engine {
             uint32_t Key = ~0u;
             uint64_t Seen = 0;
             bool Moving = false, NormalOk = false;
+            uint32_t Still = 0;                     // builds in a row with the same world matrix (GPU scene: who may join)
+            uint64_t GpuWait = 0;                   // GPU scene: not before this build (it changed, or can't be in it)
             glm::mat4 World{ 1.0f }, Normal{ 1.0f };
         };
         std::vector<Resident> Residents, TerrainResidents;

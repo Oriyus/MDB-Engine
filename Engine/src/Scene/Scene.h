@@ -175,6 +175,9 @@ namespace Engine {
         // casters for no frame-time gain (the pyramid and the dispatch cost what they saved). Not saved;
         // MDB_SHADOW_CULLING=1 starts with it on
         bool ShadowCasterCulling = [] { const char* v = std::getenv("MDB_SHADOW_CULLING"); return v && std::string(v) == "1"; }();
+        // The GPU scene during Play (Renderer/GpuScene; desktop only): still Static parts keep their draw data on the
+        // GPU, culled and batched there per view. Not saved; MDB_GPU_SCENE=0 starts with it off
+        bool GpuSceneEnabled = [] { const char* v = std::getenv("MDB_GPU_SCENE"); return !(v && std::string(v) == "0"); }();
         // Entities the editor hides (the Hierarchy's eye; filled each frame in Edit mode, empty in the game): sorted
         // entt integrals of every hidden entity, descendants included. Their mesh parts, terrain chunks and grass
         // fields are not drawn (no shadows, no click picking either). Not saved.
@@ -258,6 +261,11 @@ namespace Engine {
         std::vector<StaticBatch> m_StaticBatches;
         bool m_StaticActive = false, m_StaticDirty = false;
         uint32_t m_StaticMerged = 0;
+        uint64_t m_DrawEpoch = 1;          // goes up when the scene is cleared or restored (the GPU scene starts over)
+        // The GPU scene of a draw list being built: members checked (changed ones handed back), new still parts let in
+        // (BuildDrawList). Null when it isn't used this build.
+        GpuScene* UpdateGpuScene(DrawList& list, const std::vector<uint32_t>* highlight);
+        uint64_t GpuSignature(entt::entity e, const MeshRendererComponent& mr);
     };
 
 } // namespace Engine
