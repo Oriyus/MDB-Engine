@@ -99,6 +99,7 @@ namespace Engine {
         std::string VertexCode;                   // Vertex Offset connected: vec3 GraphVertexOffset(SGIn IN), for the vertex shaders
         bool HasVertexOffset = false;             // (then every pass draws the graph's programs, so depth and shadows move with it)
         bool Spatial = false;                     // previews: it depends on position / normal / view (shown on a sphere)
+        bool UsesSceneColor = false;              // a Scene Color node feeds the surface (the renderer copies the scene for it)
         bool Unlit = false;
     };
     SGCompiled CompileShaderGraph(const ShaderGraph& g);
@@ -132,6 +133,7 @@ namespace Engine {
         std::vector<Value> Values;
         bool WritesAlpha = false;
         bool HasVertexOffset = false;             // its programs move the mesh: every pass must use them
+        bool UsesSceneColor = false;              // reads the scene behind it (Scene Color node): see-through pass only
         void Apply(Shader& s) const;              // set the uniforms, bind the textures
     };
 

@@ -129,6 +129,8 @@ namespace Engine {
         std::unique_ptr<Shader> AOApply;                  // ao_apply.frag: AO multiplied into the opaque scene
         std::unique_ptr<DecalRenderer> Decals;
         std::vector<Decal> DecalList;                      // reused each frame (Scene::GatherDecals)
+        uint32_t SceneColor = 0;                           // the Scene Color node's copy of the picture (RGBA16F, mips)
+        int SceneColorW = 0, SceneColorH = 0;
         std::unique_ptr<Shader> FoliageShader, FoliageArea;   // foliage.vert + lit.frag: grass lit like everything else (and with area lights)
         std::unique_ptr<FoliageRenderer> Foliage;
         std::unique_ptr<Shader> VolFogMarch, VolFogComposite;   // volfog.frag (half resolution), volfog_composite.frag
@@ -162,6 +164,7 @@ namespace Engine {
 
         ~Impl() {
             if (DepthCopy) glDeleteTextures(1, &DepthCopy);
+            if (SceneColor) glDeleteTextures(1, &SceneColor);
             if (SelDepth) glDeleteTextures(1, &SelDepth);
             if (ContactDepth) glDeleteTextures(1, &ContactDepth);
             if (FogTex) glDeleteTextures(1, &FogTex);
@@ -834,8 +837,32 @@ namespace Engine {
             {   // glass etc. over the sky; shader graphs there can read the opaque scene's depth (Scene Depth node)
                 PROFILE_SCOPE("Transparent pass");
                 if (!I.Draws->Transparent.empty()) { scene.SeeThroughDepth = depth(); scene.SeeThroughProjection = view.GetProjection(); }
+#ifndef __EMSCRIPTEN__
+                // Scene Color node: the picture so far (opaque, sky, decals) copied with mips, only if a graph reads it
+                bool wantColor = false;
+                for (const DrawBatch& b : I.Draws->Transparent) if (b.Graph && b.Graph->UsesSceneColor) { wantColor = true; break; }
+                if (wantColor) {
+                    const int w = (int)I.HDR->GetWidth(), h = (int)I.HDR->GetHeight();
+                    if (!I.SceneColor || I.SceneColorW != w || I.SceneColorH != h) {
+                        if (I.SceneColor) glDeleteTextures(1, &I.SceneColor);
+                        const int levels = 1 + (int)std::floor(std::log2((float)std::max(w, h)));
+                        glCreateTextures(GL_TEXTURE_2D, 1, &I.SceneColor);
+                        glTextureStorage2D(I.SceneColor, std::min(levels, 8), GL_RGBA16F, w, h);
+                        glTextureParameteri(I.SceneColor, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+                        glTextureParameteri(I.SceneColor, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+                        glTextureParameteri(I.SceneColor, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+                        glTextureParameteri(I.SceneColor, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+                        I.SceneColorW = w; I.SceneColorH = h;
+                    }
+                    glCopyImageSubData(I.HDR->GetColorAttachment(), GL_TEXTURE_2D, 0, 0, 0, 0, I.SceneColor, GL_TEXTURE_2D, 0, 0, 0, 0, w, h, 1);
+                    glGenerateTextureMipmap(I.SceneColor);
+                    scene.SeeThroughColor = I.SceneColor;
+                    RenderStats::SceneColorCopies++;
+                }
+#endif
                 scene.Render(view, I.Draws->AreaLights ? *I.LitArea : *I.Lit, *I.Draws, shadows, env, Scene::RenderPass::Transparent);
                 scene.SeeThroughDepth = 0;
+                scene.SeeThroughColor = 0;
             }
             I.Gpu.Mark("see-through");
             if (VolFog.Enabled && rendered)                          // fog over the scene and the sky, under particles

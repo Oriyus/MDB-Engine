@@ -2561,6 +2561,13 @@ namespace Engine {
                                 g->SetMat4("u_SGProjection", SeeThroughProjection);
                                 glBindTextureUnit(8, SeeThroughDepth);
                             }
+                            // the Scene Color node: the picture behind, same pass (unit 34: past the graph's own 22..31)
+                            const bool colorOn = depthOn && SeeThroughColor != 0 && graph->UsesSceneColor;
+                            g->SetInt("u_HasSceneColor", colorOn ? 1 : 0);
+                            if (colorOn) {
+                                g->SetInt("u_SceneColor", 34);
+                                glBindTextureUnit(34, SeeThroughColor);
+                            }
                             // the Ripple Rings node: the rings scripts added (unused slots never start)
                             glm::vec4 rings[MaxRipples];
                             for (int k = 0; k < MaxRipples; k++)

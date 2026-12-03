@@ -120,6 +120,9 @@ namespace Engine {
         // the renderer around that pass (0 = none), with the camera's projection to turn it into distances
         uint32_t SeeThroughDepth = 0;
         glm::mat4 SeeThroughProjection{ 1.0f };
+        // A copy of the HDR picture before that pass, with mips (the Scene Color node), 0 = none: set by the renderer only
+        // when a see-through batch's graph reads it
+        uint32_t SeeThroughColor = 0;
 
         // Ripple rings on water (the shader graph's Ripple Rings node): the newest MaxRipples rings, each
         // (x, z, birth on the WindTime clock, strength). Scripts add them (scene.ripple); shaders age them.

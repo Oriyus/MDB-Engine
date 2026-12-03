@@ -568,6 +568,23 @@ float SGSceneDepth() {
     float behind = SGViewDistance(texelFetch(u_SceneDepth, ivec2(gl_FragCoord.xy), 0).r);
     return max(behind - SGViewDistance(gl_FragCoord.z), 0.0);
 }
+// The Scene Color node: a copy of the HDR picture before the see-through pass (opaque scene, sky, decals; with mips
+// for Blur), unit 34, given by Scene::DrawListBatches to graphs that use it in that pass (u_HasSceneColor). A spot
+// whose depth is in front of this surface (a post standing out of the water) would show that object bent into the
+// water, so the straight-behind spot is used there instead.
+#define SG_SCENE_COLOR_SOURCE
+uniform sampler2D u_SceneColor;
+uniform int u_HasSceneColor;
+vec3 SGSceneColor(vec2 uv, float blur) {
+    if (u_HasSceneColor == 0) return vec3(0.0);
+    vec2 size = vec2(textureSize(u_SceneColor, 0));
+    vec2 here = gl_FragCoord.xy / size;
+    uv = clamp(uv, vec2(0.5) / size, vec2(1.0) - vec2(0.5) / size);
+    if (u_HasSceneDepth == 1 && texelFetch(u_SceneDepth, ivec2(uv * size), 0).r < gl_FragCoord.z) uv = here;
+    float lod = clamp(blur, 0.0, 1.0) * float(textureQueryLevels(u_SceneColor) - 1) * 0.6;
+    return textureLod(u_SceneColor, uv, lod).rgb;
+}
+float SGSceneColorOn() { return float(u_HasSceneColor); }
 #endif
 // @GRAPH_CODE
 

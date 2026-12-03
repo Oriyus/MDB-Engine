@@ -287,6 +287,7 @@ namespace Engine {
                 b->Program = cg->Program;
                 b->WritesAlpha = graph->WritesAlpha;
                 b->HasVertexOffset = graph->HasVertexOffset;
+                b->UsesSceneColor = graph->UsesSceneColor;
                 for (size_t i = 0; i < graph->Params.size(); i++) {
                     const SGParam& p = graph->Params[i];
                     SGBinding::Value v;

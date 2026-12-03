@@ -136,6 +136,9 @@ namespace Engine {
             Add(v, "Screen Position", "Input", "Where the pixel is on the screen, 0..1.", {}, { { P("UV", 2), "IN.ScreenUV" } });
             Add(v, "Scene Depth", "Input", "See-through materials: metres from this surface to the solid scene behind it (along the view). Small where water meets a wall or the bottom: shore foam, shallow colour, soft edges. Reads 10000 (deep) in opaque materials, shadows, previews and the web build.",
                 {}, { { P("Depth", 1), "sg_sceneDepth()" } });
+            Add(v, "Scene Color", "Input", "See-through materials: the picture of the solid scene behind (and the sky), at a screen position: refraction, heat haze, frosted glass. Push Screen Position by a normal for the bend; Blur 0..1 softens it (rough water, frosted glass). Things in front of the surface are never picked up. Available is 1 where it works and 0 in opaque materials, shadows, previews and the web build (Color is black there): mix with it for a fallback. Use it with Alpha 1: the surface then draws the scene itself.",
+                { P("UV", 2, glm::vec4(0.0f), "IN.ScreenUV"), P("Blur", 1) },
+                { { P("Color", 3), "sg_sceneColor($0, $1)" }, { P("Available", 1), "sg_sceneColorOn()" } });
             Add(v, "Time", "Input", "Seconds (the scene clock: it runs in the editor too).", {},
                 { { P("Time", 1), "IN.Time" }, { P("Sin", 1), "sin(IN.Time)" }, { P("Cos", 1), "cos(IN.Time)" } });
             Add(v, "Float", "Input", "A number.", {}, { { P("Value", 1), "" } }, true);
@@ -342,6 +345,14 @@ vec3 sg_ripples(vec3 p, float t, float speed, float wavelength, float life, floa
 float sg_sceneDepth() { return SGSceneDepth(); }
 #else
 float sg_sceneDepth() { return 10000.0; }
+#endif
+// The Scene Color node: lit.frag supplies the real one (SG_SCENE_COLOR_SOURCE, see-through pass); elsewhere black, off
+#ifdef SG_SCENE_COLOR_SOURCE
+vec3 sg_sceneColor(vec2 uv, float blur) { return SGSceneColor(uv, blur); }
+float sg_sceneColorOn() { return SGSceneColorOn(); }
+#else
+vec3 sg_sceneColor(vec2 uv, float blur) { return vec3(0.0); }
+float sg_sceneColorOn() { return 0.0; }
 #endif
 vec4 sg_triplanar(sampler2D t, vec3 p, vec3 n, float scale, float sharp) {
     vec3 w = pow(abs(normalize(n)), vec3(sharp)); w /= (w.x + w.y + w.z + 1e-5);
@@ -623,6 +634,7 @@ vec3 sg_triplanarNormal(sampler2D t, vec3 p, vec3 n, float scale, float sharp, f
                 R.Code = head + "SGOut GraphSurface(SGIn IN) {\n" + surface +
                          "    SGOut o;\n    o.HasNormal = false;\n    o.HasWorldNormal = false;\n" + assign + "    return o;\n}\n";
                 if (R.HasVertexOffset) R.VertexCode = head + "vec3 GraphVertexOffset(SGIn IN) {\n" + vertex + "}\n";
+                R.UsesSceneColor = surface.find("sg_sceneColor") != std::string::npos;   // the body only (the header defines it)
                 R.Ok = R.Errors.empty() && R.NodeErrors.empty();
             }
 
