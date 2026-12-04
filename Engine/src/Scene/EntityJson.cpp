@@ -309,6 +309,13 @@ namespace Engine {
             if (!n.Enabled) jn["enabled"] = false;
             j["navLink"] = jn;
         }
+        if (e.Has<NetworkComponent>()) {
+            const auto& n = e.Get<NetworkComponent>();
+            json jn = json::object();
+            if (!n.Sync) jn["sync"] = false;
+            if (n.Delay != 0.1f) jn["delay"] = n.Delay;
+            j["network"] = jn;
+        }
         if (e.Has<MapMarkerComponent>()) {
             const auto& m = e.Get<MapMarkerComponent>();
             json jm = { { "icon", m.Icon }, { "color", m.Color } };
@@ -874,6 +881,13 @@ namespace Engine {
             l.Auto = jl.value("auto", true);
             e.Add<LevelStreamComponent>(l);
         }
+        if (j.contains("network") && j["network"].is_object()) {
+            NetworkComponent n;
+            n.Sync = j["network"].value("sync", true);
+            n.Delay = std::clamp(j["network"].value("delay", 0.1f), 0.0f, 2.0f);
+            if (e.Has<NetworkComponent>()) { n.Owner = e.Get<NetworkComponent>().Owner; n.Prefab = e.Get<NetworkComponent>().Prefab; }
+            e.Add<NetworkComponent>(n);
+        }
         if (j.contains("mapMarker") && j["mapMarker"].is_object()) {
             const auto& jm = j["mapMarker"];
             MapMarkerComponent m;
@@ -1104,6 +1118,7 @@ namespace Engine {
         if (e.Has<ReverbZoneComponent>())       e.Remove<ReverbZoneComponent>();
         if (e.Has<NavLinkComponent>())          e.Remove<NavLinkComponent>();
         if (e.Has<MapMarkerComponent>())        e.Remove<MapMarkerComponent>();
+        if (e.Has<NetworkComponent>())          e.Remove<NetworkComponent>();
         if (e.Has<DecalComponent>())            e.Remove<DecalComponent>();
         if (e.Has<VehicleComponent>())          e.Remove<VehicleComponent>();
         if (e.Has<ClothComponent>())            e.Remove<ClothComponent>();

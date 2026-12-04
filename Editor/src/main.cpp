@@ -36,6 +36,7 @@
 #include "Renderer/SceneRenderer.h"
 #include "Runtime/ResourceLibrary.h"
 #include "Runtime/GameSession.h"
+#include "Network/NetSession.h"
 #include "Runtime/LevelStreaming.h"
 #include "Runtime/GameUI.h"
 #include "Runtime/Localization.h"
@@ -60,6 +61,7 @@
 #include "StringTableEditor.h"
 #include "ProfilerWindow.h"
 #include "ReplayWindow.h"
+#include "NetworkWindow.h"
 #include "UIEditor.h"
 #include "SequenceEditor.h"
 #include "MaterialEditor.h"
@@ -383,6 +385,7 @@ public:
         m_Database.TextureId = [this](const std::string& p) -> uint32_t { auto t = m_Resources->LoadTexture(p); return t ? t->GetID() : 0; };
         m_Strings.OnSaved = [this]() { Engine::Localization::Get().Refresh(); };   // the game's tables follow at once
         if (EnvVar("MDB_OPEN_PROFILER") == "1") m_ShowProfiler = true;
+        if (EnvVar("MDB_OPEN_NETWORK") == "1") m_ShowNetwork = true;    // test hook: Window > Network
         if (EnvVar("MDB_OPEN_REPLAYS") == "1") m_ShowReplays = true;   // test hook: Window > Replays   // test hook: the Profiler window (starts recording)
         if (auto os = EnvVar("MDB_OPEN_STRINGS"); !os.empty()) {   // test hook: the String Tables window ("1" or a key)
             m_ShowStrings = true;
@@ -887,6 +890,11 @@ public:
             if (ImGuiWindow* con = ImGui::FindWindowByName("Console"); con && con->DockId)
                 ImGui::SetNextWindowDockID(con->DockId, ImGuiCond_FirstUseEver);
             m_Replays.Draw(&m_ShowReplays, m_Session.get(), m_PlayState != PlayState::Edit, [this]() { m_PlayCmd = PlayCmd::Play; });
+        }
+        if (m_ShowNetwork) {                                    // docked with the Console the first time
+            if (ImGuiWindow* con = ImGui::FindWindowByName("Console"); con && con->DockId)
+                ImGui::SetNextWindowDockID(con->DockId, ImGuiCond_FirstUseEver);
+            m_Network.Draw(&m_ShowNetwork, m_Session.get(), m_Scene, m_PlayState != PlayState::Edit);
         }
         if (m_ShowUIEditor) {
             if (ImGuiWindow* vp = ImGui::FindWindowByName("Viewport"); vp && vp->DockId)
@@ -3233,6 +3241,7 @@ private:
             ImGui::MenuItem("String Tables", nullptr, &m_ShowStrings);
             ImGui::MenuItem("Profiler", nullptr, &m_ShowProfiler);
             ImGui::MenuItem("Replays", nullptr, &m_ShowReplays);
+            ImGui::MenuItem("Network", nullptr, &m_ShowNetwork);
             ImGui::MenuItem("UI Editor", nullptr, &m_ShowUIEditor);
             ImGui::MenuItem("Sequencer", nullptr, &m_ShowSequencer);
             ImGui::MenuItem("Material Editor", nullptr, &m_ShowMaterialEditor);
@@ -7344,6 +7353,22 @@ private:
             ImGui::PopID();
         }
 
+        if (e.Has<NetworkComponent>() && ImGui::CollapsingHeader("Network", ImGuiTreeNodeFlags_DefaultOpen)) {
+            auto& n = e.Get<NetworkComponent>();
+            ImGui::PushID("network");
+            ImGui::Checkbox("Send the transform", &n.Sync);
+            ImGui::SetItemTooltip("In a networked game the owner sends where it is; the others show it there (Window > Network)");
+            ImGui::DragFloat("Delay", &n.Delay, 0.005f, 0.0f, 2.0f, "%.3f s");
+            ImGui::SetItemTooltip("How far behind the owner the others show it: smooth between updates (0.1 s = two updates at 20 a second)");
+            if (m_PlayState != PlayState::Edit && m_Session && m_Session->Network() && m_Session->Network()->Online()) {
+                const uint32_t me = m_Session->Network()->Id();
+                ImGui::TextDisabled("Owner: %u%s%s", n.Owner, n.Owner == me ? " (this peer)" : "", n.Prefab.empty() ? "" : ", spawned");
+            }
+            else ImGui::TextDisabled("Owned by the host (net.spawn and net.set_owner change that)");
+            if (ImGui::Button("Remove##net")) e.Remove<NetworkComponent>();
+            ImGui::PopID();
+        }
+
         if (e.Has<MapMarkerComponent>() && ImGui::CollapsingHeader("Map Marker", ImGuiTreeNodeFlags_DefaultOpen)) {
             auto& m = e.Get<MapMarkerComponent>();
             ImGui::PushID("mapmarker");
@@ -8033,6 +8058,7 @@ private:
             if (!e.Has<ReverbZoneComponent>() && ImGui::MenuItem("Reverb Zone")) e.Add<ReverbZoneComponent>();
             if (!e.Has<NavLinkComponent>() && ImGui::MenuItem("Nav Link")) e.Add<NavLinkComponent>();
             if (!e.Has<MapMarkerComponent>() && ImGui::MenuItem("Map Marker")) e.Add<MapMarkerComponent>();
+            if (!e.Has<NetworkComponent>() && ImGui::MenuItem("Network")) e.Add<NetworkComponent>();
             if (!e.Has<ClothComponent>() && ImGui::MenuItem("Cloth")) {
                 e.Add<ClothComponent>();
                 if (!e.Has<MeshRendererComponent>()) e.Add<MeshRendererComponent>().DoubleSided = true;
@@ -8306,6 +8332,8 @@ private:
     bool  m_ShowProfiler = false;
     ReplayWindow m_Replays;                             // Window > Replays: record and watch play (Runtime/Replay.h)
     bool  m_ShowReplays = false;
+    NetworkWindow m_Network;                            // Window > Network: host / join while playing (Network/NetSession.h)
+    bool  m_ShowNetwork = false;
     UIEditor m_UIEditor{ Projects::Current().AssetDir() };   // the UI Editor (layouts in Assets/UI for ui.show)
     MaterialEditor m_MaterialEditor{ Projects::EngineDir(), Projects::Current().AssetDir() };   // .mat files
     ShaderGraphEditor m_ShaderGraph{ Projects::EngineDir(), Projects::Current().AssetDir() };    // .shadergraph files

@@ -799,6 +799,7 @@ namespace Engine {
         if (auto* c = m_Registry.try_get<ReverbZoneComponent>(handle))       s.ReverbZone = *c;
         if (auto* c = m_Registry.try_get<NavLinkComponent>(handle))          s.NavLink = *c;
         if (auto* c = m_Registry.try_get<MapMarkerComponent>(handle))        s.MapMarker = *c;
+        if (auto* c = m_Registry.try_get<NetworkComponent>(handle))          s.Network = *c;
         if (auto* c = m_Registry.try_get<DecalComponent>(handle))            s.DecalBox = *c;
         if (auto* c = m_Registry.try_get<VehicleComponent>(handle))          s.Vehicle = *c;
         if (auto* c = m_Registry.try_get<ClothComponent>(handle))            { s.Cloth = *c; s.Cloth->Active = false; }
@@ -844,6 +845,7 @@ namespace Engine {
         if (s.ReverbZone)       m_Registry.emplace<ReverbZoneComponent>(e, *s.ReverbZone);
         if (s.NavLink)          m_Registry.emplace<NavLinkComponent>(e, *s.NavLink);
         if (s.MapMarker)        m_Registry.emplace<MapMarkerComponent>(e, *s.MapMarker);
+        if (s.Network)          m_Registry.emplace<NetworkComponent>(e, *s.Network);
         if (s.DecalBox)         m_Registry.emplace<DecalComponent>(e, *s.DecalBox);
         if (s.Vehicle)          m_Registry.emplace<VehicleComponent>(e, *s.Vehicle);
         if (s.Cloth)            m_Registry.emplace<ClothComponent>(e, *s.Cloth);

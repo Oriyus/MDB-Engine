@@ -1,0 +1,120 @@
+#pragma once
+#include <glm/glm.hpp>
+#include <glm/gtc/quaternion.hpp>
+#include <nlohmann/json.hpp>
+#include <cstdint>
+#include <deque>
+#include <map>
+#include <memory>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+namespace Engine {
+
+    // A peer as the session knows it: the host is always id 1, clients get 2, 3, ... in the order they join
+    struct NetPeerInfo {
+        uint32_t Id = 0;
+        std::string Name;
+        float Ping = 0.0f;                      // round trip, seconds (0 = not measured yet; peers relayed by the host: 0)
+        bool Host = false;
+    };
+
+    // Something that happened, for the scripts (ScriptEngine turns them into on_event calls): "net_connected" { id },
+    // "net_failed" { reason }, "net_disconnected" { reason }, "net_peer_joined" { id, name }, "net_peer_left" { id,
+    // name, reason }, "net_message" { name, data, from }. System messages (names starting with '$') come as
+    // "net_message" too; ScriptEngine handles them (spawns, despawns) before the scripts see anything.
+    struct NetEvent {
+        std::string Name;
+        nlohmann::json Data;
+    };
+
+    struct NetStats {
+        uint64_t BytesSent = 0, BytesReceived = 0, PacketsSent = 0, PacketsReceived = 0, Resent = 0, Dropped = 0;
+    };
+
+    // A transform an entity's owner sent (replication), with when it arrived here
+    struct NetSnapshot {
+        double Arrived = 0.0;
+        glm::vec3 Position{ 0.0f };
+        glm::quat Rotation{ 1.0f, 0.0f, 0.0f, 0.0f };
+    };
+
+    // Networking basics (Network/NetSession.cpp): one UDP socket, a star of peers round a host. Each packet carries
+    // messages, reliable ones (ordered, acknowledged, sent again until they are) and unreliable ones (entity
+    // transforms). The host relays what clients send to each other. A message is a name and JSON data (msgpack on the
+    // wire), at most kMaxMessage bytes encoded.
+    //
+    // Packet: "MDBN" u32 magic, u8 version, u8 kind (1 hello, 2 welcome, 3 reject, 4 data, 5 bye), u16 sender id,
+    // then per kind: hello = name; welcome = u16 your id + msgpack [peers]; reject / bye = reason; data = u32 my time
+    // (ms), u32 echo (the last time I got from you), u16 echo age (ms), u32 reliable ack (the last in-order sequence
+    // I got), then messages: u8 flags (1 reliable), [u32 sequence], u16 length, msgpack { n, d, f (from), t (to) }.
+    // Desktop only: browsers have no UDP (Available() is false on the web).
+    class NetSession {
+    public:
+        static constexpr uint16_t kDefaultPort = 27015;
+        static constexpr size_t kMaxMessage = 8000;
+        static constexpr uint32_t kHostId = 1;
+        static constexpr uint32_t kAll = 0;            // a target: everyone else
+        enum class Status { Offline, Hosting, Connecting, Connected };
+
+        NetSession();
+        ~NetSession();
+        NetSession(const NetSession&) = delete;
+        NetSession& operator=(const NetSession&) = delete;
+
+        static bool Available();
+
+        // Host on a port (0 = kDefaultPort) for up to maxPeers clients; join a host (an address or name, IPv4). Both
+        // leave any session first. False with an error if the socket can't be made (port taken, bad address); a join
+        // then waits for the host's welcome ("net_connected", or "net_failed" after `timeout` seconds).
+        bool Host(uint16_t port, int maxPeers, const std::string& name, std::string& error);
+        bool Join(const std::string& address, uint16_t port, const std::string& name, std::string& error, float timeout = 5.0f);
+        void Leave(const std::string& reason = "left");  // tells the others (once, unreliably); "net_disconnected"
+
+        Status GetStatus() const { return m_Status; }
+        uint32_t Id() const { return m_Id; }            // 0 while offline / connecting
+        bool IsServer() const { return m_Status == Status::Hosting; }
+        bool Online() const { return m_Status == Status::Hosting || m_Status == Status::Connected; }
+        uint16_t Port() const { return m_Port; }
+        const std::string& Name() const { return m_Name; }
+        std::vector<NetPeerInfo> Peers() const;         // everyone in the session but this peer, by id
+        const NetStats& Stats() const { return m_Stats; }
+
+        // A message to a peer id, kHostId, or kAll (everyone else). From a client, everything goes through the host.
+        // False (and nothing sent) when offline, too big, or the peer isn't known.
+        bool Send(uint32_t target, const std::string& name, const nlohmann::json& data, bool reliable = true);
+
+        // Receive, answer handshakes, send again what wasn't acknowledged, keep links alive, drop silent ones (5 s).
+        // Call once a frame (before reading events), then Flush after queuing this frame's messages.
+        void Update(float dt);
+        void Flush();                                   // send what was queued (Update flushes too)
+        std::vector<NetEvent> TakeEvents();
+
+        // Replication: this peer's entities' transforms (by IDComponent), unreliable, to everyone (the host relays)
+        void SendStates(const std::vector<std::pair<uint64_t, NetSnapshot>>& states);
+        // The transform an entity's owner sent, as it was `delay` seconds ago here (between the two snapshots around
+        // then; the newest one past them, no guessing ahead). False if none came.
+        bool RemoteState(uint64_t uid, float delay, NetSnapshot& out) const;
+        bool LatestState(uint64_t uid, NetSnapshot& out) const;
+        void ForgetState(uint64_t uid);
+        double Now() const;                             // this session's clock, seconds
+        // A test hook: drop this share (0..1) of the packets this peer sends, at random (reliable messages get there
+        // anyway, later)
+        void SimulateLoss(float share) { m_Loss = share < 0.0f ? 0.0f : (share > 1.0f ? 1.0f : share); }
+        float SimulatedLoss() const { return m_Loss; }
+
+    private:
+        struct Impl;
+        std::unique_ptr<Impl> m_Impl;
+        Status m_Status = Status::Offline;
+        uint32_t m_Id = 0;
+        uint16_t m_Port = 0;
+        std::string m_Name;
+        NetStats m_Stats;
+        float m_Loss = 0.0f;
+        uint32_t m_LossRng = 0x12345678u;
+        friend struct NetSessionAccess;
+    };
+
+} // namespace Engine

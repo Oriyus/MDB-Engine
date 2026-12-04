@@ -56,6 +56,7 @@
 #include <random>
 #include <set>
 #include <stdexcept>
+#include "Network/NetSession.h"
 #include <typeinfo>
 #include <unordered_map>
 #include <unordered_set>
@@ -74,6 +75,11 @@ namespace Engine {
 
         // What a script sees as an entity. Just a handle: components are looked up on every
         // access, so it can never dangle.
+        struct NetTestPeer {                // net.test_peer: a second network peer driven by a script
+            std::unique_ptr<NetSession> S;
+            std::vector<NetEvent> Events;
+        };
+
         struct ScriptEntity {
             entt::entity Handle = entt::null;
             Scene* Owner = nullptr;
@@ -396,6 +402,8 @@ namespace Engine {
         void BindApi();
         void BindNavigation();
         void BindSaves();
+        void BindNet();
+        std::vector<std::shared_ptr<NetTestPeer>> TestPeers;   // net.test_peer
         nlohmann::json ToJson(const sol::object& o, int depth = 0);
         sol::object FromJson(const nlohmann::json& j);
         bool EnsureNav();
@@ -3733,6 +3741,7 @@ namespace Engine {
         lua["shared"] = lua.create_table();
         lua["game"] = lua.create_table();          // saved with the game, kept across level changes
         BindSaves();
+        BindNet();
 
         // ---- logging: log(...) and print(...) both go to the game log, args joined with spaces
         lua.set_function("__engine_log", [](const std::string& s) { LOG_INFO("[lua] {}", s); });
@@ -4508,6 +4517,211 @@ namespace Engine {
         default:
             return sol::make_object(lua, sol::lua_nil);
         }
+    }
+
+    // ---- networking (Network/NetSession.h; the session and replication are the host's: GameSession)
+    void ScriptEngine::Impl::BindNet() {
+        sol::state& lua = *Lua;
+        sol::table net = lua.create_named_table("net");
+        auto session = [this](const char* fn) -> NetSession& {
+            NetSession* n = Host ? Host->Network() : nullptr;
+            if (!n) throw std::runtime_error(std::string("net.") + fn + ": networking needs a game session");
+            return *n;
+        };
+        auto checkKeys = [](const sol::table& t, std::initializer_list<const char*> keys, const char* fn) {
+            for (auto& [k, v] : t) {
+                const std::string name = k.is<std::string>() ? k.as<std::string>() : "?";
+                if (std::find_if(keys.begin(), keys.end(), [&](const char* x) { return name == x; }) == keys.end())
+                    throw std::runtime_error(std::string(fn) + ": unknown key \"" + name + "\"");
+            }
+        };
+        auto entityOf = [](const ScriptEntity& se, const char* fn) {
+            if (!se.Valid()) throw std::runtime_error(std::string("net.") + fn + ": entity no longer exists");
+            return se.Handle;
+        };
+        auto uidOf = [this](const sol::object& o, const char* fn) -> uint64_t {
+            if (o.is<ScriptEntity>()) {
+                const ScriptEntity& se = o.as<ScriptEntity>();
+                if (!se.Valid()) throw std::runtime_error(std::string(fn) + ": entity no longer exists");
+                return se.Owner->GetID(se.Handle);
+            }
+            if (o.get_type() == sol::type::number) return (uint64_t)o.as<int64_t>();
+            throw std::runtime_error(std::string(fn) + ": an entity or its uid");
+        };
+        auto statusName = [](NetSession::Status s) {
+            switch (s) {
+            case NetSession::Status::Hosting: return "hosting";
+            case NetSession::Status::Connecting: return "connecting";
+            case NetSession::Status::Connected: return "connected";
+            default: return "offline";
+            }
+        };
+        auto peersOf = [this](const NetSession& n) {
+            sol::table out = Lua->create_table();
+            int i = 1;
+            for (const NetPeerInfo& p : n.Peers())
+                out[i++] = Lua->create_table_with("id", p.Id, "name", p.Name, "ping", p.Ping, "host", p.Host);
+            return out;
+        };
+        auto sendOpts = [this, checkKeys](NetSession& n, const std::string& name, const sol::object& data, sol::optional<sol::table> o, const char* fn) {
+            uint32_t to = NetSession::kAll;
+            bool reliable = true;
+            if (o) {
+                checkKeys(*o, { "to", "reliable" }, fn);
+                to = (*o).get<sol::optional<uint32_t>>("to").value_or(NetSession::kAll);
+                reliable = (*o).get<sol::optional<bool>>("reliable").value_or(true);
+            }
+            if (!name.empty() && name[0] == '$') throw std::runtime_error(std::string(fn) + ": names starting with $ are the engine's");
+            return n.Send(to, name, ToJson(data), reliable);
+        };
+
+        net.set_function("available", []() { return NetSession::Available(); });
+        net.set_function("host", [this, session, checkKeys](sol::optional<sol::table> o) -> std::tuple<bool, sol::object> {
+            NetSession& n = session("host");
+            int port = 0, maxPlayers = 8;
+            std::string name;
+            if (o) {
+                checkKeys(*o, { "port", "max_players", "name" }, "net.host");
+                port = (*o).get<sol::optional<int>>("port").value_or(0);
+                maxPlayers = (*o).get<sol::optional<int>>("max_players").value_or(8);
+                name = (*o).get<sol::optional<std::string>>("name").value_or("");
+            }
+            std::string err;
+            if (!n.Host((uint16_t)std::clamp(port, 0, 65535), maxPlayers, name, err)) return { false, sol::make_object(*Lua, err) };
+            return { true, sol::make_object(*Lua, sol::lua_nil) };
+        });
+        net.set_function("join", [this, session, checkKeys](const std::string& address, sol::optional<sol::table> o) -> std::tuple<bool, sol::object> {
+            NetSession& n = session("join");
+            int port = 0;
+            float timeout = 5.0f;
+            std::string name;
+            if (o) {
+                checkKeys(*o, { "port", "name", "timeout" }, "net.join");
+                port = (*o).get<sol::optional<int>>("port").value_or(0);
+                timeout = (*o).get<sol::optional<float>>("timeout").value_or(5.0f);
+                name = (*o).get<sol::optional<std::string>>("name").value_or("");
+            }
+            std::string err;
+            if (!n.Join(address, (uint16_t)std::clamp(port, 0, 65535), name, err, timeout)) return { false, sol::make_object(*Lua, err) };
+            return { true, sol::make_object(*Lua, sol::lua_nil) };
+        });
+        net.set_function("leave", [session](sol::optional<std::string> reason) { session("leave").Leave(reason.value_or("left")); });
+        net.set_function("status", [session, statusName]() { return std::string(statusName(session("status").GetStatus())); });
+        net.set_function("id", [session]() { return session("id").Id(); });
+        net.set_function("is_server", [session]() { return session("is_server").IsServer(); });
+        net.set_function("online", [session]() { return session("online").Online(); });
+        net.set_function("port", [session]() { return (int)session("port").Port(); });
+        net.set_function("peers", [session, peersOf]() { return peersOf(session("peers")); });
+        net.set_function("send", [session, sendOpts](const std::string& name, sol::object data, sol::optional<sol::table> o) {
+            return sendOpts(session("send"), name, data, o, "net.send");
+        });
+        net.set_function("spawn", [this, checkKeys](const std::string& prefab, sol::optional<glm::vec3> pos, sol::optional<sol::table> o) -> sol::object {
+            if (!Host) throw std::runtime_error("net.spawn: networking needs a game session");
+            glm::vec3 rot(0.0f);
+            uint32_t owner = 0;
+            if (o) {
+                checkKeys(*o, { "rotation", "owner" }, "net.spawn");
+                rot = (*o).get<sol::optional<glm::vec3>>("rotation").value_or(glm::vec3(0.0f));
+                owner = (*o).get<sol::optional<uint32_t>>("owner").value_or(0u);
+            }
+            const entt::entity e = Host->NetSpawn(prefab, pos.value_or(glm::vec3(0.0f)), glm::quat(rot), owner);
+            if (e == entt::null) return sol::make_object(*Lua, sol::lua_nil);
+            return sol::make_object(*Lua, Wrap(e));
+        });
+        net.set_function("despawn", [this, entityOf](const ScriptEntity& se) { return Host && Host->NetDespawn(entityOf(se, "despawn")); });
+        net.set_function("set_owner", [this, entityOf](const ScriptEntity& se, uint32_t owner) {
+            return Host && Host->NetSetOwner(entityOf(se, "set_owner"), owner);
+        });
+        net.set_function("owner", [entityOf](const ScriptEntity& se) -> sol::optional<uint32_t> {
+            const entt::entity e = entityOf(se, "owner");
+            auto* nc = se.Owner->Registry().try_get<NetworkComponent>(e);
+            if (!nc) return sol::nullopt;
+            return nc->Owner;
+        });
+        net.set_function("is_mine", [session, entityOf](const ScriptEntity& se) {
+            const entt::entity e = entityOf(se, "is_mine");
+            NetSession& n = session("is_mine");
+            auto* nc = se.Owner->Registry().try_get<NetworkComponent>(e);
+            return !n.Online() || !nc || nc->Owner == n.Id();
+        });
+        net.set_function("send_rate", [this](sol::optional<float> hz) {
+            if (!Host) throw std::runtime_error("net.send_rate: networking needs a game session");
+            if (hz) Host->SetNetSendRate(*hz);
+            return Host->NetSendRate();
+        });
+        net.set_function("simulate_loss", [session](float share) { session("simulate_loss").SimulateLoss(share); });
+        net.set_function("entity", [this](int64_t uid) -> sol::object {
+            const entt::entity e = ActiveScene ? ActiveScene->FindByID((uint64_t)uid) : entt::null;
+            if (e == entt::null) return sol::make_object(*Lua, sol::lua_nil);
+            return sol::make_object(*Lua, Wrap(e));
+        });
+        net.set_function("stats", [this, session]() {
+            const NetStats& s = session("stats").Stats();
+            return Lua->create_table_with("bytes_sent", (double)s.BytesSent, "bytes_received", (double)s.BytesReceived,
+                "packets_sent", (double)s.PacketsSent, "packets_received", (double)s.PacketsReceived,
+                "resent", (double)s.Resent, "dropped", (double)s.Dropped);
+        });
+
+        // A second peer in this process (tests and tools): a real client over loopback UDP, driven by the script.
+        // It is updated each frame before on_update; its events (incl. the engine's $ messages) wait in events().
+        lua.new_usertype<NetTestPeer>("NetTestPeer", sol::no_constructor,
+            "status", [statusName](NetTestPeer& p) { return std::string(statusName(p.S->GetStatus())); },
+            "id", [](NetTestPeer& p) { return p.S->Id(); },
+            "peers", [peersOf](NetTestPeer& p) { return peersOf(*p.S); },
+            "send", [sendOpts](NetTestPeer& p, const std::string& name, sol::object data, sol::optional<sol::table> o) {
+                return sendOpts(*p.S, name, data, o, "peer:send");
+            },
+            "events", [this](NetTestPeer& p) {
+                sol::table out = Lua->create_table();
+                int i = 1;
+                for (NetEvent& e : p.Events) out[i++] = Lua->create_table_with("name", e.Name, "data", FromJson(e.Data));
+                p.Events.clear();
+                return out;
+            },
+            "state", [uidOf](NetTestPeer& p, sol::object who, sol::optional<float> delay) -> sol::optional<glm::vec3> {
+                NetSnapshot s;
+                if (!p.S->RemoteState(uidOf(who, "peer:state"), delay.value_or(0.0f), s)) return sol::nullopt;
+                return s.Position;
+            },
+            "send_state", [uidOf](NetTestPeer& p, sol::object who, const glm::vec3& pos, sol::optional<glm::vec3> rot) {
+                NetSnapshot s;
+                s.Position = pos;
+                s.Rotation = glm::quat(rot.value_or(glm::vec3(0.0f)));
+                p.S->SendStates({ { uidOf(who, "peer:send_state"), s } });
+            },
+            "spawn", [](NetTestPeer& p, const std::string& prefab, sol::optional<glm::vec3> pos) -> sol::optional<int64_t> {
+                if (!p.S->Online()) return sol::nullopt;
+                const glm::vec3 x = pos.value_or(glm::vec3(0.0f));
+                const uint64_t uid = Scene::NewID();
+                p.S->Send(NetSession::kAll, "$spawn", { { "p", prefab }, { "u", uid }, { "o", p.S->Id() },
+                    { "x", nlohmann::json::array({ x.x, x.y, x.z, 0.0f, 0.0f, 0.0f, 1.0f }) } });
+                return (int64_t)uid;
+            },
+            "despawn", [uidOf](NetTestPeer& p, sol::object who) { return p.S->Send(NetSession::kAll, "$despawn", { { "u", uidOf(who, "peer:despawn") } }); },
+            "leave", [](NetTestPeer& p, sol::optional<std::string> reason) { p.S->Leave(reason.value_or("left")); },
+            "simulate_loss", [](NetTestPeer& p, float share) { p.S->SimulateLoss(share); },
+            "stats", [this](NetTestPeer& p) {
+                const NetStats& s = p.S->Stats();
+                return Lua->create_table_with("bytes_sent", (double)s.BytesSent, "bytes_received", (double)s.BytesReceived,
+                    "resent", (double)s.Resent, "dropped", (double)s.Dropped);
+            });
+        net.set_function("test_peer", [this, checkKeys](sol::optional<std::string> name, sol::optional<sol::table> o) -> std::tuple<sol::object, sol::object> {
+            std::string address = "127.0.0.1";
+            int port = 0;
+            if (o) {
+                checkKeys(*o, { "address", "port" }, "net.test_peer");
+                address = (*o).get<sol::optional<std::string>>("address").value_or(address);
+                port = (*o).get<sol::optional<int>>("port").value_or(0);
+            }
+            if (!port && Host && Host->Network()) port = Host->Network()->Port();
+            auto p = std::make_shared<NetTestPeer>();
+            p->S = std::make_unique<NetSession>();
+            std::string err;
+            if (!p->S->Join(address, (uint16_t)std::clamp(port, 0, 65535), name.value_or("Test peer"), err, 3.0f))
+                return { sol::make_object(*Lua, sol::lua_nil), sol::make_object(*Lua, err) };
+            TestPeers.push_back(p);
+            return { sol::make_object(*Lua, p), sol::make_object(*Lua, sol::lua_nil) };
+        });
     }
 
     void ScriptEngine::Impl::BindSaves() {
@@ -6651,6 +6865,10 @@ namespace Engine {
         m.ActiveScene = &scene;
         m.Time += dt;
         m.FrameDt = dt;
+        for (auto& p : m.TestPeers) {       // net.test_peer: the second peer takes its frame too
+            p->S->Update(dt);
+            for (NetEvent& e : p->S->TakeEvents()) if (p->Events.size() < 4096) p->Events.push_back(std::move(e));
+        }
         // This frame's input: the devices and test hooks, or a replay's frame (the real cursor isn't tracked meanwhile,
         // so mouse look doesn't jump when the replay ends)
         if (m.ReplayIn) { m.LastRaw = *m.ReplayIn; m.SimText.clear(); m.MousePrevValid = false; }
@@ -6794,6 +7012,8 @@ namespace Engine {
         Impl& m = *m_Impl;
         if (!m.Lua) return;
         m.ActiveScene = &scene;
+        for (auto& p : m.TestPeers) p->S->Leave("stopped");
+        m.TestPeers.clear();
         m.LaterRestore = nlohmann::json::object();
         m.MouseLockWanted = false;       // Stop always gives the cursor back
         Rumble::Stop();                  // and stills the pad

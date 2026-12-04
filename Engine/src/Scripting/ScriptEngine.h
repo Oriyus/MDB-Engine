@@ -51,6 +51,17 @@ namespace Engine {
             (void)op; (void)args;
             return { { "error", "replays need a game session" } };
         }
+        // Networking (net.* in Lua; GameSession): the session, and spawning / despawning / handing on networked
+        // entities (announced to the other peers). owner 0 = this peer.
+        virtual class NetSession* Network() { return nullptr; }
+        virtual entt::entity NetSpawn(const std::string& prefab, const glm::vec3& pos, const glm::quat& rot, uint32_t owner) {
+            (void)prefab; (void)pos; (void)rot; (void)owner;
+            return entt::null;
+        }
+        virtual bool NetDespawn(entt::entity e) { (void)e; return false; }
+        virtual bool NetSetOwner(entt::entity e, uint32_t owner) { (void)e; (void)owner; return false; }
+        virtual float NetSendRate() const { return 20.0f; }
+        virtual void SetNetSendRate(float hz) { (void)hz; }
     };
 
     // What video.* reaches: the Game app implements it (window and renderer; saved in the player's settings file).

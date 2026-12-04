@@ -56,6 +56,7 @@ namespace Engine {
         std::optional<ReverbZoneComponent>          ReverbZone;
         std::optional<NavLinkComponent>             NavLink;
         std::optional<MapMarkerComponent>           MapMarker;
+        std::optional<NetworkComponent>             Network;
         std::optional<DecalComponent>               DecalBox;
         std::optional<VehicleComponent>             Vehicle;
         std::optional<ClothComponent>               Cloth;

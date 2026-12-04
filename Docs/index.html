@@ -1300,6 +1300,7 @@ function on_event(self, name, data) if name == "stream_loaded" then log(data.sce
 <tr><td><code>nav_link_test.lua</code></td><td>Nav links and unit avoidance: a gap crossed by a jump link, path links reported, both ways / one way, grid cost, the cheaper link, disabled / removed, kept across a re-bake, move_to jumping it; units steered round, blocked, self, explicit lists, characters (28; <code>MDB_SCENE=demo.json</code>)</td></tr>
 <tr><td><code>nav_rebake_test.lua</code></td><td>Partial re-bakes: static walls added, moved and removed, a nav-obstacle door raised, a plain kinematic body ignored, blocked marks and far cells kept (17; <code>MDB_SCENE=demo.json</code>)</td></tr>
 <tr><td><code>save_polish_test.lua</code></td><td>Save meta, thumbnails (a <code>file:</code> path, renewed by each save, deleted with it), format version, not outdated, <code>saves.info</code> (12; <code>MDB_SCENE=demo.json</code>, <code>MDB_SAVE_DIR</code>)</td></tr>
+<tr><td><code>net_test.lua</code></td><td>Networking: hosting, a second peer in the same game joining over the loopback, messages both ways, reliable delivery in order with 40% of the packets lost, replication both ways (spawns, transforms, kinematic bodies for others' entities), handing entities on, despawning, a late joiner, messages between clients through the host, a peer leaving, the host leaving, joining nobody, errors (38; on the web: not available, 2)</td></tr>
 <tr><td><code>replay_test.lua</code></td><td>Replays: recording restarts the level, playing it back reaches exactly the recorded state (player, random ball drops, math.random) while the real input differs, no desync, faster playback, seeking, a script changing the game is found as a desync, list, delete, errors (23, web too; <code>MDB_SCENE=demo.json</code>, <code>MDB_SAVE_DIR</code>)</td></tr>
 <tr><td><code>save_test.lua</code></td><td>Saves, loads, level changes, restart (46)</td></tr>
 <tr><td><code>vehicle_test.lua</code></td><td>Vehicles and six-axis joints: a car settling on four wheels, driving, steering right, braking, reversing, wheel visuals placed and spinning, the ground under a wheel, a setting change rebuilding it, remove; six-axis boxes free to fall straight down, turning within limits, sliding within limits; axes merging; errors (29; <code>MDB_SCENE=demo.json</code>)</td></tr>
@@ -1529,6 +1530,12 @@ MDBEditor.exe &gt; log.txt</code></pre>
 <section class="doc" data-group="Editor" id="editor-replays">
 <h2>Replays window</h2>
 <p>Window &gt; Replays (docked with the Console). While playing, <b>Record</b> restarts the level and records; the window shows the time and frames with <b>Stop and save</b> (under the name typed) or <b>Stop</b> (save it afterwards with <b>Save</b>). The list shows the saved replays of the project's save folder (Play &gt; save folder: <code>%APPDATA%/MDB Engine/Editor Saves/&lt;project&gt;</code>) with <b>Watch</b> (pressing Play first when editing) and <b>Delete</b>. While a replay plays: a seek bar (let go to jump there), speeds from 0.25x to 8x, <b>Take over</b> (stop the replay and play on yourself), and a warning if it went its own way. See <a href="#script-replays">Replays</a>.</p>
+</section>
+
+<section class="doc" data-group="Editor" id="editor-network">
+<h2>Network window and component</h2>
+<p>Window &gt; Network (docked with the Console), while playing: <b>Host</b> (name, port, players) or <b>Join</b> an address; then the players with their round trip, the traffic, <b>Updates a second</b> (how often this peer sends its entities' transforms), <b>Simulated loss</b> (to see how a game copes with a bad connection) and the networked entities with their owners. <b>Leave</b> goes offline; stopping Play does too.</p>
+<p>Add Component &gt; <b>Network</b> marks an entity of the level as networked: the host owns it and the others see it where the host has it. <b>Send the transform</b> (off: only its owner and messages matter) and <b>Delay</b> (how far behind the owner the others show it). See <a href="#script-network">Networking</a>.</p>
 </section>
 
 <section class="doc" data-group="Editor" id="editor-profiler">
@@ -2646,6 +2653,38 @@ function on_event(self, name, data)
 end</code></pre>
 <p>Files: <code>&lt;save folder&gt;/Replays/&lt;name&gt;.mdbreplay</code> (JSON; the format is in <code>Runtime/Replay.h</code>). Since recording and playing restart the level, the scripts start over: a replay's scripts tell where they are from <code>replay.info()</code> (the <code>tag</code> given to <code>play</code> reaches them). Anything a script draws only while <code>replay.playing()</code> (a "REPLAY" banner) is harmless; anything that changes the game makes the replay go its own way. Example: Coin Rush records every run and its end screen has <b>Watch replay</b>.</p>
 <p>Not yet: a free camera while watching (the game's cameras play as recorded), rewinding without replaying from the start, replays across different builds or machines, recording in the middle of a level.</p>
+</section>
+
+<section class="doc" data-group="Scripting" id="script-network">
+<h2>Networking</h2>
+<p>The basics of a networked game: one player <b>hosts</b>, the others <b>join</b> its address (UDP, port 27015 unless you choose another; open it in a firewall to play across machines). Everyone runs the same level. Scripts send each other <b>messages</b>, and entities with a <b>Network</b> component keep their place on every screen: one peer owns each one and sends where it is, the others show it there.</p>
+<ul>
+  <li><b>Messages</b>: a name and a Lua table (numbers, strings, booleans, vec3, nested tables), at most about 8 KB. Reliable ones (the default) arrive once and in the order sent, even when packets are lost; <code>reliable = false</code> ones may be lost (for things sent again soon anyway). They arrive as <code>on_event(self, "net_message", { name, data, from })</code>. Clients talk through the host, which passes messages on.</li>
+  <li><b>Owners</b>. The host owns the entities of the level file; <code>net.spawn</code> makes an entity from a prefab on every peer, owned by whoever spawned it (the host may spawn things for another player). The owner sends its world transform (20 times a second by default, <code>net.send_rate</code>); the others show it <b>Delay</b> seconds behind (0.1 s), smoothly between the transforms around then. On the peers that don't own it, a dynamic body is made kinematic: it follows instead of falling, and still pushes things. Only the owner should move it: check <code>net.is_mine(self)</code> in its script.</li>
+  <li><b>Joining late</b>: a player who joins is sent everything spawned so far and who owns what. A player who leaves takes what it spawned with it; what it was handed goes back to the host.</li>
+  <li>Offline, every entity is this peer's and <code>net.spawn</code> works like <code>scene.spawn_prefab</code>, so one script serves both. The session lasts across level changes and restarts, and ends with Play (or the game).</li>
+</ul>
+<pre><code class="lua">local ok, err = net.host{ port = 27015, max_players = 8, name = "Ana" }    -- or:
+local ok, err = net.join("192.168.1.20", { port = 27015, name = "Ben", timeout = 5 })
+net.status()            -- "offline", "hosting", "connecting", "connected"
+net.id(); net.is_server(); net.online(); net.port(); net.available()       -- the host is id 1, clients 2, 3, ...
+for _, p in ipairs(net.peers()) do log(p.id, p.name, p.ping, p.host) end   -- everyone else (ping: round trip, s)
+net.send("chat", { text = "hi" })                       -- to everyone else
+net.send("hit", { damage = 3 }, { to = 1, reliable = true })   -- to one peer
+local ball = net.spawn("net_ball", vec3(0, 1, 0), { rotation = vec3(0, 0, 0), owner = 2 })
+net.owner(ball); net.is_mine(ball); net.set_owner(ball, 1)   -- set_owner: the host only
+net.despawn(ball)                                       -- its owner or the host
+net.entity(uid)                                         -- a networked entity by its uid (the same on every peer)
+net.send_rate(30)                                       -- transforms sent a second
+net.stats()     -- { bytes_sent, bytes_received, packets_sent, packets_received, resent, dropped }
+net.leave()
+function on_event(self, name, data)
+    -- net_connected { id }, net_failed { reason }, net_disconnected { reason },
+    -- net_peer_joined { id, name }, net_peer_left { id, name, reason }, net_message { name, data, from }
+end</code></pre>
+<p>Testing: <code>net.simulate_loss(0.3)</code> drops that share of the packets this peer sends. <code>net.test_peer(name)</code> starts a second peer inside the same game that joins this host over the loopback (a real client, driven by the script: <code>peer:send</code>, <code>peer:events()</code>, <code>peer:state(e)</code> (where it sees an entity), <code>peer:send_state(uid, pos)</code>, <code>peer:spawn(prefab, pos)</code>, <code>peer:despawn(uid)</code>, <code>peer:leave()</code>), so a test needs no second program. To try two real copies, run a second editor or the Game on the same scene; the test hooks <code>MDB_NET_HOST=&lt;port&gt;</code> and <code>MDB_NET_JOIN=&lt;address&gt;[:&lt;port&gt;]</code> (plus <code>MDB_NET_NAME</code>) host or join at the start (editor and Game).</p>
+<p>Example: <code>Scenes/network.json</code>: a lobby (Host / Join an address / Play alone), each player rolls their own ball in their own colour, the host simulates the crates, E waves to the others, Tab lists the players.</p>
+<p>Not yet: browsers (no UDP: <code>net.available()</code> is false on the web), finding games on the network, NAT traversal, encryption, prediction and rollback (the others see the owner a little late), syncing anything but transforms automatically (send the rest as messages), levels changing for everyone at once.</p>
 </section>
 
 <section class="doc" data-group="Scripting" id="script-levels">

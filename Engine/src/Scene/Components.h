@@ -762,6 +762,20 @@ namespace Engine {
         bool Visible = true;
     };
 
+    // A networked entity (Network/NetSession.h, GameSession replication): in a networked game one peer owns it (the
+    // host, id 1, unless the host hands it on or another peer spawned it) and sends its world transform to the others
+    // SendRate times a second; they show it `Delay` seconds behind, smoothly between the two transforms around then.
+    // On peers that don't own it a dynamic body is made kinematic (it follows what comes). Offline nothing changes.
+    // JSON "network" { sync only when false, delay only when not 0.1 }.
+    struct NetworkComponent {
+        bool Sync = true;                     // send / follow the transform
+        float Delay = 0.1f;                   // seconds behind the owner (two to three updates at 20 a second)
+        // runtime (not in scene files)
+        uint32_t Owner = 1;                   // the peer id that moves it (1 = the host)
+        std::string Prefab;                   // spawned with net.spawn: the prefab (sent again to players who join later)
+        bool MadeKinematic = false;           // its dynamic body was made kinematic while someone else owned it
+    };
+
     // Marks an entity as part of a prefab instance (see Scene/Prefab.h). Path is relative to the
     // asset directory, e.g. "Prefabs/coin.json". Node says which part of the prefab: 0 is the root,
     // other values are the keys of the prefab's child nodes.

@@ -19,6 +19,7 @@ namespace Engine {
     struct LoadingScreen;
     struct ResourceRegistry;
     struct SceneSettings;
+    class NetSession;
 
     // Everything that makes a scene run as a game: physics, Lua scripts, audio and prefabs, stepped
     // in the right order. The editor runs one while in Play mode; the standalone game runs one all
@@ -96,6 +97,17 @@ namespace Engine {
         // Replays are files <save dir>/Replays/<name>.mdbreplay. A desync (the hashed transforms differing from the
         // recording's) sends "replay_desync" { frame } once and the replay plays on.
         nlohmann::json ReplayCall(const std::string& op, const nlohmann::json& args) override;
+        // Networking (Network/NetSession.h; net.* in Lua). The session outlives level changes and restarts; Stop
+        // (leaving Play, closing the game) leaves it. Each frame, before the scripts: receive, carry out spawns /
+        // despawns / owner changes from the others, move what others own to where they say (NetworkComponent);
+        // after physics: send what this peer owns. A player joining gets every net.spawn entity and owner change from
+        // the host; a player leaving takes the entities it spawned with it (its scene ones go back to the host).
+        NetSession* Network() override { return m_Net.get(); }
+        entt::entity NetSpawn(const std::string& prefab, const glm::vec3& pos, const glm::quat& rot, uint32_t owner) override;
+        bool NetDespawn(entt::entity e) override;
+        bool NetSetOwner(entt::entity e, uint32_t owner) override;
+        float NetSendRate() const override { return m_NetRate; }
+        void SetNetSendRate(float hz) override;
 
         // Point `camera` at the scene's primary CameraComponent (or the first one), with the given
         // aspect ratio. False if the scene has no camera entity.
@@ -128,6 +140,17 @@ namespace Engine {
         std::unique_ptr<ReplayRun> m_Replay;
         void FinishRecording();
         void EndPlayback(bool stopped);
+        void NetReceive(float dt);         // GameSessionNet.cpp
+        void NetFromEnvironment();         // MDB_NET_HOST / MDB_NET_JOIN, once
+        bool m_NetEnvDone = false;
+        void NetSendStates(float dt);
+        void NetSystem(const std::string& name, const nlohmann::json& data, uint32_t from);
+        void NetPeerLeft(uint32_t id);
+        void NetWelcome(uint32_t id);
+        entt::entity NetMake(const std::string& prefab, uint64_t uid, const glm::vec3& pos, const glm::quat& rot, uint32_t owner);
+        std::unique_ptr<NetSession> m_Net;
+        float m_NetRate = 20.0f, m_NetAcc = 0.0f;
+        bool m_LevelChanging = false;      // EnterLevel's Stop / Start keep the network session
 
         Scene& m_Scene;
         std::unique_ptr<PhysicsWorld> m_Physics;

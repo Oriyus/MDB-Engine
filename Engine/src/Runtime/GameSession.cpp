@@ -18,6 +18,7 @@
 #include "Core/Log.h"
 #include "Renderer/Thumbnail.h"
 #include "Runtime/Replay.h"
+#include "Network/NetSession.h"
 #include <random>
 
 #include <algorithm>
@@ -152,6 +153,7 @@ namespace Engine {
         m_Campaign->AssetDir = assetDir;
         m_Campaign->Resources = resources;
         m_Streams = std::make_unique<LevelStreamer>(m_Scene, assetDir, m_Campaign->Resources, m_Prefabs.get());
+        m_Net = std::make_unique<NetSession>();
         m_Streams->SetScripts(m_Scripts.get());
         m_Streams->OnEvent = [this](const std::string& name, const json& data) { m_Scripts->EmitEvent(name, data); };
         m_Scripts->SetStreams(m_Streams.get());
@@ -201,6 +203,7 @@ namespace Engine {
         m_Scripts->Start(m_Scene);
         m_Scene.BuildStaticBatches();    // after on_create, which may build or change the level
         m_Running = true;
+        NetFromEnvironment();
     }
 
     void GameSession::Stop() {
@@ -215,6 +218,7 @@ namespace Engine {
         m_Scene.GroundRay = nullptr;
         m_Scene.Grounded = nullptr;
         m_Scene.UnseedIDs();             // (Start seeds again while a replay records or plays)
+        if (!m_LevelChanging && m_Net) { m_Net->Leave("stopped"); m_Net->TakeEvents(); m_NetAcc = 0.0f; }
         m_Running = false;
     }
 
@@ -279,12 +283,14 @@ namespace Engine {
         AdvanceTimeOfDay(m_Scene.Sky, stepDt);              // the clock (Scene::Sky; the renderer places the sun)
         { PROFILE_SCOPE("Scene update"); m_Scene.OnUpdate(stepDt); }   // Spin / Orbit / animation
         m_Scripts->DispatchAnimationEvents(m_Scene);       // on_anim_event, "sound:" events
+        { PROFILE_SCOPE("Network"); NetReceive(realDt); }   // before the scripts: what others did and where their things are
         { PROFILE_SCOPE("Level streaming"); m_Streams->Update(); }   // before the scripts: what streams in starts this frame
         { PROFILE_SCOPE("Scripts"); m_Scripts->Update(m_Scene, stepDt); }   // Lua on_update
         { PROFILE_SCOPE("Physics"); m_Physics->Step(m_Scene, stepDt, singleStep); }   // physics overrides dynamic transforms
         { PROFILE_SCOPE("Navigation"); UpdateNavigation(realDt); }
         m_Scripts->DispatchCollisions(m_Scene);            // on_collision_* / on_trigger_*
         { PROFILE_SCOPE("Audio"); m_Audio->Update(m_Scene, realDt); }   // entity sounds follow their transforms (occlusion: real time)
+        NetSendStates(realDt);                             // where this peer's things ended up
         if (m_Scripts->ConsumeRestartRequest()) m_Campaign->Pending = PendingKind::Restart;   // scene.restart(): next frame (a replay plays it too)
     }
 
@@ -670,6 +676,7 @@ namespace Engine {
     bool GameSession::EnterLevel(const json& enter, SceneSettings& settings) {
         Campaign& c = *m_Campaign;
         const std::string level = enter.value("level", std::string());
+        m_LevelChanging = true;
         Stop();
         bool ok = true;
         if (!level.empty())
@@ -697,6 +704,7 @@ namespace Engine {
             ENGINE_ERROR("Could not load Scenes/{}: the current level starts over", level);
         }
         Start();
+        m_LevelChanging = false;
         ENGINE_INFO("Entered level {}{}", level.empty() ? std::string("(unsaved scene)") : level,
             c.Entry.empty() ? std::string() : " at " + c.Entry);
         return ok;
