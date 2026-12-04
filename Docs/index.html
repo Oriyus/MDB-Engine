@@ -1300,6 +1300,7 @@ function on_event(self, name, data) if name == "stream_loaded" then log(data.sce
 <tr><td><code>nav_link_test.lua</code></td><td>Nav links and unit avoidance: a gap crossed by a jump link, path links reported, both ways / one way, grid cost, the cheaper link, disabled / removed, kept across a re-bake, move_to jumping it; units steered round, blocked, self, explicit lists, characters (28; <code>MDB_SCENE=demo.json</code>)</td></tr>
 <tr><td><code>nav_rebake_test.lua</code></td><td>Partial re-bakes: static walls added, moved and removed, a nav-obstacle door raised, a plain kinematic body ignored, blocked marks and far cells kept (17; <code>MDB_SCENE=demo.json</code>)</td></tr>
 <tr><td><code>save_polish_test.lua</code></td><td>Save meta, thumbnails (a <code>file:</code> path, renewed by each save, deleted with it), format version, not outdated, <code>saves.info</code> (12; <code>MDB_SCENE=demo.json</code>, <code>MDB_SAVE_DIR</code>)</td></tr>
+<tr><td><code>replay_test.lua</code></td><td>Replays: recording restarts the level, playing it back reaches exactly the recorded state (player, random ball drops, math.random) while the real input differs, no desync, faster playback, seeking, a script changing the game is found as a desync, list, delete, errors (23, web too; <code>MDB_SCENE=demo.json</code>, <code>MDB_SAVE_DIR</code>)</td></tr>
 <tr><td><code>save_test.lua</code></td><td>Saves, loads, level changes, restart (46)</td></tr>
 <tr><td><code>vehicle_test.lua</code></td><td>Vehicles and six-axis joints: a car settling on four wheels, driving, steering right, braking, reversing, wheel visuals placed and spinning, the ground under a wheel, a setting change rebuilding it, remove; six-axis boxes free to fall straight down, turning within limits, sliding within limits; axes merging; errors (29; <code>MDB_SCENE=demo.json</code>)</td></tr>
 <tr><td><code>goblin_ai_test.lua</code></td><td>The tactics goblins' behaviour tree on <code>tactics_test.json</code>. A goblin closes in and strikes for real damage. Badly hurt, it drinks a potion, or backs away without one. Armour comes from equipment, and the hero falls at 0 health (14).</td></tr>
@@ -1523,6 +1524,11 @@ MDBEditor.exe &gt; log.txt</code></pre>
 <section class="doc" data-group="Editor" id="editor-console">
 <h2>Console</h2>
 <p>Every log line (engine, game and Lua <code>log()</code>/<code>print()</code>) with level filters, search and auto-scroll. Script errors appear here with the file and callback that failed; the failing script is switched off.</p>
+</section>
+
+<section class="doc" data-group="Editor" id="editor-replays">
+<h2>Replays window</h2>
+<p>Window &gt; Replays (docked with the Console). While playing, <b>Record</b> restarts the level and records; the window shows the time and frames with <b>Stop and save</b> (under the name typed) or <b>Stop</b> (save it afterwards with <b>Save</b>). The list shows the saved replays of the project's save folder (Play &gt; save folder: <code>%APPDATA%/MDB Engine/Editor Saves/&lt;project&gt;</code>) with <b>Watch</b> (pressing Play first when editing) and <b>Delete</b>. While a replay plays: a seek bar (let go to jump there), speeds from 0.25x to 8x, <b>Take over</b> (stop the replay and play on yourself), and a warning if it went its own way. See <a href="#script-replays">Replays</a>.</p>
 </section>
 
 <section class="doc" data-group="Editor" id="editor-profiler">
@@ -2612,6 +2618,34 @@ function on_event(self, name, data)                      -- after loading such a
     if name == "save_outdated" then log(data.slot, "was saved with older", data.levels[1]) end
 end</code></pre>
 <p>Every save keeps a <b>thumbnail</b>: the last frame drawn (without the UI), 320 pixels wide, written as <code>&lt;slot&gt;.bmp</code> beside the save; its entry's <code>thumbnail</code> is a <code>file:</code> path that <code>ui.image</code> shows (each save gives it a new name, so the new picture is shown), with <code>thumbnail_width</code> / <code>thumbnail_height</code>. Deleting the save deletes it. A save also notes a hash of every level's scene file it holds: when the game's files changed since (a patch), the entry is <code>outdated</code> with the levels in <code>outdated_levels</code>; such a save still loads (changed entities from the save win, new ones appear) and scripts get the <code>save_outdated</code> event { slot, levels } so they can fix things up. The save format has a <code>version</code> (2 now); a save made by a newer version of the game says <code>newer</code> and refuses to load. The tactics example's Save Slots panel shows the thumbnails. <code>Scripts/save_polish_test.lua</code> checks it (12 checks).</p>
+</section>
+
+<section class="doc" data-group="Scripting" id="script-replays">
+<h2>Replays</h2>
+<p>A <b>replay</b> is a recording of play that plays back exactly: the game runs again from the same start, fed the recorded input instead of the player's, and ends where the recording did. It holds no positions or video, only each frame's input (keys, mouse buttons, the pointer over the view, mouse look, typed text, the gamepad, the view's shape) and length, so it stays small (about 200 KB a minute at 144 frames a second) and the replayed game is the real one: scripts, physics, animation, AI and sounds all run.</p>
+<ul>
+  <li><b>Recording</b> starts with a restart of the current level (so it is not a good idea mid-cutscene): a replay always begins where a level was entered. Level changes, restarts and loads asked for by scripts during the recording are part of it, and a replay enters each new level on the frame the recording did, however long the files take to read. The pause menu's Restart ends a recording.</li>
+  <li><b>The same rolls.</b> Every start of the scripts gets a seed from the replay, for <code>math.random</code> and the engine's own chances (loot, NPC drops), and entities spawned during play get the same IDs again.</li>
+  <li><b>Watching.</b> <code>speed</code> plays several recorded frames a frame, or one every few frames; <code>seek</code> plays it again from the start up to that time, fast. When it ends (or <code>stop</code>), the game goes on <b>live</b> from that moment: the player takes over.</li>
+  <li><b>Desync.</b> Every 10 frames a recording keeps a hash of every entity's transform; playback compares them. If the game goes its own way (a script read something outside the game, the level file changed, a different build), the replay plays on and reports the first frame that differed: <code>replay_desync</code> { frame, time } and <code>replay.desync()</code>.</li>
+  <li><b>What keeps it exact:</b> the engine restarts its physics world and entity storage fresh on every level entry and gives Lua a fixed hash seed, so the same build replays the same way. Scripts should not read the wall clock (<code>profiler.clock</code>) or iterate tables keyed by entities with <code>pairs</code> (that order depends on memory addresses) where it changes the game; anything only drawn is fine.</li>
+</ul>
+<pre><code class="lua">replay.record()                                   -- restarts the level and records from its first frame
+replay.recording()                                -- true while recording
+local r = replay.stop_record{ save = "best_run", meta = { coins = 8 } }   -- r.frames, r.length, r.path
+replay.save("best_run_2")                         -- the last recording again, under another name
+replay.play("best_run", { speed = 0.5, tag = "kill_cam", from = 12.0 })   -- restarts at its start
+replay.playing(); replay.time(); replay.length(); replay.frame(); replay.frames()
+replay.speed(2); replay.seek(30); replay.stop()   -- stop: play on live from here
+replay.desync()                                   -- the first frame that differed, or nil
+replay.info()     -- { mode = "off" | "recording" | "playing" | "starting", name, level, created, meta, tag, seeking, ... }
+for _, r in ipairs(replay.list()) do log(r.name, r.level, r.length, r.created) end   -- newest first
+replay.delete("best_run")
+function on_event(self, name, data)
+    if name == "replay_ended" then log("replay over", data.name, data.frames, data.stopped) end
+end</code></pre>
+<p>Files: <code>&lt;save folder&gt;/Replays/&lt;name&gt;.mdbreplay</code> (JSON; the format is in <code>Runtime/Replay.h</code>). Since recording and playing restart the level, the scripts start over: a replay's scripts tell where they are from <code>replay.info()</code> (the <code>tag</code> given to <code>play</code> reaches them). Anything a script draws only while <code>replay.playing()</code> (a "REPLAY" banner) is harmless; anything that changes the game makes the replay go its own way. Example: Coin Rush records every run and its end screen has <b>Watch replay</b>.</p>
+<p>Not yet: a free camera while watching (the game's cameras play as recorded), rewinding without replaying from the start, replays across different builds or machines, recording in the middle of a level.</p>
 </section>
 
 <section class="doc" data-group="Scripting" id="script-levels">

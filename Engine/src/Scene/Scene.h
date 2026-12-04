@@ -13,6 +13,7 @@
 #include <optional>
 #include <unordered_map>
 #include <vector>
+#include <random>
 
 namespace Engine {
 
@@ -79,6 +80,11 @@ namespace Engine {
 
         // ---- hierarchy. Transforms are local to the parent; these give and take world placement.
         static uint64_t NewID();
+        // IDs of entities this scene makes (MakeID: create, snapshots without one, duplicates): random (NewID), or after
+        // SeedIDs a sequence that follows from the seed (replays: entities a game spawns get the same IDs again)
+        void SeedIDs(uint64_t seed);
+        void UnseedIDs();
+        uint64_t MakeID();
         uint64_t GetID(entt::entity e) const;
         entt::entity FindByID(uint64_t id);        // entt::null if no such entity
         entt::entity GetParent(entt::entity e);    // entt::null for a root (or a dangling link)
@@ -274,11 +280,14 @@ namespace Engine {
         entt::entity Restore(const SceneSnapshot& snapshot, int selectedIndex);
 
     private:
+        void ConnectSignals();
         void OnIDChanged(entt::registry&, entt::entity) { m_IDMapDirty = true; }
         void OnMeshRendererGone(entt::registry& reg, entt::entity e);
         const std::vector<glm::mat4>* GetBonePalette(entt::entity e, const MeshRendererComponent& mr) const;   // null: not skinned
 
         entt::registry m_Registry;
+        std::mt19937_64 m_IDRng;
+        bool m_IDSeeded = false;
         std::unordered_map<uint64_t, entt::entity> m_IDMap;   // rebuilt lazily when IDs change
         bool m_IDMapDirty = true;
 

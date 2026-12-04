@@ -2206,7 +2206,21 @@ namespace Engine {
         JPH::Factory::sInstance = nullptr;
     }
 
-    void PhysicsWorld::Reset() { m_Impl->RemoveAll(); }
+    void PhysicsWorld::Reset() {
+        Impl& I = *m_Impl;
+        I.RemoveAll();
+        // A fresh Jolt system, not the emptied one: removed bodies leave their IDs' sequence numbers, the broadphase
+        // tree and contact caches behind, and Jolt is deterministic only from the same start, so the same level must
+        // begin from the same state every time (replays: Runtime/Replay.h)
+        const JPH::Vec3 gravity = I.System.GetGravity();
+        I.Cloths.reset();
+        I.System.~PhysicsSystem();
+        ::new (static_cast<void*>(&I.System)) JPH::PhysicsSystem();
+        I.System.Init(4096, 0, 4096, 4096, I.BPInterface, I.ObjVsBP, I.ObjPair);
+        I.System.SetGravity(gravity);
+        I.System.SetContactListener(&I.Contacts);
+        I.Cloths = std::make_unique<ClothSystem>(I.System, Layers::Moving, I.BodyToEntity);
+    }
 
     void PhysicsWorld::SetGravity(float down) { m_Impl->System.SetGravity(JPH::Vec3(0.0f, -down, 0.0f)); }
 

@@ -84,6 +84,18 @@ namespace Engine {
         bool PreloadLevel(const std::string& scene) override;
         float LevelLoading() const override;
         float LoadingScreenAlpha() const override { return m_LoadAlpha; }
+        // Replays (Runtime/Replay.h; replay.* in Lua, the editor's Replays window): "record" restarts the current level
+        // and records from its first frame; "stop_record" { save, meta } ends it (kept for "save" { save, meta });
+        // "play" { name, speed, tag, from } restarts at the replay's starting state and feeds its frames instead of the
+        // player's input (several a frame when faster; it stops before a frame that needs a level change or restart
+        // carried out first); at the end, or "stop", the game goes on live from there ("replay_ended" { name, frames,
+        // desync, stopped }); "seek" { time } plays it again from the start up to that time (fast); "speed" { speed };
+        // "state" = { mode: off / recording / playing / starting, frame, frames, time, length, speed, desync (-1),
+        // name, tag, level, created, meta, recorded (a finished recording not saved yet: frames) }; "list" =
+        // { replays: [{ name, level, length, frames, created, meta }] newest first }; "delete" { name }.
+        // Replays are files <save dir>/Replays/<name>.mdbreplay. A desync (the hashed transforms differing from the
+        // recording's) sends "replay_desync" { frame } once and the replay plays on.
+        nlohmann::json ReplayCall(const std::string& op, const nlohmann::json& args) override;
 
         // Point `camera` at the scene's primary CameraComponent (or the first one), with the given
         // aspect ratio. False if the scene has no camera entity.
@@ -111,6 +123,11 @@ namespace Engine {
         nlohmann::json CaptureLevel(const std::vector<uint64_t>& exclude, nlohmann::json* game);
         bool EnterLevel(const nlohmann::json& enter, SceneSettings& settings);
         void UpdateNavigation(float dt);   // re-bakes the grid where level geometry changed (NavSettings::AutoRebake)
+        void StepFrame(float dt, bool singleStep);   // one frame of the game (Update without replays)
+        struct ReplayRun;
+        std::unique_ptr<ReplayRun> m_Replay;
+        void FinishRecording();
+        void EndPlayback(bool stopped);
 
         Scene& m_Scene;
         std::unique_ptr<PhysicsWorld> m_Physics;

@@ -3,6 +3,8 @@
 --   shared.state      "menu" | "playing" | "won" | "lost"
 --   shared.time_left  seconds
 --   shared.say(text, seconds)   show a message in the middle of the screen
+-- Every run is recorded (replay.*: from the level's start, so recording restarts it once, unseen), and the end screen
+-- can play it back ("Watch replay"); the replay plays these same scripts with the recorded input.
 
 local time_limit = 120
 local total                      -- coins in the level (counted on the first frame)
@@ -18,6 +20,8 @@ local red = vec3(1, 0.35, 0.3)
 local dark = vec3(0.02, 0.03, 0.06)
 
 function on_create(self)
+    -- record this run (not while a replay plays, nor while one is starting: it restarted the level itself)
+    if replay.info().mode == "off" then replay.record() end
     shared.state = "menu"
     -- the camera circles the arena behind the title screen (Sequences/coin_rush_intro.json) until Play
     intro = sequence.play("coin_rush_intro", { loop = true })
@@ -40,8 +44,12 @@ local function pad() return input.device() == "gamepad" end
 
 -- Two buttons side by side under the end-of-game title
 local function end_buttons()
-    if ui.button("Play again", 0.33, 0.56, 0.16, 0.075) then scene.restart() end
-    if ui.button("Quit", 0.51, 0.56, 0.16, 0.075, { color = vec3(0.3, 0.12, 0.12) }) then scene.quit() end
+    if ui.button("Play again", 0.24, 0.56, 0.16, 0.075) then scene.restart() end
+    if ui.button("Watch replay", 0.42, 0.56, 0.16, 0.075, { color = vec3(0.12, 0.25, 0.4) }) and replay.recording() then
+        replay.stop_record({ save = "coin_rush_last" })    -- (up to the frame before this click)
+        replay.play("coin_rush_last")
+    end
+    if ui.button("Quit", 0.60, 0.56, 0.16, 0.075, { color = vec3(0.3, 0.12, 0.12) }) then scene.quit() end
     ui.text(pad() and "or press Y" or "or press R", 0.5, 0.66, { size = 22, align = "center", color = grey })
 end
 
@@ -110,6 +118,9 @@ function on_update(self, dt)
         ui.text(message, 0.5, 0.3, { size = 44, align = "center", alpha = math.min(1, message_time * 2) })
     end
 
+    if replay.playing() then              -- drawn only: a replay must not change what the game does
+        ui.text(string.format("REPLAY  %.1f / %.1f s", replay.time(), replay.length()), 0.03, 0.93, { size = 26, color = vec3(0.45, 0.8, 1.0) })
+    end
     if shared.state == "playing" and scene.time() - started_at < 8 then
         ui.text(pad() and "Left stick rolls  ·  A jumps" or "Arrows roll  ·  Space jumps", 0.5, 0.80, { size = 26, align = "center", color = grey })
         ui.text("Collect every coin, then reach the goal on the platform", 0.5, 0.85, { size = 26, align = "center", color = grey })

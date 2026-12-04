@@ -1,6 +1,7 @@
 #pragma once
 #include "Core/VideoSettings.h"
 #include "AI/BehaviorTree.h"
+#include "Runtime/Replay.h"
 #include <entt/entity/entity.hpp>
 #include <glm/glm.hpp>
 #include <nlohmann/json.hpp>
@@ -44,6 +45,12 @@ namespace Engine {
         virtual float LevelLoading() const { return -1.0f; }
         // How much of the loading screen covers the game this frame, 0..1 (level.loading_screen)
         virtual float LoadingScreenAlpha() const { return 0.0f; }
+        // Replays (replay.* in Lua; GameSession): op = "record", "stop_record", "save", "play", "stop", "seek", "speed",
+        // "state", "list", "delete"; args and result are JSON (a result with "error" becomes a script error)
+        virtual nlohmann::json ReplayCall(const std::string& op, const nlohmann::json& args) {
+            (void)op; (void)args;
+            return { { "error", "replays need a game session" } };
+        }
     };
 
     // What video.* reaches: the Game app implements it (window and renderer; saved in the player's settings file).
@@ -549,6 +556,13 @@ namespace Engine {
         // Where the pointer is over the game view (0..1, top left origin) and whether the left button
         // is down. Call every frame before Update: ui.button and ui.mouse read it.
         void SetPointer(float x, float y, bool inside, bool down, float wheel = 0.0f, bool rightDown = false);
+        // Replays (Runtime/Replay.h): Update plays its frame from `input` instead of the devices while set (null = live);
+        // LastInput is what the last Update played from (what a recording keeps). Deterministic: Start samples nothing
+        // held. SetRandomSeed: the next Start seeds math.random and the engine's own rolls with it.
+        void SetReplayInput(const RawInput* input);
+        const RawInput& LastInput() const;
+        void SetDeterministic(bool on);
+        void SetRandomSeed(uint32_t seed);
         // The fonts laid-out UI measures text with (ui.label wraps, buttons fit their label). Null: ImGui's default.
         void SetUIFonts(ImFont* bold, ImFont* regular);
         // Typing reaches script text fields (ui.input) only while allowed: the editor allows it while its Viewport has

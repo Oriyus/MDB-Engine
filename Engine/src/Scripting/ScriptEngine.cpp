@@ -231,7 +231,8 @@ namespace Engine {
         // fills the cells and the cost (0 = blocked); false when not avoiding
         bool UnitAvoidance(const sol::table& t, std::vector<int>& cells, float& cost);
         bool NavTried = false;                            // a lazy bake ran (and may have failed): don't retry every call
-        float ViewAspect = 16.0f / 9.0f;
+        float ViewAspect = 16.0f / 9.0f;                  // this frame's (RawInput::Aspect)
+        float DevAspect = 16.0f / 9.0f;                   // as the app set it (SetViewAspect)
         ResourceRegistry Resources;
         Scene* ActiveScene = nullptr;
         float Time = 0.0f;                                // game time (scaled)
@@ -336,6 +337,14 @@ namespace Engine {
         void Outcome(entt::entity h, const std::string& item, const Characters::Outcome& o);
         sol::object Record(const char* table, const std::string& id);   // a database record as a Lua table
         std::vector<ScriptUIItem> UI;                     // ui.* calls of the current frame
+        // Replays (Runtime/Replay.h): this frame's raw input (gathered from the devices and test hooks, or the replay's)
+        RawInput LastRaw;
+        const RawInput* ReplayIn = nullptr;               // SetReplayInput: play this frame from it
+        bool Deterministic = false;                       // Start samples no held input (records and replays start alike)
+        bool HasSeed = false; uint32_t Seed = 0;          // SetRandomSeed: math.random and Rng at the next Start
+        float DevPtrX = 0.0f, DevPtrY = 0.0f, DevWheel = 0.0f;   // SetPointer, as the app gave it
+        bool DevPtrInside = false, DevPtrDown = false, DevPtrRight = false;
+        RawInput GatherRaw();                             // devices + input.simulate_* / ui.simulate_* (consumes SimText)
         float PtrX = 0.0f, PtrY = 0.0f;                   // pointer over the game view, 0..1
         bool PtrInside = false, PtrDown = false, PtrClicked = false;
         float PtrWheel = 0.0f;
@@ -391,7 +400,7 @@ namespace Engine {
         sol::object FromJson(const nlohmann::json& j);
         bool EnsureNav();
         bool ScreenRay(float x, float y, glm::vec3& origin, glm::vec3& dir) const;
-        void SampleInput();
+        void SampleInput(const RawInput& raw);
         UINavInput NavInput() const {         // the ui_* actions as UI navigation
             auto down = [this](const char* name) { const InputAction* a = Actions.Find(name); return a && a->Down; };
             UINavInput n;
@@ -4504,6 +4513,67 @@ namespace Engine {
     void ScriptEngine::Impl::BindSaves() {
         sol::state& lua = *Lua;
         sol::table scene = lua["scene"];
+
+        // ---- replays (Runtime/Replay.h, carried out by the host: GameSession)
+        sol::table replay = lua.create_named_table("replay");
+        auto call = [this](const std::string& op, const nlohmann::json& args) {
+            if (!Host) throw std::runtime_error("replay." + op + ": replays need a game session");
+            nlohmann::json r = Host->ReplayCall(op, args);
+            if (r.is_object() && r.contains("error")) throw std::runtime_error("replay." + op + ": " + r["error"].get<std::string>());
+            return r;
+        };
+        auto state = [call]() { return call("state", nlohmann::json::object()); };
+        auto checkKeys = [](const sol::table& t, std::initializer_list<const char*> keys, const char* fn) {
+            for (auto& [k, v] : t) {
+                const std::string name = k.is<std::string>() ? k.as<std::string>() : "?";
+                if (std::find_if(keys.begin(), keys.end(), [&](const char* x) { return name == x; }) == keys.end())
+                    throw std::runtime_error(std::string(fn) + ": unknown key \"" + name + "\"");
+            }
+        };
+        replay.set_function("record", [call]() { call("record", nlohmann::json::object()); return true; });
+        replay.set_function("recording", [state]() { return state().value("mode", std::string()) == "recording"; });
+        replay.set_function("stop_record", [this, call, checkKeys](sol::optional<sol::table> o) {
+            nlohmann::json args = nlohmann::json::object();
+            if (o) {
+                checkKeys(*o, { "save", "meta" }, "replay.stop_record");
+                if (sol::optional<std::string> s = (*o)["save"]) args["save"] = *s;
+                if (sol::object m = (*o)["meta"]; m.valid()) args["meta"] = ToJson(m);
+            }
+            return FromJson(call("stop_record", args));
+        });
+        replay.set_function("save", [this, call](const std::string& name, sol::optional<sol::object> meta) {
+            nlohmann::json args = { { "save", name } };
+            if (meta && meta->valid()) args["meta"] = ToJson(*meta);
+            return call("save", args).value("path", std::string());
+        });
+        replay.set_function("play", [call, checkKeys](const std::string& name, sol::optional<sol::table> o) {
+            nlohmann::json args = { { "name", name } };
+            if (o) {
+                checkKeys(*o, { "speed", "tag", "from" }, "replay.play");
+                if (sol::optional<double> s = (*o)["speed"]) args["speed"] = *s;
+                if (sol::optional<std::string> t = (*o)["tag"]) args["tag"] = *t;
+                if (sol::optional<double> f = (*o)["from"]) args["from"] = *f;
+            }
+            call("play", args);
+            return true;
+        });
+        replay.set_function("playing", [state]() { return state().value("mode", std::string()) == "playing"; });
+        replay.set_function("stop", [call]() { call("stop", nlohmann::json::object()); });
+        replay.set_function("seek", [call](double t) { call("seek", { { "time", t } }); });
+        replay.set_function("speed", [call](sol::optional<double> v) {
+            return call("speed", v ? nlohmann::json{ { "speed", *v } } : nlohmann::json::object()).value("speed", 1.0);
+        });
+        replay.set_function("time", [state]() { return state().value("time", 0.0); });
+        replay.set_function("length", [state]() { return state().value("length", 0.0); });
+        replay.set_function("frame", [state]() { return state().value("frame", 0); });
+        replay.set_function("frames", [state]() { return state().value("frames", 0); });
+        replay.set_function("desync", [this, state]() -> sol::object {
+            const int d = state().value("desync", -1);
+            return d < 0 ? sol::make_object(*Lua, sol::lua_nil) : sol::make_object(*Lua, d);
+        });
+        replay.set_function("info", [this, state]() { return FromJson(state()); });
+        replay.set_function("list", [this, call]() { return FromJson(call("list", nlohmann::json::object())["replays"]); });
+        replay.set_function("delete", [call](const std::string& name) { return call("delete", { { "name", name } }).value("deleted", false); });
         scene.set_function("is_loading", [this]() { return Loading; });
         scene.set_function("find_uid", [this](int64_t uid) -> sol::object {
             const entt::entity h = ActiveScene->FindByID((uint64_t)uid);
@@ -6044,21 +6114,44 @@ namespace Engine {
         return false;
     }
 
-    void ScriptEngine::Impl::SampleInput() {
+    RawInput ScriptEngine::Impl::GatherRaw() {
+        RawInput r;
+        for (int k = kKeyFirst; k < kKeyCount; k++) if (Input::IsKeyDown(k) || SimKeys[k]) r.Keys.push_back((uint16_t)k);
+        for (int b = 0; b < kMouseCount; b++) if (Input::IsMouseButtonDown(b)) r.Mouse |= 1u << b;
+        r.Pad = SimPad ? SimPadState : Input::Gamepad();
+        if (SimPointer) { r.PtrX = Sim.X; r.PtrY = Sim.Y; r.PtrInside = Sim.Inside; r.PtrDown = Sim.Down; r.PtrRight = Sim.RightDown; r.Wheel = Sim.Wheel; }
+        else { r.PtrX = DevPtrX; r.PtrY = DevPtrY; r.PtrInside = DevPtrInside; r.PtrDown = DevPtrDown; r.PtrRight = DevPtrRight; r.Wheel = DevWheel; }
+        // Mouse look: how far the held cursor moved since the last frame (nothing while it is free)
+        if (SimMouse) { r.MouseDX = SimMouseDX; r.MouseDY = SimMouseDY; }
+        else if (MouseLockApplied) {
+            const auto [x, y] = Input::GetMousePosition();
+            if (MousePrevValid) { r.MouseDX = x - MousePrevX; r.MouseDY = y - MousePrevY; }
+            MousePrevX = x; MousePrevY = y; MousePrevValid = true;
+        }
+        if (KeyboardAllowed) r.Text = Input::TextEvents();
+        r.Text.insert(r.Text.end(), SimText.begin(), SimText.end());
+        SimText.clear();
+        r.Aspect = DevAspect;
+        return r;
+    }
+
+    void ScriptEngine::Impl::SampleInput(const RawInput& raw) {
         KeyPrev = KeyNow;
         MousePrev = MouseNow;
         PadPrev = PadNow;
         // While a text field has the keyboard the game sees no keys; keys still held when it lets go stay up until
         // released (the Enter that submitted a name doesn't also press "interact")
         const bool typing = UIC.KeyboardFocused();
+        std::array<bool, kKeyCount> held{};
+        for (uint16_t k : raw.Keys) if (k < kKeyCount) held[k] = true;
         for (int k = kKeyFirst; k < kKeyCount; k++) {
-            const bool down = Input::IsKeyDown(k) || SimKeys[k];
+            const bool down = held[k];
             if (typing) KeyMasked[k] = down;
             else if (!down) KeyMasked[k] = false;
             KeyNow[k] = down && !typing && !KeyMasked[k];
         }
-        for (int b = 0; b < kMouseCount; b++)       MouseNow[b] = Input::IsMouseButtonDown(b);
-        PadNow = SimPad ? SimPadState : Input::Gamepad();
+        for (int b = 0; b < kMouseCount; b++)       MouseNow[b] = (raw.Mouse >> b) & 1u;
+        PadNow = raw.Pad;
         ApplyGamepadDeadZones(PadNow, Actions.StickDeadZone, Actions.TriggerDeadZone);
 
         InputFrame frame;
@@ -6203,7 +6296,11 @@ namespace Engine {
     void ScriptEngine::AddScriptRestore(const nlohmann::json& scripts) {
         if (scripts.is_object()) m_Impl->LaterRestore.update(scripts);
     }
-    void ScriptEngine::SetViewAspect(float aspect) { if (aspect > 0.0f) m_Impl->ViewAspect = aspect; }
+    void ScriptEngine::SetViewAspect(float aspect) {
+        if (aspect <= 0.0f) return;
+        m_Impl->DevAspect = aspect;
+        if (!m_Impl->ReplayIn) m_Impl->ViewAspect = aspect;   // (a replay keeps its own)
+    }
     void ScriptEngine::SetMapBaker(MapBaker baker) { m_Impl->Baker = std::move(baker); }
 
     bool ScriptEngine::Impl::MarkerTarget(const std::string& m, glm::vec3& pos, entt::entity& entity) const {
@@ -6283,15 +6380,14 @@ namespace Engine {
     const std::vector<ScriptUIItem>& ScriptEngine::UIItems() const { return m_Impl->UI; }
 
     void ScriptEngine::SetPointer(float x, float y, bool inside, bool down, float wheel, bool rightDown) {
-        Impl& m = *m_Impl;
-        m.PtrClicked = down && !m.PtrDown && inside;      // pressed this frame, over the view
-        m.PtrX = x;
-        m.PtrY = y;
-        m.PtrInside = inside;
-        m.PtrDown = down;
-        m.PtrWheel = wheel;
-        m.PtrRightDown = rightDown;
+        Impl& m = *m_Impl;                                // used by the next Update (through RawInput)
+        m.DevPtrX = x; m.DevPtrY = y; m.DevPtrInside = inside; m.DevPtrDown = down; m.DevWheel = wheel; m.DevPtrRight = rightDown;
     }
+
+    void ScriptEngine::SetReplayInput(const RawInput* input) { m_Impl->ReplayIn = input; }
+    const RawInput& ScriptEngine::LastInput() const { return m_Impl->LastRaw; }
+    void ScriptEngine::SetDeterministic(bool on) { m_Impl->Deterministic = on; }
+    void ScriptEngine::SetRandomSeed(uint32_t seed) { m_Impl->HasSeed = true; m_Impl->Seed = seed; }
 
     void ScriptEngine::SetUIFonts(ImFont* bold, ImFont* regular) { m_Impl->UIC.SetFonts(bold, regular); }
     void ScriptEngine::SetKeyboard(bool allowed) { m_Impl->KeyboardAllowed = allowed; }
@@ -6500,8 +6596,22 @@ namespace Engine {
         m.SimPad = false;
         m.SimKeys.fill(false);
         m.LoadInputMap();
-        m.SampleInput();
-        m.SampleInput();            // twice: keys, buttons and actions already held when Play starts don't count as pressed
+        if (m.HasSeed) {            // the same rolls every time (replays): math.random and the engine's own (loot, chances)
+            (*m.Lua)["math"]["randomseed"]((lua_Integer)m.Seed);
+            m.Rng.seed(m.Seed);
+            m.HasSeed = false;
+        }
+        {   // twice: keys, buttons and actions already held when Play starts don't count as pressed. Records and replays
+            // start from nothing held, so both see the same first presses
+            RawInput held;
+            if (!m.Deterministic) {
+                for (int k = kKeyFirst; k < kKeyCount; k++) if (Input::IsKeyDown(k) || m.SimKeys[k]) held.Keys.push_back((uint16_t)k);
+                for (int b = 0; b < kMouseCount; b++) if (Input::IsMouseButtonDown(b)) held.Mouse |= 1u << b;
+                held.Pad = Input::Gamepad();
+            }
+            m.SampleInput(held);
+            m.SampleInput(held);
+        }
 
         // A restored level or a level change: `game` and `shared` come back before any on_create
         m.Quests.Clear();
@@ -6541,26 +6651,23 @@ namespace Engine {
         m.ActiveScene = &scene;
         m.Time += dt;
         m.FrameDt = dt;
-        // Mouse look: how far the held cursor moved since the last frame (nothing while it is free)
-        m.MouseDX = m.MouseDY = 0.0f;
-        if (m.SimMouse) { m.MouseDX = m.SimMouseDX; m.MouseDY = m.SimMouseDY; }
-        else if (m.MouseLockApplied) {
-            const auto [x, y] = Input::GetMousePosition();
-            if (m.MousePrevValid) { m.MouseDX = x - m.MousePrevX; m.MouseDY = y - m.MousePrevY; }
-            m.MousePrevX = x; m.MousePrevY = y; m.MousePrevValid = true;
-        }
+        // This frame's input: the devices and test hooks, or a replay's frame (the real cursor isn't tracked meanwhile,
+        // so mouse look doesn't jump when the replay ends)
+        if (m.ReplayIn) { m.LastRaw = *m.ReplayIn; m.SimText.clear(); m.MousePrevValid = false; }
+        else m.LastRaw = m.GatherRaw();
+        const RawInput& raw = m.LastRaw;
+        m.MouseDX = raw.MouseDX; m.MouseDY = raw.MouseDY;
+        m.ViewAspect = raw.Aspect;
+        m.PtrClicked = raw.PtrDown && !m.PtrDown && raw.PtrInside;   // pressed this frame, over the view
+        m.PtrX = raw.PtrX; m.PtrY = raw.PtrY; m.PtrInside = raw.PtrInside; m.PtrDown = raw.PtrDown;
+        m.PtrWheel = raw.Wheel; m.PtrRightDown = raw.PtrRight;
         m.UI.clear();               // a paused game keeps showing the last frame's UI (and decals)
         scene.Decals.clear();       // decal.draw is per frame too
         if (m.Fog) m.Fog->BeginFrame();   // fog.reveal is per frame too
         {
-            UIPointerState p{ m.PtrX, m.PtrY, m.PtrInside, m.PtrDown, m.PtrRightDown, m.PtrWheel };
-            if (m.SimPointer) p = m.Sim;                                  // ui.simulate_pointer (tests)
-            std::vector<TextEvent> typed;
-            if (m.KeyboardAllowed) typed = Input::TextEvents();
-            typed.insert(typed.end(), m.SimText.begin(), m.SimText.end());
-            m.SimText.clear();
-            m.SampleInput();       // before the UI frame: its navigation comes from the ui_* actions
-            m.UIC.SetTextEvents(typed);
+            const UIPointerState p{ raw.PtrX, raw.PtrY, raw.PtrInside, raw.PtrDown, raw.PtrRight, raw.Wheel };
+            m.SampleInput(raw);    // before the UI frame: its navigation comes from the ui_* actions
+            m.UIC.SetTextEvents(raw.Text);
             m.UIC.SetNav(m.NavInput());
             m.UIC.BeginFrame(m.UI, m.ViewAspect, p, dt);
             if (m.UIC.DragEndedLastFrame()) m.DragPayload = sol::object();

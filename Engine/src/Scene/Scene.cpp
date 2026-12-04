@@ -34,7 +34,9 @@
 
 namespace Engine {
 
-    Scene::Scene() {
+    Scene::Scene() { ConnectSignals(); }
+
+    void Scene::ConnectSignals() {
         // Keep FindByID's map honest however IDs come and go (create, destroy, clear, replace)
         m_Registry.on_construct<IDComponent>().connect<&Scene::OnIDChanged>(this);
         m_Registry.on_update<IDComponent>().connect<&Scene::OnIDChanged>(this);
@@ -47,7 +49,7 @@ namespace Engine {
         Entity entity(m_Registry.create(), this);
         entity.Add<TransformComponent>();
         entity.Add<TagComponent>().Tag = name;
-        entity.Add<IDComponent>().ID = NewID();
+        entity.Add<IDComponent>().ID = MakeID();
         return entity;
     }
 
@@ -62,6 +64,16 @@ namespace Engine {
         static std::mt19937_64 rng{ std::random_device{}() };
         uint64_t id = 0;
         while (id == 0) id = rng();            // 0 means "no ID"
+        return id;
+    }
+
+    void Scene::SeedIDs(uint64_t seed) { m_IDRng.seed(seed); m_IDSeeded = true; }
+    void Scene::UnseedIDs() { m_IDSeeded = false; }
+
+    uint64_t Scene::MakeID() {
+        if (!m_IDSeeded) return NewID();
+        uint64_t id = 0;
+        while (id == 0) id = m_IDRng();
         return id;
     }
 
@@ -206,7 +218,13 @@ namespace Engine {
     }
 
     void Scene::Clear() {
+        // A new registry, not clear(): entity handles then come out the same every time a level loads (clear() keeps
+        // the freed ones to recycle, with versions that depend on everything before), so whatever is keyed or ordered
+        // by handle (scripts' update order, physics bindings) is too: what replays need (Runtime/Replay.h)
         m_Registry.clear();
+        m_Registry = entt::registry{};
+        ConnectSignals();
+        m_IDMapDirty = true;
         ClearStaticBatches();        // merged meshes belong to the entities that are gone
         Decals.clear();
         Fog = FogOfWarState{};
@@ -797,7 +815,7 @@ namespace Engine {
     entt::entity Scene::CreateFromSnapshot(const EntitySnapshot& s) {
         entt::entity e = m_Registry.create();
         m_Registry.emplace<TagComponent>(e, TagComponent{ s.Tag });
-        m_Registry.emplace<IDComponent>(e, IDComponent{ s.ID != 0 ? s.ID : NewID() });
+        m_Registry.emplace<IDComponent>(e, IDComponent{ s.ID != 0 ? s.ID : MakeID() });
         m_Registry.emplace<TransformComponent>(e, s.Transform);
         if (s.Parent)           m_Registry.emplace<ParentComponent>(e, *s.Parent);
         if (s.MeshRenderer) {
@@ -853,7 +871,7 @@ namespace Engine {
         std::vector<EntitySnapshot> copies;
         for (auto e : originals) copies.push_back(CaptureEntity(e));
         std::unordered_map<uint64_t, uint64_t> newIDs;
-        for (auto& s : copies) { const uint64_t id = NewID(); newIDs[s.ID] = id; s.ID = id; }
+        for (auto& s : copies) { const uint64_t id = MakeID(); newIDs[s.ID] = id; s.ID = id; }
         for (size_t i = 1; i < copies.size(); i++)           // the root keeps its parent: a sibling copy
             if (copies[i].Parent) copies[i].Parent->Parent = newIDs[copies[i].Parent->Parent];
         // A joint between two copied entities connects the copies (a joint to anything else keeps its partner)

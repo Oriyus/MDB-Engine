@@ -17,6 +17,8 @@
 #include "Navigation/FogOfWar.h"
 #include "Core/Log.h"
 #include "Renderer/Thumbnail.h"
+#include "Runtime/Replay.h"
+#include <random>
 
 #include <algorithm>
 #include <ctime>
@@ -97,8 +99,36 @@ namespace Engine {
         }
     };
 
+    // Recording and playing replays (Runtime/Replay.h)
+    struct GameSession::ReplayRun {
+        enum class Mode { Off, RecordPending, Recording, PlayPending, Playing };
+        Mode M = Mode::Off;
+        Replay Rec;                          // being recorded, or the last one finished (HasRec: not saved yet)
+        bool HasRec = false;
+        Replay Play;                         // being played
+        int Frame = 0;                       // frames recorded / played since the start
+        double Time = 0.0;                   // their seconds
+        double Acc = 0.0;                    // frames owed at the playback speed
+        float Speed = 1.0f;
+        int SkipTo = -1;                     // seek: play up to this frame at once
+        int Desync = -1;                     // the first frame whose check differed
+        std::string Tag;                     // replay.play{ tag }: for the scripts of the replay to read
+        size_t NextLevel = 0;                // the next Play.LevelFrames entry
+        bool Seeded = false;                 // every Start gets a seed from SeedBase (recording / playing)
+        uint32_t SeedBase = 0, SeedCount = 0;
+        std::mt19937 Rd{ std::random_device{}() };
+        uint32_t NextSeed() {
+            if (!Seeded) return Rd();
+            uint32_t x = SeedBase + 0x9e3779b9u * ++SeedCount;   // a splitmix-style mix per Start
+            x ^= x >> 16; x *= 0x85ebca6bu; x ^= x >> 13; x *= 0xc2b2ae35u; x ^= x >> 16;
+            return x;
+        }
+        bool Busy() const { return M != Mode::Off; }
+    };
+
     GameSession::GameSession(Scene& scene, const std::string& assetDir, const std::string& engineDir, const ResourceRegistry& resources)
         : m_Scene(scene) {
+        m_Replay = std::make_unique<ReplayRun>();
         m_Physics = std::make_unique<PhysicsWorld>();
         m_Nav = std::make_unique<NavGrid>();
         m_Fog = std::make_unique<FogOfWar>();
@@ -161,6 +191,13 @@ namespace Engine {
             if (!m_Physics->HasCharacter(c)) return -1;
             return m_Physics->GetCharacterState(c).Grounded ? 1 : 0;
         };
+        {   // the same rolls (and IDs of spawned entities) when a replay plays this Start again
+            const bool seeded = m_Replay->Seeded;
+            const uint32_t seed = m_Replay->NextSeed();
+            m_Scripts->SetRandomSeed(seed);
+            if (seeded) m_Scene.SeedIDs(((uint64_t)seed << 32) ^ 0x9e3779b97f4a7c15ull);
+            else m_Scene.UnseedIDs();
+        }
         m_Scripts->Start(m_Scene);
         m_Scene.BuildStaticBatches();    // after on_create, which may build or change the level
         m_Running = true;
@@ -177,6 +214,7 @@ namespace Engine {
         m_Streams->Reset();              // what is streamed in stays in the scene (the caller restores or replaces it)
         m_Scene.GroundRay = nullptr;
         m_Scene.Grounded = nullptr;
+        m_Scene.UnseedIDs();             // (Start seeds again while a replay records or plays)
         m_Running = false;
     }
 
@@ -184,6 +222,55 @@ namespace Engine {
 
     void GameSession::Update(float dt, bool singleStep) {
         if (!m_Running) return;
+        ReplayRun& R = *m_Replay;
+        Campaign& c = *m_Campaign;
+        if (R.M == ReplayRun::Mode::Playing) {
+            // The replay's frames instead of the player: as many as the speed owes (all up to a seek target), but never
+            // past one that asked for a restart / load / level change (ApplyPending must carry it out first; a level
+            // change waits for the frame it was entered at when recorded)
+            const bool seeking = R.SkipTo > R.Frame;
+            if (!seeking) R.Acc += R.Speed;
+            int ran = 0;
+            const int frames = (int)R.Play.Frames.size();
+            while (R.Frame < frames && (seeking ? R.Frame < R.SkipTo && ran < 3000 : R.Acc >= 1.0)) {
+                if (c.Pending != PendingKind::None) {
+                    const bool levelLater = c.Pending == PendingKind::Level && R.NextLevel < R.Play.LevelFrames.size() &&
+                        R.Frame < R.Play.LevelFrames[R.NextLevel];
+                    if (!levelLater) break;
+                }
+                const ReplayFrame& f = R.Play.Frames[R.Frame];
+                m_Scripts->SetReplayInput(&f.In);
+                StepFrame(f.Dt, f.Single);
+                m_Scripts->SetReplayInput(nullptr);
+                R.Frame++;
+                R.Time += f.Single ? 1.0 / 60.0 : f.Dt;
+                if (!seeking) R.Acc -= 1.0;
+                ran++;
+                if (R.Frame % Replay::kCheckEvery == 0) {
+                    const size_t i = (size_t)(R.Frame / Replay::kCheckEvery - 1);
+                    if (i < R.Play.Checks.size() && R.Desync < 0 && ReplayStateHash(m_Scene) != R.Play.Checks[i]) {
+                        R.Desync = R.Frame - 1;
+                        ENGINE_WARN("Replay {}: the game went its own way at frame {} ({:.2f} s): the scene differs from the recording",
+                                    R.Play.Name, R.Desync, R.Time);
+                        m_Scripts->EmitEvent("replay_desync", { { "frame", R.Desync }, { "time", R.Time } });
+                    }
+                }
+                if (!m_Running) break;
+            }
+            if (seeking && R.Frame >= R.SkipTo) { R.SkipTo = -1; R.Acc = 0.0; }
+            if (R.Frame >= frames && c.Pending == PendingKind::None) EndPlayback(false);
+            return;
+        }
+        StepFrame(dt, singleStep);
+        if (R.M == ReplayRun::Mode::Recording) {
+            R.Rec.Frames.push_back(ReplayFrame{ dt, singleStep, m_Scripts->LastInput() });
+            R.Frame++;
+            R.Time += singleStep ? 1.0 / 60.0 : dt;
+            if (R.Frame % Replay::kCheckEvery == 0) R.Rec.Checks.push_back(ReplayStateHash(m_Scene));
+        }
+    }
+
+    void GameSession::StepFrame(float dt, bool singleStep) {
         const float realDt = singleStep ? 1.0f / 60.0f : dt;
         m_Campaign->PlayTime += realDt;                    // play time is the player's: unscaled
         // scene.time_scale / scene.hitstop slow animation, scripts and physics alike (a single step stays one step)
@@ -198,7 +285,7 @@ namespace Engine {
         { PROFILE_SCOPE("Navigation"); UpdateNavigation(realDt); }
         m_Scripts->DispatchCollisions(m_Scene);            // on_collision_* / on_trigger_*
         { PROFILE_SCOPE("Audio"); m_Audio->Update(m_Scene, realDt); }   // entity sounds follow their transforms (occlusion: real time)
-        if (m_Scripts->ConsumeRestartRequest()) RequestRestart();   // scene.restart(): next frame
+        if (m_Scripts->ConsumeRestartRequest()) m_Campaign->Pending = PendingKind::Restart;   // scene.restart(): next frame (a replay plays it too)
     }
 
     // Level geometry changed (static bodies added, removed or moved; NavObstacle bodies moving): bake those parts of the
@@ -237,6 +324,8 @@ namespace Engine {
     // ------------------------------------------------------------------ campaign
     void GameSession::NewGame(const std::string& levelFile) {
         Campaign& c = *m_Campaign;
+        if (m_Replay->M == ReplayRun::Mode::Recording) FinishRecording();   // (kept: it can still be saved)
+        else if (m_Replay->Busy()) EndPlayback(true);
         c.Level = levelFile;
         c.Entry.clear();
         c.PlayTime = 0.0f;
@@ -298,7 +387,12 @@ namespace Engine {
     bool GameSession::Arrived() const { return m_Campaign->Arrived; }
     float GameSession::PlayTime() const { return m_Campaign->PlayTime; }
 
-    void GameSession::RequestRestart() { m_Campaign->Pending = PendingKind::Restart; }
+    void GameSession::RequestRestart() {
+        // The app's restart (the pause menu): not part of the recorded play, so it ends a recording or a replay
+        if (m_Replay->M == ReplayRun::Mode::Recording) FinishRecording();
+        else if (m_Replay->Busy()) EndPlayback(true);
+        m_Campaign->Pending = PendingKind::Restart;
+    }
 
     void GameSession::RequestLevel(const std::string& scene, const std::string& entry, const std::vector<uint64_t>& carry) {
         Campaign& c = *m_Campaign;
@@ -451,7 +545,12 @@ namespace Engine {
         Campaign& c = *m_Campaign;
         // A level change waits until its files are read (the level being left keeps playing meanwhile). A save loads on
         // the next frame as it always did (scripts rely on it), taking what was read so far and reading the rest then.
-        if (c.Pending == PendingKind::Level && m_Running && !c.PendingFile.empty() &&
+        ReplayRun& R = *m_Replay;
+        if (R.M == ReplayRun::Mode::Playing && c.Pending == PendingKind::Level) {
+            // A replay enters a level at the frame the recording did, whatever the files' reading takes
+            if (R.NextLevel < R.Play.LevelFrames.size() && R.Frame < R.Play.LevelFrames[R.NextLevel]) return false;
+        }
+        else if (c.Pending == PendingKind::Level && m_Running && !c.PendingFile.empty() &&
             AssetPrefetch::Progress(c.PendingFile) >= 0.0f && !AssetPrefetch::Ready(c.PendingFile))
             return false;
         const PendingKind what = c.Pending;
@@ -460,7 +559,29 @@ namespace Engine {
         if (what == PendingKind::None || !m_Running) return false;
 
         json enter, pendingOutdated;          // pendingOutdated: a loaded save whose levels changed since
-        if (what == PendingKind::Restart) {
+        const ReplayRun::Mode starting = R.M;
+        if (what == PendingKind::Restart && starting == ReplayRun::Mode::RecordPending) {
+            // A recording starts here: the level as it was entered, the levels visited before and a seed for every Start
+            enter = c.EntryState;
+            R.Rec = Replay{};
+            R.Rec.Entry = enter;
+            R.Rec.Visited = c.Visited;
+            R.Rec.PlayTime = c.PlayTime;
+            R.Rec.Level = enter.value("level", std::string());
+            R.Rec.Created = NowString();
+            R.Rec.Seed = R.Rd();
+            R.HasRec = false;
+            R.SeedBase = R.Rec.Seed; R.SeedCount = 0; R.Seeded = true;
+            m_Scripts->SetDeterministic(true);
+        }
+        else if (what == PendingKind::Restart && starting == ReplayRun::Mode::PlayPending) {
+            enter = R.Play.Entry;             // where the recording started
+            c.Visited = R.Play.Visited;
+            c.PlayTime = R.Play.PlayTime;
+            R.SeedBase = R.Play.Seed; R.SeedCount = 0; R.Seeded = true;
+            m_Scripts->SetDeterministic(true);
+        }
+        else if (what == PendingKind::Restart) {
             enter = c.EntryState;
         }
         else if (what == PendingKind::Level) {
@@ -526,6 +647,20 @@ namespace Engine {
         }
         const bool entered = EnterLevel(enter, settings);
         if (entered) m_LoadEntered = what == PendingKind::Load ? 2 : 1;
+        if (starting == ReplayRun::Mode::RecordPending && what == PendingKind::Restart) {
+            R.M = ReplayRun::Mode::Recording;
+            R.Frame = 0; R.Time = 0.0;
+            ENGINE_INFO("Recording a replay of {}", R.Rec.Level.empty() ? std::string("(unsaved scene)") : R.Rec.Level);
+        }
+        else if (starting == ReplayRun::Mode::PlayPending && what == PendingKind::Restart) {
+            R.M = ReplayRun::Mode::Playing;
+            R.Frame = 0; R.Time = 0.0; R.Acc = 0.0; R.NextLevel = 0; R.Desync = -1;
+            ENGINE_INFO("Playing the replay {} ({} frames, {:.1f} s)", R.Play.Name, R.Play.Frames.size(), R.Play.Length());
+        }
+        else if (what == PendingKind::Level) {
+            if (R.M == ReplayRun::Mode::Recording) R.Rec.LevelFrames.push_back(R.Frame);
+            else if (R.M == ReplayRun::Mode::Playing) R.NextLevel++;
+        }
         if (entered && !pendingOutdated.is_null()) m_Scripts->EmitEvent("save_outdated", pendingOutdated);   // after Start: the new scripts get it
         return entered;
     }
@@ -631,6 +766,166 @@ namespace Engine {
             if (m_LoadUp >= s.MinTime) m_LoadAlpha = s.Fade > 0.0f ? std::max(m_LoadAlpha - dt / s.Fade, 0.0f) : 0.0f;
         }
         return m_LoadAlpha;
+    }
+
+    // ------------------------------------------------------------------ replays
+    void GameSession::FinishRecording() {
+        ReplayRun& R = *m_Replay;
+        if (R.M != ReplayRun::Mode::Recording && R.M != ReplayRun::Mode::RecordPending) return;
+        const bool had = R.M == ReplayRun::Mode::Recording;
+        R.M = ReplayRun::Mode::Off;
+        R.Seeded = false;
+        m_Scripts->SetDeterministic(false);
+        R.HasRec = had;
+        m_Scene.UnseedIDs();
+        if (had) ENGINE_INFO("Recorded a replay: {} frames, {:.1f} s", R.Rec.Frames.size(), R.Rec.Length());
+    }
+
+    void GameSession::EndPlayback(bool stopped) {
+        ReplayRun& R = *m_Replay;
+        if (R.M != ReplayRun::Mode::Playing && R.M != ReplayRun::Mode::PlayPending) return;
+        const bool played = R.M == ReplayRun::Mode::Playing;
+        R.M = ReplayRun::Mode::Off;
+        R.Seeded = false;
+        R.SkipTo = -1;
+        m_Scripts->SetReplayInput(nullptr);
+        m_Scene.UnseedIDs();
+        m_Scripts->SetDeterministic(false);
+        if (!played) return;
+        ENGINE_INFO("Replay {} {} at frame {}{}", R.Play.Name, stopped ? "stopped" : "ended", R.Frame,
+                    R.Desync >= 0 ? " (it went its own way at frame " + std::to_string(R.Desync) + ")" : std::string());
+        m_Scripts->EmitEvent("replay_ended", { { "name", R.Play.Name }, { "frames", R.Frame }, { "desync", R.Desync }, { "stopped", stopped } });
+    }
+
+    json GameSession::ReplayCall(const std::string& op, const json& args) {
+        ReplayRun& R = *m_Replay;
+        Campaign& c = *m_Campaign;
+        using Mode = ReplayRun::Mode;
+        const fs::path dir = fs::path(c.SaveDir) / "Replays";
+        auto pathOf = [&](const std::string& name) { return dir / (name + ".mdbreplay"); };
+        auto save = [&](const json& a) -> json {
+            const std::string name = a.value("save", std::string());
+            if (!ValidSlot(name)) return { { "error", "a replay name is 1..40 letters, digits, _ or -" } };
+            if (!R.HasRec) return { { "error", "no recording to save" } };
+            if (c.SaveDir.empty()) return { { "error", "no save directory" } };
+            R.Rec.Name = name;
+            if (a.contains("meta")) R.Rec.Meta = a["meta"];
+            std::error_code ec;
+            fs::create_directories(dir, ec);
+            const fs::path file = pathOf(name), tmp = file.string() + ".tmp";
+            {
+                std::ofstream out(tmp, std::ios::binary);
+                if (!out) return { { "error", "can't write " + file.string() } };
+                out << R.Rec.ToJson().dump();
+            }
+            fs::rename(tmp, file, ec);
+            if (ec) { fs::remove(tmp, ec); return { { "error", "can't replace " + file.string() } }; }
+            ENGINE_INFO("Saved the replay {} ({} frames)", file.string(), R.Rec.Frames.size());
+            return { { "path", file.generic_string() } };
+        };
+
+        if (op == "state") {
+            const bool rec = R.M == Mode::Recording || R.M == Mode::RecordPending;
+            const Replay& r = rec ? R.Rec : R.Play;
+            const char* mode = R.M == Mode::Recording ? "recording" : R.M == Mode::Playing ? "playing" : R.M == Mode::Off ? "off" : "starting";
+            json s = { { "mode", mode }, { "frame", R.Frame }, { "time", R.Time }, { "speed", R.Speed }, { "desync", R.Desync },
+                       { "recorded", R.HasRec ? (int)R.Rec.Frames.size() : 0 }, { "seeking", R.SkipTo > R.Frame } };
+            if (R.M != Mode::Off) {
+                s["frames"] = (int)r.Frames.size();
+                s["length"] = rec ? R.Time : (double)r.Length();
+                s["name"] = r.Name; s["level"] = r.Level; s["created"] = r.Created; s["meta"] = r.Meta; s["tag"] = rec ? "" : R.Tag;
+            }
+            else { s["frames"] = 0; s["length"] = 0.0; }
+            return s;
+        }
+        if (op == "record") {               // (on_create may ask, before the session counts as running: the restart comes later)
+            if (R.Busy()) return { { "error", R.M == Mode::Recording ? "already recording" : "a replay is playing" } };
+            R.M = Mode::RecordPending;
+            c.Pending = PendingKind::Restart;     // records from the level's start (next frame)
+            return json::object();
+        }
+        if (op == "stop_record") {
+            if (R.M != Mode::Recording && R.M != Mode::RecordPending) return { { "error", "not recording" } };
+            FinishRecording();
+            json r = { { "frames", (int)R.Rec.Frames.size() }, { "length", R.Rec.Length() } };
+            if (args.contains("save")) {
+                json s = save(args);
+                if (s.contains("error")) return s;
+                r["path"] = s["path"];
+            }
+            else if (args.contains("meta")) R.Rec.Meta = args["meta"];
+            return r;
+        }
+        if (op == "save") return save(args);
+        if (op == "play") {
+            if (R.M == Mode::Recording || R.M == Mode::RecordPending) return { { "error", "recording: stop it first" } };
+            const std::string name = args.value("name", std::string());
+            if (!ValidSlot(name)) return { { "error", "a replay name is 1..40 letters, digits, _ or -" } };
+            json j;
+            if (!ReadJson(pathOf(name), j)) return { { "error", "can't read " + pathOf(name).generic_string() } };
+            Replay rp;
+            std::string err;
+            if (!rp.FromJson(j, err)) return { { "error", name + ": " + err } };
+            rp.Name = name;
+            R.Play = std::move(rp);
+            R.Speed = std::clamp(args.value("speed", 1.0f), 0.05f, 16.0f);
+            R.Tag = args.value("tag", std::string());
+            R.SkipTo = -1;
+            if (args.contains("from")) {
+                const double to = args["from"].get<double>();
+                double t = 0.0;
+                int f = 0;
+                while (f < (int)R.Play.Frames.size() && t < to) { t += R.Play.Frames[f].Single ? 1.0 / 60.0 : R.Play.Frames[f].Dt; f++; }
+                R.SkipTo = f;
+            }
+            R.M = Mode::PlayPending;
+            c.Pending = PendingKind::Restart;
+            return json::object();
+        }
+        if (op == "stop") {
+            if (R.M == Mode::Playing || R.M == Mode::PlayPending) EndPlayback(true);
+            return json::object();
+        }
+        if (op == "seek") {
+            if (R.M != Mode::Playing) return { { "error", "no replay is playing" } };
+            const double to = args.value("time", 0.0);
+            double t = 0.0;
+            int f = 0;
+            while (f < (int)R.Play.Frames.size() && t < to) { t += R.Play.Frames[f].Single ? 1.0 / 60.0 : R.Play.Frames[f].Dt; f++; }
+            R.SkipTo = f;                         // from the start again, then fast up to there
+            R.M = Mode::PlayPending;
+            c.Pending = PendingKind::Restart;
+            m_Scripts->SetReplayInput(nullptr);
+            return json::object();
+        }
+        if (op == "speed") {
+            if (args.contains("speed")) R.Speed = std::clamp(args["speed"].get<float>(), 0.05f, 16.0f);
+            return { { "speed", R.Speed } };
+        }
+        if (op == "list") {
+            json list = json::array();
+            std::vector<std::pair<fs::file_time_type, json>> found;
+            std::error_code ec;
+            if (fs::is_directory(dir, ec))
+                for (const auto& e : fs::directory_iterator(dir, ec)) {
+                    if (e.path().extension() != ".mdbreplay") continue;
+                    json j;
+                    if (!ReadJson(e.path(), j) || j.value("format", std::string()) != "mdb-replay") continue;
+                    found.emplace_back(e.last_write_time(ec), json{ { "name", e.path().stem().string() }, { "level", j.value("level", std::string()) },
+                        { "length", j.value("length", 0.0) }, { "frames", j.contains("frames") ? (int)j["frames"].size() : 0 },
+                        { "created", j.value("created", std::string()) }, { "meta", j.value("meta", json::object()) } });
+                }
+            std::sort(found.begin(), found.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+            for (auto& f : found) list.push_back(std::move(f.second));
+            return { { "replays", list } };
+        }
+        if (op == "delete") {
+            const std::string name = args.value("name", std::string());
+            if (!ValidSlot(name)) return { { "deleted", false } };
+            std::error_code ec;
+            return { { "deleted", fs::remove(pathOf(name), ec) } };
+        }
+        return { { "error", "unknown operation " + op } };
     }
 
 } // namespace Engine
