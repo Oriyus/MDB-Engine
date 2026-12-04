@@ -49,6 +49,7 @@ namespace Engine {
                 p.FontRegular = j["fonts"].value("regular", std::string());
                 p.FontBold = j["fonts"].value("bold", std::string());
                 p.FontCjk = j["fonts"].value("cjk", std::string());
+                p.FontRtl = j["fonts"].value("rtl", std::string());
             }
             if (j.contains("loadingScreen") && j["loadingScreen"].is_object()) {
                 const auto& l = j["loadingScreen"];
@@ -85,11 +86,12 @@ namespace Engine {
         if (AllAssets) j["allAssets"] = true;
         if (!WebTextures) j["webTextures"] = false;
         if (!Language.empty()) j["language"] = Language;
-        if (!FontRegular.empty() || !FontBold.empty() || !FontCjk.empty()) {
+        if (!FontRegular.empty() || !FontBold.empty() || !FontCjk.empty() || !FontRtl.empty()) {
             j["fonts"] = nlohmann::json::object();
             if (!FontRegular.empty()) j["fonts"]["regular"] = FontRegular;
             if (!FontBold.empty()) j["fonts"]["bold"] = FontBold;
             if (!FontCjk.empty()) j["fonts"]["cjk"] = FontCjk;
+            if (!FontRtl.empty()) j["fonts"]["rtl"] = FontRtl;
         }
         {   // only what differs from the defaults
             const LoadingScreen d;

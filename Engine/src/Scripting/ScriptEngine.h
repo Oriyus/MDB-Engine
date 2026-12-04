@@ -95,6 +95,8 @@ namespace Engine {
         bool Hovered = false, Pressed = false;   // buttons, for drawing
         bool Regular = false;               // text: the regular font (default: bold)
         bool Shadow = true;                 // text: a soft drop shadow
+        bool Raw = false;                   // text: already in display order (laid-out UI); else right-to-left text is
+                                            // shaped and reordered when drawn (TextShaping)
         float Thickness = 1.0f;             // border width in pixels at 720p
         float Slice = 0.0f;                 // image: 9-slice frame, this many texture pixels kept unstretched on each side
         float Rotation = 0.0f;              // map / shape: radians, clockwise on screen

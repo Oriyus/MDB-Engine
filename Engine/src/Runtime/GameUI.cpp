@@ -3,6 +3,7 @@
 #include "Renderer/Texture.h"
 #include "Core/Log.h"
 #include "Runtime/Localization.h"
+#include "Runtime/TextShaping.h"
 #include "Core/Project.h"
 #include <glad/glad.h>
 #include <cmath>
@@ -40,7 +41,7 @@ namespace Engine {
     WideGlyphs FindWideGlyphs(const std::string& assetDir) {
         WideGlyphs g;
         if (assetDir.empty()) return g;
-        std::set<uint32_t> cjk, hangul;
+        std::set<uint32_t> cjk, hangul, rtl;
         namespace fs = std::filesystem;
         std::error_code ec;
         for (const char* folder : { "Localization", "Dialogues", "UI" }) {
@@ -52,14 +53,34 @@ namespace Engine {
                 const std::string s((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
                 for (size_t i = 0; i < s.size();) {
                     const unsigned char c = (unsigned char)s[i];
-                    if (c < 0xE1) { i++; continue; }  // below U+1000: not wide (and cheap to skip)
+                    if (c < 0xE1 && (c < 0xD6 || c > 0xDB)) { i++; continue; }  // below U+1000 (but Hebrew / Arabic): not wide
                     unsigned int cp = 0;
                     const int n = ImTextCharFromUtf8(&cp, s.c_str() + i, s.c_str() + s.size());
                     i += n > 0 ? n : 1;
+                    if ((cp >= 0x0590 && cp <= 0x06FF) || (cp >= 0xFB1D && cp <= 0xFDFF) || (cp >= 0xFE70 && cp <= 0xFEFF)) { rtl.insert(cp); continue; }
                     if (IsHangul(cp)) hangul.insert(cp);
                     else if (IsCjk(cp)) cjk.insert(cp);
                 }
             }
+        }
+        if (!rtl.empty()) {
+            bool hebrew = false, arabic = false;
+            for (uint32_t c : rtl) { if (c < 0x0600 || (c >= 0xFB1D && c <= 0xFB4F)) hebrew = true; else arabic = true; }
+            std::set<uint32_t> all;
+            (void)hebrew;                    // Hebrew is small (112): with any right-to-left text, so names typed at run time show
+            for (uint32_t c = 0x0590; c <= 0x05FF; c++) all.insert(c);
+            if (arabic) {
+                for (uint32_t c = 0x0600; c <= 0x06FF; c++) all.insert(c);
+                // every joined form the shaper may draw (strings made at run time: names, counts)
+                for (uint32_t c = 0xFE70; c <= 0xFEFC; c++) all.insert(c);
+                for (uint32_t c : { 0xFB50u, 0xFB51u, 0xFB56u, 0xFB57u, 0xFB58u, 0xFB59u, 0xFB7Au, 0xFB7Bu, 0xFB7Cu, 0xFB7Du, 0xFB8Au, 0xFB8Bu,
+                                    0xFB8Eu, 0xFB8Fu, 0xFB90u, 0xFB91u, 0xFB92u, 0xFB93u, 0xFB94u, 0xFB95u, 0xFB9Eu, 0xFB9Fu, 0xFBA6u, 0xFBA7u,
+                                    0xFBA8u, 0xFBA9u, 0xFBAAu, 0xFBABu, 0xFBACu, 0xFBADu, 0xFBAEu, 0xFBAFu, 0xFBFCu, 0xFBFDu, 0xFBFEu, 0xFBFFu })
+                    all.insert(c);
+            }
+            for (uint32_t c : rtl) all.insert(c);
+            AddRanges(g.Rtl, all);
+            g.Count += all.size();
         }
         if (cjk.empty() && hangul.empty()) return g;
         for (uint32_t c : cjk) if (c >= 0x3040 && c <= 0x30FF) g.Kana = true;
@@ -68,13 +89,13 @@ namespace Engine {
         for (uint32_t c = 0xFF01; c <= 0xFF65; c++) cjk.insert(c);
         if (g.Kana) for (uint32_t c = 0x3041; c <= 0x30FF; c++) cjk.insert(c);
         if (!hangul.empty()) for (uint32_t c = 0x3131; c <= 0x318E; c++) hangul.insert(c);
-        g.Count = cjk.size() + hangul.size();
+        g.Count += cjk.size() + hangul.size();
         AddRanges(g.Cjk, cjk);
         AddRanges(g.Hangul, hangul);
         return g;
     }
 
-    int MergeWideGlyphs(const WideGlyphs& glyphs, float size, bool bold, const std::string& cjkFile) {
+    int MergeWideGlyphs(const WideGlyphs& glyphs, float size, bool bold, const std::string& cjkFile, const std::string& rtlFile) {
         if (glyphs.Empty()) return 0;
         // ImGui keeps pointers to the ranges and font data until the atlas is built: both live here for good
         static std::deque<std::vector<ImWchar>> ranges;
@@ -107,7 +128,9 @@ namespace Engine {
 #ifdef __EMSCRIPTEN__
         merge(glyphs.Cjk, { cjkFile });
         merge(glyphs.Hangul, { cjkFile });
+        merge(glyphs.Rtl, { rtlFile });
 #else
+        merge(glyphs.Rtl, { rtlFile, std::string("C:/Windows/Fonts/") + (bold ? "segoeuib.ttf" : "segoeui.ttf"), std::string("C:/Windows/Fonts/") + (bold ? "tahomabd.ttf" : "tahoma.ttf"), std::string("C:/Windows/Fonts/") + "arial.ttf" });
         const std::string w = "C:/Windows/Fonts/";
         const std::string ja = w + (bold ? "YuGothB.ttc" : "YuGothM.ttc"), zh = w + (bold ? "msyhbd.ttc" : "msyh.ttc");
         if (glyphs.Kana) merge(glyphs.Cjk, { cjkFile, ja, zh, w + "msgothic.ttc" });
@@ -118,7 +141,7 @@ namespace Engine {
     }
 
     UIFonts LoadGameFonts(const std::string& regularFile, const std::string& boldFile, const std::string& assetDir,
-                          const std::string& cjkFile) {
+                          const std::string& cjkFile, const std::string& rtlFile) {
         const WideGlyphs wide = FindWideGlyphs(assetDir);
         ImGuiIO& io = ImGui::GetIO();
         if (io.Fonts->Fonts.empty()) io.Fonts->AddFontDefault();
@@ -139,8 +162,8 @@ namespace Engine {
                     // the project's Chinese / Japanese / Korean characters, into this font (each merge goes into the
                     // font added last)
                     static bool warned = false;
-                    if (font && !wide.Empty() && MergeWideGlyphs(wide, 64.0f, chosen != nullptr, cjkFile) == 0 && !std::exchange(warned, true))
-                        ENGINE_WARN("The texts use {} CJK characters but no font has them (project.json fonts.cjk names one)", wide.Count);
+                    if (font && !wide.Empty() && MergeWideGlyphs(wide, 64.0f, chosen != nullptr, cjkFile, rtlFile) == 0 && !std::exchange(warned, true))
+                        ENGINE_WARN("The texts use {} CJK / Arabic / Hebrew characters but no font has them (project.json fonts.cjk / fonts.rtl name one)", wide.Count);
                     return font;
                 }
             return nullptr;
@@ -241,8 +264,13 @@ namespace Engine {
                 if (!it.Regular && fonts.BoldLarge && px > kLargeFrom
                     && std::all_of(it.Text.begin(), it.Text.end(), [](char c) { return (unsigned char)c < 0x80; }))
                     font = fonts.BoldLarge;
-                if (Localization::NeedsExpand(it.Text))           // positional ui.text: {@key} (Localization)
-                    DrawLabel(dl, font, px, at(it.X, it.Y), it.Align, Localization::Get().Expand(it.Text), it.Color, it.Alpha, it.Shadow);
+                if (Localization::NeedsExpand(it.Text) || (!it.Raw && TextShaping::HasRtl(it.Text))) {
+                    // positional ui.text: {@key} (Localization), right-to-left letters joined and put in display order
+                    // (laid-out text comes Raw: UILayout has done both)
+                    std::string s = Localization::NeedsExpand(it.Text) ? Localization::Get().Expand(it.Text) : it.Text;
+                    if (!it.Raw) s = TextShaping::Visual(s);
+                    DrawLabel(dl, font, px, at(it.X, it.Y), it.Align, s, it.Color, it.Alpha, it.Shadow);
+                }
                 else
                     DrawLabel(dl, font, px, at(it.X, it.Y), it.Align, it.Text, it.Color, it.Alpha, it.Shadow);
                 break;

@@ -59,6 +59,7 @@
 #include "Network/NetSession.h"
 #include "Renderer/LightProbeVolumes.h"
 #include "Scene/Water.h"
+#include "Runtime/TextShaping.h"
 #include <typeinfo>
 #include <unordered_map>
 #include <unordered_set>
@@ -2452,6 +2453,24 @@ namespace Engine {
             return std::make_tuple(s.x, s.y);
         });
         ui.set_function("has_glyphs", [this](const std::string& text, sol::optional<bool> bold) { return UIC.HasGlyphs(text, bold.value_or(false)); });
+        // Right-to-left text (Runtime/TextShaping): ui.visual(text [, "ltr" | "rtl"]) = what is drawn (Arabic letters
+        // joined, every line in display order); ui.text_direction(text) = its first strong letter's ("ltr" / "rtl" /
+        // "neutral")
+        auto dirArg = [](const sol::optional<std::string>& d) {
+            if (!d || *d == "auto") return TextShaping::Direction::Neutral;
+            if (*d == "ltr") return TextShaping::Direction::LeftToRight;
+            if (*d == "rtl") return TextShaping::Direction::RightToLeft;
+            throw std::runtime_error("unknown direction '" + *d + "' (ltr, rtl, auto)");
+        };
+        ui.set_function("visual", [dirArg](const std::string& text, sol::optional<std::string> dir) {
+            const std::string& s = Localization::NeedsExpand(text) ? Localization::Get().Expand(text) : text;
+            return TextShaping::Visual(s, dirArg(dir));
+        });
+        ui.set_function("shape_arabic", [](const std::string& text) { return TextShaping::ShapeArabic(text); });
+        ui.set_function("text_direction", [](const std::string& text) {
+            const TextShaping::Direction d = TextShaping::FirstStrong(Localization::NeedsExpand(text) ? Localization::Get().Expand(text) : text);
+            return std::string(d == TextShaping::Direction::RightToLeft ? "rtl" : d == TextShaping::Direction::LeftToRight ? "ltr" : "neutral");
+        });
         ui.set_function("simulate_pointer", [this](sol::optional<float> x, sol::optional<float> y, sol::optional<bool> down,
             sol::optional<float> wheel, sol::optional<bool> right) {
             if (!x) { SimPointer = false; return; }
@@ -5400,6 +5419,10 @@ namespace Engine {
         loc.set_function("expand", [](const std::string& text) { return Localization::Get().Expand(text); });
         loc.set_function("language", []() { return Localization::Get().Language(); });
         loc.set_function("default_language", []() { return Localization::Get().DefaultLanguage(); });
+        // "rtl" for languages written right to left (ar, he, fa, ur...), else "ltr"; the current language by default
+        loc.set_function("direction", [](sol::optional<std::string> lang) {
+            return std::string(TextShaping::IsRtlLanguage(lang.value_or(Localization::Get().Language())) ? "rtl" : "ltr");
+        });
         loc.set_function("set_language", [this](const std::string& code) {
             Localization& l = Localization::Get();
             const std::string before = l.Language();

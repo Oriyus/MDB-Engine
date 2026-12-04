@@ -27,8 +27,9 @@ namespace Engine {
     // scaled. Call before the first ImGui frame (it adds to the font atlas). Keeps the default font first.
     // assetDir: the project's Assets, whose texts are searched for Chinese / Japanese / Korean characters
     // (FindWideGlyphs); cjkFile: the project's font for them (full path; "" = Windows' own, none on the web).
+    // rtlFile: the project's font for Arabic / Hebrew (full path; "" = Segoe UI / Tahoma / Arial on Windows, none on the web).
     UIFonts LoadGameFonts(const std::string& regularFile = {}, const std::string& boldFile = {},
-                          const std::string& assetDir = {}, const std::string& cjkFile = {});
+                          const std::string& assetDir = {}, const std::string& cjkFile = {}, const std::string& rtlFile = {});
 
     // CJK text: baking every ideograph at 64 px would take an atlas of hundreds of MB, so the fonts get only the
     // characters the project's texts use: every *.json under Assets/Localization (tables and localized files),
@@ -37,7 +38,10 @@ namespace Engine {
     // added while running shows them after a restart.
     struct WideGlyphs {
         std::vector<ImWchar> Cjk, Hangul;    // ImGui range lists (pairs, 0-terminated); empty = none
-        size_t Count = 0;                    // characters in both
+        // Arabic / Hebrew (any of their letters in the texts): the whole Hebrew block, the Arabic block, and the
+        // presentation forms the shaper draws (TextShaping::ShapeArabic) for the Arabic letters used
+        std::vector<ImWchar> Rtl;
+        size_t Count = 0;                    // characters in all of them
         bool Kana = false;                   // Japanese text: a Japanese font first (Han characters are drawn per region)
         bool Empty() const { return Count == 0; }
     };
@@ -45,7 +49,7 @@ namespace Engine {
     // Merges them into the font added to the atlas last, at `size`, from cjkFile if it exists, else (Windows) Yu Gothic /
     // Microsoft YaHei (Japanese text: Yu Gothic first) and Malgun Gothic for Hangul, bold faces for bold. Returns how
     // many of the two sets found a font (0..2). Font files are read once and shared by every merge.
-    int MergeWideGlyphs(const WideGlyphs& glyphs, float size, bool bold, const std::string& cjkFile = {});
+    int MergeWideGlyphs(const WideGlyphs& glyphs, float size, bool bold, const std::string& cjkFile = {}, const std::string& rtlFile = {});
     inline ImFont* LoadGameFont() { return LoadGameFonts().Bold; }   // the older call
 
     // Images for ui.image, loaded on first use from the asset folder and kept. Loaded as plain

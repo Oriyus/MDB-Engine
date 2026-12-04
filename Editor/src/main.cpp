@@ -262,7 +262,8 @@ public:
             {   // the project's Chinese / Japanese / Korean characters too (String Tables, dialogues, the Console)
                 const auto& project = Projects::Current();
                 MergeWideGlyphs(FindWideGlyphs(project.AssetDir()), 17.0f, false,
-                                project.FontCjk.empty() ? std::string() : project.AssetDir() + project.FontCjk);
+                                project.FontCjk.empty() ? std::string() : project.AssetDir() + project.FontCjk,
+                                project.FontRtl.empty() ? std::string() : project.AssetDir() + project.FontRtl);
             }
             if (std::filesystem::exists("C:/Windows/Fonts/consola.ttf"))
                 m_MonoFont = io.Fonts->AddFontFromFileTTF("C:/Windows/Fonts/consola.ttf", 15.0f);
@@ -272,7 +273,8 @@ public:
             const auto& project = Projects::Current();
             m_GameFonts = LoadGameFonts(project.FontRegular.empty() ? std::string() : project.AssetDir() + project.FontRegular,
                                         project.FontBold.empty() ? std::string() : project.AssetDir() + project.FontBold,
-                                        project.AssetDir(), project.FontCjk.empty() ? std::string() : project.AssetDir() + project.FontCjk);
+                                        project.AssetDir(), project.FontCjk.empty() ? std::string() : project.AssetDir() + project.FontCjk,
+                                        project.FontRtl.empty() ? std::string() : project.AssetDir() + project.FontRtl);
         }
         m_Session->Scripts().SetUIFonts(m_GameFonts.Bold, m_GameFonts.Regular);   // ui.label measures with them
         m_UIEditor.SetFonts(m_GameFonts);   // the UI Editor previews layouts with the game's fonts

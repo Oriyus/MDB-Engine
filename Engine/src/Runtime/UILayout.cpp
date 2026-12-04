@@ -1,6 +1,7 @@
 #include "Runtime/UILayout.h"
 #include "Core/Input.h"
 #include "Runtime/Localization.h"
+#include "Runtime/TextShaping.h"
 
 #include <imgui.h>
 #include <algorithm>
@@ -462,6 +463,7 @@ namespace Engine {
         t.Regular = !bold;
         t.Shadow = shadow;
         t.Align = align;
+        t.Raw = true;                        // laid out here: shaped and ordered already (text fields: as typed)
     }
 
     void UIContext::EmitImage(const std::string& path, float x, float y, float w, float h, const glm::vec3& color,
@@ -600,7 +602,7 @@ namespace Engine {
     bool UIContext::HasGlyphs(const std::string& source, bool bold) {
         ImFont* font = FontFor(bold);
         if (!font || !font->ContainerAtlas || !font->ContainerAtlas->IsBuilt()) return false;
-        const std::string& text = Localization::NeedsExpand(source) ? Localization::Get().Expand(source) : source;
+        const std::string text = TextShaping::ShapeArabic(Localization::NeedsExpand(source) ? Localization::Get().Expand(source) : source);
         for (size_t i = 0; i < text.size();) {
             const uint32_t c = ReadCp(text, i);
             if (c == ' ' || c == '\n' || c == '\t') continue;
@@ -618,6 +620,22 @@ namespace Engine {
         const glm::vec3 base = o.HasColor ? o.Color : (o.Muted ? Theme.MutedColor : Theme.TextColor);
         std::vector<Piece> pieces = SplitWide(ParseMarkup(text, base, o.Bold));
         if (pieces.empty()) return glm::vec2(0.0f);
+        // Right-to-left text (TextShaping): Arabic letters joined per word before measuring (the logical order is kept
+        // for wrapping); each paragraph's direction from its first strong letter; lines reordered for display below
+        const bool bidi = TextShaping::HasRtl(text);
+        std::vector<TextShaping::Direction> paraDir;          // per piece: its paragraph's direction
+        if (bidi) {
+            for (Piece& p : pieces) if (!p.Newline) p.Text = TextShaping::ShapeArabic(p.Text);
+            paraDir.resize(pieces.size());
+            for (size_t i = 0; i < pieces.size();) {
+                size_t j = i;
+                std::string para;
+                while (j < pieces.size() && !pieces[j].Newline) { para += pieces[j].Text; para += ' '; j++; }
+                const TextShaping::Direction d = TextShaping::FirstStrong(para);
+                for (size_t k = i; k <= j && k < pieces.size(); k++) paraDir[k] = d;
+                i = j + 1;
+            }
+        }
         for (Piece& p : pieces) p.Width = p.Newline ? 0.0f : Measure(p.Text, size, p.Bold);
         const float space = Measure(" ", size, false);
         const float lineH = size * kLineSpacing;
@@ -651,8 +669,42 @@ namespace Engine {
         if (emit) {
             const float boxW = width > 0.0f ? width : maxW;
             for (size_t l = 0; l < lines.size(); l++) {
-                float cx = x + (boxW - widths[l]) * 0.5f * (float)o.Align;
+                const bool rtlLine = bidi && !lines[l].empty() && paraDir[lines[l][0]] == TextShaping::Direction::RightToLeft;
+                const int align = rtlLine && o.Align == 0 ? 2 : o.Align;     // the start of a right-to-left line is its right
+                float cx = x + (boxW - widths[l]) * 0.5f * (float)align;
                 const float cy = y + lineH * (float)l + (lineH - size) * 0.5f;
+                if (bidi) {
+                    // the line's characters in display order, then runs of one style left to right
+                    std::string logical;
+                    std::vector<int> owner;                    // per code point: its piece
+                    for (size_t k : lines[l]) {
+                        const Piece& p = pieces[k];
+                        if (p.SpaceBefore) { logical += ' '; owner.push_back((int)k); }
+                        for (size_t i = 0; i < p.Text.size(); i++)
+                            if (((unsigned char)p.Text[i] & 0xC0) != 0x80) owner.push_back((int)k);
+                        logical += p.Text;
+                    }
+                    std::vector<int> order;
+                    const std::u32string vis = TextShaping::Decode(TextShaping::VisualLine(logical,
+                        lines[l].empty() ? TextShaping::Direction::Neutral : paraDir[lines[l][0]], &order));
+                    std::u32string run;
+                    const Piece* style = nullptr;
+                    auto flush = [&]() {
+                        if (!style || run.empty()) return;
+                        const std::string s = TextShaping::Encode(run);
+                        EmitText(s, cx, cy, size, style->Color, o.Alpha, style->Bold, o.Shadow);
+                        cx += Measure(s, size, style->Bold);
+                        run.clear();
+                    };
+                    for (size_t i = 0; i < vis.size() && i < order.size(); i++) {
+                        const Piece* ps = &pieces[owner[order[i]]];
+                        if (style && (style->Color != ps->Color || style->Bold != ps->Bold) && vis[i] != U' ') { flush(); style = ps; }
+                        if (!style) style = ps;
+                        run.push_back(vis[i]);
+                    }
+                    flush();
+                    continue;
+                }
                 // Merge neighbours of one style into one item
                 std::string run;
                 float runX = cx;
@@ -970,10 +1022,13 @@ namespace Engine {
     void UIContext::Label(const std::string& text, const UITextOptions& o) {
         const float avail = o.Width > 0.0f ? o.Width : Avail();
         const float natural = LayoutText(text, 0, 0, 0, o, false).x;
-        float w = (o.Align != 0 || (o.Wrap && natural > avail)) ? avail : natural;
+        // right-to-left text starts on the right: it takes the width it has (not in a row: there it stays its size)
+        const bool rtl = o.Align == 0 && !m_Stack.empty() && m_Stack.back().K != Box::Kind::Row &&
+            TextShaping::FirstStrong(Localization::NeedsExpand(text) ? Localization::Get().Expand(text) : text) == TextShaping::Direction::RightToLeft;
+        float w = (o.Align != 0 || rtl || (o.Wrap && natural > avail)) ? avail : natural;
         const float h = LayoutText(text, 0, 0, o.Wrap ? w : 0.0f, o, false).y;
         const Rect r = Place(w, h);
-        LayoutText(text, r.X, r.Y, o.Wrap || o.Align != 0 ? w : 0.0f, o, true);
+        LayoutText(text, r.X, r.Y, o.Wrap || o.Align != 0 || rtl ? w : 0.0f, o, true);
         m_Last = r;
         m_LastId.clear();
     }

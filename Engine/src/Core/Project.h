@@ -50,6 +50,7 @@ namespace Engine {
         bool AllAssets = false;                // ship every asset, used or not
         bool WebTextures = true;               // web builds pack the BC7 texture cache
         std::string FontRegular, FontBold, FontCjk;     // under Assets ("" = the engine's fonts)
+        std::string FontRtl;                            // Arabic / Hebrew (fonts.rtl; "" = Windows' own, none on the web)
         std::string Language;                  // the default language of the string tables ("" = "en"; Runtime/Localization)
         LoadingScreen Loading;
 
