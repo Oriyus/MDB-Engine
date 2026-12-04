@@ -58,7 +58,10 @@ namespace Engine {
 
         void Bake(uint32_t equirectTexture, int mode, const PhysicalSky* phys = nullptr);   // mode 0 panorama, 1 procedural, 2 physical
         void DestroyMaps();
-        static void SetSkyUniforms(Shader& s, const PhysicalSky& p);
+    public:
+        static void SetSkyUniforms(Shader& s, const PhysicalSky& p);   // atmosphere.glsl's uniforms (also the clouds')
+        uint32_t EnvCube() const { return m_Env; }                   // the baked sky (0 = none yet)
+    private:
 
         std::string m_ShaderDir;
         std::unique_ptr<Shader> m_Sky;

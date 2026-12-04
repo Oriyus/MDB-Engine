@@ -606,8 +606,16 @@ local d = scene.sun_direction()      -- towards the sun at s.hour (below the hor
 local dir, color = scene.sun_light() -- the light the scene's sun gives: the direction it travels, colour x intensity
 local t = scene.sky_transmittance(d) -- the share of sunlight left after the atmosphere (r, g, b)
 local n = scene.render_stats().sky_bakes   -- physical sky bakes last frame</code></pre>
-<p>Example: <code>Scenes/day_night.json</code> (the terrain demo from late afternoon, a day every 4 minutes). Cost (Release, RTX 2060, 1600 x 900): the live sky 0.3 ms GPU where it shows; baking 4 times a second made no measurable difference to the frame time.</p>
-<p><b>Limits:</b> single scattering only (no light bouncing between air and ground), one flat cloud layer (no volumetric clouds, no cloud shadows on the ground), no moon phases, the sky is the same from any height in the level, and the volumetric fog keeps its own colour.</p>
+<p>Example: <code>Scenes/day_night.json</code> (the terrain demo from late afternoon, a day every 4 minutes, with volumetric clouds). Cost (Release, RTX 2060, 1600 x 900): the live sky 0.3 ms GPU where it shows; baking 4 times a second made no measurable difference to the frame time.</p>
+<h3>Volumetric clouds</h3>
+<p>With the physical sky on and some cloud cover, <b>Volumetric clouds</b> (Scene Settings &rsaquo; Sky and Time of Day) replace the flat painted layer with real clouds: a layer of air from <b>Cloud base</b> to base + <b>Layer depth</b> metres up, filled with billowing shapes from two tiling noise volumes, drifting with the scene wind. They are lit by the sun through themselves (bright edges facing it, grey undersides, a silver lining when you look towards it), take the sky's colour in their shadows, and far ones sink into the haze. Anything nearer than a cloud stays in front of it (mountains, and the whole level when the camera is below the layer). <b>Cloud cover</b> is how much of the sky they fill (patchy: some areas are cloudier than others), <b>Cloud density</b> how thick they are, <b>Cloud size</b> scales the shapes (1 = shapes repeat every 14 km: ordinary cumulus; smaller for a model world).</p>
+<p><b>Cloud shadows</b> fall on the ground and drift with the clouds: a top-down map of the sunlight the clouds let through, made every frame over 16 km round the camera (less for smaller clouds) and read by every lit surface and the volumetric fog's light shafts. The slider sets how dark they are (0 = none). The ambient light is baked with the flat layer's cover, so an overcast sky also dims the shade.</p>
+<pre><code class="lua">scene.sky{ physical = true, clouds = 0.45, cloud_density = 1, volumetric_clouds = true,
+           cloud_bottom = 1500, cloud_thickness = 1500, cloud_scale = 1, cloud_shadows = 0.75 }
+local light = scene.cloud_shadow(pos)   -- the share of sunlight the clouds let through there (1 = none in the way)
+local s = scene.render_stats()          -- s.clouds, s.cloud_shadows: 1 when drawn / made last frame</code></pre>
+<p>How it works: the clouds are marched at half resolution (48 jittered samples a ray, more towards the horizon, each lit by 6 samples towards the sun with three octaves of scattering), blended over frames like TAA (reprojected by the cloud's distance, clamped to the neighbourhood so moving clouds don't smear), then drawn over the sky with the cloud's own depth. Cost (Release, RTX 2060, 1600 x 900, <code>day_night.json</code>): about 0.7 ms of GPU time a frame, shadows included. The web build has the clouds but no cloud shadows (its 16 texture units are taken).</p>
+<p><b>Limits:</b> single scattering only (no light bouncing between air and ground), one cloud layer (no high cirrus over cumulus, no flying through a cloud's inside with detail: the march is coarse up close), cloud shadows on the desktop only and not on shader-graph materials, no moon phases, the sky is the same from any height in the level, and the volumetric fog keeps its own colour.</p>
 </section>
 
 <section class="doc" data-group="Engine" id="engine-ssr">
@@ -1270,6 +1278,7 @@ function on_event(self, name, data) if name == "stream_loaded" then log(data.sce
 <p>Test scripts run unattended in the editor and print PASS/FAIL lines to the log:</p>
 <table>
 <tr><th>Script</th><th>Checks</th></tr>
+<tr><td><code>cloud_test.lua</code></td><td>Volumetric clouds: settings and clamping, only with the physical sky and cover, the shadow map holding cloud and gaps, drifting with the wind, shadow strength, none at night (13, 8 on the web; <code>MDB_SCENE=demo.json</code>)</td></tr>
 <tr><td><code>lod_gen_test.lua</code></td><td>Generated levels of detail: triangles per level, names, a level shared by name, a model of two materials, a skinned model drawn posed at its coarsest level, errors (15; <code>MDB_SCENE=demo.json</code>)</td></tr>
 <tr><td><code>nav_test.lua</code></td><td>Navigation grid (22 checks)</td></tr>
 <tr><td><code>nav_link_test.lua</code></td><td>Nav links and unit avoidance: a gap crossed by a jump link, path links reported, both ways / one way, grid cost, the cheaper link, disabled / removed, kept across a re-bake, move_to jumping it; units steered round, blocked, self, explicit lists, characters (28; <code>MDB_SCENE=demo.json</code>)</td></tr>

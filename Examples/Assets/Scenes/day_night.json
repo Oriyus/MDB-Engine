@@ -874,7 +874,8 @@
       "timeOfDay": true,
       "hour": 16.5,
       "dayMinutes": 4,
-      "clouds": 0.4
+      "clouds": 0.45,
+      "volumetricClouds": true
     }
   },
   "version": 3

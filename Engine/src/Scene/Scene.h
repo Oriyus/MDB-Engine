@@ -128,6 +128,15 @@ namespace Engine {
         // A copy of the opaque scene's depth for shader graphs in the see-through pass (the Scene Depth node): set by
         // the renderer around that pass (0 = none), with the camera's projection to turn it into distances
         uint32_t SeeThroughDepth = 0;
+        // Volumetric clouds' shadow map this frame (SceneRenderer; 0 = none): the texture, (origin x, z, 1 / size,
+        // strength) and the layer's bottom. SetLightingUniforms binds it (unit 36) for lit.frag and the fog.
+        uint32_t CloudShadowMap = 0;
+        glm::vec4 CloudShadowArea{ 0.0f };
+        float CloudShadowBase = 0.0f;
+        glm::vec3 CloudShadowSun{ 0.0f, 1.0f, 0.0f };   // towards the sun, as the map was made
+        // The share of sunlight the clouds let through at p as lit.frag sees it (1 = none in the way or no map): reads
+        // the map back from the GPU (a stall: for tests and tools, not every frame)
+        float CloudShadowAt(const glm::vec3& p) const;
         glm::mat4 SeeThroughProjection{ 1.0f };
         // A copy of the HDR picture before that pass, with mips (the Scene Color node), 0 = none: set by the renderer only
         // when a see-through batch's graph reads it

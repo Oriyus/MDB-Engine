@@ -10,6 +10,7 @@ layout(location = 1) out vec4 FarFog;    // the same to its farthest depth
 layout(location = 2) out vec2 Range;     // those two distances (metres)
 
 #include "lights.glsl"
+#include "cloud_shadow.glsl"
 const int MAX_CASCADES = 4;
 const float PI = 3.14159265359;
 
@@ -69,16 +70,17 @@ float Density(vec3 p) {
 // ------------------------------------------------------------ lighting
 // Is the sun seen from p? One tap of the cascade covering p (the march averages many)
 float SunLight(vec3 p) {
-    if (u_SunShadow != 1) return 1.0;
+    float cloud = CloudShadow(p, normalize(-u_SunDir));      // clouds overhead dim the shafts too
+    if (u_SunShadow != 1) return cloud;
     float depth = -dot(u_ViewRow, vec4(p, 1.0));
     int c = 0;
     while (c < u_CascadeCount && depth > u_CascadeSplits[c]) c++;
-    if (c >= u_CascadeCount) return 1.0;
+    if (c >= u_CascadeCount) return cloud;
     vec4 lp = u_SunVP[c] * vec4(p, 1.0);
     vec3 q = lp.xyz / lp.w * 0.5 + 0.5;
-    if (q.z > 1.0 || q.x < 0.0 || q.x > 1.0 || q.y < 0.0 || q.y > 1.0) return 1.0;
+    if (q.z > 1.0 || q.x < 0.0 || q.x > 1.0 || q.y < 0.0 || q.y > 1.0) return cloud;
     float closest = textureLod(u_SunShadowMap, vec3(q.xy, float(c)), 0.0).r;
-    return q.z - u_SunBias[c] * 2.0 > closest ? 0.0 : 1.0;
+    return q.z - u_SunBias[c] * 2.0 > closest ? 0.0 : cloud;
 }
 
 // Henyey-Greenstein, scaled so that even scattering (g = 0) is 1

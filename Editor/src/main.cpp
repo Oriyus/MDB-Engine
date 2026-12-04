@@ -3703,9 +3703,21 @@ private:
                 ImGui::DragFloat("Sun size", &k.SunSize, 0.01f, 0.05f, 20.0f, "%.2f");
                 ImGui::SliderFloat("Clouds", &k.Clouds, 0.0f, 1.0f, "%.2f");
                 if (k.Clouds > 0.0f) {
-                    ImGui::SliderFloat("Cloud thickness", &k.CloudDensity, 0.0f, 2.0f, "%.2f");
+                    ImGui::SliderFloat(k.VolumetricClouds ? "Cloud density" : "Cloud thickness", &k.CloudDensity, 0.0f, 2.0f, "%.2f");
                     ImGui::DragFloat("Cloud speed", &k.CloudSpeed, 0.01f, -10.0f, 10.0f, "%.2f");
                     ImGui::SetItemTooltip("Times the scene wind (Wind > Speed, Direction)");
+                    ImGui::Checkbox("Volumetric clouds", &k.VolumetricClouds);
+                    ImGui::SetItemTooltip("Real clouds with depth, lit by the sun through themselves, casting moving shadows on the\n"
+                        "ground, instead of the flat painted layer (about 0.5-1.5 ms, depending on the screen size)");
+                    if (k.VolumetricClouds) {
+                        ImGui::DragFloat("Cloud base", &k.CloudBottom, 10.0f, 0.0f, 20000.0f, "%.0f m");
+                        ImGui::SetItemTooltip("Metres above y = 0 where the layer starts");
+                        ImGui::DragFloat("Layer depth", &k.CloudThickness, 10.0f, 50.0f, 10000.0f, "%.0f m");
+                        ImGui::SetItemTooltip("How tall the cloud layer is (towering cumulus need 2-4 km)");
+                        ImGui::DragFloat("Cloud size", &k.CloudScale, 0.01f, 0.1f, 10.0f, "x %.2f");
+                        ImGui::SliderFloat("Cloud shadows", &k.CloudShadows, 0.0f, 1.0f, "%.2f");
+                        ImGui::SetItemTooltip("How dark the clouds' shadows on the ground are (0 = none)");
+                    }
                 }
                 ImGui::Checkbox("Moon and stars", &k.Stars);
             }

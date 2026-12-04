@@ -1777,7 +1777,7 @@ namespace Engine {
                 "atlas_largest", c.AtlasLargest, "atlas_used", c.AtlasUsed / 1000.0,
                 "sun_cascades", c.SunCascades, "sun_cascades_drawn", c.SunCascadesDrawn,
                 "probes", c.Probes, "probe_bakes", c.ProbeBakes, "probe_cache_loads", c.ProbeCacheLoads,
-                "light_volumes", c.LightVolumes, "light_volume_points", c.LightVolumePoints, "sky_bakes", c.SkyBakes, "gpu_particles", c.GpuParticles, "trails", c.Trails, "parallax_parts", c.ParallaxParts,
+                "light_volumes", c.LightVolumes, "light_volume_points", c.LightVolumePoints, "sky_bakes", c.SkyBakes, "gpu_particles", c.GpuParticles, "trails", c.Trails, "parallax_parts", c.ParallaxParts, "clouds", c.Clouds, "cloud_shadows", c.CloudShadows,
                 "occlusion_tested", c.OcclusionTested, "occlusion_culled", c.OcclusionCulled,
                 "occlusion_phase0", c.OcclusionPhase0, "occlusion_phase1", c.OcclusionPhase1,
                 "shadow_casters_tested", c.ShadowCastersTested, "shadow_casters_culled", c.ShadowCastersCulled,
@@ -1817,6 +1817,11 @@ namespace Engine {
                     else if (key == "cloud_density") k.CloudDensity = std::clamp(v.as<float>(), 0.0f, 2.0f);
                     else if (key == "cloud_speed") k.CloudSpeed = v.as<float>();
                     else if (key == "stars") k.Stars = v.as<bool>();
+                    else if (key == "volumetric_clouds") k.VolumetricClouds = v.as<bool>();
+                    else if (key == "cloud_bottom") k.CloudBottom = std::clamp(v.as<float>(), 0.0f, 20000.0f);
+                    else if (key == "cloud_thickness") k.CloudThickness = std::clamp(v.as<float>(), 50.0f, 10000.0f);
+                    else if (key == "cloud_scale") k.CloudScale = std::clamp(v.as<float>(), 0.1f, 10.0f);
+                    else if (key == "cloud_shadows") k.CloudShadows = std::clamp(v.as<float>(), 0.0f, 1.0f);
                     else if (key == "time_of_day") k.TimeOfDay = v.as<bool>();
                     else if (key == "hour") { k.Hour = std::fmod(v.as<float>(), 24.0f); if (k.Hour < 0.0f) k.Hour += 24.0f; }
                     else if (key == "day_minutes") k.DayMinutes = std::max(v.as<float>(), 0.0f);
@@ -1833,12 +1838,16 @@ namespace Engine {
             sol::table r = L.create_table();
             r["physical"] = k.Physical; r["haze"] = k.Haze; r["exposure"] = k.Exposure; r["sun_size"] = k.SunSize;
             r["clouds"] = k.Clouds; r["cloud_density"] = k.CloudDensity; r["cloud_speed"] = k.CloudSpeed; r["stars"] = k.Stars;
+            r["volumetric_clouds"] = k.VolumetricClouds; r["cloud_bottom"] = k.CloudBottom; r["cloud_thickness"] = k.CloudThickness;
+            r["cloud_scale"] = k.CloudScale; r["cloud_shadows"] = k.CloudShadows;
             r["time_of_day"] = k.TimeOfDay; r["hour"] = k.Hour; r["day_minutes"] = k.DayMinutes; r["latitude"] = k.Latitude;
             r["day_of_year"] = k.DayOfYear; r["north"] = k.North; r["sun_intensity"] = k.SunIntensity; r["moon_intensity"] = k.MoonIntensity;
             return r;
         });
         // Towards the sun at the time of day (whether or not the clock places the light), and the sunlight's colour left
         scene.set_function("sun_direction", [this]() { return SkySunDirection(ActiveScene->Sky); });
+        // The share of sunlight volumetric clouds let through at a point (last frame's shadow map; 1 = none)
+        scene.set_function("cloud_shadow", [this](const glm::vec3& p) { return ActiveScene->CloudShadowAt(p); });
         // The light the scene's sun gives: the direction it travels and its colour x intensity (nil without a lit sun)
         scene.set_function("sun_light", [this]() -> std::tuple<sol::optional<glm::vec3>, sol::optional<glm::vec3>> {
             glm::vec3 d, c;

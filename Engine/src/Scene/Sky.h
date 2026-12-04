@@ -27,6 +27,14 @@ namespace Engine {
         float CloudDensity = 1.0f;    // how thick they look
         float CloudSpeed = 1.0f;      // drift along the scene wind (x Wind.Speed)
         bool  Stars = true;           // stars and the moon at night
+        // Volumetric clouds (Renderer/VolumetricClouds): instead of the flat layer, clouds marched through a layer of air
+        // CloudBottom .. + CloudThickness metres up (Clouds = cover, CloudDensity = how dense), lit by the sun through
+        // themselves, casting moving shadows on the ground (CloudShadows = how dark, 0 = none)
+        bool  VolumetricClouds = false;
+        float CloudBottom = 1500.0f;
+        float CloudThickness = 1500.0f;
+        float CloudScale = 1.0f;      // the size of the cloud shapes (1: they repeat every 14 km)
+        float CloudShadows = 0.75f;
 
         bool  TimeOfDay = false;
         float Hour = 14.0f;           // 0..24

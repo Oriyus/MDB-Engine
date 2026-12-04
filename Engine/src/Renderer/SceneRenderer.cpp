@@ -12,6 +12,7 @@
 #include "Renderer/DecalRenderer.h"
 #include "Renderer/FoliageRenderer.h"
 #include "Renderer/VolumetricFog.h"
+#include "Renderer/VolumetricClouds.h"
 #include "Renderer/GpuTimer.h"
 #include "Renderer/Camera.h"
 #include "Renderer/Framebuffer.h"
@@ -143,6 +144,9 @@ namespace Engine {
         std::unique_ptr<FoliageRenderer> Foliage;
         std::unique_ptr<Shader> VolFogMarch, VolFogComposite;   // volfog.frag (half resolution), volfog_composite.frag
         std::unique_ptr<VolumetricFog> FogPass;
+        std::unique_ptr<VolumetricClouds> Clouds;            // volumetric clouds and their shadow map (Scene::Sky)
+        Environment::PhysicalSky CloudSky;                   // this frame's physical sky (the clouds' light)
+        VolumetricClouds::Frame CloudFrame;
         std::chrono::steady_clock::time_point WindClock = std::chrono::steady_clock::now();   // advances Scene::WindTime
         uint32_t DepthCopy = 0, DepthCopyW = 0, DepthCopyH = 0;   // the scene depth, for decals to sample
         uint32_t GlassDepth = 0, GlassDepthW = 0, GlassDepthH = 0, GlassFB = 0, GlassFBTex = 0;   // decals on glass: the see-through surfaces' depth
@@ -533,6 +537,7 @@ namespace Engine {
         I.VolFogMarch = rarely(I.ShaderPath("tonemap.vert"), I.ShaderPath("volfog.frag"));
         I.VolFogComposite = rarely(I.ShaderPath("tonemap.vert"), I.ShaderPath("volfog_composite.frag"));
         I.FogPass = std::make_unique<VolumetricFog>();
+        I.Clouds = std::make_unique<VolumetricClouds>(I.EngineDir + "Shaders/");
         I.FogShader = rarely(I.ShaderPath("tonemap.vert"), I.ShaderPath("fog.frag"));
         I.Post = std::make_unique<Shader>(I.ShaderPath("tonemap.vert"), I.ShaderPath("tonemap.frag"));
         I.SSAOShader = std::make_unique<Shader>(I.ShaderPath("tonemap.vert"), I.ShaderPath("ssao.frag"));
@@ -614,7 +619,15 @@ namespace Engine {
             const float wa = glm::radians(scene.Wind.Direction);
             p.CloudWind = glm::vec2(std::cos(wa), std::sin(wa)) * scene.Wind.Speed * s.CloudSpeed * 12.0f;   // faster up there
             p.Time = scene.WindTime;
-            I.Env->SetPhysical(&p);
+            // Volumetric clouds replace the flat layer in the live sky (the ambient bake keeps it: overcast is dimmer)
+            Environment::PhysicalSky live = p;
+            if (VolumetricClouds::Active(s)) live.Clouds = 0.0f;
+            I.Env->SetPhysical(&live);
+            I.CloudSky = live;
+            I.CloudFrame.SunDir = p.SunDir;
+            I.CloudFrame.Wind = p.CloudWind;
+            I.CloudFrame.Time = p.Time;
+            I.CloudFrame.Intensity = scene.AmbientIntensity;
             const float key[8] = { s.Haze, s.Exposure, s.SunSize, s.Clouds, s.CloudDensity, s.Stars ? 1.0f : 0.0f,
                                    I.Env->RotationDegrees, 1.0f };
             uint64_t h = 1469598103934665603ull;
@@ -641,6 +654,12 @@ namespace Engine {
 
         const bool rendered = Mode == ViewMode::Rendered;
         const bool wireframe = Mode == ViewMode::Wireframe;
+        // Volumetric clouds' shadow map, before anything is lit (lit.frag and the fog read it through the scene)
+        scene.CloudShadowMap = 0;
+        if (rendered && I.Env->Physical() && VolumetricClouds::Active(scene.Sky)) {
+            I.Clouds->UpdateShadow(scene, scene.Sky, I.CloudFrame, camera.Position);
+            if (scene.CloudShadowMap) RenderStats::CloudShadows = 1;
+        }
         ShadowContext* shadows = rendered ? &I.Shadows : nullptr;     // the editor's simple views have no shadows
         const Environment* env = rendered ? I.Env.get() : nullptr;
 
@@ -972,6 +991,12 @@ namespace Engine {
             }
             if (rendered) I.Env->DrawSkybox(view, scene.AmbientIntensity);
             I.Gpu.Mark("sky");
+            if (rendered && I.Env->Show && VolumetricClouds::Active(scene.Sky) && I.Env->Physical()) {   // over the sky, behind the level
+                PROFILE_SCOPE("Volumetric clouds");
+                I.Clouds->Render(scene.Sky, I.CloudFrame, camera, view, I.Env->EnvCube(), I.HDR->GetWidth(), I.HDR->GetHeight(), I.CloudSky);
+                RenderStats::Clouds = 1;
+            }
+            I.Gpu.Mark("clouds");
             // Decals and fog both read the depth; it is copied once (after the opaque scene, the only depth writer)
             scene.GatherDecals(I.DecalList);                          // the scripts' and the placed ones
             DecalRenderer::Light decalLight;                          // normal-mapped decals' relief: the sun against the sky
@@ -1131,6 +1156,7 @@ namespace Engine {
 
     void SceneRenderer::ResetTemporalHistory() {
         if (m_Impl->Occlusion) m_Impl->Occlusion->Reset();   // a camera cut: last frame's depth says nothing
+        m_Impl->Clouds->ResetHistory();
         m_Impl->HistoryValid = false;
         m_Impl->HasPrevViewProj = false;     // and no camera motion is read into the first frame
     }
@@ -1160,6 +1186,7 @@ namespace Engine {
         if (I.Occlusion) I.Occlusion->Reload();
         if (I.Still) I.Still->Reload();
         I.GpuSim->Reload();
+        I.Clouds->Reload();
     }
 
     void SceneRenderer::RequestEnvironment(const std::string& hdrFile) {

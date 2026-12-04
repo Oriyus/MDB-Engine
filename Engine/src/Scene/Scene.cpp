@@ -2648,6 +2648,27 @@ namespace Engine {
         shader.SetFloat("u_SceneWindStrength", Wind.Strength);
     }
 
+    float Scene::CloudShadowAt(const glm::vec3& p) const {
+        if (!CloudShadowMap || CloudShadowArea.w <= 0.0f || CloudShadowSun.y < 0.02f) return 1.0f;
+        const glm::vec3 q = p + CloudShadowSun * std::max(CloudShadowBase - p.y, 0.0f) / CloudShadowSun.y;
+        const glm::vec2 uv = (glm::vec2(q.x, q.z) - glm::vec2(CloudShadowArea.x, CloudShadowArea.y)) * CloudShadowArea.z;
+        if (uv.x < 0.0f || uv.y < 0.0f || uv.x > 1.0f || uv.y > 1.0f) return 1.0f;
+#ifdef __EMSCRIPTEN__
+        return 1.0f;                         // no cloud shadows on the web (and no read-back)
+#else
+        GLint w = 0, h = 0;
+        glGetTextureLevelParameteriv(CloudShadowMap, 0, GL_TEXTURE_WIDTH, &w);
+        glGetTextureLevelParameteriv(CloudShadowMap, 0, GL_TEXTURE_HEIGHT, &h);
+        if (w <= 0 || h <= 0) return 1.0f;
+        const int x = std::clamp((int)(uv.x * w), 0, w - 1), y = std::clamp((int)(uv.y * h), 0, h - 1);
+        float t = 1.0f;
+        glGetTextureSubImage(CloudShadowMap, 0, x, y, 0, 1, 1, 1, GL_RED, GL_FLOAT, sizeof(float), &t);
+        const glm::vec2 e = glm::min(uv, glm::vec2(1.0f) - uv);
+        const float fade = glm::smoothstep(0.0f, 0.08f, std::min(e.x, e.y)) * glm::smoothstep(0.02f, 0.12f, CloudShadowSun.y);
+        return glm::mix(1.0f, t, CloudShadowArea.w * fade);
+#endif
+    }
+
     void Scene::SetLightingUniforms(const Camera& camera, Shader& shader, const DrawList& list, const ShadowContext* ctx,
         const Environment* env) {
 
@@ -2705,6 +2726,13 @@ namespace Engine {
             }
         }
 
+        // Cloud shadows (unit 36; desktop only, not in shader graph programs: cloud_shadow.glsl)
+#ifndef __EMSCRIPTEN__
+        shader.SetInt("u_CloudShadowMap", 36);
+        shader.SetVec4("u_CloudShadow", CloudShadowMap ? CloudShadowArea : glm::vec4(0.0f));
+        shader.SetFloat("u_CloudShadowBase", CloudShadowBase);
+        if (CloudShadowMap) glBindTextureUnit(36, CloudShadowMap);
+#endif
         // Light probe volumes (unit 35, a 3D atlas; desktop only, not in shader graph programs)
 #ifndef __EMSCRIPTEN__
         shader.SetInt("u_LightVolumes", 35);

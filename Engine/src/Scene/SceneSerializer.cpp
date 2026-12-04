@@ -208,6 +208,9 @@ namespace Engine {
                 put("haze", s.Haze, d.Haze); put("exposure", s.Exposure, d.Exposure); put("sunSize", s.SunSize, d.SunSize);
                 put("clouds", s.Clouds, d.Clouds); put("cloudDensity", s.CloudDensity, d.CloudDensity); put("cloudSpeed", s.CloudSpeed, d.CloudSpeed);
                 if (!s.Stars) j["stars"] = false;
+                if (s.VolumetricClouds) j["volumetricClouds"] = true;
+                put("cloudBottom", s.CloudBottom, d.CloudBottom); put("cloudThickness", s.CloudThickness, d.CloudThickness);
+                put("cloudScale", s.CloudScale, d.CloudScale); put("cloudShadows", s.CloudShadows, d.CloudShadows);
                 if (s.TimeOfDay) j["timeOfDay"] = true;
                 put("hour", s.Hour, d.Hour); put("dayMinutes", s.DayMinutes, d.DayMinutes); put("latitude", s.Latitude, d.Latitude);
                 put("dayOfYear", s.DayOfYear, d.DayOfYear); put("north", s.North, d.North);
@@ -323,6 +326,11 @@ namespace Engine {
                     sky.CloudDensity = std::clamp(j.value("cloudDensity", sky.CloudDensity), 0.0f, 2.0f);
                     sky.CloudSpeed = j.value("cloudSpeed", sky.CloudSpeed);
                     sky.Stars = j.value("stars", sky.Stars);
+                    sky.VolumetricClouds = j.value("volumetricClouds", sky.VolumetricClouds);
+                    sky.CloudBottom = std::clamp(j.value("cloudBottom", sky.CloudBottom), 0.0f, 20000.0f);
+                    sky.CloudThickness = std::clamp(j.value("cloudThickness", sky.CloudThickness), 50.0f, 10000.0f);
+                    sky.CloudScale = std::clamp(j.value("cloudScale", sky.CloudScale), 0.1f, 10.0f);
+                    sky.CloudShadows = std::clamp(j.value("cloudShadows", sky.CloudShadows), 0.0f, 1.0f);
                     sky.TimeOfDay = j.value("timeOfDay", sky.TimeOfDay);
                     sky.Hour = std::clamp(j.value("hour", sky.Hour), 0.0f, 24.0f);
                     sky.DayMinutes = std::max(j.value("dayMinutes", sky.DayMinutes), 0.0f);
