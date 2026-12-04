@@ -442,15 +442,34 @@ namespace Engine {
 
     // A grid of light samples over a box (Renderer/LightProbeVolumes): surfaces inside, moving ones too, get the light
     // that bounces around that spot instead of the sky's ambient light
+    // A finished light probe volume bake on the CPU (LightProbeVolumes reads it back): what scripts sample
+    // (light_volume:sample) and the editor colours its points with. Values[dir * points + point], dir +X -X +Y -Y +Z -Z,
+    // point = x + nx (y + ny z): rgb = the light (ambient intensity included), a = the point's weight (1 valid, small
+    // for a point inside geometry: its light is its valid neighbours').
+    struct LightVolumeData {
+        uint32_t Nx = 0, Ny = 0, Nz = 0;
+        glm::mat4 World{ 1.0f };               // the box placement it was baked for (no scale)
+        glm::vec3 Half{ 0.0f };
+        std::vector<glm::vec4> Values;
+        std::vector<uint8_t> Invalid;          // per point: 1 = inside geometry (its capture saw too many back faces)
+    };
+
     struct LightProbeVolumeComponent {
         glm::vec3 Size{ 10.0f, 4.0f, 10.0f };   // the box (local axes, scale applies)
         float Spacing = 2.0f;                  // metres between points (grows if the grid would pass 32768 points)
         float BlendDistance = 1.0f;            // fades out over this distance outside the box
         float Intensity = 1.0f;
+        // Leak prevention: a point whose capture sees back faces in more than this share of directions is inside
+        // geometry; it gets its valid neighbours' light and almost no weight, so walls don't let its (outside) light
+        // in. 0 = off (every point counts). Shading also samples a little off the surface along its normal.
+        float Validity = 0.25f;
+        bool IgnoreMoving = true;              // bakes leave out what moves (bodies that aren't static, characters, animated models)
         uint32_t BakeRequest = 0;              // runtime: bumped to ask for a new bake (not saved)
-        // runtime, written by the renderer: points in the grid, points baked of the bake running, usable
-        uint32_t Points = 0, Done = 0;
+        // runtime, written by the renderer: points in the grid, points baked of the bake running, usable, points
+        // inside geometry, the finished bake
+        uint32_t Points = 0, Done = 0, Invalid = 0;
         bool Ready = false, Baking = false;
+        std::shared_ptr<const LightVolumeData> Data;
     };
 
     // An area light's shape (PointLightComponent::Shape; stored in scene files by name: "tube", "rect")

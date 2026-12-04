@@ -751,6 +751,7 @@ public:
         m_Renderer->Mode = m_ViewingGame ? ViewMode::Rendered : m_ViewMode;
         m_Renderer->XRay = m_WireXRay;
         m_Renderer->ShowGrid = m_ShowGrid && !m_ViewingGame;   // the game camera shows the game as it is
+        m_Renderer->LightVolumeAutoRebake = m_PlayState == PlayState::Edit;   // editing the level re-bakes light volumes
         m_Renderer->Highlight.clear();
         if (!m_PendingHide.empty()) {           // MDB_HIDE: names separated by commas (every entity of each name)
             std::stringstream names(m_PendingHide);
@@ -2382,12 +2383,30 @@ public:
                 LightProbeVolumes::GridFor(half * 2.0f, v.Spacing, nx, ny, nz);
                 const uint32_t total = nx * ny * nz, step = std::max(1u, total / 3000);   // at most ~3000 dots
                 const ImU32 dot = v.Ready ? IM_COL32(120, 230, 140, 200) : IM_COL32(170, 170, 170, 160);
+                // A finished bake colours each point with its light (the mean of its six directions, tone mapped);
+                // points inside geometry are red crosses
+                const bool coloured = v.Ready && !v.Baking && v.Data && v.Data->Nx == nx && v.Data->Ny == ny && v.Data->Nz == nz;
                 for (uint32_t i = 0; i < total; i += step) {
                     const uint32_t ix = i % nx, iy = (i / nx) % ny, iz = i / (nx * ny);
                     const glm::vec3 f((float)ix / (float)(nx - 1), (float)iy / (float)(ny - 1), (float)iz / (float)(nz - 1));
                     ImVec2 p;
-                    if (ProjectToViewport(glm::vec3(M * glm::vec4(-half + f * half * 2.0f, 1.0f)), origin, size, p))
-                        dl->AddCircleFilled(p, 1.6f, (v.Baking && i >= v.Done) ? IM_COL32(170, 170, 170, 160) : dot, 6);
+                    if (!ProjectToViewport(glm::vec3(M * glm::vec4(-half + f * half * 2.0f, 1.0f)), origin, size, p)) continue;
+                    if (coloured) {
+                        if (!v.Data->Invalid.empty() && v.Data->Invalid[i]) {
+                            dl->AddLine(ImVec2(p.x - 3, p.y - 3), ImVec2(p.x + 3, p.y + 3), IM_COL32(255, 70, 60, 230), 1.5f);
+                            dl->AddLine(ImVec2(p.x - 3, p.y + 3), ImVec2(p.x + 3, p.y - 3), IM_COL32(255, 70, 60, 230), 1.5f);
+                            continue;
+                        }
+                        glm::vec3 c(0.0f);
+                        for (int d = 0; d < 6; d++) c += glm::vec3(v.Data->Values[(size_t)d * total + i]);
+                        c = c / 6.0f;
+                        c = c / (c + glm::vec3(1.0f));                                   // Reinhard
+                        c = glm::pow(glm::clamp(c, 0.0f, 1.0f), glm::vec3(1.0f / 2.2f));
+                        const ImU32 col32 = IM_COL32((int)(c.r * 255), (int)(c.g * 255), (int)(c.b * 255), 255);
+                        dl->AddCircleFilled(p, 3.0f, IM_COL32(0, 0, 0, 160), 8);
+                        dl->AddCircleFilled(p, 2.2f, col32, 8);
+                    }
+                    else dl->AddCircleFilled(p, 1.6f, (v.Baking && i >= v.Done) ? IM_COL32(170, 170, 170, 160) : dot, 6);
                 }
             }
             ImVec2 c;
@@ -7554,6 +7573,19 @@ private:
             ImGui::SetItemTooltip("Metres between the points that hold the light. Smaller: finer light, a longer bake");
             ImGui::DragFloat("Blend distance", &v.BlendDistance, 0.01f, 0.0f, 100.0f, "%.2f m");
             ImGui::DragFloat("Intensity", &v.Intensity, 0.01f, 0.0f, 10.0f, "%.2f");
+            bool leaks = v.Validity > 0.0f;
+            if (ImGui::Checkbox("Prevent leaks", &leaks)) v.Validity = leaks ? 0.25f : 0.0f;
+            ImGui::SetItemTooltip("Points inside walls (their capture sees the backs of surfaces) take their neighbours' light and\n"
+                                  "count for almost nothing, so light from the other side of a wall doesn't leak in");
+            if (leaks) {
+                ImGui::SameLine();
+                ImGui::SetNextItemWidth(110.0f);
+                ImGui::SliderFloat("##validity", &v.Validity, 0.02f, 0.9f, "back faces > %.2f");
+                ImGui::SetItemTooltip("A point counts as inside geometry when more than this share of what it sees is back faces");
+            }
+            ImGui::Checkbox("Leave out moving objects", &v.IgnoreMoving);
+            ImGui::SetItemTooltip("Bakes leave out what moves (bodies that aren't static, characters, animated models), which\n"
+                                  "would otherwise stay baked into the light where they happened to be");
             uint32_t nx, ny, nz;
             glm::vec3 t, s; glm::quat r;
             Scene::Decompose(m_Scene.GetWorldMatrix(e.GetHandle()), t, r, s);
@@ -7561,9 +7593,13 @@ private:
             ImGui::TextDisabled("%u x %u x %u = %u points", nx, ny, nz, nx * ny * nz);
             if (v.Baking) {
                 ImGui::ProgressBar(v.Points ? (float)v.Done / (float)v.Points : 0.0f, ImVec2(-1, 0));
-            } else ImGui::TextDisabled(v.Ready ? "Baked" : "Not baked (Rendered view bakes it)");
+            } else if (v.Ready) {
+                if (v.Validity > 0.0f) ImGui::TextDisabled("Baked: %u point(s) inside geometry", v.Invalid);
+                else ImGui::TextDisabled("Baked");
+            } else ImGui::TextDisabled("Not baked (Rendered view bakes it)");
             if (ImGui::Button("Bake")) v.BakeRequest++;
-            ImGui::SetItemTooltip("Bake again (it bakes by itself when it moves, changes size or the sky changes)");
+            ImGui::SetItemTooltip("Bake again (it bakes by itself when it moves, changes size, the sky changes, or the level\n"
+                                  "changes while editing: static meshes, lights, terrain)");
             ImGui::SameLine();
             if (ImGui::Button("Remove##lightvolume")) e.Remove<LightProbeVolumeComponent>();
             ImGui::PopID();

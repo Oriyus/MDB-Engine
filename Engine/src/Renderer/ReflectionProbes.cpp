@@ -356,7 +356,7 @@ namespace Engine {
     }
 
     void ReflectionProbes::DrawCube(Scene& scene, const Shaders& shaders, const Environment* env, const glm::vec3& pos,
-                                    uint32_t cube, uint32_t depth, uint32_t size) {
+                                    uint32_t cube, uint32_t depth, uint32_t size, uint32_t backCube, Shader* backShader) {
         const bool shadowsOn = m_Shadows.Settings.Enabled;
         for (Shader* s : { shaders.Lit, shaders.LitArea }) s->SetInt("u_ViewMode", 0);
         for (int face = 0; face < 6; face++) {
@@ -393,6 +393,19 @@ namespace Engine {
             if (env) env->DrawSkybox(cam, scene.AmbientIntensity);
             glBindFramebuffer(GL_FRAMEBUFFER, m_FBO);
             scene.Render(cam, lit, *m_Draws, ctx, env, Scene::RenderPass::Transparent);
+            if (backCube && backShader) {            // what is seen from here, front or back faces (inside geometry?)
+                glNamedFramebufferTextureLayer(m_FBO, GL_COLOR_ATTACHMENT0, backCube, 0, face);
+                glBindFramebuffer(GL_FRAMEBUFFER, m_FBO);
+                const float none[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+                glClearNamedFramebufferfv(m_FBO, GL_COLOR, 0, none);
+                glClearNamedFramebufferfv(m_FBO, GL_DEPTH, 0, &one);
+                glEnable(GL_DEPTH_TEST);
+                glDepthMask(GL_TRUE);
+                glDisable(GL_BLEND);
+                glDisable(GL_CULL_FACE);
+                scene.Render(cam, *backShader, *m_Draws, nullptr, nullptr, Scene::RenderPass::Opaque);
+                glEnable(GL_CULL_FACE);
+            }
         }
         glNamedFramebufferTexture(m_FBO, GL_DEPTH_ATTACHMENT, 0, 0);
         glBindFramebuffer(GL_FRAMEBUFFER, 0);

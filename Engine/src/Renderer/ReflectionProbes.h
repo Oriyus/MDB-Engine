@@ -63,8 +63,10 @@ namespace Engine {
         // scene into the six faces of `cube` (a size x size cubemap, level 0; `depth` a DEPTH_COMPONENT32F 2D texture of
         // that size) from pos, lit as a probe capture (probes, FillExtra), and leaves the default framebuffer bound.
         void PrepareCapture(const Shaders& shaders, const ShadowSettings& settings);
+        // backCube / backShader (light probe volumes' leak test): the opaque scene again into backCube with culling off,
+        // drawn by backShader (lit.vert + probe_backface.frag: 1 where a back face is seen), same size.
         void DrawCube(Scene& scene, const Shaders& shaders, const Environment* env, const glm::vec3& pos,
-                      uint32_t cube, uint32_t depth, uint32_t size);
+                      uint32_t cube, uint32_t depth, uint32_t size, uint32_t backCube = 0, Shader* backShader = nullptr);
         // More lighting for capture cameras after the probes' Fill (SceneRenderer: the light probe volumes)
         std::function<void(Scene&, const Camera&, DrawList&)> FillExtra;
         void ReloadShaders();

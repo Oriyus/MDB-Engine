@@ -221,6 +221,9 @@ namespace Engine {
         // entt integrals of every hidden entity, descendants included. Their mesh parts, terrain chunks and grass
         // fields are not drawn (no shadows, no click picking either). Not saved.
         std::vector<uint32_t> EditorHidden;
+        // Captures of baked light (light probe volumes) leave out what moves: set around the capture's BuildDrawList
+        bool CaptureIgnoreMoving = false;
+        bool IsMovingObject(entt::entity e);   // it, or an ancestor, has a non-static body, a character, an animator...
         bool IsEditorHidden(entt::entity e) const {
             return !EditorHidden.empty() && std::binary_search(EditorHidden.begin(), EditorHidden.end(), (uint32_t)entt::to_integral(e));
         }

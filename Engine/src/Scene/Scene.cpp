@@ -2134,6 +2134,14 @@ namespace Engine {
         return gs;
     }
 
+    bool Scene::IsMovingObject(entt::entity e) {
+        for (entt::entity n = e; n != entt::null; n = GetParent(n)) {
+            if (const auto* rb = m_Registry.try_get<RigidBodyComponent>(n); rb && rb->Type != BodyType::Static) return true;
+            if (m_Registry.any_of<CharacterControllerComponent, AnimatorComponent, RagdollComponent, VehicleComponent, ClothComponent>(n)) return true;
+        }
+        return false;
+    }
+
     void Scene::BuildDrawList(DrawList& list, const Camera& camera, const ShadowContext* shadows) {
         UpdateCloths();
         const ShadowSettings* shadowSettings = (shadows && shadows->Settings.Enabled) ? &shadows->Settings : nullptr;
@@ -2276,6 +2284,7 @@ namespace Engine {
                 std::binary_search(highlight->begin(), highlight->end(), (uint32_t)entt::to_integral(entity));
             // merged: drawn by its static batch (only its outline is drawn from here); hidden: e.visible = false
             if (!mr.Geometry || mr.Hidden || (mr.Merged && !highlighted) || IsEditorHidden(entity)) continue;
+            if (CaptureIgnoreMoving && IsMovingObject(entity)) continue;
 
             static const glm::mat4 kIdentity(1.0f);
             const glm::mat4 world = mr.LocalOffset == kIdentity ? GetWorldMatrix(entity) : GetWorldMatrix(entity) * mr.LocalOffset;

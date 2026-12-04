@@ -724,6 +724,7 @@ namespace Engine {
         if (rendered) {
             const ReflectionProbes::Shaders capture{ I.Lit.get(), I.LitArea.get(), I.PointDepth.get(), I.SunDepth.get() };
             I.Probes->Update(scene, capture, I.Env.get(), I.Shadows.Settings);
+            I.Volumes->SetAutoRebake(LightVolumeAutoRebake);
             I.Volumes->Update(scene, *I.Probes, capture, I.Env.get(), I.Shadows.Settings);
         }
         // lamp shadows behind walls (OcclusionCulling::TestLights, a few frames old): only while occlusion culling runs

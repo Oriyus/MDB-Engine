@@ -14,6 +14,7 @@ namespace Engine {
     class Shader;
     class Environment;
     class DrawList;
+    struct LightVolumeData;
 
     // Light probe volumes (LightProbeVolumeComponent): a grid of points over a box, each holding the light arriving from
     // six directions (an "ambient cube": the cosine-weighted mean radiance round +X -X +Y -Y +Z -Z), so lit.frag can give
@@ -42,6 +43,7 @@ namespace Engine {
         static constexpr uint32_t MaxAxis = 64;        // points along one axis
         static constexpr int PointsPerFrame = 12;
         static constexpr double FrameBudgetMs = 6.0;
+        static constexpr float NormalOffset = 0.35f;   // shading samples this many cells off the surface (lit.frag too)
 
         explicit LightProbeVolumes(const std::string& shaderDir);
         ~LightProbeVolumes();
@@ -54,6 +56,13 @@ namespace Engine {
         // The baked volumes this camera may use (nearest DrawList::MaxVolumes, smallest first) into list.Volumes
         void Fill(Scene& scene, const Camera& camera, DrawList& list) const;
         void RequestBakeAll() { m_BakeAll = true; }
+        // Bake again by itself when the level changes (static meshes, lights, terrain: ReflectionProbes::WorldHash,
+        // checked twice a second, once it has held still for a second). The editor turns it on in Edit mode.
+        void SetAutoRebake(bool on) { m_AutoRebake = on; }
+        uint64_t AutoRebakes() const { return m_AutoRebakes; }
+        // The baked light at a world point for a surface facing `normal` (as lit.frag reads it, without the ambient
+        // intensity divided out); false outside the box or without data
+        static bool Sample(const LightVolumeData& d, const glm::vec3& pos, const glm::vec3& normal, glm::vec3& out);
         void ReloadShaders();
         void SetCacheDir(const std::string& dir) { m_CacheDir = dir; }
 
@@ -78,7 +87,16 @@ namespace Engine {
             uint64_t BakeHash = 0, Key = 0;
             glm::mat4 World{ 1.0f };                  // box placement (no scale) of the bake
             glm::vec3 Half{ 0.0f };
+            float Validity = 0.25f;                   // of the running bake
+            bool IgnoreMoving = true;
+            uint64_t WorldAt = 0, PendingWorld = 0;   // the level the data was baked from; a change waiting to settle
+            double PendingSince = 0.0;
+            bool Rebake = false;                      // the level changed (auto re-bake)
+            uint32_t Invalid = 0;
+            std::shared_ptr<const LightVolumeData> Data;
         };
+        void Finish(Vol& v);                          // after a bake or a load: leaks fixed, the CPU copy
+        void ReadBack(Vol& v, std::vector<float>& out) const;
         void EnsureAtlas(uint32_t w, uint32_t h, uint32_t d);
         void WriteStatus(Scene& scene) const;
         uint32_t Place(uint64_t id, uint32_t nx, uint32_t ny, uint32_t nz);
@@ -88,7 +106,11 @@ namespace Engine {
         void SaveCached(uint64_t id, const Vol& v);
 
         std::string m_ShaderDir, m_CacheDir;
-        std::unique_ptr<Shader> m_Integrate;
+        std::unique_ptr<Shader> m_Integrate, m_Backface;
+        uint32_t m_BackCube = 0;
+        bool m_AutoRebake = false;
+        double m_WorldCheckAt = 0.0;
+        uint64_t m_AutoRebakes = 0;
         uint32_t m_Atlas = 0, m_AtlasW = 0, m_AtlasH = 0, m_AtlasD = 0;
         uint32_t m_Cube = 0, m_Depth = 0, m_FBO = 0, m_VAO = 0;
         std::unordered_map<uint64_t, Vol> m_Vols;   // by IDComponent

@@ -240,6 +240,8 @@ namespace Engine {
         if (e.Has<LightProbeVolumeComponent>()) {
             const auto& v = e.Get<LightProbeVolumeComponent>();
             j["lightVolume"] = { { "size", v.Size },{ "spacing", v.Spacing },{ "blendDistance", v.BlendDistance },{ "intensity", v.Intensity } };
+            if (v.Validity != 0.25f) j["lightVolume"]["validity"] = v.Validity;
+            if (!v.IgnoreMoving) j["lightVolume"]["ignoreMoving"] = false;
         }
         if (e.Has<VehicleComponent>()) {
             const auto& v = e.Get<VehicleComponent>();
@@ -797,6 +799,8 @@ namespace Engine {
             v.Spacing = std::max(jv.value("spacing", v.Spacing), 0.1f);
             v.BlendDistance = std::max(jv.value("blendDistance", v.BlendDistance), 0.0f);
             v.Intensity = std::max(jv.value("intensity", v.Intensity), 0.0f);
+            v.Validity = std::clamp(jv.value("validity", v.Validity), 0.0f, 1.0f);
+            v.IgnoreMoving = jv.value("ignoreMoving", true);
             e.Add<LightProbeVolumeComponent>(v);
         }
         if (j.contains("vehicle") && j["vehicle"].is_object()) {

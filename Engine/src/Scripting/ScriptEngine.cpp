@@ -57,6 +57,7 @@
 #include <set>
 #include <stdexcept>
 #include "Network/NetSession.h"
+#include "Renderer/LightProbeVolumes.h"
 #include <typeinfo>
 #include <unordered_map>
 #include <unordered_set>
@@ -1114,13 +1115,13 @@ namespace Engine {
                 return sol::nullopt;
             }),
             // add_cloth{ shape = "cloth"|"ball", width, height, segments, mass, stiffness, bend, damping, friction, pressure,
-            //            thickness, wind, gravity_scale, pin = "none"|"top"|"top_corners"|"corners"|"left" } (a Mesh Renderer too)
+            //            thickness, wind, gravity_scale, tear, pin = "none"|"top"|"top_corners"|"corners"|"left" } (a Mesh Renderer too)
             "add_cloth", [](const ScriptEntity& e, sol::optional<sol::table> opts) {
                 if (!e.Valid()) throw std::runtime_error("entity no longer exists");
                 ClothComponent c;
                 if (opts) {
                     static const std::set<std::string> known = { "shape", "width", "height", "segments", "mass", "stiffness", "bend",
-                        "damping", "friction", "pressure", "thickness", "wind", "gravity_scale", "pin" };
+                        "damping", "friction", "pressure", "thickness", "wind", "gravity_scale", "pin", "tear" };
                     for (auto& [k, val] : *opts)
                         if (!k.is<std::string>() || !known.count(k.as<std::string>()))
                             throw std::runtime_error("add_cloth: unknown key '" + (k.is<std::string>() ? k.as<std::string>() : std::string("?")) + "'");
@@ -1174,13 +1175,16 @@ namespace Engine {
                 if (opts) {
                     for (auto& [k, val] : *opts) {
                         const std::string key = k.is<std::string>() ? k.as<std::string>() : std::string("?");
-                        if (key != "size" && key != "spacing" && key != "blend_distance" && key != "intensity")
+                        if (key != "size" && key != "spacing" && key != "blend_distance" && key != "intensity" && key != "validity" &&
+                            key != "ignore_moving")
                             throw std::runtime_error("add_light_volume: unknown key '" + key + "'");
                     }
                     v.Size = glm::max(opts->get<sol::optional<glm::vec3>>("size").value_or(v.Size), glm::vec3(0.1f));
                     v.Spacing = std::max(opts->get<sol::optional<float>>("spacing").value_or(v.Spacing), 0.1f);
                     v.BlendDistance = std::max(opts->get<sol::optional<float>>("blend_distance").value_or(v.BlendDistance), 0.0f);
                     v.Intensity = std::max(opts->get<sol::optional<float>>("intensity").value_or(v.Intensity), 0.0f);
+                    v.Validity = std::clamp(opts->get<sol::optional<float>>("validity").value_or(v.Validity), 0.0f, 1.0f);
+                    v.IgnoreMoving = opts->get<sol::optional<bool>>("ignore_moving").value_or(v.IgnoreMoving);
                 }
                 e.Owner->Registry().emplace_or_replace<LightProbeVolumeComponent>(e.Handle, v);
                 return LightVolumeRef{ e };
@@ -3551,6 +3555,30 @@ namespace Engine {
             "baked", sol::readonly_property([](const LightVolumeRef& p) { return p.E.Get<LightProbeVolumeComponent>().Done; }),
             "ready", sol::readonly_property([](const LightVolumeRef& p) { return p.E.Get<LightProbeVolumeComponent>().Ready; }),
             "baking", sol::readonly_property([](const LightVolumeRef& p) { return p.E.Get<LightProbeVolumeComponent>().Baking; }),
+            "validity", sol::property(
+                [](const LightVolumeRef& p) { return p.E.Get<LightProbeVolumeComponent>().Validity; },
+                [](const LightVolumeRef& p, float v) { p.E.Get<LightProbeVolumeComponent>().Validity = std::clamp(v, 0.0f, 1.0f); }),
+            "ignore_moving", sol::property(
+                [](const LightVolumeRef& p) { return p.E.Get<LightProbeVolumeComponent>().IgnoreMoving; },
+                [](const LightVolumeRef& p, bool v) { p.E.Get<LightProbeVolumeComponent>().IgnoreMoving = v; }),
+            "invalid", sol::readonly_property([](const LightVolumeRef& p) { return p.E.Get<LightProbeVolumeComponent>().Invalid; }),
+            // the baked light at a world point for a surface facing `normal` (default up), as lit.frag reads it; nil
+            // outside the box or before a bake. inside(pos): is the grid point nearest pos inside geometry?
+            "sample", [](const LightVolumeRef& p, const glm::vec3& pos, sol::optional<glm::vec3> normal) -> sol::optional<glm::vec3> {
+                const auto& c = p.E.Get<LightProbeVolumeComponent>();
+                glm::vec3 out;
+                if (!c.Data || !LightProbeVolumes::Sample(*c.Data, pos, normal.value_or(glm::vec3(0.0f, 1.0f, 0.0f)), out)) return sol::nullopt;
+                return out;
+            },
+            "inside", [](const LightVolumeRef& p, const glm::vec3& pos) -> sol::optional<bool> {
+                const auto& c = p.E.Get<LightProbeVolumeComponent>();
+                if (!c.Data || c.Data->Invalid.empty()) return sol::nullopt;
+                const LightVolumeData& d = *c.Data;
+                const glm::vec3 lp = glm::vec3(glm::inverse(d.World) * glm::vec4(pos, 1.0f));
+                const glm::vec3 n((float)d.Nx, (float)d.Ny, (float)d.Nz);
+                const glm::ivec3 g = glm::ivec3(glm::round(glm::clamp((lp + d.Half) / (2.0f * d.Half), 0.0f, 1.0f) * (n - 1.0f)));
+                return d.Invalid[g.x + d.Nx * (g.y + d.Ny * g.z)] != 0;
+            },
             "bake", [](const LightVolumeRef& p) { p.E.Get<LightProbeVolumeComponent>().BakeRequest++; });
 
         // ---- input (sampled once per frame, so pressed/released are exact frame edges)

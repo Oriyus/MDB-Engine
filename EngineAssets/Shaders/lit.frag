@@ -621,9 +621,12 @@ uniform vec4 u_VolumeGrid[4];            // points along x, y, z; first layer
 uniform vec4 u_VolumeParams[4];          // x: intensity
 uniform vec3 u_VolumeAtlas;
 
+// Texels hold the light premultiplied by the point's weight (alpha: 1, or small inside geometry), so the filtered
+// rgb / a leans on the valid points round a surface (leak prevention, LightProbeVolumes::Finish)
 vec3 VolumeDir(int i, vec3 g, float face) {
     vec3 t = vec3(face * u_VolumeGrid[i].x + g.x + 0.5, g.y + 0.5, u_VolumeGrid[i].w + g.z + 0.5);
-    return textureLod(u_LightVolumes, t / u_VolumeAtlas, 0.0).rgb;
+    vec4 c = textureLod(u_LightVolumes, t / u_VolumeAtlas, 0.0);
+    return c.rgb / max(c.a, 1e-4);
 }
 
 void VolumeLighting(vec3 P, vec3 N, float ambient, inout vec3 diffuseLight) {
@@ -641,6 +644,7 @@ void VolumeLighting(vec3 P, vec3 N, float ambient, inout vec3 diffuseLight) {
         }
         w *= left;
         vec3 n = u_VolumeGrid[i].xyz;
+        lp += mat3(u_VolumeInv[i]) * N * (2.0 * halfSize / (n - 1.0)) * 0.35;   // a little off the surface (NormalOffset)
         vec3 g = clamp((lp + halfSize) / (2.0 * halfSize) * (n - 1.0), vec3(0.0), n - 1.0);
         vec3 n2 = N * N;
         vec3 c = n2.x * VolumeDir(i, g, N.x >= 0.0 ? 0.0 : 1.0)
