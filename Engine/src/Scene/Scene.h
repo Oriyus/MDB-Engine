@@ -54,6 +54,7 @@ namespace Engine {
         std::optional<BehaviorTreeComponent>        Behavior;
         std::optional<LevelStreamComponent>         LevelStream;
         std::optional<ReverbZoneComponent>          ReverbZone;
+        std::optional<WaterComponent>               Water;
         std::optional<NavLinkComponent>             NavLink;
         std::optional<MapMarkerComponent>           MapMarker;
         std::optional<NetworkComponent>             Network;

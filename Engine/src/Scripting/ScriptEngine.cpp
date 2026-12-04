@@ -58,6 +58,7 @@
 #include <stdexcept>
 #include "Network/NetSession.h"
 #include "Renderer/LightProbeVolumes.h"
+#include "Scene/Water.h"
 #include <typeinfo>
 #include <unordered_map>
 #include <unordered_set>
@@ -116,6 +117,7 @@ namespace Engine {
         struct ProbeRef { ScriptEntity E; };
         struct LightVolumeRef { ScriptEntity E; };
         struct ReverbZoneRef { ScriptEntity E; };
+        struct WaterRef { ScriptEntity E; };
         struct NavLinkRef { ScriptEntity E; };
         struct MapMarkerRef { ScriptEntity E; };
         struct DecalRef { ScriptEntity E; };
@@ -863,6 +865,16 @@ namespace Engine {
             "trigger", sol::readonly_property([](const BodyRef& b) { return b.E.Get<RigidBodyComponent>().IsTrigger; }),
             "lock_rotation", sol::readonly_property([](const BodyRef& b) { return b.E.Get<RigidBodyComponent>().LockRotation; }),
             "nav_obstacle", sol::readonly_property([](const BodyRef& b) { return b.E.Get<RigidBodyComponent>().NavObstacle; }),
+            "buoyancy", sol::property(
+                [](const BodyRef& b) { return b.E.Get<RigidBodyComponent>().Buoyancy; },
+                [](const BodyRef& b, float v) { b.E.Get<RigidBodyComponent>().Buoyancy = std::max(v, 0.0f); }),
+            // how much of its box is under water (0..1) and which water (nil when dry); last physics step
+            "submerged", sol::readonly_property([this](const BodyRef& b) { WaterState s; return Physics && Physics->GetWaterState(b.E.Handle, s) ? s.Submerged : 0.0f; }),
+            "water", sol::readonly_property([this](const BodyRef& b) -> sol::object {
+                WaterState s;
+                if (!Physics || !Physics->GetWaterState(b.E.Handle, s) || !b.E.Owner->Registry().valid(s.Water)) return sol::make_object(*Lua, sol::lua_nil);
+                return MakeEntity(s.Water);
+            }),
             "mass", sol::readonly_property([](const BodyRef& b) { return b.E.Get<RigidBodyComponent>().Mass; }),
             "add_force", [this](const BodyRef& b, const glm::vec3& f) { b.E.Get<RigidBodyComponent>(); Physics->AddForce(b.E.Handle, f); },
             "add_impulse", [this](const BodyRef& b, const glm::vec3& i) { b.E.Get<RigidBodyComponent>(); Physics->AddImpulse(b.E.Handle, i); });
@@ -1222,6 +1234,45 @@ namespace Engine {
                 e.Owner->Registry().emplace_or_replace<DecalComponent>(e.Handle, d);
                 return DecalRef{ e };
             },
+            "water", sol::readonly_property([](const ScriptEntity& e) -> sol::optional<WaterRef> {
+                if (e.Has<WaterComponent>()) return WaterRef{ e };
+                return sol::nullopt;
+            }),
+            // e:add_water{ width, length, depth, density, drag, angular_drag, current, follow_material, wave_direction,
+            //              wavelength, wave_height, wave_speed, caustics, caustic_size, caustic_speed, splashes,
+            //              splash_speed, splash_sound } (unknown keys are errors)
+            "add_water", [](const ScriptEntity& e, sol::optional<sol::table> opts) {
+                if (!e.Valid()) throw std::runtime_error("entity no longer exists");
+                WaterComponent w;
+                if (opts) {
+                    static const std::set<std::string> known = { "width", "length", "depth", "density", "drag", "angular_drag",
+                        "current", "follow_material", "wave_direction", "wavelength", "wave_height", "wave_speed", "caustics",
+                        "caustic_size", "caustic_speed", "splashes", "splash_speed", "splash_sound" };
+                    for (auto& [k, v] : *opts)
+                        if (!k.is<std::string>() || !known.count(k.as<std::string>()))
+                            throw std::runtime_error("add_water: unknown key '" + (k.is<std::string>() ? k.as<std::string>() : std::string("?")) + "'");
+                    w.Size.x = std::max(opts->get<sol::optional<float>>("width").value_or(w.Size.x), 0.01f);
+                    w.Size.y = std::max(opts->get<sol::optional<float>>("length").value_or(w.Size.y), 0.01f);
+                    w.Depth = std::max(opts->get<sol::optional<float>>("depth").value_or(w.Depth), 0.01f);
+                    w.Density = std::max(opts->get<sol::optional<float>>("density").value_or(w.Density), 0.0f);
+                    w.Drag = std::max(opts->get<sol::optional<float>>("drag").value_or(w.Drag), 0.0f);
+                    w.AngularDrag = std::max(opts->get<sol::optional<float>>("angular_drag").value_or(w.AngularDrag), 0.0f);
+                    w.Current = opts->get<sol::optional<glm::vec3>>("current").value_or(w.Current);
+                    w.FollowMaterial = opts->get<sol::optional<bool>>("follow_material").value_or(w.FollowMaterial);
+                    if (auto d = opts->get<sol::optional<glm::vec3>>("wave_direction")) w.WaveDirection = { d->x, d->z };
+                    w.Wavelength = std::max(opts->get<sol::optional<float>>("wavelength").value_or(w.Wavelength), 0.01f);
+                    w.WaveHeight = std::max(opts->get<sol::optional<float>>("wave_height").value_or(w.WaveHeight), 0.0f);
+                    w.WaveSpeed = opts->get<sol::optional<float>>("wave_speed").value_or(w.WaveSpeed);
+                    w.Caustics = std::max(opts->get<sol::optional<float>>("caustics").value_or(w.Caustics), 0.0f);
+                    w.CausticSize = std::max(opts->get<sol::optional<float>>("caustic_size").value_or(w.CausticSize), 0.05f);
+                    w.CausticSpeed = opts->get<sol::optional<float>>("caustic_speed").value_or(w.CausticSpeed);
+                    w.Splashes = opts->get<sol::optional<bool>>("splashes").value_or(w.Splashes);
+                    w.SplashSpeed = std::max(opts->get<sol::optional<float>>("splash_speed").value_or(w.SplashSpeed), 0.0f);
+                    w.SplashSound = opts->get<sol::optional<std::string>>("splash_sound").value_or(w.SplashSound);
+                }
+                e.Owner->Registry().emplace_or_replace<WaterComponent>(e.Handle, w);
+                return WaterRef{ e };
+            },
             "reverb_zone", sol::readonly_property([](const ScriptEntity& e) -> sol::optional<ReverbZoneRef> {
                 if (e.Has<ReverbZoneComponent>()) return ReverbZoneRef{ e };
                 return sol::nullopt;
@@ -1517,6 +1568,7 @@ namespace Engine {
                 if (kind == "probe") return e.Has<ReflectionProbeComponent>();
                 if (kind == "light_volume") return e.Has<LightProbeVolumeComponent>();
                 if (kind == "reverb_zone") return e.Has<ReverbZoneComponent>();
+                if (kind == "water") return e.Has<WaterComponent>();
                 if (kind == "nav_link") return e.Has<NavLinkComponent>();
                 if (kind == "map_marker") return e.Has<MapMarkerComponent>();
                 if (kind == "decal") return e.Has<DecalComponent>();
@@ -1547,6 +1599,7 @@ namespace Engine {
                 else if (kind == "probe") reg.remove<ReflectionProbeComponent>(e.Handle);
                 else if (kind == "light_volume") reg.remove<LightProbeVolumeComponent>(e.Handle);
                 else if (kind == "reverb_zone") reg.remove<ReverbZoneComponent>(e.Handle);
+                else if (kind == "water") reg.remove<WaterComponent>(e.Handle);
                 else if (kind == "nav_link") reg.remove<NavLinkComponent>(e.Handle);
                 else if (kind == "map_marker") reg.remove<MapMarkerComponent>(e.Handle);
                 else if (kind == "decal") reg.remove<DecalComponent>(e.Handle);
@@ -1632,6 +1685,7 @@ namespace Engine {
                     rb.IsTrigger = opts->get<sol::optional<bool>>("trigger").value_or(false);
                     rb.LockRotation = opts->get<sol::optional<bool>>("lock_rotation").value_or(false);
                     rb.NavObstacle = opts->get<sol::optional<bool>>("nav_obstacle").value_or(false);
+                    rb.Buoyancy = std::max(opts->get<sol::optional<float>>("buoyancy").value_or(rb.Buoyancy), 0.0f);
                     rb.InitialVelocity = opts->get<sol::optional<glm::vec3>>("velocity").value_or(glm::vec3(0.0f));
                 }
                 e.Owner->Registry().emplace_or_replace<RigidBodyComponent>(e.Handle, rb);
@@ -1834,7 +1888,7 @@ namespace Engine {
                 "atlas_largest", c.AtlasLargest, "atlas_used", c.AtlasUsed / 1000.0,
                 "sun_cascades", c.SunCascades, "sun_cascades_drawn", c.SunCascadesDrawn,
                 "probes", c.Probes, "probe_bakes", c.ProbeBakes, "probe_cache_loads", c.ProbeCacheLoads,
-                "light_volumes", c.LightVolumes, "light_volume_points", c.LightVolumePoints, "sky_bakes", c.SkyBakes, "gpu_particles", c.GpuParticles, "trails", c.Trails, "parallax_parts", c.ParallaxParts, "clouds", c.Clouds, "cloud_shadows", c.CloudShadows,
+                "light_volumes", c.LightVolumes, "light_volume_points", c.LightVolumePoints, "sky_bakes", c.SkyBakes, "gpu_particles", c.GpuParticles, "trails", c.Trails, "parallax_parts", c.ParallaxParts, "clouds", c.Clouds, "cloud_shadows", c.CloudShadows, "caustic_volumes", c.CausticVolumes,
                 "occlusion_tested", c.OcclusionTested, "occlusion_culled", c.OcclusionCulled,
                 "occlusion_phase0", c.OcclusionPhase0, "occlusion_phase1", c.OcclusionPhase1,
                 "shadow_casters_tested", c.ShadowCastersTested, "shadow_casters_culled", c.ShadowCastersCulled,
@@ -3504,6 +3558,55 @@ namespace Engine {
             "enabled", sol::property(
                 [](const NavLinkRef& n) { return n.E.Get<NavLinkComponent>().Enabled; },
                 [](const NavLinkRef& n, bool v) { n.E.Get<NavLinkComponent>().Enabled = v; }));
+#define MDB_WATER_FLOAT(name, field, lo, hi) \
+            name, sol::property([](const WaterRef& w) { return w.E.Get<WaterComponent>().field; }, \
+                                [](const WaterRef& w, float x) { w.E.Get<WaterComponent>().field = std::clamp(x, lo, hi); })
+        lua.new_usertype<WaterRef>("Water", sol::no_constructor,
+            "width", sol::property([](const WaterRef& w) { return w.E.Get<WaterComponent>().Size.x; },
+                                   [](const WaterRef& w, float v) { w.E.Get<WaterComponent>().Size.x = std::max(v, 0.01f); }),
+            "length", sol::property([](const WaterRef& w) { return w.E.Get<WaterComponent>().Size.y; },
+                                    [](const WaterRef& w, float v) { w.E.Get<WaterComponent>().Size.y = std::max(v, 0.01f); }),
+            MDB_WATER_FLOAT("depth", Depth, 0.01f, 1e4f),
+            MDB_WATER_FLOAT("density", Density, 0.0f, 100.0f),
+            MDB_WATER_FLOAT("drag", Drag, 0.0f, 100.0f),
+            MDB_WATER_FLOAT("angular_drag", AngularDrag, 0.0f, 100.0f),
+            "current", sol::property([](const WaterRef& w) { return w.E.Get<WaterComponent>().Current; },
+                                     [](const WaterRef& w, const glm::vec3& v) { w.E.Get<WaterComponent>().Current = v; }),
+            "follow_material", sol::property([](const WaterRef& w) { return w.E.Get<WaterComponent>().FollowMaterial; },
+                                             [](const WaterRef& w, bool v) { w.E.Get<WaterComponent>().FollowMaterial = v; }),
+            "wave_direction", sol::property(
+                [](const WaterRef& w) { const glm::vec2 d = w.E.Get<WaterComponent>().WaveDirection; return glm::vec3(d.x, 0.0f, d.y); },
+                [](const WaterRef& w, const glm::vec3& v) { w.E.Get<WaterComponent>().WaveDirection = { v.x, v.z }; }),
+            MDB_WATER_FLOAT("wavelength", Wavelength, 0.01f, 1e4f),
+            MDB_WATER_FLOAT("wave_height", WaveHeight, 0.0f, 100.0f),
+            MDB_WATER_FLOAT("wave_speed", WaveSpeed, -100.0f, 100.0f),
+            MDB_WATER_FLOAT("caustics", Caustics, 0.0f, 10.0f),
+            MDB_WATER_FLOAT("caustic_size", CausticSize, 0.05f, 100.0f),
+            MDB_WATER_FLOAT("caustic_speed", CausticSpeed, -100.0f, 100.0f),
+            "splashes", sol::property([](const WaterRef& w) { return w.E.Get<WaterComponent>().Splashes; },
+                                      [](const WaterRef& w, bool v) { w.E.Get<WaterComponent>().Splashes = v; }),
+            MDB_WATER_FLOAT("splash_speed", SplashSpeed, 0.0f, 1e3f),
+            "splash_sound", sol::property([](const WaterRef& w) { return w.E.Get<WaterComponent>().SplashSound; },
+                                          [](const WaterRef& w, const std::string& v) { w.E.Get<WaterComponent>().SplashSound = v; }));
+#undef MDB_WATER_FLOAT
+        // water.at(pos [, above]) = { water, surface, depth, normal } for the water whose column holds pos (up to `above`
+        // metres over its surface), else nil; water.height(pos) = the surface height over pos (waves included) or nil
+        sol::table waterT = lua.create_named_table("water");
+        waterT.set_function("at", [this](const glm::vec3& p, sol::optional<float> above) -> sol::object {
+            WaterSample s;
+            if (!ActiveScene || !WaterAt(*ActiveScene, p, s, std::max(above.value_or(0.0f), 0.0f))) return sol::make_object(*Lua, sol::lua_nil);
+            sol::table t = Lua->create_table();
+            t["water"] = MakeEntity(s.Water);
+            t["surface"] = s.SurfaceY;
+            t["depth"] = s.Depth;
+            t["normal"] = s.Normal;
+            return t;
+        });
+        waterT.set_function("height", [this](const glm::vec3& p) -> sol::optional<float> {
+            WaterSample s;
+            if (!ActiveScene || !WaterAt(*ActiveScene, p, s, 0.0f, true)) return sol::nullopt;
+            return s.SurfaceY;
+        });
         lua.new_usertype<ReverbZoneRef>("ReverbZone", sol::no_constructor,
             "size", sol::property(
                 [](const ReverbZoneRef& z) { return z.E.Get<ReverbZoneComponent>().Size; },
@@ -7016,6 +7119,41 @@ namespace Engine {
             };
             call(b.Entity, b.Other);
             if (b.Other != entt::null) call(b.Other, b.Entity);
+        }
+        // Water: on_water_enter(self, water, speed) / on_water_exit(self, water) on the body, "water_entered" /
+        // "water_left" { entity, water, speed, point } to everyone, and a splash for a fast fall in
+        const std::vector<WaterEvent> water = m.Physics->WaterEvents();
+        for (const WaterEvent& w : water) {
+            auto& reg = scene.Registry();
+            if (auto it = m.Instances.find(w.Entity); it != m.Instances.end() && it->second.Enabled && reg.valid(w.Entity)) {
+                ScriptInstance& inst = it->second;
+                sol::protected_function fn = inst.Env[w.Entered ? "on_water_enter" : "on_water_exit"];
+                sol::object o = reg.valid(w.Water) ? m.MakeEntity(w.Water) : sol::make_object(*m.Lua, sol::lua_nil);
+                if (fn.valid()) m.Check(w.Entered ? fn(inst.Self, o, w.Speed) : fn(inst.Self, o), inst, w.Entered ? "on_water_enter" : "on_water_exit");
+            }
+            if (m.Events.size() < 1024) {
+                sol::table d = m.Lua->create_table();
+                if (reg.valid(w.Entity)) d["entity"] = m.MakeEntity(w.Entity);
+                if (reg.valid(w.Water)) d["water"] = m.MakeEntity(w.Water);
+                d["speed"] = w.Speed;
+                d["point"] = w.Point;
+                m.Events.push_back({ w.Entered ? "water_entered" : "water_left", d });
+            }
+            const auto* wc = reg.valid(w.Water) ? reg.try_get<WaterComponent>(w.Water) : nullptr;
+            if (!w.Entered || !wc || !wc->Splashes || w.Speed < wc->SplashSpeed) continue;
+            // a splash: droplets thrown up (more for faster, heavier things), a ripple ring, the sound
+            Entity s = scene.CreateEntity("Splash burst");
+            s.Get<TransformComponent>().Position = w.Point;
+            auto& pe = s.Add<ParticleEmitterComponent>();
+            ApplyParticlePreset(pe, "Splash");
+            pe.Emitting = false;
+            pe.Burst = (int)std::clamp(w.Speed * std::cbrt(std::max(w.Mass, 0.1f)) * 8.0f, 12.0f, 120.0f);
+            pe.Speed = { 1.0f + 0.25f * w.Speed, 1.6f + 0.45f * w.Speed };
+            pe.DestroyWhenDone = true;
+            s.Add<TransientComponent>();
+            scene.AddRipple(w.Point, std::clamp(w.Speed / 3.0f, 0.5f, 3.0f));
+            if (!wc->SplashSound.empty() && m.Audio)
+                m.Audio->PlayAt(wc->SplashSound, w.Point, std::clamp(w.Speed / 8.0f, 0.2f, 1.0f), 1.0f, AudioBus::SFX);
         }
         m.FlushDestroys(scene);
     }

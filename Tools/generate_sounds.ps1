@@ -137,3 +137,20 @@ for ($i = 0; $i -lt $s.Length; $i++) {
 }
 Add-Tone $s 0 0.12 140 70 45 0.6
 Save-Wav $s 'step.wav' 0.45
+
+# ---- splash: a burst of band-passed noise (the water thrown up) over a falling "plop", droplets after it
+$s = New-Buffer 0.9; $lp = 0.0; $prev = 0.0
+for ($i = 0; $i -lt $s.Length; $i++) {
+    $t = $i / $rate
+    $n = $rng.NextDouble() * 2 - 1
+    $lp += 0.25 * ($n - $lp)                                 # low-pass ...
+    $band = $lp - $prev; $prev = $lp                         # ... then high-pass: a watery hiss
+    $s[$i] = $band * [Math]::Min(1.0, $t / 0.006) * [Math]::Exp(-$t * 6.5) * 3.0
+}
+Add-Tone $s 0 0.18 420 120 18 0.7
+for ($k = 0; $k -lt 10; $k++) {                              # droplets falling back
+    $at = 0.12 + $rng.NextDouble() * 0.6
+    $f = 900 + $rng.NextDouble() * 1400
+    Add-Tone $s $at 0.05 $f ($f * 1.8) 70 (0.15 + 0.15 * $rng.NextDouble())
+}
+Save-Wav $s 'splash.wav' 0.7

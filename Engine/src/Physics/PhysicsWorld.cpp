@@ -42,6 +42,7 @@
 
 #include "Physics/PhysicsWorld.h"
 #include "Physics/Cloth.h"
+#include "Scene/Water.h"
 #include "Scene/Scene.h"
 #include "Scene/Components.h"
 #include "Scene/Terrain.h"
@@ -533,6 +534,64 @@ namespace Engine {
         std::unordered_map<entt::entity, VehicleBinding> Vehicles;
         JPH::Ref<JointPairFilter> JointFilter = new JointPairFilter();
         std::vector<JointBreak> QueuedBreaks, Breaks;
+        struct WaterTrack { entt::entity Water = entt::null; bool In = false; int Out = 0; float Submerged = 0.0f; };
+        std::unordered_map<entt::entity, WaterTrack> WaterTracks;
+        std::vector<WaterEvent> QueuedWater, Water;
+
+        // Water (WaterComponent): every dynamic body whose box reaches into a water gets Jolt's buoyancy impulse (its
+        // shape's volume under the wavy surface's plane there, x its Buoyancy x the water's Density; drag; the current)
+        // each fixed step. In = more than 2% of its box under; out = nothing under for 10 steps (bobbing doesn't count)
+        void ApplyWater(Scene& scene, entt::registry& reg, float dt) {
+            if (reg.view<WaterComponent>().empty() && WaterTracks.empty()) return;
+            auto& bi = System.GetBodyInterface();
+            const JPH::Vec3 g = System.GetGravity();
+            for (auto& [e, b] : Bindings) {
+                if (b.Type != BodyType::Dynamic || b.Trigger || !reg.valid(e)) continue;
+                const auto* rb = reg.try_get<RigidBodyComponent>(e);
+                if (!rb) continue;
+                const JPH::AABox box = bi.GetTransformedShape(b.Id).GetWorldSpaceBounds();
+                const glm::vec3 lo = ToGlm(box.mMin), hi = ToGlm(box.mMax);
+                const glm::vec3 mid = (lo + hi) * 0.5f;
+                WaterTrack& t = WaterTracks[e];
+                float frac = 0.0f;
+                WaterSample ws;
+                if (WaterAt(scene, mid, ws, (hi.y - lo.y) * 0.5f)) {
+                    const auto& w = reg.get<WaterComponent>(ws.Water);
+                    const glm::vec3 v = ToGlm(bi.GetLinearVelocity(b.Id));
+                    bi.ApplyBuoyancyImpulse(b.Id, JPH::RVec3(ws.Surface.x, ws.Surface.y, ws.Surface.z), ToJolt(ws.Normal),
+                        rb->Buoyancy * w.Density, w.Drag, w.AngularDrag, ToJolt(w.Current), g, dt);
+                    frac = glm::clamp((ws.SurfaceY - lo.y) / std::max(hi.y - lo.y, 1e-4f), 0.0f, 1.0f);
+                    // Jolt's drag is quadratic, so small motions (bobbing, a slow drift) hardly slow: add a linear
+                    // pull towards the water's own motion, stronger the more of it is under
+                    if (frac > 0.0f) {
+                        const glm::vec3 nv = ToGlm(bi.GetLinearVelocity(b.Id));
+                        bi.SetLinearVelocity(b.Id, ToJolt(nv + (w.Current - nv) * std::min(1.0f, 3.0f * w.Drag * frac * dt)));
+                    }
+                    if (frac > 0.0f) t.Water = ws.Water;
+                    if (!t.In && frac > 0.02f) {
+                        t.In = true;
+                        t.Water = ws.Water;
+                        t.Out = 0;
+                        QueuedWater.push_back({ e, ws.Water, true, std::max(-v.y, 0.0f), ws.Surface, rb->Mass });
+                    }
+                }
+                if (t.In) {
+                    if (frac <= 0.0f) {
+                        if (++t.Out >= 10) {
+                            QueuedWater.push_back({ e, t.Water, false, 0.0f, mid, rb->Mass });
+                            t = WaterTrack{};
+                        }
+                    }
+                    else { t.Out = 0; t.Water = ws.Water; }
+                }
+                t.Submerged = frac;
+            }
+            for (auto it = WaterTracks.begin(); it != WaterTracks.end();) {
+                if (Bindings.count(it->first)) { ++it; continue; }
+                if (it->second.In) QueuedWater.push_back({ it->first, it->second.Water, false, 0.0f, glm::vec3(0.0f), 0.0f });
+                it = WaterTracks.erase(it);
+            }
+        }
         std::unordered_map<entt::entity, RagdollBinding> Ragdolls;
         std::unordered_map<uint32_t, std::string> BodyBone;        // ragdoll part body -> its bone
         std::unordered_map<entt::entity, std::vector<std::pair<int, glm::vec3>>> RagdollTrack;   // last frame's bone positions
@@ -1021,6 +1080,9 @@ namespace Engine {
             JointFilter->Pairs.clear();
             QueuedBreaks.clear();
             Breaks.clear();
+            WaterTracks.clear();
+            QueuedWater.clear();
+            Water.clear();
             auto& bi = System.GetBodyInterface();
             for (auto& [e, b] : Bindings) {
                 bi.RemoveBody(b.Id);
@@ -2245,6 +2307,15 @@ namespace Engine {
         return s;
     }
     const std::vector<JointBreak>& PhysicsWorld::JointBreaks() const { return m_Impl->Breaks; }
+    const std::vector<WaterEvent>& PhysicsWorld::WaterEvents() const { return m_Impl->Water; }
+    bool PhysicsWorld::GetWaterState(entt::entity e, WaterState& out) const {
+        auto it = m_Impl->WaterTracks.find(e);
+        if (it == m_Impl->WaterTracks.end() || it->second.Submerged <= 0.0f) return false;
+        out.Water = it->second.Water;
+        out.Submerged = it->second.Submerged;
+        if (out.Water == entt::null) return false;
+        return true;
+    }
     uint32_t PhysicsWorld::JointCount() const { return (uint32_t)m_Impl->Joints.size(); }
 
     bool PhysicsWorld::GetClothState(entt::entity e, ClothState& out) const { return m_Impl->Cloths->State(e, out); }
@@ -2346,6 +2417,7 @@ namespace Engine {
 
         I.FrameDt = std::min(dt, 0.25f);          // since the last Step: a new ragdoll's speed from the bones' move
         I.Sync(scene);
+        SyncWaterWaves(scene);                    // the waves floating things ride: as the water materials draw them
 
         I.Accumulator += std::min(dt, 0.25f);
         int steps = (int)(I.Accumulator / kFixedStep);
@@ -2560,6 +2632,7 @@ namespace Engine {
                     if (const auto* rc = reg.try_get<RagdollComponent>(e)) I.DriveRagdoll(rb, *rc, kFixedStep);
                 }
                 I.DriveVehicles(reg);
+                I.ApplyWater(scene, reg, kFixedStep);
                 I.Cloths->BeforeStep(scene, kFixedStep);
 
                 I.System.Update(kFixedStep, 1, &I.Temp, &I.Jobs);
@@ -2656,6 +2729,8 @@ namespace Engine {
         I.Queued.clear();
         I.Breaks.swap(I.QueuedBreaks);
         I.QueuedBreaks.clear();
+        I.Water.swap(I.QueuedWater);
+        I.QueuedWater.clear();
     }
 
     // ---------------------------------------------------------------- per-entity access

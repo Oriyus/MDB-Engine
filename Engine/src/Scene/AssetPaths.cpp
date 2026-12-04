@@ -16,6 +16,7 @@ namespace Engine {
         }
         void Visit(AudioSourceComponent& c, const AssetPathVisitor& f) { if (!c.Clip.empty()) f(c.Clip, nullptr); }
         void Visit(ScriptComponent& c, const AssetPathVisitor& f) { if (!c.Path.empty()) f(c.Path, nullptr); }
+        void Visit(WaterComponent& c, const AssetPathVisitor& f) { if (!c.SplashSound.empty()) f(c.SplashSound, nullptr); }
         void Visit(PrefabComponent& c, const AssetPathVisitor& f) { if (!c.Path.empty()) f(c.Path, nullptr); }
         void Visit(BehaviorTreeComponent& c, const AssetPathVisitor& f) { if (!c.Path.empty()) f(c.Path, nullptr); }
         void Visit(LevelStreamComponent& c, const AssetPathVisitor& f) { if (!c.Scene.empty()) f(c.Scene, nullptr); }
@@ -39,6 +40,7 @@ namespace Engine {
         if (e.Prefab) Visit(*e.Prefab, f);
         if (e.Animator) Visit(*e.Animator, f);
         if (e.Behavior) Visit(*e.Behavior, f);
+        if (e.Water) Visit(*e.Water, f);
     }
 
     void ForEachAssetPath(Scene& scene, const AssetPathVisitor& f) {
@@ -51,6 +53,7 @@ namespace Engine {
         VisitAll<BehaviorTreeComponent>(scene, f);
         VisitAll<LevelStreamComponent>(scene, f);
         VisitAll<MapMarkerComponent>(scene, f);
+        VisitAll<WaterComponent>(scene, f);
     }
 
 } // namespace Engine

@@ -457,6 +457,8 @@ namespace Engine {
         std::unique_ptr<ReflectionProbes> Probes;   // reflection probes: captured scene cubemaps (ReflectionProbeComponent)
         std::unique_ptr<LightProbeVolumes> Volumes; // light probe volumes: grids of baked light (LightProbeVolumeComponent)
         bool SSRVariant = false;
+        bool CausticsVariant = false;            // Lit / LitArea are compiled with MDB_CAUSTICS (water with caustics seen lately)
+        uint64_t CausticsLastSeen = 0;
         bool ParallaxVariant = false;            // Lit / LitArea are compiled with MDB_PARALLAX (parts with parallax occlusion drawn lately)
         uint64_t ParallaxLastSeen = 0;           // the frame a parallax part was last in the draw list
         uint64_t FrameNo = 0;
@@ -465,6 +467,7 @@ namespace Engine {
             std::string d;
             if (SSRVariant) d += "#define MDB_SSR 1\n";
             if (ParallaxVariant) d += "#define MDB_PARALLAX 1\n";
+            if (CausticsVariant) d += "#define MDB_CAUSTICS 1\n";
             if (WebProbes) d += "#define MDB_WEB_PROBES 1\n";
             Lit->SetInjection(Shader::Injection{ d, "", "", "" });
             LitArea->SetInjection(Shader::Injection{ "#define MDB_AREA_LIGHTS 1\n" + d, "", "", "" });
@@ -743,7 +746,14 @@ namespace Engine {
             I.FrameNo++;
             if (I.Draws->Parallax) I.ParallaxLastSeen = I.FrameNo;
             const bool want = I.Draws->Parallax || (I.ParallaxVariant && I.FrameNo - I.ParallaxLastSeen < 600);
-            if (want != I.ParallaxVariant) { I.ParallaxVariant = want; I.ApplyLitInjections(); }
+            // Caustics under water: the same way (water with caustics in view)
+            if (!I.Draws->Waters.empty()) I.CausticsLastSeen = I.FrameNo;
+            const bool wantCaustics = !I.Draws->Waters.empty() || (I.CausticsVariant && I.FrameNo - I.CausticsLastSeen < 600);
+            if (want != I.ParallaxVariant || wantCaustics != I.CausticsVariant) {
+                I.ParallaxVariant = want;
+                I.CausticsVariant = wantCaustics;
+                I.ApplyLitInjections();
+            }
         }
         // Lamp squares drawn with casters left out (shadow caster culling) hold what this camera needs only: their cache
         // is redrawn when it moves (GatherShadowViews). Called once the views' GpuCull is known, whether culled or not

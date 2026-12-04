@@ -18,6 +18,7 @@ in vec4 v_PrevClip;
 
 #include "lights.glsl"
 #include "cloud_shadow.glsl"
+#include "water_caustics.glsl"
 const float PI = 3.14159265359;
 const float kUnlitGlow = 4.0;   // unlit objects (light markers) are drawn as hot, glowing emitters
 
@@ -1027,7 +1028,11 @@ void main() {
         if (u_SunContact == 1 && u_ContactLength > 0.0 && shadow < 1.0 && dot(Ng, L) > 0.0 && length(u_ViewPos - v_WorldPos) < 40.0)
             shadow = max(shadow, 1.0 - ContactLit(v_WorldPos, Ng, L, 1e4));   // the small things the cascades miss
         shadow = 1.0 - (1.0 - shadow) * (1.0 - grassShade) * CloudShadow(v_WorldPos, L);   // and clouds overhead
-        color += Shade(N, V, L, diffuse, metallic, roughness, F0, F90, u_SunColor, shadow);
+        vec3 sunColor = u_SunColor;
+#ifdef MDB_CAUSTICS
+        if (!blend) sunColor *= WaterCaustics(v_WorldPos, L);                         // under water
+#endif
+        color += Shade(N, V, L, diffuse, metallic, roughness, F0, F90, sunColor, shadow);
     }
 
         // Ambient: diffuse from the irradiance map, reflections from the prefiltered map

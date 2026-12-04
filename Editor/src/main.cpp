@@ -19,6 +19,7 @@
 #include "Scene/Scene.h"
 #include "Scene/Entity.h"
 #include "Scene/Components.h"
+#include "Scene/Water.h"
 #include "Scene/SceneSerializer.h"
 #include "Renderer/Shadowmap.h"
 #include "Renderer/PostProcess.h"
@@ -2273,6 +2274,34 @@ public:
         }
     }
 
+    // Water: its box (cyan; the surface brighter), the waves' height as a label when selected
+    void DrawWaters(const ImVec2& origin, const ImVec2& size) {
+        using namespace Engine;
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        for (auto [e, w] : m_Scene.Registry().view<WaterComponent>().each()) {
+            if (m_Scene.IsEditorHidden(e)) continue;
+            const bool selected = IsSelected(e);
+            if (!selected && !m_ShowColliders) continue;
+            const WaterBox b = WaterBoxOf(m_Scene, e);
+            glm::vec3 c[8];
+            for (int k = 0; k < 8; k++)
+                c[k] = glm::vec3(b.World * glm::vec4(k & 1 ? b.Half.x : -b.Half.x, k & 2 ? 0.0f : -b.Half.y, k & 4 ? b.Half.z : -b.Half.z, 1.0f));
+            static const int edges[12][2] = { {0,1},{2,3},{4,5},{6,7},{0,2},{1,3},{4,6},{5,7},{0,4},{1,5},{2,6},{3,7} };
+            for (const auto& ed : edges) {
+                const bool top = (ed[0] & 2) && (ed[1] & 2);
+                ImVec2 p, q;
+                if (ProjectToViewport(c[ed[0]], origin, size, p) && ProjectToViewport(c[ed[1]], origin, size, q))
+                    dl->AddLine(p, q, top ? IM_COL32(90, 220, 255, selected ? 255 : 150) : IM_COL32(60, 150, 230, selected ? 200 : 90), selected ? 2.0f : 1.0f);
+            }
+            ImVec2 t;
+            if (selected && ProjectToViewport(glm::vec3(b.World[3]), origin, size, t)) {
+                char text[96];
+                std::snprintf(text, sizeof(text), "water %.1f m deep, waves %.2f m", w.Depth, w.WaveHeight);
+                dl->AddText(ImVec2(t.x + 4.0f, t.y - 16.0f), IM_COL32(90, 220, 255, 255), text);
+            }
+        }
+    }
+
     // Nav links: an arc from the entity to its end (arrows at the ends it may be crossed towards), the kind by it; red
     // while playing if an end found no nav cell
     void DrawNavLinks(const ImVec2& origin, const ImVec2& size) {
@@ -3386,6 +3415,16 @@ private:
         if (ImGui::MenuItem("Nav Link")) {                      // a jump / ladder / drop the nav grid doesn't have
             Entity e = m_Scene.CreateEntity("Nav Link");
             e.Add<NavLinkComponent>();
+            place(e);
+        }
+        if (ImGui::MenuItem("Water")) {                         // a pool things float in, with waves, splashes and caustics
+            Entity e = m_Scene.CreateEntity("Water");
+            auto& mr = e.Add<MeshRendererComponent>();
+            mr.Geometry = m_Resources->Grid();                  // the water graph moves its vertices
+            mr.Materials = { MaterialSlot{ "Materials/water.mat", m_Resources->LoadMaterial("Materials/water.mat") } };
+            mr.Alpha = AlphaMode::Blend;
+            mr.CastShadows = false;
+            e.Add<WaterComponent>();                            // 12 x 12 m: the grid's size
             place(e);
         }
         if (ImGui::MenuItem("Reverb Zone")) {                   // room sound for the 3D sounds heard inside it
@@ -6216,6 +6255,7 @@ private:
         if (!m_ViewingGame && m_ShowGrassBlockers) DrawGrassBlockers(origin, size);
         if (!m_ViewingGame) DrawLevelStreams(origin, size);
         if (!m_ViewingGame) DrawReverbZones(origin, size);
+        if (!m_ViewingGame) DrawWaters(origin, size);
         if (!m_ViewingGame) DrawNavLinks(origin, size);
         if (!m_ViewingGame) DrawDecalBoxes(origin, size);
         if (!m_ViewingGame && m_ShowNavGrid && m_PlayState != PlayState::Edit) DrawNavGrid(origin, size);
@@ -6679,6 +6719,15 @@ private:
                 ImGui::Checkbox("Nav obstacle", &rb.NavObstacle);
                 ImGui::SetItemTooltip("The navigation grid treats it as part of the level (like a static body) and is\n"
                     "baked again round it when it moves: doors, crates pushed about. Applies on the next Play.");
+            }
+            if (rb.Type == BodyType::Dynamic && !rb.IsTrigger) {
+                ImGui::DragFloat("Buoyancy", &rb.Buoyancy, 0.01f, 0.0f, 10.0f);
+                ImGui::SetItemTooltip("In Water: 1 = neither floats nor sinks, more floats higher (1.5: about a third\n"
+                    "above the surface), less sinks (a stone: 0.4). Times the water's Density.");
+                if (m_PlayState != PlayState::Edit) {
+                    WaterState s;
+                    if (m_Session->Physics().GetWaterState(e.GetHandle(), s)) { ImGui::SameLine(); ImGui::TextDisabled("%.0f%% under water", s.Submerged * 100.0f); }
+                }
             }
 
             if (ImGui::Button("Remove##rb")) e.Remove<RigidBodyComponent>();
@@ -7462,6 +7511,50 @@ private:
             if (ImGui::Button("Remove##nl")) e.Remove<NavLinkComponent>();
             ImGui::PopID();
         }
+        if (e.Has<WaterComponent>() && ImGui::CollapsingHeader("Water", ImGuiTreeNodeFlags_DefaultOpen)) {
+            auto& w = e.Get<WaterComponent>();
+            ImGui::PushID("water");
+            if (ImGui::DragFloat2("Size", &w.Size.x, 0.05f, 0.01f, 10000.0f, "%.2f m")) w.Size = glm::max(w.Size, glm::vec2(0.01f));
+            ImGui::SetItemTooltip("Width (X) by length (Z) of the surface, before the entity's scale (12 x 12 = the \"grid\" mesh)");
+            ImGui::DragFloat("Depth", &w.Depth, 0.05f, 0.01f, 10000.0f, "%.2f m");
+            ImGui::DragFloat("Density", &w.Density, 0.01f, 0.0f, 10.0f);
+            ImGui::SetItemTooltip("x each body's Buoyancy: more makes everything float higher");
+            ImGui::DragFloat("Drag", &w.Drag, 0.01f, 0.0f, 20.0f);
+            ImGui::DragFloat("Turn drag", &w.AngularDrag, 0.005f, 0.0f, 5.0f);
+            ImGui::DragFloat3("Current", &w.Current.x, 0.02f, -50.0f, 50.0f, "%.2f m/s");
+            ImGui::SeparatorText("Waves");
+            ImGui::Checkbox("From the material", &w.FollowMaterial);
+            ImGui::SetItemTooltip("Take Direction / Wavelength / Wave height / Speed from the water material's params\n"
+                "(where it sets them), so floating things ride the waves drawn");
+            ImGui::DragFloat2("Direction", &w.WaveDirection.x, 0.01f, -1.0f, 1.0f);
+            ImGui::DragFloat("Wavelength", &w.Wavelength, 0.05f, 0.01f, 1000.0f, "%.2f m");
+            ImGui::DragFloat("Wave height", &w.WaveHeight, 0.005f, 0.0f, 10.0f, "%.3f m");
+            ImGui::DragFloat("Wave speed", &w.WaveSpeed, 0.01f, -10.0f, 10.0f);
+            ImGui::SeparatorText("Caustics");
+            ImGui::SliderFloat("Strength##caustics", &w.Caustics, 0.0f, 2.0f);
+            ImGui::SetItemTooltip("The moving net of sunlight on what lies under the water (0 = none)");
+            ImGui::DragFloat("Pattern size", &w.CausticSize, 0.01f, 0.05f, 50.0f, "%.2f m");
+            ImGui::DragFloat("Pattern speed", &w.CausticSpeed, 0.01f, -10.0f, 10.0f);
+            ImGui::SeparatorText("Splashes");
+            ImGui::Checkbox("Splashes", &w.Splashes);
+            if (w.Splashes) {
+                ImGui::DragFloat("Faster than", &w.SplashSpeed, 0.05f, 0.0f, 100.0f, "%.1f m/s");
+                char buf[256];
+                std::snprintf(buf, sizeof(buf), "%s", w.SplashSound.c_str());
+                if (ImGui::InputText("Sound", buf, sizeof(buf))) w.SplashSound = buf;
+                if (std::string dropped = AssetBrowser::AcceptDrop({ AssetBrowser::Kind::Sound }); !dropped.empty()) w.SplashSound = dropped;
+            }
+            if (m_PlayState != PlayState::Edit) {
+                int floating = 0;
+                for (auto [b, rb] : m_Scene.Registry().view<RigidBodyComponent>().each()) {
+                    WaterState s;
+                    if (m_Session->Physics().GetWaterState(b, s) && s.Water == e.GetHandle()) floating++;
+                }
+                ImGui::TextDisabled("Bodies in it now: %d", floating);
+            }
+            if (ImGui::Button("Remove##water")) e.Remove<WaterComponent>();
+            ImGui::PopID();
+        }
         if (e.Has<ReverbZoneComponent>() && ImGui::CollapsingHeader("Reverb Zone", ImGuiTreeNodeFlags_DefaultOpen)) {
             auto& z = e.Get<ReverbZoneComponent>();
             ImGui::PushID("reverbzone");
@@ -8104,6 +8197,7 @@ private:
             if (!e.Has<BehaviorTreeComponent>() && ImGui::MenuItem("Behavior Tree")) e.Add<BehaviorTreeComponent>();
             if (!e.Has<LevelStreamComponent>() && ImGui::MenuItem("Level Stream")) e.Add<LevelStreamComponent>();
             if (!e.Has<ReverbZoneComponent>() && ImGui::MenuItem("Reverb Zone")) e.Add<ReverbZoneComponent>();
+            if (!e.Has<WaterComponent>() && ImGui::MenuItem("Water")) e.Add<WaterComponent>();
             if (!e.Has<NavLinkComponent>() && ImGui::MenuItem("Nav Link")) e.Add<NavLinkComponent>();
             if (!e.Has<MapMarkerComponent>() && ImGui::MenuItem("Map Marker")) e.Add<MapMarkerComponent>();
             if (!e.Has<NetworkComponent>() && ImGui::MenuItem("Network")) e.Add<NetworkComponent>();

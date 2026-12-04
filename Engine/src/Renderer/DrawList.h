@@ -198,6 +198,14 @@ namespace Engine {
         static constexpr int MaxVolumes = 4;
         std::vector<Volume> Volumes;
         uint32_t VolumeTexture = 0;       // the volumes' 3D atlas
+        // Water with caustics for this view (WaterComponent, nearest MaxWaters): lit.frag's MDB_CAUSTICS variant
+        struct Water {
+            glm::mat4 Inv{ 1.0f };        // world -> the water's space (metres; origin = the middle of its still surface)
+            glm::vec4 Box{ 0.0f };        // half width, depth, half length, strength
+            glm::vec4 Params{ 0.0f };     // cell size (m), speed
+        };
+        static constexpr int MaxWaters = 4;
+        std::vector<Water> Waters;
         glm::vec3 VolumeAtlas{ 1.0f };    // its size in texels
 
     private:

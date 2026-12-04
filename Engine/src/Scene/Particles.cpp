@@ -318,7 +318,7 @@ namespace Engine {
 
     // ------------------------------------------------------------------ presets
     const std::vector<std::string>& ParticlePresetNames() {
-        static const std::vector<std::string> names = { "Fire", "Smoke", "Sparks", "Magic", "Dust", "Embers", "Rain", "Snow" };
+        static const std::vector<std::string> names = { "Fire", "Smoke", "Sparks", "Magic", "Dust", "Embers", "Rain", "Snow", "Splash" };
         return names;
     }
 
@@ -377,6 +377,14 @@ namespace Engine {
             p.Size = { 0.03f, 0.06f }; p.EndSize = 1.0f; p.Drag = 0.5f; p.Turbulence = 1.2f; p.TurbulenceScale = 3.0f;
             p.StartColor = { 1.0f, 1.0f, 1.0f, 0.9f }; p.EndColor = { 1.0f, 1.0f, 1.0f, 0.0f }; p.FadeIn = 0.5f;
             p.Emission = 1.0f; p.Additive = false; p.Bounce = 0.0f;
+        }
+        else if (name == "Splash") {               // water thrown up where something falls in (WaterComponent splashes)
+            p.Emitting = false; p.Burst = 40; p.Rate = 0.0f; p.Lifetime = { 0.6f, 1.1f }; p.Speed = { 2.0f, 4.0f };
+            p.Direction = { 0.0f, 1.0f, 0.0f }; p.Spread = 28.0f; p.Shape = EmitShape::Box; p.ShapeSize = glm::vec3(0.4f, 0.0f, 0.4f);
+            p.GravityScale = 1.0f; p.Drag = 0.4f;
+            p.Size = { 0.05f, 0.12f }; p.EndSize = 0.6f; p.Stretch = 0.02f;
+            p.StartColor = { 0.85f, 0.92f, 1.0f, 0.85f }; p.EndColor = { 0.9f, 0.95f, 1.0f, 0.0f };
+            p.Emission = 1.0f; p.Additive = false;
         }
         else if (name == "Embers") {
             p.Rate = 8.0f; p.Lifetime = { 1.5f, 3.0f }; p.Speed = { 0.4f, 1.0f }; p.Spread = 20.0f;

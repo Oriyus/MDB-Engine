@@ -16,6 +16,7 @@
 #include "Renderer/RenderStats.h"
 #include "Scene/Terrain.h"
 #include "Scene/Ragdoll.h"
+#include "Scene/Water.h"
 #include "Animation/AnimGraph.h"
 #include "Core/Log.h"
 #include <glad/glad.h>
@@ -797,6 +798,7 @@ namespace Engine {
         if (auto* c = m_Registry.try_get<BehaviorTreeComponent>(handle))     s.Behavior = *c;
         if (auto* c = m_Registry.try_get<LevelStreamComponent>(handle))      s.LevelStream = *c;
         if (auto* c = m_Registry.try_get<ReverbZoneComponent>(handle))       s.ReverbZone = *c;
+        if (auto* c = m_Registry.try_get<WaterComponent>(handle))            s.Water = *c;
         if (auto* c = m_Registry.try_get<NavLinkComponent>(handle))          s.NavLink = *c;
         if (auto* c = m_Registry.try_get<MapMarkerComponent>(handle))        s.MapMarker = *c;
         if (auto* c = m_Registry.try_get<NetworkComponent>(handle))          s.Network = *c;
@@ -843,6 +845,7 @@ namespace Engine {
         if (s.Behavior)         m_Registry.emplace<BehaviorTreeComponent>(e, *s.Behavior);
         if (s.LevelStream)      m_Registry.emplace<LevelStreamComponent>(e, *s.LevelStream);
         if (s.ReverbZone)       m_Registry.emplace<ReverbZoneComponent>(e, *s.ReverbZone);
+        if (s.Water)            m_Registry.emplace<WaterComponent>(e, *s.Water);
         if (s.NavLink)          m_Registry.emplace<NavLinkComponent>(e, *s.NavLink);
         if (s.MapMarker)        m_Registry.emplace<MapMarkerComponent>(e, *s.MapMarker);
         if (s.Network)          m_Registry.emplace<NetworkComponent>(e, *s.Network);
@@ -2158,6 +2161,26 @@ namespace Engine {
             shadowSettings ? shadows : nullptr, list.Lights, &atlasTiles);
         list.Clusters.SetShadowTiles(std::move(atlasTiles));
         for (const PointLightData& l : list.Lights) if (l.Shape != 0) { list.AreaLights = true; break; }
+        // Water casting caustics: the nearest few whose box the camera can see
+        list.Waters.clear();
+        {
+            std::vector<std::pair<float, DrawList::Water>> waters;
+            for (auto [e, w] : m_Registry.view<WaterComponent>().each()) {
+                if (w.Caustics <= 0.0f) continue;
+                const WaterBox b = WaterBoxOf(*this, e);
+                const glm::vec3 c = glm::vec3(b.World * glm::vec4(0.0f, -b.Half.y * 0.5f, 0.0f, 1.0f));
+                const glm::vec3 ext = glm::vec3(glm::max(b.Half.x, b.Half.z), b.Half.y * 0.5f + 1.0f, glm::max(b.Half.x, b.Half.z));
+                if (!frustum.Visible(c, ext)) continue;
+                DrawList::Water d;
+                d.Inv = b.Inverse;
+                d.Box = glm::vec4(b.Half, w.Caustics);
+                d.Params = glm::vec4(std::max(w.CausticSize, 0.05f), w.CausticSpeed, 0.0f, 0.0f);
+                waters.push_back({ glm::length(c - camera.Position), d });
+            }
+            std::sort(waters.begin(), waters.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+            for (size_t i = 0; i < waters.size() && i < (size_t)DrawList::MaxWaters; i++) list.Waters.push_back(waters[i].second);
+            RenderStats::CausticVolumes = (uint32_t)list.Waters.size();
+        }
         const auto& lights = list.Lights;
         // Shadow views: a frustum each, plus the light's reach as a sphere for a quick first test
         { PROFILE_SCOPE("Shadow views"); list.Views = shadowSettings ? GatherShadowViews(*this, *shadows, lights, camera, sunSize, list) : std::vector<ShadowView>{}; }
@@ -2855,6 +2878,15 @@ namespace Engine {
         shader.SetFloat("u_CloudShadowBase", CloudShadowBase);
         if (CloudShadowMap) glBindTextureUnit(36, CloudShadowMap);
 #endif
+        // Water caustics (uniforms only: web too; read by lit.frag's MDB_CAUSTICS variant)
+        shader.SetInt("u_WaterCount", (int)std::min<size_t>(list.Waters.size(), DrawList::MaxWaters));
+        shader.SetFloat("u_WaterTime", WindTime);
+        for (size_t i = 0; i < list.Waters.size() && i < (size_t)DrawList::MaxWaters; i++) {
+            const std::string idx = "[" + std::to_string(i) + "]";
+            shader.SetMat4("u_WaterInv" + idx, list.Waters[i].Inv);
+            shader.SetVec4("u_WaterBox" + idx, list.Waters[i].Box);
+            shader.SetVec4("u_WaterParams" + idx, list.Waters[i].Params);
+        }
         // Light probe volumes (unit 35, a 3D atlas; desktop only, not in shader graph programs)
 #ifndef __EMSCRIPTEN__
         shader.SetInt("u_LightVolumes", 35);

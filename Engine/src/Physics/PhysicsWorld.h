@@ -69,6 +69,17 @@ namespace Engine {
     // A joint that broke (its BreakForce was exceeded), gathered during Step()
     struct JointBreak { entt::entity Entity = entt::null, Other = entt::null; float Force = 0.0f; };
 
+    // A dynamic body went into water or came out of it (WaterComponent), gathered during Step()
+    struct WaterEvent {
+        entt::entity Entity = entt::null, Water = entt::null;
+        bool Entered = true;
+        float Speed = 0.0f;            // downwards, m/s, when it entered
+        glm::vec3 Point{ 0.0f };       // on the surface over it
+        float Mass = 0.0f;
+    };
+    // A body in water: which, how much of its box is under the surface (0..1)
+    struct WaterState { entt::entity Water = entt::null; float Submerged = 0.0f; };
+
     class PhysicsWorld {
     public:
         PhysicsWorld();
@@ -129,6 +140,8 @@ namespace Engine {
         // Motor, friction and break force are read every step.
         JointState GetJointState(entt::entity e) const;
         const std::vector<JointBreak>& JointBreaks() const;   // broke during the last Step(), in order
+        const std::vector<WaterEvent>& WaterEvents() const;   // went into / came out of water during the last Step()
+        bool GetWaterState(entt::entity e, WaterState& out) const;   // false: not in water (or not a dynamic body)
         uint32_t JointCount() const;
 
         // ---- Vehicles (VehicleComponent): built in Sync on the entity's dynamic body; rebuilt when its settings change.

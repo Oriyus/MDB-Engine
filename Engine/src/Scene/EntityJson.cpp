@@ -106,6 +106,7 @@ namespace Engine {
                                { "trigger", rb.IsTrigger } };
             if (rb.LockRotation) j["rigidBody"]["lockRotation"] = true;     // only when set (no new prefab overrides)
             if (rb.NavObstacle) j["rigidBody"]["navObstacle"] = true;
+            if (rb.Buoyancy != RigidBodyComponent{}.Buoyancy) j["rigidBody"]["buoyancy"] = rb.Buoyancy;
         }
         if (e.Has<CharacterControllerComponent>()) {
             const auto& c = e.Get<CharacterControllerComponent>();
@@ -303,6 +304,22 @@ namespace Engine {
             json jr = { { "size", r.Size }, { "blend", r.BlendDistance }, { "wet", r.Wet }, { "room", r.Room }, { "damping", r.Damping } };
             if (r.EchoWet > 0.0f) jr["echo"] = { r.EchoWet, r.EchoDelay, r.EchoDecay };
             j["reverbZone"] = jr;
+        }
+        if (e.Has<WaterComponent>()) {
+            const auto& w = e.Get<WaterComponent>();
+            const WaterComponent d;
+            json jw = { { "size", { w.Size.x, w.Size.y } }, { "depth", w.Depth } };
+            auto opt = [&](const char* key, float v, float dv) { if (v != dv) jw[key] = v; };
+            opt("density", w.Density, d.Density); opt("drag", w.Drag, d.Drag); opt("angularDrag", w.AngularDrag, d.AngularDrag);
+            if (w.Current != d.Current) jw["current"] = w.Current;
+            if (!w.FollowMaterial) jw["followMaterial"] = false;
+            if (w.WaveDirection != d.WaveDirection) jw["waveDirection"] = { w.WaveDirection.x, w.WaveDirection.y };
+            opt("wavelength", w.Wavelength, d.Wavelength); opt("waveHeight", w.WaveHeight, d.WaveHeight); opt("waveSpeed", w.WaveSpeed, d.WaveSpeed);
+            opt("caustics", w.Caustics, d.Caustics); opt("causticSize", w.CausticSize, d.CausticSize); opt("causticSpeed", w.CausticSpeed, d.CausticSpeed);
+            if (!w.Splashes) jw["splashes"] = false;
+            opt("splashSpeed", w.SplashSpeed, d.SplashSpeed);
+            if (!w.SplashSound.empty()) jw["splashSound"] = w.SplashSound;
+            j["water"] = jw;
         }
         if (e.Has<NavLinkComponent>()) {
             auto& n = e.Get<NavLinkComponent>();
@@ -605,6 +622,7 @@ namespace Engine {
             rb.IsTrigger = jr.value("trigger", false);
             rb.LockRotation = jr.value("lockRotation", false);
             rb.NavObstacle = jr.value("navObstacle", false);
+            rb.Buoyancy = std::max(jr.value("buoyancy", rb.Buoyancy), 0.0f);
             e.Add<RigidBodyComponent>(rb);
         }
         if (j.contains("character")) {
@@ -919,6 +937,30 @@ namespace Engine {
             n.Enabled = jn.value("enabled", true);
             e.Add<NavLinkComponent>(n);
         }
+        if (j.contains("water") && j["water"].is_object()) {
+            const auto& jw = j["water"];
+            WaterComponent w;
+            if (jw.contains("size") && jw["size"].is_array() && jw["size"].size() == 2)
+                w.Size = glm::max(glm::vec2(jw["size"][0].get<float>(), jw["size"][1].get<float>()), glm::vec2(0.01f));
+            w.Depth = std::max(jw.value("depth", w.Depth), 0.01f);
+            w.Density = std::max(jw.value("density", w.Density), 0.0f);
+            w.Drag = std::max(jw.value("drag", w.Drag), 0.0f);
+            w.AngularDrag = std::max(jw.value("angularDrag", w.AngularDrag), 0.0f);
+            if (jw.contains("current")) w.Current = jw["current"].get<glm::vec3>();
+            w.FollowMaterial = jw.value("followMaterial", true);
+            if (jw.contains("waveDirection") && jw["waveDirection"].is_array() && jw["waveDirection"].size() == 2)
+                w.WaveDirection = { jw["waveDirection"][0].get<float>(), jw["waveDirection"][1].get<float>() };
+            w.Wavelength = std::max(jw.value("wavelength", w.Wavelength), 0.01f);
+            w.WaveHeight = std::max(jw.value("waveHeight", w.WaveHeight), 0.0f);
+            w.WaveSpeed = jw.value("waveSpeed", w.WaveSpeed);
+            w.Caustics = std::max(jw.value("caustics", w.Caustics), 0.0f);
+            w.CausticSize = std::max(jw.value("causticSize", w.CausticSize), 0.05f);
+            w.CausticSpeed = jw.value("causticSpeed", w.CausticSpeed);
+            w.Splashes = jw.value("splashes", true);
+            w.SplashSpeed = std::max(jw.value("splashSpeed", w.SplashSpeed), 0.0f);
+            w.SplashSound = jw.value("splashSound", std::string());
+            e.Add<WaterComponent>(w);
+        }
         if (j.contains("reverbZone") && j["reverbZone"].is_object()) {
             const auto& jr = j["reverbZone"];
             ReverbZoneComponent r;
@@ -1122,6 +1164,7 @@ namespace Engine {
         if (e.Has<BehaviorTreeComponent>())     e.Remove<BehaviorTreeComponent>();
         if (e.Has<LevelStreamComponent>())      e.Remove<LevelStreamComponent>();
         if (e.Has<ReverbZoneComponent>())       e.Remove<ReverbZoneComponent>();
+        if (e.Has<WaterComponent>())            e.Remove<WaterComponent>();
         if (e.Has<NavLinkComponent>())          e.Remove<NavLinkComponent>();
         if (e.Has<MapMarkerComponent>())        e.Remove<MapMarkerComponent>();
         if (e.Has<NetworkComponent>())          e.Remove<NetworkComponent>();

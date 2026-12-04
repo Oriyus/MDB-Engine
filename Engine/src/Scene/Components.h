@@ -97,6 +97,9 @@ namespace Engine {
         // Kinematic or dynamic: the navigation grid treats it as level geometry (like a static body) and is re-baked round
         // it when it moves (doors, crates pushed about). Also seen by line of sight and cover.
         bool NavObstacle = false;
+        // Dynamic only, in Water: how it floats (Jolt's buoyancy factor, x the water's Density): 1 = neither floats nor
+        // sinks, more floats higher (1.5: about two thirds under), less sinks (a stone: 0.4)
+        float Buoyancy = 1.5f;
     };
 
     // A walking character (Jolt CharacterVirtual): an upright capsule moved by collision sweeps, not by the solver.
@@ -751,6 +754,31 @@ namespace Engine {
         float NormalStrength = 1.0f;
         bool OnGlass = false;                        // also onto see-through surfaces
         bool Visible = true;
+    };
+
+    // A body of water (Scene/Water.h): a box from the entity's origin (the middle of the still surface) down Depth
+    // metres, Size wide (entity X by Z; its scale and turn about Y apply). Dynamic bodies in it float (their Buoyancy x
+    // Density), drag and drift with the Current; the surface moves with waves (the water material's Direction /
+    // Wavelength / Wave height / Speed params when it sets them and FollowMaterial is on, else the values here: the Water
+    // graph's), so floating things bob with the waves drawn. Things falling in faster than SplashSpeed splash (particles,
+    // a ripple ring, SplashSound) and scripts get "water_entered" / "water_left" events. Surfaces under it get moving
+    // caustics in the sunlight (lit.frag's MDB_CAUSTICS variant). JSON "water".
+    struct WaterComponent {
+        glm::vec2 Size{ 12.0f, 12.0f };
+        float Depth = 3.0f;
+        float Density = 1.0f;             // x each body's Buoyancy (salt water: more)
+        float Drag = 0.6f;                // how fast things in it slow down (Jolt's linear drag)
+        float AngularDrag = 0.05f;
+        glm::vec3 Current{ 0.0f };        // world m/s: floating things drift with it
+        bool FollowMaterial = true;
+        glm::vec2 WaveDirection{ 1.0f, 0.35f };
+        float Wavelength = 7.0f, WaveHeight = 0.14f, WaveSpeed = 1.0f;
+        float Caustics = 0.7f;            // strength of the light pattern under it (0 = none)
+        float CausticSize = 1.2f;         // metres across a cell of the pattern
+        float CausticSpeed = 1.0f;
+        bool Splashes = true;
+        float SplashSpeed = 2.0f;         // m/s downwards
+        std::string SplashSound;          // Assets path ("" = none)
     };
 
     struct ReverbZoneComponent {

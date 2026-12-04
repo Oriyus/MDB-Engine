@@ -40,6 +40,12 @@ end
 function on_update(self, dt)
     if done then return end
     frame = frame + 1
+    if step == 0 then           -- the lake's floating things bob in and out of the shadow views: out of the count
+        for _, n in ipairs({ "Floating Crate", "Floating Crate 2", "Floating Ball" }) do
+            local e = scene.find(n)
+            if e then e.visible = false end
+        end
+    end
     if step == 0 or frame >= 6 then
         if step > 0 then
             local s = scene.render_stats()
