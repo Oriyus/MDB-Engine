@@ -190,6 +190,13 @@ namespace Engine {
             }
             j["ragdollPose"] = { { "nodes", std::move(nodes) }, { "world", std::move(world) } };
         }
+        // A simulated cloth: where its vertices are (world, float32 base64) and the triangles torn out, so a load puts it
+        // back as it hung instead of falling from its rest shape again
+        if (const auto* cc = scene.Registry().try_get<ClothComponent>(handle); cc && cc->Active && !cc->Pose.empty()) {
+            json jc = { { "count", cc->Pose.size() }, { "points", ToBase64(cc->Pose.data(), cc->Pose.size() * sizeof(glm::vec3)) } };
+            if (!cc->Torn.empty()) jc["torn"] = cc->Torn;
+            j["clothPose"] = std::move(jc);
+        }
         // A terrain sculpted or painted at run time (terrain.sculpt): the rectangle that differs from its file
         if (const auto* tc = scene.Registry().try_get<TerrainComponent>(handle); tc && tc->Data) {
             const std::shared_ptr<TerrainData> base = TerrainBase(*tc, resources);
@@ -239,6 +246,18 @@ namespace Engine {
                 tc->Data = std::move(data);
             }
         }
+        if (auto cp = j.find("clothPose"); cp != j.end() && cp->is_object())
+            if (auto* cc = scene.Registry().try_get<ClothComponent>(e.GetHandle())) {
+                std::vector<uint8_t> bytes;
+                const size_t count = cp->value("count", size_t(0));
+                cc->RestorePose.clear();
+                if (FromBase64(cp->value("points", std::string()), bytes) && bytes.size() == count * sizeof(glm::vec3)) {
+                    cc->RestorePose.resize(count);
+                    std::memcpy(cc->RestorePose.data(), bytes.data(), bytes.size());
+                }
+                else ENGINE_WARN("'{}': the saved cloth pose doesn't read", name);
+                cc->RestoreTorn = cp->value("torn", std::vector<uint32_t>());
+            }
         if (auto rp = j.find("ragdollPose"); rp != j.end() && rp->is_object())
             if (auto* rc = scene.Registry().try_get<RagdollComponent>(e.GetHandle()); rc && rc->Active) {
                 rc->RestoreNodes.clear();

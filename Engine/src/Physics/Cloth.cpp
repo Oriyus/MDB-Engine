@@ -5,6 +5,8 @@
 #include <Jolt/Physics/SoftBody/SoftBodySharedSettings.h>
 #include <Jolt/Physics/SoftBody/SoftBodyCreationSettings.h>
 #include <Jolt/Physics/SoftBody/SoftBodyMotionProperties.h>
+#include <Jolt/Physics/SoftBody/SoftBodyContactListener.h>
+#include <Jolt/Physics/SoftBody/SoftBodyManifold.h>
 
 #include "Physics/Cloth.h"
 #include "Scene/Cloth.h"
@@ -15,6 +17,7 @@
 #include <glm/gtc/matrix_transform.hpp>
 #include <algorithm>
 #include <cmath>
+#include <mutex>
 #include <unordered_map>
 
 namespace Engine {
@@ -26,7 +29,7 @@ namespace Engine {
         // The settings a body is built from (the others are read every step)
         bool SameBuild(const ClothComponent& a, const ClothComponent& b) {
             return ClothShapeHash(a) == ClothShapeHash(b) && a.Mass == b.Mass && a.Stiffness == b.Stiffness && a.Bend == b.Bend
-                && a.Thickness == b.Thickness;
+                && a.Thickness == b.Thickness && (a.Tear > 0.0f) == (b.Tear > 0.0f);
         }
         // Stiffness 0..1 -> XPBD compliance (1 = 1e-7: barely stretches; 0 = 1e-2: rubber)
         float Compliance(float s) { return 1e-7f * std::pow(1e5f, 1.0f - std::clamp(s, 0.0f, 1.0f)); }
@@ -37,6 +40,36 @@ namespace Engine {
             const float r = std::max(c.Size.x, 0.02f) * 0.5f;
             return std::max(c.Pressure, 0.0f) * 53.3f * std::max(c.Mass, 0.001f) * 9.81f * r;
         }
+
+        // Jolt calls this from its soft body jobs, once per soft body and other body per step while any vertex touches;
+        // it only records (the main thread turns the records into begin / end pairs in AfterStep)
+        class ContactListener final : public JPH::SoftBodyContactListener {
+        public:
+            struct Record { entt::entity Cloth; uint32_t Other; bool Sensor; glm::vec3 Point, Normal; };
+            void OnSoftBodyContactAdded(const JPH::Body& soft, const JPH::SoftBodyManifold& m) override {
+                const entt::entity cloth = (entt::entity)(uint32_t)soft.GetUserData();
+                const JPH::RMat44 com = soft.GetCenterOfMassTransform();
+                struct Sum { glm::vec3 P{ 0.0f }, N{ 0.0f }; int Count = 0; };
+                std::unordered_map<uint32_t, Sum> sums;
+                for (const auto& v : m.GetVertices()) {
+                    if (!m.HasContact(v)) continue;
+                    Sum& s = sums[m.GetContactBodyID(v).GetIndexAndSequenceNumber()];
+                    s.P += G(JPH::Vec3(com * m.GetLocalContactPoint(v)));
+                    s.N += G(com.Multiply3x3(m.GetContactNormal(v)));
+                    s.Count++;
+                }
+                std::lock_guard lock(Mutex);
+                for (auto& [id, s] : sums) {
+                    const float len = glm::length(s.N);
+                    Records.push_back({ cloth, id, false, s.P / (float)s.Count, len > 1e-6f ? s.N / len : glm::vec3(0, 1, 0) });
+                }
+                for (JPH::uint i = 0; i < m.GetNumSensorContacts(); i++)
+                    Records.push_back({ cloth, m.GetSensorContactBodyID(i).GetIndexAndSequenceNumber(), true,
+                                        G(JPH::Vec3(soft.GetCenterOfMassPosition())), glm::vec3(0.0f, 1.0f, 0.0f) });
+            }
+            std::mutex Mutex;
+            std::vector<Record> Records;
+        };
     }
 
     struct ClothSystem::Impl {
@@ -54,18 +87,120 @@ namespace Engine {
             glm::vec3 Impulse{ 0.0f };
             float FreeMass = 1.0f;
             uint32_t FreeCount = 0;
+            // tearing: the shape it was built from (world, at the first build), each edge with its rest length and the
+            // (one or two) triangles sharing it; triangles torn out; the indices drawn now
+            std::vector<glm::vec3> BuildPos;
+            glm::vec3 BuildCom{ 0.0f };
+            struct Edge { uint32_t A, B; float Rest; int T0 = -1, T1 = -1; };
+            std::vector<Edge> Edges;
+            std::vector<uint8_t> Gone;
+            std::vector<uint32_t> Indices;
+            uint32_t TornCount = 0;
+            float TearRatio = 0.0f;
+            std::vector<std::pair<glm::vec3, float>> Cuts;
+            bool TornChanged = false;
+            // contacts: the other body (index + sequence) -> its entity, sensor, from the last step
+            struct Touch { entt::entity Other; bool Sensor; int Missed = 0; };
+            std::unordered_map<uint32_t, Touch> Touching;
         };
         std::unordered_map<entt::entity, Binding> Bindings;
+        ContactListener Listener;
+        std::vector<ClothContactChange> Changes;
 
-        Impl(JPH::PhysicsSystem& s, uint16_t layer, std::unordered_map<uint32_t, entt::entity>& map) : System(s), Layer(layer), BodyToEntity(map) {}
+        Impl(JPH::PhysicsSystem& s, uint16_t layer, std::unordered_map<uint32_t, entt::entity>& map) : System(s), Layer(layer), BodyToEntity(map) {
+            System.SetSoftBodyContactListener(&Listener);
+        }
+        ~Impl() { System.SetSoftBodyContactListener(nullptr); }
 
-        void Remove(entt::entity e, Binding& b, entt::registry* reg) {
+        void DestroyBody(Binding& b) {
             auto& bi = System.GetBodyInterface();
             BodyToEntity.erase(b.Id.GetIndexAndSequenceNumber());
             bi.RemoveBody(b.Id);
             bi.DestroyBody(b.Id);
+        }
+
+        void Remove(entt::entity e, Binding& b, entt::registry* reg) {
+            DestroyBody(b);
+            if (reg) for (auto& [id, t] : b.Touching) Changes.push_back({ e, t.Other, false, t.Sensor });   // contacts end with it
+            b.Touching.clear();
             if (reg && reg->valid(e))
-                if (auto* c = reg->try_get<ClothComponent>(e)) c->Active = false;   // Scene::UpdateCloths puts the rest mesh back
+                if (auto* c = reg->try_get<ClothComponent>(e)) { c->Active = false; c->Pose.clear(); }   // Scene::UpdateCloths puts the rest mesh back
+        }
+
+        // The Jolt body from the binding's build shape minus the torn triangles (rest lengths are always the first build's)
+        bool MakeBody(entt::entity e, Binding& b, const ClothComponent& c) {
+            const size_t n = b.BuildPos.size();
+            const float invMass = b.FreeCount ? (float)b.FreeCount / b.FreeMass : 1.0f;
+            JPH::Ref<JPH::SoftBodySharedSettings> ss = new JPH::SoftBodySharedSettings;
+            for (size_t i = 0; i < n; i++) {
+                const glm::vec3 p = b.BuildPos[i] - b.BuildCom;
+                ss->mVertices.push_back(JPH::SoftBodySharedSettings::Vertex(JPH::Float3(p.x, p.y, p.z), JPH::Float3(0, 0, 0),
+                    b.Rest.Pinned[i] ? 0.0f : invMass));
+            }
+            const auto& idx = b.Rest.Indices;
+            for (size_t i = 0; i + 2 < idx.size(); i += 3) {
+                if (b.Gone[i / 3]) continue;
+                JPH::SoftBodySharedSettings::Face f(idx[i], idx[i + 1], idx[i + 2]);
+                if (!f.IsDegenerate()) ss->AddFace(f);
+            }
+            const float k = Compliance(c.Stiffness);
+            const float bend = c.Bend > 0.0f ? Compliance(c.Bend) * 10.0f : FLT_MAX;
+            // pinned cloth keeps its length by long-range tethers to the nearest pin (at most 4% longer). Cloth that can tear
+            // has none: they would never let an edge stretch far enough to tear (it hangs a little longer instead); a cloth
+            // torn by tear_at follows its edges (geodesic), so a piece cut off falls instead of staying tied through the hole
+            const auto lra = b.Pins.empty() || c.Tear > 0.0f ? JPH::SoftBodySharedSettings::ELRAType::None
+                : b.TornCount ? JPH::SoftBodySharedSettings::ELRAType::GeodesicDistance : JPH::SoftBodySharedSettings::ELRAType::EuclideanDistance;
+            JPH::SoftBodySharedSettings::VertexAttributes attr(k, k, bend, lra, 1.04f);
+            ss->CreateConstraints(&attr, 1, c.Bend > 0.0f ? JPH::SoftBodySharedSettings::EBendType::Distance : JPH::SoftBodySharedSettings::EBendType::None);
+            ss->mVertexRadius = std::max(c.Thickness, 0.0f);
+            ss->Optimize();
+
+            JPH::SoftBodyCreationSettings cs(ss, JPH::RVec3(b.BuildCom.x, b.BuildCom.y, b.BuildCom.z), JPH::Quat::sIdentity(), Layer);
+            cs.mNumIterations = 8;
+            cs.mLinearDamping = std::max(c.Damping, 0.0f);
+            cs.mFriction = std::max(c.Friction, 0.0f);
+            cs.mGravityFactor = c.GravityScale;
+            cs.mPressure = b.TornCount ? 0.0f : JoltPressure(c);              // a torn ball goes flat
+            cs.mUserData = (JPH::uint64)entt::to_integral(e);
+            b.Id = System.GetBodyInterface().CreateAndAddSoftBody(cs, JPH::EActivation::Activate);
+            if (b.Id.IsInvalid()) return false;
+            BodyToEntity[b.Id.GetIndexAndSequenceNumber()] = e;
+            return true;
+        }
+
+        // Put the vertices where `pos` says (world) moving at `vel` (a rebuilt or restored body)
+        void PlaceVertices(Binding& b, const std::vector<glm::vec3>& pos, const std::vector<glm::vec3>* vel) {
+            JPH::BodyLockWrite lock(System.GetBodyLockInterface(), b.Id);
+            if (!lock.Succeeded()) return;
+            JPH::Body& body = lock.GetBody();
+            auto* mp = static_cast<JPH::SoftBodyMotionProperties*>(body.GetMotionProperties());
+            auto& verts = mp->GetVertices();
+            const glm::vec3 com = G(JPH::Vec3(body.GetCenterOfMassPosition()));
+            for (size_t i = 0; i < verts.size() && i < pos.size(); i++) {
+                verts[i].mPosition = J(pos[i] - com);
+                verts[i].mPreviousPosition = verts[i].mPosition;
+                verts[i].mVelocity = vel && i < vel->size() ? J((*vel)[i]) : JPH::Vec3::sZero();
+            }
+        }
+
+        void UpdateIndices(Binding& b) {
+            b.Indices.clear();
+            const auto& idx = b.Rest.Indices;
+            for (size_t i = 0; i + 2 < idx.size(); i += 3)
+                if (!b.Gone[i / 3]) { b.Indices.push_back(idx[i]); b.Indices.push_back(idx[i + 1]); b.Indices.push_back(idx[i + 2]); }
+            b.TornChanged = true;
+        }
+
+        // Triangles were torn out: a new body (Jolt's constraints can't be taken away from a live one) where the old one
+        // was, moving as it moved, and a new mesh without them
+        void Rebuild(entt::entity e, Binding& b) {
+            const JPH::BodyID old = b.Id;
+            DestroyBody(b);
+            (void)old;
+            if (!MakeBody(e, b, b.Built)) return;
+            PlaceVertices(b, b.Cur, &b.Vel);
+            UpdateIndices(b);
+            b.Live = std::make_shared<Mesh>(b.Scratch, b.Indices.empty() ? std::vector<uint32_t>{ 0, 0, 0 } : b.Indices);
         }
 
         void Build(Scene& scene, entt::entity e, ClothComponent& c) {
@@ -82,41 +217,36 @@ namespace Engine {
             for (size_t i = 0; i < n; i++) if (b.Rest.Pinned[i]) b.Pins.push_back((uint32_t)i);
             b.FreeCount = (uint32_t)(n - b.Pins.size());
             b.FreeMass = std::max(c.Mass, 0.001f);
-            const float invMass = b.FreeCount ? (float)b.FreeCount / b.FreeMass : 1.0f;
+            b.BuildPos = pos;
+            b.BuildCom = com;
+            // edges (for tearing): rest length at the build, the triangles on either side
+            const auto& idx = b.Rest.Indices;
+            const size_t tris = idx.size() / 3;
+            b.Gone.assign(tris, 0);
+            std::unordered_map<uint64_t, uint32_t> edgeOf;
+            for (size_t t = 0; t < tris; t++)
+                for (int k = 0; k < 3; k++) {
+                    uint32_t a = idx[t * 3 + k], q = idx[t * 3 + (k + 1) % 3];
+                    if (a > q) std::swap(a, q);
+                    const uint64_t key = ((uint64_t)a << 32) | q;
+                    auto [it, fresh] = edgeOf.emplace(key, (uint32_t)b.Edges.size());
+                    if (fresh) b.Edges.push_back({ a, q, glm::distance(pos[a], pos[q]), (int)t, -1 });
+                    else b.Edges[it->second].T1 = (int)t;
+                }
+            // from a save game: the triangles it had lost and where its vertices were
+            for (uint32_t t : c.RestoreTorn) if (t < tris && !b.Gone[t]) { b.Gone[t] = 1; b.TornCount++; }
+            const bool restorePose = c.RestorePose.size() == n;
+            c.RestoreTorn.clear();
 
-            JPH::Ref<JPH::SoftBodySharedSettings> ss = new JPH::SoftBodySharedSettings;
-            for (size_t i = 0; i < n; i++) {
-                const glm::vec3 p = pos[i] - com;
-                ss->mVertices.push_back(JPH::SoftBodySharedSettings::Vertex(JPH::Float3(p.x, p.y, p.z), JPH::Float3(0, 0, 0),
-                    b.Rest.Pinned[i] ? 0.0f : invMass));
-            }
-            for (size_t i = 0; i + 2 < b.Rest.Indices.size(); i += 3) {
-                JPH::SoftBodySharedSettings::Face f(b.Rest.Indices[i], b.Rest.Indices[i + 1], b.Rest.Indices[i + 2]);
-                if (!f.IsDegenerate()) ss->AddFace(f);
-            }
-            const float k = Compliance(c.Stiffness);
-            const float bend = c.Bend > 0.0f ? Compliance(c.Bend) * 10.0f : FLT_MAX;
-            JPH::SoftBodySharedSettings::VertexAttributes attr(k, k, bend,
-                b.Pins.empty() ? JPH::SoftBodySharedSettings::ELRAType::None : JPH::SoftBodySharedSettings::ELRAType::EuclideanDistance, 1.04f);
-            ss->CreateConstraints(&attr, 1, c.Bend > 0.0f ? JPH::SoftBodySharedSettings::EBendType::Distance : JPH::SoftBodySharedSettings::EBendType::None);
-            ss->mVertexRadius = std::max(c.Thickness, 0.0f);
-            ss->Optimize();
+            if (!MakeBody(e, b, c)) { ENGINE_WARN("Cloth on '{}': no room for another body", scene.Registry().get<TagComponent>(e).Tag); return; }
 
-            JPH::SoftBodyCreationSettings cs(ss, JPH::RVec3(com.x, com.y, com.z), JPH::Quat::sIdentity(), Layer);
-            cs.mNumIterations = 8;
-            cs.mLinearDamping = std::max(c.Damping, 0.0f);
-            cs.mFriction = std::max(c.Friction, 0.0f);
-            cs.mGravityFactor = c.GravityScale;
-            cs.mPressure = JoltPressure(c);
-            cs.mUserData = (JPH::uint64)entt::to_integral(e);
-            b.Id = System.GetBodyInterface().CreateAndAddSoftBody(cs, JPH::EActivation::Activate);
-            if (b.Id.IsInvalid()) { ENGINE_WARN("Cloth on '{}': no room for another body", scene.Registry().get<TagComponent>(e).Tag); return; }
-
-            BodyToEntity[b.Id.GetIndexAndSequenceNumber()] = e;
-            b.Prev = b.Cur = pos;
+            b.Prev = b.Cur = restorePose ? c.RestorePose : pos;
             b.Vel.assign(n, glm::vec3(0.0f));
+            if (restorePose) PlaceVertices(b, c.RestorePose, nullptr);
+            c.RestorePose.clear();
             b.Scratch = b.Rest.Vertices;
-            b.Live = std::make_shared<Mesh>(b.Rest.Vertices, b.Rest.Indices);
+            UpdateIndices(b);
+            b.Live = std::make_shared<Mesh>(b.Rest.Vertices, b.Indices.empty() ? std::vector<uint32_t>{ 0, 0, 0 } : b.Indices);
             if (auto* mr = scene.Registry().try_get<MeshRendererComponent>(e)) mr->Geometry = b.Live;
             c.Active = true;
             Bindings.emplace(e, std::move(b));
@@ -130,6 +260,9 @@ namespace Engine {
     void ClothSystem::Clear() {
         for (auto& [e, b] : m->Bindings) m->Remove(e, b, nullptr);
         m->Bindings.clear();
+        m->Changes.clear();
+        std::lock_guard lock(m->Listener.Mutex);
+        m->Listener.Records.clear();
     }
 
     void ClothSystem::Sync(Scene& scene) {
@@ -162,10 +295,11 @@ namespace Engine {
                 if (!lock.Succeeded()) continue;
                 JPH::Body& body = lock.GetBody();
                 auto* mp = static_cast<JPH::SoftBodyMotionProperties*>(body.GetMotionProperties());
+                b.TearRatio = c->Tear;
                 body.SetFriction(std::max(c->Friction, 0.0f));
                 mp->SetLinearDamping(std::max(c->Damping, 0.0f));
                 mp->SetGravityFactor(c->GravityScale);
-                mp->SetPressure(JoltPressure(*c));
+                mp->SetPressure(b.TornCount ? 0.0f : JoltPressure(*c));
                 auto& verts = mp->GetVertices();
                 const glm::vec3 com = G(JPH::Vec3(body.GetCenterOfMassPosition()));
                 // a jump of the entity (more than a metre in a step: a teleport, not a move) takes the whole cloth along
@@ -191,7 +325,7 @@ namespace Engine {
                 if (strength != 0.0f) {
                     const float gust = 1.0f + 0.35f * std::sin(t * 1.3f) + 0.2f * std::sin(t * 3.1f + 1.7f);
                     const glm::vec3 air = windDir * (5.0f * strength * gust);
-                    const auto& idx = b.Rest.Indices;
+                    const auto& idx = b.Indices;
                     for (size_t i = 0; i + 2 < idx.size(); i += 3) {
                         auto& A = verts[idx[i]]; auto& B = verts[idx[i + 1]]; auto& C = verts[idx[i + 2]];
                         const glm::vec3 pa = G(A.mPosition), n2 = glm::cross(G(B.mPosition) - pa, G(C.mPosition) - pa);
@@ -232,14 +366,91 @@ namespace Engine {
                 b.Vel[i] = G(verts[i].mVelocity);
             }
         }
+
+        // Tearing: an edge stretched past TearRatio x its rest length takes its triangles out; so do cuts asked for
+        for (auto& [e, b] : m->Bindings) {
+            bool torn = false;
+            auto tear = [&](int t) { if (t >= 0 && !b.Gone[t]) { b.Gone[t] = 1; b.TornCount++; torn = true; } };
+            if (b.TearRatio > 1.0f)
+                for (const auto& ed : b.Edges) {
+                    if ((ed.T0 < 0 || b.Gone[ed.T0]) && (ed.T1 < 0 || b.Gone[ed.T1])) continue;
+                    const glm::vec3 d = b.Cur[ed.A] - b.Cur[ed.B];
+                    const float lim = ed.Rest * b.TearRatio;
+                    if (glm::dot(d, d) > lim * lim) { tear(ed.T0); tear(ed.T1); }
+                }
+            for (const auto& [p, r] : b.Cuts) {
+                const auto& idx = b.Rest.Indices;
+                for (size_t t = 0; t * 3 + 2 < idx.size(); t++) {
+                    const glm::vec3 mid = (b.Cur[idx[t * 3]] + b.Cur[idx[t * 3 + 1]] + b.Cur[idx[t * 3 + 2]]) / 3.0f;
+                    if (glm::distance(mid, p) <= r) tear((int)t);
+                }
+            }
+            b.Cuts.clear();
+            if (torn) m->Rebuild(e, b);
+        }
+
+        // Contacts: this step's pairs against the last step's
+        std::vector<ContactListener::Record> recs;
+        {
+            std::lock_guard lock(m->Listener.Mutex);
+            recs.swap(m->Listener.Records);
+        }
+        std::unordered_map<entt::entity, std::unordered_map<uint32_t, const ContactListener::Record*>> now;
+        for (const auto& r : recs) now[r.Cloth][r.Other] = &r;
+        // A sleeping cloth reports nothing but still lies where it lay; a pair ends after 4 steps (1/15 s) without contact,
+        // so vertices bouncing on a surface don't begin it again and again
+        auto& bi = m->System.GetBodyInterface();
+        for (auto& [e, b] : m->Bindings) {
+            auto& cur = now[e];
+            // the other body is gone (destroyed): the pair ends now, and a cloth asleep on it wakes up and falls
+            for (auto it = b.Touching.begin(); it != b.Touching.end();) {
+                if (bi.IsAdded(JPH::BodyID(it->first))) { ++it; continue; }
+                m->Changes.push_back({ e, it->second.Other, false, it->second.Sensor });
+                it = b.Touching.erase(it);
+                bi.ActivateBody(b.Id);
+            }
+            if (cur.empty() && !bi.IsActive(b.Id)) continue;
+            for (auto it = b.Touching.begin(); it != b.Touching.end();) {
+                if (cur.count(it->first)) { it->second.Missed = 0; ++it; continue; }
+                if (++it->second.Missed < 4) { ++it; continue; }
+                m->Changes.push_back({ e, it->second.Other, false, it->second.Sensor });
+                it = b.Touching.erase(it);
+            }
+            for (auto& [id, r] : cur) {
+                if (b.Touching.count(id)) continue;
+                auto oe = m->BodyToEntity.find(id);
+                if (oe == m->BodyToEntity.end() || oe->second == e) continue;
+                b.Touching[id] = { oe->second, r->Sensor, 0 };
+                m->Changes.push_back({ e, oe->second, true, r->Sensor, r->Point, r->Normal });
+            }
+        }
+    }
+
+    std::vector<ClothContactChange> ClothSystem::TakeContacts() {
+        std::vector<ClothContactChange> out;
+        out.swap(m->Changes);
+        return out;
+    }
+
+    bool ClothSystem::TearAt(entt::entity e, const glm::vec3& point, float radius) {
+        auto it = m->Bindings.find(e);
+        if (it == m->Bindings.end()) return false;
+        it->second.Cuts.push_back({ point, std::max(radius, 0.0f) });
+        return true;
     }
 
     void ClothSystem::Write(Scene& scene, float alpha) {
         auto& reg = scene.Registry();
         for (auto& [e, b] : m->Bindings) {
             if (!reg.valid(e) || !b.Live) continue;
-            const auto* c = reg.try_get<ClothComponent>(e);
+            auto* c = reg.try_get<ClothComponent>(e);
             if (!c) continue;
+            c->Pose = b.Cur;
+            if (b.TornChanged) {
+                c->Torn.clear();
+                for (size_t t = 0; t < b.Gone.size(); t++) if (b.Gone[t]) c->Torn.push_back((uint32_t)t);
+                b.TornChanged = false;
+            }
             const size_t n = b.Cur.size();
             if (c->Shape == ClothShape::Ball) {               // a ball carries its entity along (the vertices stay round it)
                 glm::vec3 mid(0.0f);
@@ -249,7 +460,7 @@ namespace Engine {
             const glm::mat4 inv = glm::inverse(scene.GetWorldMatrix(e));
             for (size_t i = 0; i < n; i++)
                 b.Scratch[i].Position = glm::vec3(inv * glm::vec4(glm::mix(b.Prev[i], b.Cur[i], alpha), 1.0f));
-            ClothNormals(b.Scratch, b.Rest.Indices);
+            ClothNormals(b.Scratch, b.Indices);
             b.Live->UpdateVertices(b.Scratch);
             if (auto* mr = reg.try_get<MeshRendererComponent>(e); mr && mr->Geometry != b.Live) mr->Geometry = b.Live;
         }
@@ -262,6 +473,8 @@ namespace Engine {
         out = {};
         out.Vertices = (uint32_t)b.Cur.size();
         out.Pinned = (uint32_t)b.Pins.size();
+        out.Triangles = (uint32_t)(b.Indices.size() / 3);
+        out.Torn = b.TornCount;
         out.Min = out.Max = b.Cur[0];
         for (size_t i = 0; i < b.Cur.size(); i++) {
             out.Center += b.Cur[i];

@@ -7363,9 +7363,21 @@ private:
             ImGui::DragFloat("Wind", &c.Wind, 0.01f, -10.0f, 10.0f, "%.2f");
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("How much the scene wind (Scene Settings > Wind) pushes it");
             ImGui::DragFloat("Gravity scale", &c.GravityScale, 0.01f, -10.0f, 10.0f, "%.2f");
+            bool tears = c.Tear > 0.0f;
+            if (ImGui::Checkbox("Tears", &tears)) c.Tear = tears ? 1.6f : 0.0f;
+            ImGui::SetItemTooltip("An edge stretched too far rips: its triangles are torn out (a torn ball goes flat)");
+            if (tears) {
+                ImGui::SameLine();
+                ImGui::SetNextItemWidth(120.0f);
+                ImGui::DragFloat("##tear", &c.Tear, 0.01f, 1.01f, 10.0f, "at %.2f x its length");
+                ImGui::SetItemTooltip("How far an edge stretches before it tears: 1.6 = 60%% longer than at rest");
+                c.Tear = std::max(c.Tear, 1.01f);
+            }
             ClothState s;
-            if (m_PlayState != PlayState::Edit && m_Session->Physics().GetClothState(e.GetHandle(), s))
+            if (m_PlayState != PlayState::Edit && m_Session->Physics().GetClothState(e.GetHandle(), s)) {
                 ImGui::TextDisabled("Simulated: %u vertices (%u pinned), moving %.2f m/s", s.Vertices, s.Pinned, glm::length(s.Velocity));
+                if (s.Torn) ImGui::TextDisabled("Torn: %u of %u triangles", s.Torn, s.Torn + s.Triangles);
+            }
             else ImGui::TextDisabled("Simulated during Play (the Mesh Renderer draws it)");
             if (!e.Has<MeshRendererComponent>() && ImGui::Button("Add a Mesh Renderer##cloth")) e.Add<MeshRendererComponent>().DoubleSided = c.Shape == ClothShape::Cloth;
             if (ImGui::Button("Remove##cloth")) e.Remove<ClothComponent>();

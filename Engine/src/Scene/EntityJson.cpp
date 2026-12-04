@@ -283,6 +283,7 @@ namespace Engine {
             opt("damping", c.Damping, d.Damping); opt("friction", c.Friction, d.Friction); opt("pressure", c.Pressure, d.Pressure);
             opt("thickness", c.Thickness, d.Thickness); opt("wind", c.Wind, d.Wind); opt("gravityScale", c.GravityScale, d.GravityScale);
             if (c.Pin != d.Pin) jc["pin"] = ClothPinName(c.Pin);
+            opt("tear", c.Tear, d.Tear);
             j["cloth"] = jc;
         }
         if (e.Has<BehaviorTreeComponent>()) {
@@ -867,6 +868,7 @@ namespace Engine {
             c.Wind = jc.value("wind", c.Wind);
             c.GravityScale = jc.value("gravityScale", c.GravityScale);
             if (jc.contains("pin")) ClothPinFromName(jc["pin"].get<std::string>(), c.Pin);
+            c.Tear = std::max(jc.value("tear", c.Tear), 0.0f);
             e.Add<ClothComponent>(c);
         }
         if (j.contains("behavior") && j["behavior"].is_object()) {

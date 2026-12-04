@@ -233,6 +233,17 @@ namespace Engine {
             IgnoreList m_Ignore;
         };
 
+        // A character controller's sweeps: its own parts skipped, and cloth (soft bodies) walked through: the character's
+        // inner body pushes the cloth aside instead (the soft body collides with it)
+        class CharacterFilter final : public JPH::BodyFilter {
+        public:
+            explicit CharacterFilter(IgnoreList ignore) : m_Ignore(std::move(ignore)) {}
+            bool ShouldCollide(const JPH::BodyID& id) const override { return m_Ignore.empty() || !Ignored(m_Ignore, id); }
+            bool ShouldCollideLocked(const JPH::Body& body) const override { return !body.IsSoftBody(); }
+        private:
+            IgnoreList m_Ignore;
+        };
+
         // Distance from p to the segment a..b
         inline float SegmentDistance(const glm::vec3& p, const glm::vec3& a, const glm::vec3& b) {
             const glm::vec3 ab = b - a;
@@ -1685,7 +1696,7 @@ namespace Engine {
             us.mStickToFloorStepDown = JPH::Vec3(0.0f, -std::max(c.StickDown, 0.0f), 0.0f);
             us.mWalkStairsStepUp = JPH::Vec3(0.0f, std::max(c.StepHeight, 0.0f), 0.0f);
             ch.ExtendedUpdate(dt, gravity, us, System.GetDefaultBroadPhaseLayerFilter(Layers::Moving),
-                System.GetDefaultLayerFilter(Layers::Moving), IdFilter(OwnRagdollParts(e)), {}, Temp);
+                System.GetDefaultLayerFilter(Layers::Moving), CharacterFilter(OwnRagdollParts(e)), {}, Temp);
             cb.PrevPos = cb.CurPos;
             const JPH::RVec3 p = ch.GetPosition();
             cb.CurPos = glm::vec3((float)p.GetX(), (float)p.GetY(), (float)p.GetZ());
@@ -2239,6 +2250,7 @@ namespace Engine {
     bool PhysicsWorld::GetClothState(entt::entity e, ClothState& out) const { return m_Impl->Cloths->State(e, out); }
     bool PhysicsWorld::ClothVertex(entt::entity e, uint32_t i, glm::vec3& out) const { return m_Impl->Cloths->VertexPosition(e, i, out); }
     void PhysicsWorld::AddClothImpulse(entt::entity e, const glm::vec3& impulse) { m_Impl->Cloths->AddImpulse(e, impulse); }
+    bool PhysicsWorld::TearCloth(entt::entity e, const glm::vec3& point, float radius) { return m_Impl->Cloths->TearAt(e, point, radius); }
 
     VehicleState PhysicsWorld::GetVehicleState(entt::entity e) const {
         VehicleState s;
@@ -2553,6 +2565,11 @@ namespace Engine {
                 I.System.Update(kFixedStep, 1, &I.Temp, &I.Jobs);
                 I.Cloths->AfterStep();
                 I.GatherContacts();
+                for (const auto& cc : I.Cloths->TakeContacts()) {     // cloth touching bodies: the same begin / end events
+                    if (!reg.valid(cc.Cloth)) continue;
+                    const bool trig = cc.Sensor || I.IsTrigger(cc.Other) || I.IsTrigger(cc.Cloth);
+                    I.Queued.push_back({ cc.Cloth, cc.Other, cc.Begin, trig, cc.Point, cc.Normal });
+                }
                 I.UpdateJoints(reg, kFixedStep);
 
                 for (auto& [e, b] : I.Bindings) {

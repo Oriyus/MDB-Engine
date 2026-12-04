@@ -1142,6 +1142,7 @@ namespace Engine {
                     c.Thickness = std::max(opts->get<sol::optional<float>>("thickness").value_or(c.Thickness), 0.0f);
                     c.Wind = opts->get<sol::optional<float>>("wind").value_or(c.Wind);
                     c.GravityScale = opts->get<sol::optional<float>>("gravity_scale").value_or(c.GravityScale);
+                    c.Tear = std::max(opts->get<sol::optional<float>>("tear").value_or(c.Tear), 0.0f);
                 }
                 auto& reg = e.Owner->Registry();
                 reg.emplace_or_replace<ClothComponent>(e.Handle, c);
@@ -3167,6 +3168,13 @@ namespace Engine {
             MDB_CLOTH_FLOAT("thickness", Thickness, 0.0f, 1.0f),
             MDB_CLOTH_FLOAT("wind", Wind, -100.0f, 100.0f),
             MDB_CLOTH_FLOAT("gravity_scale", GravityScale, -100.0f, 100.0f),
+            MDB_CLOTH_FLOAT("tear", Tear, 0.0f, 100.0f),
+            "triangles", sol::readonly_property([cstate](const ClothRef& c) { return cstate(c).second.Triangles; }),
+            "torn", sol::readonly_property([cstate](const ClothRef& c) { return cstate(c).second.Torn; }),
+            // tear out the triangles round a world point (next step), e.g. a blade or a shot; false if not simulated
+            "tear_at", [this](const ClothRef& c, const glm::vec3& p, sol::optional<float> r) {
+                return Physics && Physics->TearCloth(c.E.Handle, p, r.value_or(0.15f));
+            },
             "active", sol::readonly_property([cstate](const ClothRef& c) { return cstate(c).first; }),
             "vertices", sol::readonly_property([cstate](const ClothRef& c) { return cstate(c).second.Vertices; }),
             "pinned", sol::readonly_property([cstate](const ClothRef& c) { return cstate(c).second.Pinned; }),

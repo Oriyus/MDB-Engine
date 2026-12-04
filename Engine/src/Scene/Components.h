@@ -326,10 +326,15 @@ namespace Engine {
         float Wind = 1.0f;                // how much the scene wind pushes it
         float GravityScale = 1.0f;
         ClothPin Pin = ClothPin::Top;
+        float Tear = 0.0f;                // an edge stretched past this many times its rest length tears (0 = never; > 1)
         // runtime
         std::shared_ptr<Renderable> RestMesh;   // the shape at rest (drawn outside Play)
         uint64_t RestHash = 0;
         bool Active = false;                    // simulated (physics put a live mesh in the Mesh Renderer)
+        std::vector<uint32_t> Torn;             // rest triangles torn out (physics; save games keep them)
+        std::vector<glm::vec3> Pose;            // the vertices in world space after the last step (physics; save games)
+        std::vector<glm::vec3> RestorePose;     // from a save game: the next build starts the vertices here (at rest)
+        std::vector<uint32_t> RestoreTorn;      // from a save game: these triangles start torn
     };
 
     // A ragdoll: physics bodies on the bones of the entity's skinned model (it needs an Animator), joined by swing-twist

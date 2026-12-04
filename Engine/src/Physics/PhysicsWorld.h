@@ -137,7 +137,9 @@ namespace Engine {
         // ---- Cloth (ClothComponent; Physics/Cloth): built in Sync, rebuilt when its shape changes
         bool GetClothState(entt::entity e, ClothState& out) const;
         bool ClothVertex(entt::entity e, uint32_t index, glm::vec3& out) const;   // world
-        void AddClothImpulse(entt::entity e, const glm::vec3& impulse);           // N*s over its free vertices, next step
+        void AddClothImpulse(entt::entity e, const glm::vec3& impulse);
+        // Tear out a cloth's triangles whose middle is within radius of a world point (next step); false if not simulated
+        bool TearCloth(entt::entity e, const glm::vec3& point, float radius);           // N*s over its free vertices, next step
         uint32_t VehicleCount() const;
 
         // ---- Ragdolls (RagdollComponent): built in Sync where the bones are. Active: simulated, and the entity's own body

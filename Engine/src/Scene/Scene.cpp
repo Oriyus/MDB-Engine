@@ -802,7 +802,7 @@ namespace Engine {
         if (auto* c = m_Registry.try_get<NetworkComponent>(handle))          s.Network = *c;
         if (auto* c = m_Registry.try_get<DecalComponent>(handle))            s.DecalBox = *c;
         if (auto* c = m_Registry.try_get<VehicleComponent>(handle))          s.Vehicle = *c;
-        if (auto* c = m_Registry.try_get<ClothComponent>(handle))            { s.Cloth = *c; s.Cloth->Active = false; }
+        if (auto* c = m_Registry.try_get<ClothComponent>(handle))            { s.Cloth = *c; s.Cloth->Active = false; s.Cloth->Pose.clear(); s.Cloth->Torn.clear(); }
         if (auto* c = m_Registry.try_get<TrailComponent>(handle))            { s.Trail = *c; s.Trail->Points.clear(); }
         if (auto* c = m_Registry.try_get<JointComponent>(handle))            s.Joint = *c;
         if (auto* c = m_Registry.try_get<RagdollComponent>(handle))          s.Ragdoll = *c;
