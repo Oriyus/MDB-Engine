@@ -213,6 +213,10 @@ namespace Engine {
     // ("lod_distance", scaled by the LocalOffset) or ones from the model's size (about when it fills 40%, 20%, 10% ...
     // of the screen height). Call after Geometry and LocalOffset are set. False (Lods untouched): the file has none.
     bool AssignModelLods(MeshRendererComponent& mr, const Model& model);
+    // Generated levels of detail: the percentages of triangles kept for `levels` levels, each `ratio` of the one before
+    // (0.5 x 3 -> 50, 25, 13), and the Lods for such levels of `main` (distances as AssignModelLods' defaults)
+    std::vector<int> GeneratedLodPercents(int levels, float ratio);
+    bool AssignGeneratedLods(MeshRendererComponent& mr, const Renderable& main, const std::vector<std::shared_ptr<Renderable>>& levels);
     // The material a part draws with: its slot's material file, else the model's own (UseModelMaterials), else the
     // built-in Default. Script overrides (mr.Overrides) are not in it.
     const Material& PartMaterialOf(const MeshRendererComponent& mr, uint32_t part = 0);

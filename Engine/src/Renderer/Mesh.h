@@ -60,6 +60,13 @@ namespace Engine {
         bool GetIndexedDraw(int32_t part, IndexedDraw& out) const override;
         // New vertex data (the same count; cloth): uploaded, bounds updated (the CPU copies are left as they were)
         void UpdateVertices(const std::vector<Vertex>& vertices);
+        // The CPU copies: plain vertices (empty for a skinned mesh), skinned vertices (empty otherwise), the positions
+        // (a skinned mesh's at rest) and the indices. Simplification (generated levels of detail) reads them.
+        bool IsSkinned() const { return !m_SkinnedVertices.empty(); }
+        const std::vector<Vertex>& Vertices() const { return m_Vertices; }
+        const std::vector<SkinnedVertex>& SkinnedVertices() const { return m_SkinnedVertices; }
+        const std::vector<glm::vec3>& Positions() const { return m_Positions; }
+        const std::vector<uint32_t>& Indices() const { return m_Indices; }
 
         // Unit cube centered on the origin (1x1x1)
         static std::shared_ptr<Mesh> CreateCube();
@@ -75,6 +82,7 @@ namespace Engine {
         std::vector<glm::vec3> m_Positions;   // a CPU copy for physics colliders
         std::vector<uint32_t> m_Indices;
         std::vector<Vertex> m_Vertices;       // a CPU copy for static merging (empty for skinned meshes)
+        std::vector<SkinnedVertex> m_SkinnedVertices;   // a skinned mesh's CPU copy (simplification)
     };
 
 } // namespace Engine

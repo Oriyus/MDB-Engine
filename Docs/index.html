@@ -167,7 +167,7 @@ cmake --build build --config Release --target package_editor # build/dist/MDB En
   <li>Shaders are read at run time: <b>F5</b> reloads them without rebuilding.</li>
   <li>In Visual Studio, F5 starts the editor (it is the startup project).</li>
 </ul>
-<p>Dependencies: GLFW, glad, GLM, spdlog, EnTT, Dear ImGui (docking), ImGuizmo, assimp, nlohmann/json, stb_image, Jolt Physics, Lua 5.4, sol2, miniaudio.</p>
+<p>Dependencies: GLFW, glad, GLM, spdlog, EnTT, Dear ImGui (docking), ImGuizmo, assimp, nlohmann/json, stb_image, Jolt Physics, Lua 5.4, sol2, miniaudio, meshoptimizer.</p>
 </section>
 
 <section class="doc" data-group="Engine" id="engine-layout">
@@ -703,7 +703,16 @@ ui.text(s.draw_calls .. " draws, " .. s.static_merged .. " merged", 0.02, 0.95)<
 <h3>Levels inside one model file</h3>
 <p>A model file can carry its own levels: name the objects <code>MyTree_LOD0</code>, <code>MyTree_LOD1</code>, <code>MyTree_LOD2</code> (any case; the usual Blender / Unreal / Unity naming), or give the glTF nodes an extra <code>"lod": n</code>. When you place such a model, drop it on a Mesh Renderer or pick it as Geometry, its levels are filled in for you, at distances worked out from its size (about when it fills 40%, 20%, 10% of the view). A node extra <code>"lod_distance"</code> (metres) sets a level's distance instead. Scripts get them too: <code>add_mesh{ geometry = "model:Models/Trees/Oak.gltf" }</code> fills them in unless you pass <code>lods</code>. In scene files and scripts a level is named <code>model:&lt;file&gt;#lod1</code>, <code>#lod2</code> …; the LOD picker lists the main file's levels first, and <b>Use the file's levels</b> / <b>Reset distances</b> put them back.</p>
 <p>Objects in the file that belong to no level are drawn at every level. A <b>collision mesh</b> (named <code>UCX_…</code> or <code>…_COL</code>, or with a <code>"collision"</code> node extra) is never drawn: Convex hull and Mesh colliders use it instead of the visible mesh, and so do grass footprints. Files without any of these load exactly as before. (Not for animated models: a skinned file is not split into levels.)</p>
-<div class="note">The engine does not generate the coarser meshes: make them in your modelling tool (Blender's Decimate modifier, or fewer leaf cards for trees). Levels switch instantly (no cross-fade).</div>
+<h3>Generated levels</h3>
+<p>Any model file can also have its coarser levels <b>made for you</b>. In Inspector &gt; Mesh Renderer &gt; Levels of detail, set how many levels and how much each keeps of the one before (3 levels at x 0.50 = 50%, 25%, 13% of the triangles), then press <b>Generate levels</b>: the list is replaced by simplified copies of the model, at distances worked out from its size as for a file's own levels. The LOD picker lists every simplified copy made so far with its triangle count.</p>
+<ul>
+  <li>Simplification is edge collapse with a quadric error (meshoptimizer), weighing normals and UVs too, so creases and texture seams stay put while flat and smooth areas lose triangles first. A model of several parts (materials) keeps the open edges of each part where they are, so no cracks open between them.</li>
+  <li>If seams stop it short of the target (a texture made of many small islands), it tries again allowing collapses across seams where the texture changes little; distant levels may stretch the texture slightly there.</li>
+  <li>The deviation allowed grows with each level (a level at a tenth of the triangles is seen from far away). The Console logs each level: triangles before and after, the time, and the deviation as a share of the model's size.</li>
+  <li>Animated models work too: the levels keep the skeleton, so the animator poses them like the main model.</li>
+  <li>In scene files and scripts a generated level is named <code>model:&lt;file&gt;#simplify50</code> (the percentage kept). It is made the first time a scene or script asks for it (a few milliseconds: the 15,000-triangle helmet takes about 11 ms a level in a Debug editor) and kept in memory for the rest of the run; nothing is written to disk.</li>
+</ul>
+<div class="note">Generated levels don't help alpha-cut leaf cards much (each card is already two triangles; a tree loses mostly its trunk and branches). Levels switch instantly (no cross-fade).</div>
 </section>
 
 <section class="doc" data-group="Engine" id="engine-animation">
@@ -1261,6 +1270,7 @@ function on_event(self, name, data) if name == "stream_loaded" then log(data.sce
 <p>Test scripts run unattended in the editor and print PASS/FAIL lines to the log:</p>
 <table>
 <tr><th>Script</th><th>Checks</th></tr>
+<tr><td><code>lod_gen_test.lua</code></td><td>Generated levels of detail: triangles per level, names, a level shared by name, a model of two materials, a skinned model drawn posed at its coarsest level, errors (15; <code>MDB_SCENE=demo.json</code>)</td></tr>
 <tr><td><code>nav_test.lua</code></td><td>Navigation grid (22 checks)</td></tr>
 <tr><td><code>nav_link_test.lua</code></td><td>Nav links and unit avoidance: a gap crossed by a jump link, path links reported, both ways / one way, grid cost, the cheaper link, disabled / removed, kept across a re-bake, move_to jumping it; units steered round, blocked, self, explicit lists, characters (28; <code>MDB_SCENE=demo.json</code>)</td></tr>
 <tr><td><code>nav_rebake_test.lua</code></td><td>Partial re-bakes: static walls added, moved and removed, a nav-obstacle door raised, a plain kinematic body ignored, blocked marks and far cells kept (17; <code>MDB_SCENE=demo.json</code>)</td></tr>
@@ -1884,6 +1894,10 @@ m.geometry = "sphere"
 self:add_mesh{ geometry = "model:Models/rock.glb", fit = 2,
                lods = { { geometry = "model:Models/rock_lod1.glb", distance = 25 } }, cull_distance = 120 }
 m.lods = { { geometry = "cube", distance = 40 } }   -- assign a whole list (reading gives a copy)
+local lods = m:generate_lods{ levels = 3, ratio = 0.5 }   -- simplified copies of the model file: { { geometry, distance,
+                                                          --   triangles } } ("model:Models/rock.glb#simplify50" ...)
+self:add_mesh{ geometry = "model:Models/rock.glb", generate_lods = true }   -- or { levels, ratio }
+log(m:triangles(), m:triangles(1))  -- triangles of the main geometry, of level 1
 log(m.lod)                          -- the level drawn last frame: 0 = geometry, #lods + 1 = culled
 scene.lod_scale(2)                  -- every switch and cull distance x 2 (a quality setting)
 scene.terrain_lod_error(2)          -- terrain: coarser chunks, up to 2 pixels off (0 = full detail)

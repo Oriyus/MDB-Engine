@@ -376,6 +376,19 @@ namespace Engine {
         return m_Models[path] = model;
     }
 
+    std::shared_ptr<Model> ResourceLibrary::SimplifiedModel(const std::string& path, int percent) {
+        auto model = LoadModel(path);
+        if (!model || percent < 1 || percent > 99) return nullptr;
+        const bool made = model->SimplifiedLevels().count(percent) != 0;
+        auto level = model->Simplified(percent);
+        if (!made) {
+            if (level) ENGINE_INFO("Simplified '{}' to {}%: {} -> {} triangles in {:.1f} ms (deviation {:.2f}% of its size)", path, percent,
+                model->TriangleCount(), level->TriangleCount(), level->SimplifySeconds() * 1000.0, level->SimplifyError() * 100.0);
+            else ENGINE_WARN("Couldn't simplify '{}' (nothing to simplify)", path);
+        }
+        return level;
+    }
+
     ResourceRegistry ResourceLibrary::Registry() {
         ResourceRegistry r;
         r.GeometryName = [this](const std::shared_ptr<Renderable>& g) -> std::string {
@@ -393,6 +406,8 @@ namespace Engine {
                 if (g == m) return "model:" + path;
                 for (uint32_t k = 1; k <= m->LodCount(); k++)      // a level of detail inside the file
                     if (g == m->Lod(k)) return "model:" + path + "#lod" + std::to_string(k);
+                for (const auto& [percent, s] : m->SimplifiedLevels())   // a generated one
+                    if (s && g == s) return "model:" + path + "#simplify" + std::to_string(percent);
             }
             return "";
         };
@@ -415,6 +430,9 @@ namespace Engine {
                     if (!model || k < 1 || k > model->LodCount()) return nullptr;
                     return model->Lod(k);
                 }
+                // "model:<path>#simplify<percent>": a generated level of detail (Model::Simplified), made on first use
+                const size_t simp = n.rfind("#simplify");
+                if (simp != std::string::npos) return SimplifiedModel(n.substr(6, simp - 6), std::atoi(n.c_str() + simp + 9));
                 return LoadModel(n.substr(6));
             }
             return nullptr;

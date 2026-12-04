@@ -1,6 +1,7 @@
 #include "Renderer/Model.h"
 #include "Core/Log.h"
 #include "Runtime/AssetPrefetch.h"
+#include "Renderer/MeshSimplify.h"
 
 #include <assimp/Importer.hpp>
 #include <chrono>
@@ -710,6 +711,63 @@ namespace Engine {
             added++;
         }
         return added;
+    }
+
+    std::shared_ptr<Model> Model::Simplified(int percent) const {
+        if (percent < 1 || percent > 99 || m_Submeshes.empty()) return nullptr;
+        if (auto it = m_Simplified.find(percent); it != m_Simplified.end()) return it->second;
+        const auto start = std::chrono::steady_clock::now();
+        std::shared_ptr<Model> level(new Model());
+        level->m_Materials = m_Materials;           // textures are shared pointers: no copies on the GPU
+        level->m_VertexWind = m_VertexWind;
+        level->m_CollisionPositions = m_CollisionPositions;
+        level->m_CollisionIndices = m_CollisionIndices;
+        level->m_Nodes = m_Nodes;                   // the same skeleton (the animator poses the main model)
+        level->m_Bones = m_Bones;
+        level->m_RestPalette = m_RestPalette;
+        level->NativeSize = NativeSize;
+        SimplifyOptions options;
+        options.Ratio = percent / 100.0f;
+        options.LockBorder = m_Submeshes.size() > 1;
+        // The deviation allowed grows as fewer triangles are kept: a level at a tenth is seen from far away
+        options.MaxError = std::clamp(0.02f / std::max(options.Ratio, 0.05f), 0.02f, 0.25f);
+        glm::vec3 mn(FLT_MAX), mx(-FLT_MAX);
+        float error = 0.0f;
+        for (const auto& s : m_Submeshes) {
+            const Mesh& mesh = *s.Geometry;
+            Submesh sub;
+            sub.MaterialIndex = s.MaterialIndex;
+            if (mesh.IsSkinned()) {
+                const auto& sv = mesh.SkinnedVertices();
+                const auto& rest = mesh.Positions();
+                if (rest.size() != sv.size()) continue;
+                SimplifyResult r = SimplifyMesh(sv.data(), sv.size(), sizeof(SkinnedVertex), mesh.Indices(), options, &rest[0].x);
+                if (r.Indices.empty()) continue;
+                const std::vector<uint32_t> old = CompactIndices(r.Indices, sv.size());
+                std::vector<SkinnedVertex> v; std::vector<glm::vec3> p;
+                v.reserve(old.size()); p.reserve(old.size());
+                for (uint32_t i : old) { v.push_back(sv[i]); p.push_back(rest[i]); mn = glm::min(mn, rest[i]); mx = glm::max(mx, rest[i]); }
+                sub.Geometry = std::make_unique<Mesh>(v, r.Indices, p);
+                error = std::max(error, r.Error);
+            } else {
+                const auto& sv = mesh.Vertices();
+                if (sv.empty()) continue;
+                SimplifyResult r = SimplifyMesh(sv.data(), sv.size(), sizeof(Vertex), mesh.Indices(), options);
+                if (r.Indices.empty()) continue;
+                const std::vector<uint32_t> old = CompactIndices(r.Indices, sv.size());
+                std::vector<Vertex> v;
+                v.reserve(old.size());
+                for (uint32_t i : old) { v.push_back(sv[i]); mn = glm::min(mn, sv[i].Position); mx = glm::max(mx, sv[i].Position); }
+                sub.Geometry = std::make_unique<Mesh>(v, r.Indices);
+                error = std::max(error, r.Error);
+            }
+            level->m_Submeshes.push_back(std::move(sub));
+        }
+        if (level->m_Submeshes.empty()) return m_Simplified[percent] = nullptr;
+        level->m_Min = mn; level->m_Max = mx;
+        level->m_SimplifyError = error;
+        level->m_SimplifySeconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+        return m_Simplified[percent] = level;
     }
 
     int Model::AddClipsFrom(const std::string& path, std::string* error) {

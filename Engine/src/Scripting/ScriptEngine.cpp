@@ -490,6 +490,29 @@ namespace Engine {
             return out;
         }
 
+        // Generated levels of detail (e.mesh:generate_lods, add_mesh{ generate_lods }): { levels = 3, ratio = 0.5 } or true;
+        // the main geometry must be a model file. Replaces Lods.
+        void GenerateLods(MeshRendererComponent& mr, const sol::object& spec) const {
+            int levels = 3; float ratio = 0.5f;
+            if (spec.is<sol::table>()) {
+                for (const auto& [k, v] : spec.as<sol::table>()) {
+                    const std::string key = k.is<std::string>() ? k.as<std::string>() : "?";
+                    if (key == "levels") levels = v.as<int>();
+                    else if (key == "ratio") ratio = v.as<float>();
+                    else throw std::runtime_error("generate_lods: unknown key '" + key + "' (levels, ratio)");
+                }
+            } else if (!spec.is<bool>()) throw std::runtime_error("generate_lods: expected true or { levels, ratio }");
+            if (levels < 1 || levels > 6) throw std::runtime_error("generate_lods: levels must be 1..6");
+            if (ratio <= 0.0f || ratio >= 1.0f) throw std::runtime_error("generate_lods: ratio must be between 0 and 1");
+            const std::string name = Resources.GeometryName ? Resources.GeometryName(mr.Geometry) : std::string();
+            if (name.rfind("model:", 0) != 0 || name.find('#') != std::string::npos)
+                throw std::runtime_error("generate_lods: the geometry must be a model file (it is '" + name + "')");
+            std::vector<std::shared_ptr<Renderable>> made;
+            for (int p : GeneratedLodPercents(levels, ratio))
+                if (auto g = Resources.FindGeometry(name + "#simplify" + std::to_string(p))) made.push_back(g);
+            AssignGeneratedLods(mr, *mr.Geometry, made);
+        }
+
         // A material file for a slot; a script error if there is no such file
         MaterialSlot MaterialSlotFor(const std::string& path) const {
             MaterialSlot s;
@@ -616,6 +639,26 @@ namespace Engine {
                     mr.Lods = ParseLods(t);
                     mr.LodLevel = 0;
                 }),
+            // Simplified levels made from the model file: { levels = 3, ratio = 0.5 } (each keeps `ratio` of the
+            // triangles of the one before); returns the new lods list
+            "generate_lods", [this](const MeshRef& m, sol::optional<sol::object> spec) {
+                auto& mr = m.E.Get<MeshRendererComponent>();
+                GenerateLods(mr, spec ? *spec : sol::make_object(*Lua, true));
+                sol::table t = Lua->create_table();
+                int i = 1;
+                for (const MeshLod& l : mr.Lods)
+                    t[i++] = Lua->create_table_with("geometry", Resources.GeometryName(l.Geometry), "distance", l.Distance,
+                        "triangles", l.Geometry ? l.Geometry->TriangleCount() : 0u);
+                return t;
+            },
+            // Triangles of a level (0 = the main geometry, default; 1.. = Lods)
+            "triangles", [](const MeshRef& m, sol::optional<int> level) {
+                const auto& mr = m.E.Get<MeshRendererComponent>();
+                const int k = level.value_or(0);
+                if (k < 0 || k > (int)mr.Lods.size()) throw std::runtime_error("triangles: no level " + std::to_string(k));
+                const auto& g = k == 0 ? mr.Geometry : mr.Lods[k - 1].Geometry;
+                return g ? g->TriangleCount() : 0u;
+            },
             "cull_distance", sol::property(      // metres; 0 = drawn at any distance
                 [](const MeshRef& m) { return m.E.Get<MeshRendererComponent>().CullDistance; },
                 [](const MeshRef& m, float v) { m.E.Get<MeshRendererComponent>().CullDistance = std::max(v, 0.0f); }),
@@ -1502,6 +1545,8 @@ namespace Engine {
                 // distances follow the model's placed size)
                 if (const auto* model = dynamic_cast<const Model*>(mr.Geometry.get()); model && (!opts || !opts->get<sol::optional<sol::table>>("lods")))
                     AssignModelLods(mr, *model);
+                if (opts) if (const sol::object gen = (*opts)["generate_lods"]; gen.valid() && gen != sol::lua_nil && !(gen.is<bool>() && !gen.as<bool>()))
+                    GenerateLods(mr, gen);
                 // Vegetation with wind weights in its vertices sways unless the script chose a wind amount
                 if (const auto* model = dynamic_cast<const Model*>(mr.Geometry.get()); model && model->HasVertexWind() && (!opts || !opts->get<sol::optional<float>>("wind")))
                     mr.Wind = 1.0f;

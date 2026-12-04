@@ -59,3 +59,4 @@ target_link_libraries(Engine PUBLIC
 )
 target_link_libraries(Engine PRIVATE sol2::sol2)   # only Scripting/ScriptEngine.cpp includes sol
 target_link_libraries(Engine PRIVATE bc7enc)       # Renderer/TextureCompress.cpp (BC7 encoding)
+target_link_libraries(Engine PRIVATE meshopt)      # Renderer/MeshSimplify.cpp (generated levels of detail)

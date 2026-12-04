@@ -5,6 +5,7 @@
 #include <glm/glm.hpp>
 #include <glm/gtc/quaternion.hpp>
 #include <functional>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -63,6 +64,15 @@ namespace Engine {
         uint32_t LodCount() const { return (uint32_t)m_Lods.size(); }
         const std::shared_ptr<Model>& Lod(uint32_t k) const { return m_Lods[k - 1]; }
         float LodDistance(uint32_t k) const { return k >= 1 && k <= m_LodDistances.size() ? m_LodDistances[k - 1] : 0.0f; }
+        // Generated levels of detail: a coarser copy, every submesh simplified to `percent` % of its triangles
+        // (Renderer/MeshSimplify), sharing the materials, the skeleton and the kind of vertex data. Made on first use
+        // and kept; ResourceLibrary names it "model:<path>#simplify<percent>". Null outside 1..99 or with nothing to
+        // simplify. A model of several submeshes keeps their open edges where they are (no cracks between parts).
+        std::shared_ptr<Model> Simplified(int percent) const;
+        const std::map<int, std::shared_ptr<Model>>& SimplifiedLevels() const { return m_Simplified; }
+        float SimplifyError() const { return m_SimplifyError; }       // of a simplified copy: the deviation reached,
+                                                                      // as a share of the model's size
+        double SimplifySeconds() const { return m_SimplifySeconds; }  // how long making it took
         uint32_t TriangleCount() const override {
             uint32_t n = 0;
             for (const auto& s : m_Submeshes) n += s.Geometry->TriangleCount();
@@ -125,6 +135,9 @@ namespace Engine {
     private:
         Model() = default;                 // a level of detail, filled by the file's Model
         std::vector<std::shared_ptr<Model>> m_Lods;
+        mutable std::map<int, std::shared_ptr<Model>> m_Simplified;
+        float m_SimplifyError = 0.0f;
+        double m_SimplifySeconds = 0.0;
         std::vector<float> m_LodDistances;
         std::vector<glm::vec3> m_CollisionPositions;
         std::vector<uint32_t> m_CollisionIndices;

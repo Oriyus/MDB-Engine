@@ -1832,6 +1832,40 @@ namespace Engine {
         }
     }
 
+    std::vector<int> GeneratedLodPercents(int levels, float ratio) {
+        std::vector<int> out;
+        ratio = std::clamp(ratio, 0.05f, 0.95f);
+        float share = 1.0f;
+        for (int k = 0; k < std::clamp(levels, 0, 6); k++) {
+            share *= ratio;
+            int p = std::max(1, (int)std::lround(share * 100.0f));
+            if (!out.empty() && p >= out.back()) p = out.back() - 1;     // always fewer than the level before
+            if (p < 1) break;
+            out.push_back(p);
+        }
+        return out;
+    }
+
+    bool AssignGeneratedLods(MeshRendererComponent& mr, const Renderable& main, const std::vector<std::shared_ptr<Renderable>>& levels) {
+        glm::vec3 mn, mx;
+        main.GetLocalBounds(mn, mx);
+        const float scale = glm::length(glm::vec3(mr.LocalOffset[0]));
+        const float size = std::max(glm::length(mx - mn) * scale, 0.1f);
+        mr.Lods.clear();
+        float last = 0.0f;
+        for (size_t k = 0; k < levels.size(); k++) {
+            if (!levels[k]) continue;
+            MeshLod l;
+            l.Geometry = levels[k];
+            const float share = 0.4f * std::pow(0.5f, (float)mr.Lods.size());   // as AssignModelLods
+            l.Distance = std::max(std::round(size * 0.866f / share * 2.0f) * 0.5f, last + 0.5f);
+            last = l.Distance;
+            mr.Lods.push_back(std::move(l));
+        }
+        mr.LodLevel = 0;
+        return !mr.Lods.empty();
+    }
+
     bool AssignModelLods(MeshRendererComponent& mr, const Model& model) {
         if (model.LodCount() == 0) return false;
         glm::vec3 mn, mx;

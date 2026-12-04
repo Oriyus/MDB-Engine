@@ -82,6 +82,7 @@ namespace Engine {
 
         m_Positions = restPositions;
         m_Indices = indices;
+        m_SkinnedVertices = vertices;
         if (!m_Positions.empty()) {
             m_Min = m_Max = m_Positions[0];
             for (const auto& p : m_Positions) {

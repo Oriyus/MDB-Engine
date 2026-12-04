@@ -4212,7 +4212,19 @@ private:
         std::string current = registry.GeometryName(geometry);
         if (current.rfind("model:", 0) == 0) current = current.substr(6);
         bool changed = false;
-        if (ImGui::BeginCombo(id, current.empty() ? "(missing)" : current.c_str())) {
+        std::string preview = current.empty() ? "(missing)" : current;
+        if (geometry) preview += "  (" + std::to_string(geometry->TriangleCount()) + " triangles)";
+        if (ImGui::BeginCombo(id, preview.c_str())) {
+            if (const auto* model = dynamic_cast<const Engine::Model*>(owner); model && !model->SimplifiedLevels().empty()) {
+                ImGui::TextDisabled("Simplified from the main model");
+                for (auto it = model->SimplifiedLevels().rbegin(); it != model->SimplifiedLevels().rend(); ++it) {
+                    if (!it->second) continue;
+                    char label[64];
+                    std::snprintf(label, sizeof label, "%d%%  (%u triangles)", it->first, it->second->TriangleCount());
+                    if (ImGui::Selectable(label, geometry == it->second)) { geometry = it->second; changed = true; }
+                }
+                ImGui::Separator();
+            }
             if (const auto* model = dynamic_cast<const Engine::Model*>(owner); model && model->LodCount() > 0) {
                 ImGui::TextDisabled("Levels inside the main model's file");
                 for (uint32_t k = 1; k <= model->LodCount(); k++) {
@@ -4299,6 +4311,31 @@ private:
                     "replace this list with them, at distances from the model's size");
             }
             else if (ImGui::SmallButton("Reset distances")) AssignModelLods(mr, *fileModel);
+        }
+
+        // Generated levels: the main model simplified (Model::Simplified, "model:<path>#simplify<percent>")
+        if (const std::string name = m_Resources->Registry().GeometryName(mr.Geometry); fileModel && name.find('#') == std::string::npos) {
+            ImGui::SetNextItemWidth(70.0f);
+            ImGui::SliderInt("##genlevels", &m_GenLodLevels, 1, 4, "%d levels");
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(90.0f);
+            ImGui::SliderFloat("##genratio", &m_GenLodRatio, 0.1f, 0.9f, "x %.2f each");
+            ImGui::SetItemTooltip("Each level keeps this share of the triangles of the one before");
+            ImGui::SameLine();
+            if (ImGui::Button("Generate levels")) {
+                std::vector<std::shared_ptr<Renderable>> made;
+                std::string list;
+                for (int p : GeneratedLodPercents(m_GenLodLevels, m_GenLodRatio))
+                    if (auto g = m_Resources->Registry().FindGeometry(name + "#simplify" + std::to_string(p))) {
+                        made.push_back(g);
+                        list += (list.empty() ? "" : ", ") + std::to_string(g->TriangleCount());
+                    }
+                if (AssignGeneratedLods(mr, *mr.Geometry, made))
+                    LOG_INFO("{}: {} generated level(s) of detail ({} -> {} triangles)", name.substr(6), made.size(), mr.Geometry->TriangleCount(), list);
+                else LOG_WARN("{}: nothing to simplify", name.substr(6));
+            }
+            ImGui::SetItemTooltip("Replace this list with simplified copies of the model (made once per run, kept in memory),\n"
+                "at distances from the model's size. Seams, creases and the edges between parts are kept.");
         }
 
         if (ImGui::Button("+ Add level")) {
@@ -8110,6 +8147,8 @@ private:
     std::string m_PendingSelect;     // MDB_SELECT test hook
     std::string m_PendingHide;       // MDB_HIDE test hook
     bool m_EditorGameCulling = true; // Viewport > Camera > Cull Like the Game Camera
+    int m_GenLodLevels = 3;          // Inspector > Levels of detail > Generate levels
+    float m_GenLodRatio = 0.5f;
     bool  m_Num1Down = false, m_Num2Down = false, m_Num3Down = false, m_Num4Down = false;
 
     // Editor shell (menu bar, toolbar, panels)
