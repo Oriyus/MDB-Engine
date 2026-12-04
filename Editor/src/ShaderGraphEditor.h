@@ -71,6 +71,9 @@ private:
     void DrawParams();
     void DrawNodeProperties();
     void DrawProblems();
+    void DrawPorts(std::vector<Engine::SGPort>& ports, bool inputs);
+    std::string NodeTitle(const Engine::SGNode& n) const;
+    std::vector<std::string> SubgraphFiles() const;   // every .shadergraph saved as a sub-graph (Assets paths)
     bool ImagePicker(const char* label, std::string& path);
     bool ValueEditor(const char* label, nlohmann::json& value, int dims);
 
@@ -119,6 +122,7 @@ private:
     float m_SideWidth = 300.0f;
 
     std::string m_PendingOpen;
+    std::string m_OpenLater;                       // a sub-graph to open at the next Draw (double-click, Open the sub-graph)
     bool m_AskSwitch = false;
 
     ModelPreview m_Preview;

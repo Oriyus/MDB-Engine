@@ -1,0 +1,4 @@
+{ "version": 1, "params": [],
+  "nodes": [ { "id": 1, "type": "Output", "pos": [400, 0], "values": {} },
+             { "id": 2, "type": "Subgraph", "pos": [0, 0], "values": { "graph": "Shaders/Test/sub_loop.shadergraph" } } ],
+  "links": [ { "from": [2, "Out"], "to": [1, "Roughness"] } ] }

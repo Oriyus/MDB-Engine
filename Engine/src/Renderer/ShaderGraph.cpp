@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <unordered_map>
@@ -25,12 +26,44 @@ namespace Engine {
         int Dims(const std::string& type) {
             return type == "float" ? 1 : type == "vec2" ? 2 : (type == "vec3" || type == "color") ? 3 : type == "vec4" ? 4 : type == "texture" ? 5 : 1;
         }
+        json PortJson(const SGPort& p, bool input) {
+            json j = { { "name", p.Name }, { "type", p.Type } };
+            if (!input) return j;
+            if (p.Type == "texture") { if (!p.Texture.empty()) j["default"] = p.Texture; }
+            else if (!p.DefaultNode.empty()) j["default"] = p.DefaultNode;
+            else {
+                const int n = Dims(p.Type);
+                json d = json::array();
+                for (int i = 0; i < n; i++) d.push_back(p.Default[i]);
+                j["default"] = n == 1 ? d[0] : d;
+            }
+            return j;
+        }
+        SGPort PortFromJson(const json& j) {
+            SGPort p;
+            p.Name = j.value("name", std::string());
+            p.Type = j.value("type", std::string("float"));
+            if (p.Type == "color") p.Type = "vec3";
+            if (auto d = j.find("default"); d != j.end()) {
+                if (d->is_string()) { if (p.Type == "texture") p.Texture = d->get<std::string>(); else p.DefaultNode = d->get<std::string>(); }
+                else p.Default = Vec(*d);
+            }
+            return p;
+        }
     }
 
     json ShaderGraph::ToJson() const {
         json j = json::object();
         j["version"] = 1;
         j["settings"] = { { "unlit", Unlit } };
+        if (IsSubgraph) {
+            j["subgraph"] = true;
+            json in = json::array(), out = json::array();
+            for (const SGPort& p : Inputs) in.push_back(PortJson(p, true));
+            for (const SGPort& p : Outputs) out.push_back(PortJson(p, false));
+            j["inputs"] = in;
+            j["outputs"] = out;
+        }
         json ps = json::array();
         for (const SGParam& p : Params) {
             json jp = { { "name", p.Name }, { "type", p.Type } };
@@ -59,6 +92,14 @@ namespace Engine {
         ShaderGraph g;
         if (!j.is_object()) return g;
         if (auto s = j.find("settings"); s != j.end() && s->is_object()) g.Unlit = s->value("unlit", false);
+        g.IsSubgraph = j.value("subgraph", false);
+        for (const char* key : { "inputs", "outputs" })
+            if (auto ps = j.find(key); ps != j.end() && ps->is_array())
+                for (const json& jp : *ps) {
+                    if (!jp.is_object()) continue;
+                    SGPort p = PortFromJson(jp);
+                    if (!p.Name.empty()) (key[0] == 'i' ? g.Inputs : g.Outputs).push_back(p);
+                }
         if (auto ps = j.find("params"); ps != j.end() && ps->is_array())
             for (const json& jp : *ps) {
                 if (!jp.is_object() || !jp.contains("name")) continue;
@@ -128,6 +169,10 @@ namespace Engine {
             Add(v, "Output", "Output", "The surface: what the material looks like. Unconnected inputs use their values. Vertex Offset moves the mesh's points (world space, metres): waves, wobble, wind.",
                 { P("BaseColor", 3, glm::vec4(0.8f)), P("Alpha", 1, One), P("Metallic", 1), P("Roughness", 1, Half),
                   P("Specular", 1, One), P("Normal", 3, Up), P("World Normal", 3, Up), P("Emission", 3), P("Vertex Offset", 3) }, {}, true);
+            // Sub-graphs (pins from the file / the graph's ports: ShaderGraphInputs / ShaderGraphOutputs)
+            Add(v, "Subgraph", "Sub-graph", "Another graph made into one node (a .shadergraph saved as a sub-graph): its inputs and outputs are this node's pins. Pick the file in the node's settings; double-click to open it. Its params join this graph's.", {}, {}, true);
+            Add(v, "Subgraph Input", "Sub-graph", "In a sub-graph: one of its inputs (Graph settings > Inputs), what the node using it connects to that pin.", {}, {}, true);
+            Add(v, "Subgraph Output", "Sub-graph", "In a sub-graph: its outputs (Graph settings > Outputs). Unconnected ones give their values.", {}, {}, true);
             // Input
             Add(v, "UV", "Input", "The mesh's texture coordinates (the material's UV scale and offset applied).", {}, { { P("UV", 2), "IN.UV" } });
             Add(v, "Position", "Input", "The point being drawn, in world space (metres).", {}, { { P("Position", 3), "IN.WorldPos" } });
@@ -259,6 +304,26 @@ namespace Engine {
     const char* ShaderGraphTypeName(int t) {
         switch (t) { case 1: return "float"; case 2: return "vec2"; case 3: return "vec3"; case 4: return "vec4"; case 5: return "texture"; default: return "any"; }
     }
+    namespace {
+        ShaderGraphLoader g_Loader;
+        const SGPort* FindPort(const std::vector<SGPort>& v, const std::string& name) {
+            for (const SGPort& p : v) if (p.Name == name) return &p;
+            return nullptr;
+        }
+        SGPinDef PortPin(const SGPort& p) {
+            SGPinDef d = P(p.Name, Dims(p.Type), p.Default);
+            if (!p.DefaultNode.empty())
+                if (const SGNodeDef* nd = ShaderGraphNode(p.DefaultNode); nd && !nd->OutExpr.empty()) d.Expr = nd->OutExpr[0];
+            return d;
+        }
+    }
+    void SetShaderGraphLoader(ShaderGraphLoader loader) { g_Loader = std::move(loader); }
+    std::shared_ptr<const ShaderGraph> LoadShaderGraphFile(const std::string& path) { return g_Loader && !path.empty() ? g_Loader(path) : nullptr; }
+    bool ShaderGraphHasSubgraphs(const ShaderGraph& g) {
+        for (const SGNode& n : g.Nodes) if (n.Type == "Subgraph") return true;
+        return false;
+    }
+
     std::vector<SGPinDef> ShaderGraphOutputs(const ShaderGraph& g, const SGNode& n) {
         const SGNodeDef* d = ShaderGraphNode(n.Type);
         if (!d) return {};
@@ -267,11 +332,174 @@ namespace Engine {
             const int t = p ? Dims(p->Type) : 1;
             return { P(t == 5 ? "Texture" : "Value", t) };
         }
+        if (n.Type == "Subgraph Input") {
+            const SGPort* p = FindPort(g.Inputs, n.Values.value("input", std::string()));
+            const int t = p ? Dims(p->Type) : 1;
+            return { P(t == 5 ? "Texture" : "Value", t) };
+        }
+        if (n.Type == "Subgraph") {
+            std::vector<SGPinDef> out;
+            if (auto sub = LoadShaderGraphFile(n.Values.value("graph", std::string())))
+                for (const SGPort& p : sub->Outputs) out.push_back(P(p.Name, Dims(p.Type)));
+            return out;
+        }
         return d->Out;
+    }
+    std::vector<SGPinDef> ShaderGraphInputs(const ShaderGraph& g, const SGNode& n) {
+        const SGNodeDef* d = ShaderGraphNode(n.Type);
+        if (!d) return {};
+        if (n.Type == "Subgraph Output") {
+            std::vector<SGPinDef> in;
+            for (const SGPort& p : g.Outputs) in.push_back(P(p.Name, Dims(p.Type)));
+            return in;
+        }
+        if (n.Type == "Subgraph") {
+            std::vector<SGPinDef> in;
+            if (auto sub = LoadShaderGraphFile(n.Values.value("graph", std::string())))
+                for (const SGPort& p : sub->Inputs) in.push_back(PortPin(p));
+            return in;
+        }
+        return d->In;
+    }
+
+    // ================================================================ sub-graphs: expanding them in place
+    namespace {
+        constexpr int kMaxSubgraphDepth = 8;
+
+        // The graph with every Subgraph node replaced by the (already expanded) nodes of its file. err: what went
+        // wrong per Subgraph node of g (its id); origin (top level only): each node of the result -> a node of g.
+        ShaderGraph Flatten(const ShaderGraph& g, int depth, std::vector<std::string>& stack, std::vector<std::string>& uses,
+                            std::map<int, std::string>& err, std::map<int, int>* origin) {
+            ShaderGraph F = g;
+            if (origin) for (const SGNode& n : g.Nodes) (*origin)[n.Id] = n.Id;
+            for (;;) {
+                int sid = 0;
+                for (const SGNode& n : F.Nodes) if (n.Type == "Subgraph") { sid = n.Id; break; }
+                if (!sid) break;
+                const SGNode S = *F.Find(sid);             // a copy: F.Nodes grows below
+                const int top = origin ? (*origin)[sid] : sid;
+                const std::string path = S.Values.value("graph", std::string());
+                std::shared_ptr<const ShaderGraph> raw;
+                std::string problem;
+                if (path.empty()) problem = "pick a sub-graph file";
+                else if (depth >= kMaxSubgraphDepth) problem = "sub-graphs nested too deep (at most 8)";
+                else if (std::find(stack.begin(), stack.end(), path) != stack.end()) problem = path + " uses itself";
+                else if (!(raw = LoadShaderGraphFile(path))) problem = "can't read " + path;
+                else if (!raw->IsSubgraph) problem = path + " isn't a sub-graph (Graph settings > Sub-graph)";
+                ShaderGraph I;
+                if (problem.empty()) {
+                    std::map<int, std::string> innerErr;
+                    stack.push_back(path);
+                    I = Flatten(*raw, depth + 1, stack, uses, innerErr, nullptr);
+                    stack.pop_back();
+                    if (std::find(uses.begin(), uses.end(), path) == uses.end()) uses.push_back(path);
+                    if (!innerErr.empty()) problem = "in " + path + ": " + innerErr.begin()->second;
+                }
+                if (!problem.empty() && !err.count(top)) err[top] = problem;
+
+                int nextId = F.NextId();
+                std::map<int, int> idMap;                  // I id -> F id
+                for (const SGNode& n : I.Nodes) {
+                    if (n.Type == "Subgraph Input" || n.Type == "Subgraph Output" || n.Type == "Output") continue;
+                    SGNode c = n;
+                    c.Id = nextId++;
+                    c.Pos = S.Pos;
+                    idMap[n.Id] = c.Id;
+                    F.Nodes.push_back(c);
+                    if (origin) (*origin)[c.Id] = top;
+                }
+                auto feedOf = [&](const std::string& name) -> std::optional<SGLink> {
+                    for (const SGLink& l : F.Links) if (l.ToNode == sid && l.ToPin == name) return l;
+                    return std::nullopt;
+                };
+                auto setTexture = [&](int y, const std::string& pin, const json& v) {
+                    SGNode* n = F.Find(y);
+                    if (!n) return;
+                    if (n->Type == "Subgraph") n->Values[pin] = v; else n->Values["texture"] = v;
+                };
+                // What the user's node gives input `name`, into pin `pin` of node y: its link, its value, the default
+                auto applyInput = [&](const std::string& name, int y, const std::string& pin) {
+                    if (auto l = feedOf(name)) { F.Links.push_back({ l->FromNode, l->FromPin, y, pin }); return; }
+                    const SGPort* port = FindPort(I.Inputs, name);
+                    if (!port && raw) port = FindPort(raw->Inputs, name);
+                    const bool tex = port && port->Type == "texture";
+                    if (auto it = S.Values.find(name); it != S.Values.end()) {
+                        if (tex) setTexture(y, pin, *it);
+                        else if (SGNode* n = F.Find(y)) n->Values[pin] = *it;
+                        return;
+                    }
+                    if (!port) return;
+                    if (tex) { if (!port->Texture.empty()) setTexture(y, pin, port->Texture); return; }
+                    if (!port->DefaultNode.empty()) {
+                        if (const SGNodeDef* d = ShaderGraphNode(port->DefaultNode); d && !d->Out.empty()) {
+                            SGNode c; c.Id = nextId++; c.Type = port->DefaultNode; c.Pos = S.Pos;
+                            F.Nodes.push_back(c);
+                            if (origin) (*origin)[c.Id] = top;
+                            F.Links.push_back({ c.Id, d->Out[0].Name, y, pin });
+                        }
+                        return;
+                    }
+                    json v = json::array();
+                    for (int i = 0; i < Dims(port->Type); i++) v.push_back(port->Default[i]);
+                    if (SGNode* n = F.Find(y)) n->Values[pin] = v;
+                };
+                // Inside: links between its nodes, inputs fed in, what reaches the outputs
+                std::map<std::string, std::pair<int, std::string>> outSrc;   // output -> (F node, pin)
+                std::map<std::string, std::string> outPass;                    // output -> input name (straight through)
+                json outValues = json::object();
+                for (const SGNode& n : I.Nodes) if (n.Type == "Subgraph Output") { outValues = n.Values; break; }
+                for (const SGLink& l : I.Links) {
+                    const SGNode* a = I.Find(l.FromNode);
+                    const SGNode* b = I.Find(l.ToNode);
+                    if (!a || !b) continue;
+                    const bool aIn = a->Type == "Subgraph Input";
+                    if (b->Type == "Subgraph Output") {
+                        if (aIn) outPass[l.ToPin] = a->Values.value("input", std::string());
+                        else if (idMap.count(a->Id)) outSrc[l.ToPin] = { idMap[a->Id], l.FromPin };
+                        continue;
+                    }
+                    if (!idMap.count(b->Id)) continue;
+                    if (aIn) applyInput(a->Values.value("input", std::string()), idMap[b->Id], l.ToPin);
+                    else if (idMap.count(a->Id)) F.Links.push_back({ idMap[a->Id], l.FromPin, idMap[b->Id], l.ToPin });
+                }
+                // Outside: whatever the node's outputs fed now comes from inside
+                std::vector<SGLink> outs;
+                for (const SGLink& l : F.Links) if (l.FromNode == sid) outs.push_back(l);
+                for (const SGLink& o : outs) {
+                    if (auto it = outSrc.find(o.FromPin); it != outSrc.end()) F.Links.push_back({ it->second.first, it->second.second, o.ToNode, o.ToPin });
+                    else if (auto p = outPass.find(o.FromPin); p != outPass.end()) applyInput(p->second, o.ToNode, o.ToPin);
+                    else if (SGNode* z = F.Find(o.ToNode)) {
+                        if (auto v = outValues.find(o.FromPin); v != outValues.end()) z->Values[o.ToPin] = *v;
+                        else if (const SGPort* port = FindPort(I.Outputs, o.FromPin); port && port->Type != "texture") {
+                            json v0 = json::array();
+                            for (int i = 0; i < Dims(port->Type); i++) v0.push_back(0.0f);
+                            z->Values[o.ToPin] = v0;
+                        }
+                    }
+                }
+                F.Links.erase(std::remove_if(F.Links.begin(), F.Links.end(), [&](const SGLink& l) { return l.FromNode == sid || l.ToNode == sid; }), F.Links.end());
+                F.Nodes.erase(std::remove_if(F.Nodes.begin(), F.Nodes.end(), [&](const SGNode& n) { return n.Id == sid; }), F.Nodes.end());
+                if (origin) origin->erase(sid);
+                for (const SGParam& p : I.Params) if (!F.Param(p.Name)) F.Params.push_back(p);
+            }
+            return F;
+        }
+    }
+
+    SGResolved ResolveShaderGraph(const ShaderGraph& g) {
+        SGResolved r;
+        std::vector<std::string> stack;
+        r.Graph = Flatten(g, 0, stack, r.Uses, r.NodeErrors, &r.Origin);
+        return r;
     }
 
     // ================================================================ compiler
     namespace {
+        const char* kStructs =
+            "// ---- shader graph (generated)\n"
+            "struct SGIn { vec2 UV; vec3 WorldPos; vec3 WorldNormal; vec3 ViewDir; float Time; vec2 ScreenUV; };\n"
+            "struct SGOut { vec3 BaseColor; float Alpha; float Metallic; float Roughness; float Specular; vec3 Normal; bool HasNormal; "
+            "vec3 WorldNormal; bool HasWorldNormal; vec3 Emission; };\n";
         const char* kHelpers = R"(
 float sg_hash(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
 float sg_noise(vec2 p) {
@@ -416,8 +644,9 @@ vec3 sg_triplanarNormal(sampler2D t, vec3 p, vec3 n, float scale, float sharp, f
             std::map<std::string, std::string> ParamUniform;                   // param name -> uniform
             std::map<int, std::string> HiddenTex;                              // a sample node's own image -> its uniform
             int NextUnit = 22;                                                  // 0..21 are lit.frag's (1 contact depth, 18 / 19 shadow atlas, 20 cookies, 21 ambient occlusion)
+            SGCompileOptions O;
 
-            explicit Compiler(const ShaderGraph& g) : G(g) {}
+            explicit Compiler(const ShaderGraph& g, const SGCompileOptions& o = {}) : G(g), NextUnit(o.FirstUnit), O(o) {}
 
             void Error(int node, const std::string& msg) {
                 if (node) { if (!R.NodeErrors.count(node)) R.NodeErrors[node] = msg; }
@@ -428,7 +657,7 @@ vec3 sg_triplanarNormal(sampler2D t, vec3 p, vec3 n, float scale, float sharp, f
                 return nullptr;
             }
             std::string AddParam(const SGParam& p) {
-                const std::string u = "u_SG" + std::to_string(R.Params.size());
+                const std::string u = O.Prefix + std::to_string(R.Params.size());
                 R.Params.push_back(p);
                 R.Uniforms.push_back(u);
                 int unit = -1;
@@ -576,7 +805,29 @@ vec3 sg_triplanarNormal(sampler2D t, vec3 p, vec3 n, float scale, float sharp, f
                     out(v + ".rgb", 3); out(v + ".r", 1); out(v + ".g", 1); out(v + ".b", 1); out(v + ".a", 1);
                     return true;
                 }
-                if (t == "Output") return true;                          // compiled by Compile itself
+                if (t == "Output" || t == "Subgraph Output") return true;   // compiled by Compile itself / taken apart by the expansion
+                if (t == "Subgraph Input") {                             // a sub-graph compiled alone (its previews): the input's default
+                    const std::string name = n.Values.value("input", std::string());
+                    const SGPort* port = nullptr;
+                    for (const SGPort& p : G.Inputs) if (p.Name == name) port = &p;
+                    if (!port) { Error(n.Id, name.empty() ? "pick an input" : "no input called " + name); out("0.0", 1); return false; }
+                    const int dims = Dims(port->Type);
+                    if (dims == 5) {
+                        if (port->Texture.empty()) { outs.push_back({ "", 5 }); return true; }
+                        if (auto it = HiddenTex.find(n.Id); it != HiddenTex.end()) { outs.push_back({ it->second, 5 }); return true; }
+                        SGParam p; p.Name = "_node" + std::to_string(n.Id); p.Type = "texture"; p.Texture = port->Texture;
+                        outs.push_back({ HiddenTex[n.Id] = AddParam(p), 5 });
+                        return true;
+                    }
+                    if (!port->DefaultNode.empty())
+                        if (const SGNodeDef* nd = ShaderGraphNode(port->DefaultNode); nd && !nd->OutExpr.empty() && !nd->Out.empty() && nd->Out[0].Type == dims) {
+                            out(nd->OutExpr[0], dims);
+                            return true;
+                        }
+                    out(Literal(port->Default, dims), dims);
+                    return true;
+                }
+                if (t == "Subgraph") { Error(n.Id, "a sub-graph that couldn't be expanded"); return false; }
                 Error(n.Id, "can't compile " + t);
                 return false;
             }
@@ -584,16 +835,16 @@ vec3 sg_triplanarNormal(sampler2D t, vec3 p, vec3 n, float scale, float sharp, f
             // The structs, every param's uniform and the helpers: the same in every stage and function
             std::string Header() const {
                 std::ostringstream c;
-                c << "// ---- shader graph (generated)\n"
-                     "struct SGIn { vec2 UV; vec3 WorldPos; vec3 WorldNormal; vec3 ViewDir; float Time; vec2 ScreenUV; };\n"
-                     "struct SGOut { vec3 BaseColor; float Alpha; float Metallic; float Roughness; float Specular; vec3 Normal; bool HasNormal; "
-                     "vec3 WorldNormal; bool HasWorldNormal; vec3 Emission; };\n";
+                if (O.Common) c << kStructs;
                 for (size_t i = 0; i < R.Params.size(); i++) {
                     const SGParam& p = R.Params[i];
-                    if (p.Type == "texture") c << "layout(binding = " << R.TextureUnits[i] << ") uniform sampler2D " << R.Uniforms[i] << ";\n";
+                    if (p.Type == "texture") {
+                        if (O.SamplerBindings) c << "layout(binding = " << R.TextureUnits[i] << ") ";
+                        c << "uniform sampler2D " << R.Uniforms[i] << ";\n";
+                    }
                     else c << "uniform " << TypeName(Dims(p.Type)) << " " << R.Uniforms[i] << ";\n";
                 }
-                c << kHelpers;
+                if (O.Common) c << kHelpers;
                 return c.str();
             }
             void NewFunction() { Body.str(""); Body.clear(); Done.clear(); }   // the next function declares its own variables
@@ -601,7 +852,7 @@ vec3 sg_triplanarNormal(sampler2D t, vec3 p, vec3 n, float scale, float sharp, f
             const SGNode* FindOutput() {
                 const SGNode* output = nullptr;
                 for (const SGNode& n : G.Nodes) if (n.Type == "Output") { if (output) Error(n.Id, "only the first Output node is used"); else output = &n; }
-                if (!output) Error(0, "no Output node");
+                if (!output && !G.IsSubgraph) Error(0, "no Output node");
                 return output;
             }
 
@@ -621,11 +872,13 @@ vec3 sg_triplanarNormal(sampler2D t, vec3 p, vec3 n, float scale, float sharp, f
                         assign += "    o." + field + " = " + Conv(in.first, in.second, pin.Type) + ";\n";
                     }
                     R.WritesAlpha = LinkInto(output->Id, "Alpha") != nullptr;
+                    R.WritesNormal = LinkInto(output->Id, "Normal") != nullptr;
                     if (LinkInto(output->Id, "Normal")) assign += "    o.HasNormal = true;\n";
                     if (LinkInto(output->Id, "World Normal")) assign += "    o.HasWorldNormal = true;\n";
                 }
                 R.Unlit = G.Unlit;
                 const std::string surface = Body.str();
+                std::string surfaceExtra;
 
                 // The vertex offset (vertex stage), only when it is connected
                 std::string vertex;
@@ -640,7 +893,20 @@ vec3 sg_triplanarNormal(sampler2D t, vec3 p, vec3 n, float scale, float sharp, f
                 }
 
                 const std::string head = Header();
-                R.Code = head + "SGOut GraphSurface(SGIn IN) {\n" + surface +
+                if (!output) {                                                  // a sub-graph alone (its preview): its first output as the colour
+                    std::string col = "vec3(0.8)";
+                    for (const SGNode& n : G.Nodes)
+                        if (n.Type == "Subgraph Output" && !G.Outputs.empty()) {
+                            const SGPort& p = G.Outputs.front();
+                            const SGPinDef pin{ p.Name, Dims(p.Type) };
+                            if (pin.Type != 5) { const auto in = Input(n, pin); if (in.second != 5) col = Conv(in.first, in.second, 3); }
+                            break;
+                        }
+                    assign = "    o.BaseColor = " + col + "; o.Alpha = 1.0; o.Metallic = 0.0; o.Roughness = 0.5; o.Specular = 1.0;\n"
+                             "    o.Normal = vec3(0.0, 0.0, 1.0); o.WorldNormal = IN.WorldNormal; o.Emission = vec3(0.0);\n";
+                    surfaceExtra = Body.str();
+                }
+                R.Code = head + "SGOut " + O.Function + "(SGIn IN) {\n" + surface + surfaceExtra +
                          "    SGOut o;\n    o.HasNormal = false;\n    o.HasWorldNormal = false;\n" + assign + "    return o;\n}\n";
                 if (R.HasVertexOffset) R.VertexCode = head + "vec3 GraphVertexOffset(SGIn IN) {\n" + vertex + "}\n";
                 R.UsesSceneColor = surface.find("sg_sceneColor") != std::string::npos;   // the body only (the header defines it)
@@ -676,16 +942,36 @@ vec3 sg_triplanarNormal(sampler2D t, vec3 p, vec3 n, float scale, float sharp, f
         };
     }
 
-    SGCompiled CompileShaderGraph(const ShaderGraph& g) {
-        Compiler c(g);
-        c.Compile();
-        return std::move(c.R);
+    namespace {
+        // Sub-graphs expanded first; problems inside one are reported on its Subgraph node
+        template <typename Run>
+        SGCompiled CompileResolved(const ShaderGraph& g, const SGCompileOptions& o, Run run) {
+            if (!ShaderGraphHasSubgraphs(g)) { Compiler c(g, o); run(c); return std::move(c.R); }
+            SGResolved r = ResolveShaderGraph(g);
+            Compiler c(r.Graph, o);
+            run(c);
+            SGCompiled out = std::move(c.R);
+            std::map<int, std::string> errs = r.NodeErrors;
+            for (const auto& [id, msg] : out.NodeErrors) {
+                auto it = r.Origin.find(id);
+                const int at = it != r.Origin.end() ? it->second : id;
+                if (!errs.count(at)) errs[at] = at == id ? msg : "inside the sub-graph: " + msg;
+            }
+            out.NodeErrors = errs;
+            out.Uses = r.Uses;
+            out.Ok = out.Errors.empty() && out.NodeErrors.empty();
+            return out;
+        }
     }
 
+    SGCompiled CompileShaderGraph(const ShaderGraph& g) { return CompileShaderGraph(g, SGCompileOptions{}); }
+    SGCompiled CompileShaderGraph(const ShaderGraph& g, const SGCompileOptions& options) {
+        return CompileResolved(g, options, [](Compiler& c) { c.Compile(); });
+    }
+    std::string ShaderGraphCommonCode() { return std::string(kStructs) + kHelpers; }
+
     SGCompiled CompileShaderGraphPreview(const ShaderGraph& g, int nodeId, int output) {
-        Compiler c(g);
-        c.CompilePreview(nodeId, output);
-        return std::move(c.R);
+        return CompileResolved(g, SGCompileOptions{}, [&](Compiler& c) { c.CompilePreview(nodeId, output); });
     }
 
     // ================================================================ programs
@@ -697,16 +983,17 @@ vec3 sg_triplanarNormal(sampler2D t, vec3 p, vec3 n, float scale, float sharp, f
         }
     }
 
-    SGProgram::SGProgram(std::string code, std::string vertexCode) : m_Code(std::move(code)), m_VertexCode(std::move(vertexCode)) {}
+    SGProgram::SGProgram(std::string code, std::string vertexCode, std::string defines)
+        : m_Code(std::move(code)), m_VertexCode(std::move(vertexCode)), m_Defines(std::move(defines)) {}
     SGProgram::~SGProgram() = default;
     void SGProgram::SetShaderDir(const std::string& dir) { g_ShaderDir = dir; }
 
-    std::shared_ptr<SGProgram> SGProgram::For(const std::string& code, const std::string& vertexCode) {
-        const std::string key = code + "\n// ---- vertex\n" + vertexCode;
+    std::shared_ptr<SGProgram> SGProgram::For(const std::string& code, const std::string& vertexCode, const std::string& defines) {
+        const std::string key = defines + "\n" + code + "\n// ---- vertex\n" + vertexCode;
         auto& m = Programs();
         if (auto it = m.find(key); it != m.end())
             if (auto p = it->second.lock()) return p;
-        auto p = std::make_shared<SGProgram>(code, vertexCode);
+        auto p = std::make_shared<SGProgram>(code, vertexCode, defines);
         m[key] = p;
         return p;
     }
@@ -722,7 +1009,7 @@ vec3 sg_triplanarNormal(sampler2D t, vec3 p, vec3 n, float scale, float sharp, f
             m_Tried[variant] = true;
             static const char* kFiles[4][2] = { { "lit.vert", "lit.frag" }, { "lit.vert", "depth_prepass.frag" },
                                                 { "shadow.vert", "shadow.frag" }, { "shadow.vert", "sun_shadow.frag" } };
-            Shader::Injection inj{ "#define MDB_GRAPH 1", m_Code, m_VertexCode.empty() ? "" : "#define MDB_GRAPH_VERTEX 1", m_VertexCode };
+            Shader::Injection inj{ m_Defines, m_Code, m_VertexCode.empty() ? "" : "#define MDB_GRAPH_VERTEX 1", m_VertexCode };
             auto s = std::make_unique<Shader>(g_ShaderDir + kFiles[variant][0], g_ShaderDir + kFiles[variant][1], std::move(inj));
             s->QuietMissing = true;               // it gets the whole lit set (Shader::ReplayInto)
             if (!s->Valid()) { m_Error = s->LastError(); ENGINE_WARN("Shader graph: {} failed to compile", kFiles[variant][1]); }
@@ -738,7 +1025,12 @@ vec3 sg_triplanarNormal(sampler2D t, vec3 p, vec3 n, float scale, float sharp, f
             case 2: s.SetVec2(v.Uniform, glm::vec2(v.V)); break;
             case 3: s.SetVec3(v.Uniform, glm::vec3(v.V)); break;
             case 4: s.SetVec4(v.Uniform, v.V); break;
-            case 5: if (v.Tex && v.Unit >= 0) v.Tex->Bind((uint32_t)v.Unit); break;
+            case 5:
+                if (v.Unit >= 0) {
+                    s.SetInt(v.Uniform, v.Unit);          // (programs compiled without layout(binding): terrain layer graphs)
+                    if (v.Tex) v.Tex->Bind((uint32_t)v.Unit);
+                }
+                break;
             default: break;
             }
         }
@@ -765,7 +1057,7 @@ namespace Engine {
     void SGNodePreviews::Clear() { m_Entries.clear(); m_Revision = (size_t)-1; }
 
     bool SGNodePreviews::Previewable(const ShaderGraph& g, const SGNode& n) {
-        if (n.Type == "Output") return false;
+        if (n.Type == "Output" || n.Type == "Subgraph" || n.Type == "Subgraph Output") return false;   // (a Subgraph node is gone once expanded)
         const auto outs = ShaderGraphOutputs(g, n);
         return !outs.empty() && outs[0].Type != 5;                 // dynamic outputs too (the compiler knows their size)
     }

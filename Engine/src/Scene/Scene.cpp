@@ -1435,6 +1435,66 @@ namespace Engine {
             ~CullSwitch() { if (On != WasOn) { if (WasOn) glEnable(GL_CULL_FACE); else glDisable(GL_CULL_FACE); } }
         };
 
+        std::string ReplaceAll(std::string s, const std::string& a, const std::string& b) {
+            for (size_t p = s.find(a); p != std::string::npos; p = s.find(a, p + b.size())) s.replace(p, a.size(), b);
+            return s;
+        }
+
+        // Layers whose material is a shader graph: one program for the terrain, each such layer's graph a function
+        // TerrainGraph<n> (MaterialAsset::LayerGraph) that lit.frag's TerrainSurface calls (MDB_TERRAIN_GRAPH, MDB_TG<n>),
+        // their textures on units 22..31 in layer order. Rebuilt when a layer's material changes. The layer then takes
+        // colour, roughness, tangent normal and (Alpha) height from its graph; its tint and roughness are white / 1.
+        // Desktop only: the web build (16 textures a fragment shader) draws such layers plain white.
+        void UpdateTerrainGraphs(const TerrainComponent& tc, TerrainMaterial& m) {
+#ifndef __EMSCRIPTEN__
+            const TerrainLayerGraph* lgs[TerrainComponent::MaxLayers] = {};
+            std::string key;
+            for (int i = 0; i < TerrainComponent::MaxLayers; i++) {
+                const MaterialAsset* mat = tc.Layers[i].LayerMaterial.Asset.get();
+                if (mat && mat->LayerGraph) { lgs[i] = mat->LayerGraph.get(); key += mat->Path + "#" + std::to_string(mat->Revision); }
+                key += "|";
+            }
+            if (key != m.GraphKey) {
+                m.GraphKey = key;
+                m.Graph = nullptr;
+                m.GraphLayers = 0;
+                m.GraphNormals = 0;
+                std::string code = ShaderGraphCommonCode(), defines = "#define MDB_TERRAIN_GRAPH 1\n";
+                auto b = std::make_shared<SGBinding>();
+                int unit = 22;
+                for (int i = 0; i < TerrainComponent::MaxLayers; i++) {
+                    if (!lgs[i]) continue;
+                    if (unit + lgs[i]->Textures > 32) {
+                        ENGINE_WARN("Terrain: layer {} graph left out: the layer graphs use more than 10 textures together", i + 1);
+                        continue;
+                    }
+                    const std::string L = std::to_string(i);
+                    code += ReplaceAll(lgs[i]->Code, "$L", L);
+                    defines += "#define MDB_TG" + L + " 1\n";
+                    if (lgs[i]->WritesHeight) defines += "#define MDB_TG" + L + "_HEIGHT 1\n";
+                    for (SGBinding::Value v : lgs[i]->Values) {
+                        v.Uniform = ReplaceAll(v.Uniform, "$L", L);
+                        if (v.Kind == 5 && v.Unit >= 0) v.Unit += unit;
+                        b->Values.push_back(std::move(v));
+                    }
+                    unit += lgs[i]->Textures;
+                    m.GraphLayers |= 1 << i;
+                    if (lgs[i]->WritesNormal) m.GraphNormals |= 1 << i;
+                }
+                if (m.GraphLayers) { b->Program = SGProgram::For(code, "", defines); m.Graph = b; }
+            }
+            for (int i = 0; i < TerrainComponent::MaxLayers; i++)
+                if (m.GraphLayers & (1 << i)) {
+                    m.Layers[i] = nullptr; m.Surface[i] = nullptr;
+                    m.Color[i] = glm::vec4(1.0f);
+                    m.Maps[i] = (m.GraphNormals & (1 << i)) ? 1 : 0;   // lit.frag: this layer bends the normal
+                    m.NormalStrength[i] = 1.0f;
+                }
+#else
+            (void)tc; (void)m;
+#endif
+        }
+
         // A terrain's layers for lit.frag: the weights on unit 9, the layer textures on 10..13 (the sampler units are
         // set once with the lighting uniforms)
         void BindTerrain(Shader& shader, const TerrainMaterial& m) {
@@ -2395,6 +2455,7 @@ namespace Engine {
             }
             m.Size = tc.Size;
             m.Blend = std::clamp(tc.Blend, 0.0f, 1.0f);
+            UpdateTerrainGraphs(tc, m);
 
             const glm::mat4 world = GetWorldMatrix(entity);
             const uint32_t key = (uint32_t)entt::to_integral(entity) | 0x80000000u;   // apart from a Mesh Renderer's entry
@@ -2434,6 +2495,7 @@ namespace Engine {
                 RenderStats::TerrainLodMorphing += data.MorphingChunks();
             }
 
+            bool countedGraphs = false;
             for (const TerrainData::Chunk& ch : data.Chunks()) {
                 if (!ch.Geometry) continue;
                 const bool visible = frustum.Visible(world, ch.Min, ch.Max);
@@ -2473,6 +2535,12 @@ namespace Engine {
                 if (!visible) continue;
                 if (highlighted) selected.push_back(item);
                 item.State.Terrain = &m;
+                item.State.Graph = m.Graph.get();          // layer graphs: the terrain's own program (lit pass only)
+                if (m.Graph && !countedGraphs) {
+                    countedGraphs = true;
+                    if (m.Graph->Program && m.Graph->Program->Get(0))
+                        for (int k = 0; k < TerrainComponent::MaxLayers; k++) if (m.GraphLayers & (1 << k)) RenderStats::TerrainGraphLayers++;
+                }
                 if (list.WantBoxes) Frustum::WorldBox(world, ch.Min, ch.Max, item.BoxCenter, item.BoxExtent);
                 opaque.push_back(item);
             }

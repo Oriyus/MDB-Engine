@@ -1,4 +1,5 @@
 #include "Runtime/ResourceLibrary.h"
+#include "Renderer/ShaderGraph.h"
 #include "Core/SplashScreen.h"
 #include "Renderer/MaterialAsset.h"
 #include "Renderer/Mesh.h"
@@ -43,6 +44,8 @@ namespace Engine {
         }
     }
 
+    ResourceLibrary* ResourceLibrary::s_GraphLoaderOwner = nullptr;
+
     ResourceLibrary::ResourceLibrary(std::string assetDir, std::string engineDir)
         : m_AssetDir(std::move(assetDir)), m_EngineDir(std::move(engineDir)) {
         m_Cube = Mesh::CreateCube();
@@ -50,9 +53,14 @@ namespace Engine {
         m_Checker = MakeChecker();
         // Compressed textures are cached next to the project's Assets (<project>/Library/TextureCache)
         TextureCompress::SetCacheDir(m_AssetDir.empty() ? std::string() : m_AssetDir + "../Library/TextureCache/");
+        // Subgraph nodes read their files through this library (the editor's unsaved copies win)
+        s_GraphLoaderOwner = this;
+        SetShaderGraphLoader([this](const std::string& path) { return LoadShaderGraph(path); });
     }
 
-    ResourceLibrary::~ResourceLibrary() = default;
+    ResourceLibrary::~ResourceLibrary() {
+        if (s_GraphLoaderOwner == this) { SetShaderGraphLoader(nullptr); s_GraphLoaderOwner = nullptr; }
+    }
 
     std::shared_ptr<Mesh> ResourceLibrary::Cube() const { return m_Cube; }
     std::shared_ptr<Mesh> ResourceLibrary::Plane() const { return m_Plane; }

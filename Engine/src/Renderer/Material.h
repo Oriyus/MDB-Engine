@@ -60,6 +60,10 @@ namespace Engine {
         glm::vec4 NormalStrength{ 1.0f };
         glm::vec2 Size{ 1.0f };                   // the terrain's metres in X / Z
         float Blend = 0.5f;                       // 0 = plain weights, 1 = height blending (stones poke through grass)
+        // Layers drawn by shader graphs (Scene::BuildDrawList, from the layer materials): the terrain's program and values
+        std::shared_ptr<const SGBinding> Graph;
+        std::string GraphKey;                     // the layer materials it was built from (paths + revisions)
+        int GraphLayers = 0, GraphNormals = 0;    // bits per layer: drawn by a graph / the graph bends the normal
     };
 
 } // namespace Engine

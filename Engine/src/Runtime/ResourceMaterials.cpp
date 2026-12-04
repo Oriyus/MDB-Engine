@@ -70,6 +70,10 @@ namespace Engine {
         c->Live = true;
         c->Missing = false;
         c->Compile();
+        // graphs using it as a sub-graph (any depth: Uses lists every file reached) compile again
+        for (auto& [p, other] : m_ShaderGraphs)
+            if (other && other.get() != c && std::find(other->Compiled.Uses.begin(), other->Compiled.Uses.end(), path) != other->Compiled.Uses.end())
+                other->Compile();
         ResolveMaterials();
     }
 
@@ -82,6 +86,12 @@ namespace Engine {
             const auto stamp = fs::last_write_time(fs::u8path(m_AssetDir + path), ec);
             if (ec || (stamp == c->Stamp && !c->Live)) continue;
             changed.push_back(path);
+        }
+        // and the graphs using a changed one as a sub-graph compile again
+        for (auto& [path, c] : m_ShaderGraphs) {
+            if (!c || std::find(changed.begin(), changed.end(), path) != changed.end()) continue;
+            for (const std::string& u : c->Compiled.Uses)
+                if (std::find(changed.begin(), changed.end(), u) != changed.end()) { changed.push_back(path); break; }
         }
         for (const std::string& p : changed) m_ShaderGraphs.erase(p);   // read again on next use
         if (!changed.empty()) ResolveMaterials();
@@ -270,11 +280,17 @@ namespace Engine {
             merged[it.key()] = it.value();
         }
         m.Desc = MaterialDescFromJson(merged);
+        m.LayerGraph = nullptr;
         const SGCompiled* graph = nullptr;
         if (m.Desc.IsGraph()) {
             graph = CompiledShaderGraph(m.Desc.Shader);
             if (!graph && m.Error.empty()) m.Error = "can't read the shader graph " + m.Desc.Shader;
             else if (graph && !graph->Ok && m.Error.empty()) m.Error = "the shader graph " + m.Desc.Shader + " has errors";
+            const bool preview = m.Path.size() > 12 && m.Path.compare(m.Path.size() - 12, 12, ".preview.mat") == 0;   // the editor's preview of the graph itself
+            if (const CachedShaderGraph* cg = ShaderGraphEntry(m.Desc.Shader); !preview && cg && cg->Graph && cg->Graph->IsSubgraph) {
+                if (m.Error.empty()) m.Error = m.Desc.Shader + " is a sub-graph: a node for other graphs, not a material's shader";
+                graph = nullptr;
+            }
         }
         else if (m.Desc.Shader != "standard" && m.Error.empty())
             m.Error = "unknown shader \"" + m.Desc.Shader + "\" (drawn with standard)";
@@ -315,22 +331,18 @@ namespace Engine {
             s.Metallic = 0.0f; s.Roughness = 0.5f; s.Specular = 1.0f; s.NormalStrength = 1.0f;
             s.UVScale = glm::vec2(1.0f); s.UVOffset = glm::vec2(0.0f);
             const CachedShaderGraph* cg = graph ? ShaderGraphEntry(d.Shader) : nullptr;
-            if (!graph || !graph->Ok || !cg || !cg->Program) s.Color = glm::vec3(1.0f, 0.0f, 1.0f);   // magenta: broken
-            else {
-                auto b = std::make_shared<SGBinding>();
-                b->Program = cg->Program;
-                b->WritesAlpha = graph->WritesAlpha;
-                b->HasVertexOffset = graph->HasVertexOffset;
-                b->UsesSceneColor = graph->UsesSceneColor;
-                for (size_t i = 0; i < graph->Params.size(); i++) {
-                    const SGParam& p = graph->Params[i];
+            // the params' values (the material's, else the graph's) for some compiled form of the graph
+            auto valuesFor = [&](const SGCompiled& c) {
+                std::vector<SGBinding::Value> values;
+                for (size_t i = 0; i < c.Params.size(); i++) {
+                    const SGParam& p = c.Params[i];
                     SGBinding::Value v;
-                    v.Uniform = graph->Uniforms[i];
+                    v.Uniform = c.Uniforms[i];
                     const json* own = (!p.Name.empty() && p.Name[0] != '_' && d.Params.contains(p.Name)) ? &d.Params[p.Name] : nullptr;
                     if (p.Type == "texture") {
                         const std::string path = own && own->is_string() ? own->get<std::string>() : p.Texture;
                         v.Kind = 5;
-                        v.Unit = graph->TextureUnits[i];
+                        v.Unit = c.TextureUnits[i];
                         v.Tex = path.empty() ? nullptr : path == "checker" ? m_Checker : p.Linear ? LoadDataTexture(path) : LoadTexture(path);
                     }
                     else {
@@ -342,10 +354,33 @@ namespace Engine {
                         v.Kind = p.Type == "float" ? 1 : p.Type == "vec2" ? 2 : p.Type == "vec4" ? 4 : 3;
                         v.V = x;
                     }
-                    b->Values.push_back(std::move(v));
+                    values.push_back(std::move(v));
                 }
+                return values;
+            };
+            if (!graph || !graph->Ok || !cg || !cg->Program) s.Color = glm::vec3(1.0f, 0.0f, 1.0f);   // magenta: broken
+            else {
+                auto b = std::make_shared<SGBinding>();
+                b->Program = cg->Program;
+                b->WritesAlpha = graph->WritesAlpha;
+                b->HasVertexOffset = graph->HasVertexOffset;
+                b->UsesSceneColor = graph->UsesSceneColor;
+                b->Values = valuesFor(*graph);
                 s.Graph = b;
                 s.Unlit = d.Unlit || graph->Unlit;
+                // the same graph as a terrain layer (one function of the terrain's program; Scene::BuildDrawList joins them)
+                SGCompileOptions o;
+                o.Function = "TerrainGraph$L"; o.Prefix = "u_TG$L_"; o.Common = false; o.SamplerBindings = false; o.FirstUnit = 0;
+                const SGCompiled lc = CompileShaderGraph(*cg->Graph, o);
+                if (lc.Ok) {
+                    auto lg = std::make_shared<TerrainLayerGraph>();
+                    lg->Code = lc.Code;
+                    lg->Values = valuesFor(lc);
+                    for (int u : lc.TextureUnits) if (u >= 0) lg->Textures++;
+                    lg->WritesNormal = lc.WritesNormal;
+                    lg->WritesHeight = lc.WritesAlpha;
+                    m.LayerGraph = lg;
+                }
             }
         }
 

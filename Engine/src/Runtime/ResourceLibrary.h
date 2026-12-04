@@ -165,6 +165,7 @@ namespace Engine {
         bool m_LooksIndexed = false, m_WriteGenerated = false;
         struct CachedShaderGraph;
         std::unordered_map<std::string, std::shared_ptr<CachedShaderGraph>> m_ShaderGraphs;   // by path
+        static ResourceLibrary* s_GraphLoaderOwner;               // the library whose LoadShaderGraph Subgraph nodes use
         CachedShaderGraph* ShaderGraphEntry(const std::string& path);
         void ReadMaterialFile(CachedMaterial& c);
         void ResolveMaterialTree(MaterialAsset& m, std::vector<MaterialAsset*>& resolving, std::vector<const MaterialAsset*>& done);

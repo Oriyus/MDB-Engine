@@ -1,5 +1,6 @@
 #pragma once
 #include "Renderer/Material.h"
+#include "Renderer/ShaderGraph.h"
 
 #include <nlohmann/json.hpp>
 #include <glm/glm.hpp>
@@ -70,12 +71,24 @@ namespace Engine {
 
     // One loaded material file (ResourceLibrary::LoadMaterial). Shared by every user and changed in place when the
     // file changes or the editor edits it, so all parts and terrain layers using it follow at once.
+    // A graph material as a terrain layer: the graph compiled as "SGOut TerrainGraph$L(SGIn IN)" with uniforms
+    // u_TG$L_<n> and no sampler units ($L = the layer, filled in by the terrain; textures numbered 0.. in Values' Unit,
+    // offset by the terrain), the params' values, and what it writes. lit.frag's terrain branch calls it per layer.
+    struct TerrainLayerGraph {
+        std::string Code;
+        std::vector<SGBinding::Value> Values;
+        int Textures = 0;
+        bool WritesNormal = false;
+        bool WritesHeight = false;                // Alpha connected = the layer's height for height blending
+    };
+
     struct MaterialAsset {
         std::string Path;                         // relative to Assets, e.g. "Materials/brick.mat"
         nlohmann::json File = nlohmann::json::object();   // the file's own keys (the editor edits these)
         MaterialDesc Desc;                        // resolved: parent values + File
         Material Surface;                         // Desc with its textures loaded: what mesh parts draw with
         std::shared_ptr<const TerrainSurfaceMaps> TerrainMaps;   // normal / roughness / height packed for terrain layers
+        std::shared_ptr<const TerrainLayerGraph> LayerGraph;     // a graph material on a terrain layer (null: not a graph / broken)
         bool Missing = false;                     // no such file (drawn magenta); loaded once it appears
         std::string Error;                        // unreadable JSON, a missing or looping parent
         uint32_t Revision = 0;                    // goes up every time it is resolved again

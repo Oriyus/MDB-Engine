@@ -1,0 +1,4 @@
+{ "version": 1, "subgraph": true, "inputs": [], "outputs": [ { "name": "Out", "type": "float" } ],
+  "nodes": [ { "id": 1, "type": "Subgraph", "pos": [0, 0], "values": { "graph": "Shaders/Test/sub_loop.shadergraph" } },
+             { "id": 2, "type": "Subgraph Output", "pos": [300, 0], "values": {} } ],
+  "links": [ { "from": [1, "Out"], "to": [2, "Out"] } ] }

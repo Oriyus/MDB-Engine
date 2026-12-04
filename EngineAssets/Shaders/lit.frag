@@ -142,6 +142,10 @@ TerrainTap TerrainSample(sampler2D col, sampler2D surf, bool useCol, int maps, v
 // normal in tangent space (UV axes; (0, 0, 1) without normal maps). Height blending takes each layer's height
 // (its height map, else its colour's brightness), so where layers meet, the higher one (stones, thick grass) shows
 // through first instead of a soft cross-fade. A layer that isn't painted here is not sampled.
+#ifdef MDB_TERRAIN_GRAPH
+// Layers drawn by shader graphs (MDB_TG<n>: Scene.cpp UpdateTerrainGraphs): defined after the graph code below
+TerrainTap TerrainGraphTap(int layer, vec2 st);
+#endif
 void TerrainSurface(vec2 uv, out vec3 albedo, out vec3 flatColor, out float rough, out vec3 tanNormal) {
     vec4 w = texture(u_TerrainSplat, uv);
     float total = w.x + w.y + w.z + w.w;
@@ -153,14 +157,30 @@ void TerrainSurface(vec2 uv, out vec3 albedo, out vec3 flatColor, out float roug
     bvec4 useTex = greaterThan(u_TerrainUseTex, vec4(0.5));
     TerrainTap none = TerrainTap(vec4(1.0), vec4(0.0, 0.0, 1.0, 0.5));
     TerrainTap t0 = none, t1 = none, t2 = none, t3 = none;
+#ifdef MDB_TG0
+    t0 = TerrainGraphTap(0, p * inv.x);             // outside the branch: graph nodes sample with implicit derivatives
+#else
     if (painted.x > 0.5 && (useTex.x || u_TerrainMaps.x != 0))
         t0 = TerrainSample(u_TerrainLayer0, u_TerrainSurface0, useTex.x, u_TerrainMaps.x, p * inv.x, px * inv.x, py * inv.x, u_TerrainVariation.x, 1u);
+#endif
+#ifdef MDB_TG1
+    t1 = TerrainGraphTap(1, p * inv.y);             // outside the branch: graph nodes sample with implicit derivatives
+#else
     if (painted.y > 0.5 && (useTex.y || u_TerrainMaps.y != 0))
         t1 = TerrainSample(u_TerrainLayer1, u_TerrainSurface1, useTex.y, u_TerrainMaps.y, p * inv.y, px * inv.y, py * inv.y, u_TerrainVariation.y, 2u);
+#endif
+#ifdef MDB_TG2
+    t2 = TerrainGraphTap(2, p * inv.z);             // outside the branch: graph nodes sample with implicit derivatives
+#else
     if (painted.z > 0.5 && (useTex.z || u_TerrainMaps.z != 0))
         t2 = TerrainSample(u_TerrainLayer2, u_TerrainSurface2, useTex.z, u_TerrainMaps.z, p * inv.z, px * inv.z, py * inv.z, u_TerrainVariation.z, 3u);
+#endif
+#ifdef MDB_TG3
+    t3 = TerrainGraphTap(3, p * inv.w);             // outside the branch: graph nodes sample with implicit derivatives
+#else
     if (painted.w > 0.5 && (useTex.w || u_TerrainMaps.w != 0))
         t3 = TerrainSample(u_TerrainLayer3, u_TerrainSurface3, useTex.w, u_TerrainMaps.w, p * inv.w, px * inv.w, py * inv.w, u_TerrainVariation.w, 4u);
+#endif
     if (u_TerrainBlend > 0.0) {
         vec4 h = vec4(t0.surf.w, t1.surf.w, t2.surf.w, t3.surf.w);
         vec4 c = w + h * 0.6 * painted;                    // a layer that isn't painted here never shows
@@ -634,10 +654,10 @@ void VolumeLighting(vec3 P, vec3 N, float ambient, inout vec3 diffuseLight) {
 }
 #endif
 
-#ifdef MDB_GRAPH
+#if defined(MDB_GRAPH) || defined(MDB_TERRAIN_GRAPH)
 uniform float u_SceneWindTime;   // the scene clock (Time node)
 #endif
-#if defined(MDB_GRAPH) && !defined(MDB_WEB)
+#if (defined(MDB_GRAPH) || defined(MDB_TERRAIN_GRAPH)) && !defined(MDB_WEB)
 // The Scene Depth node (shader graphs): metres from this surface to the opaque scene behind it, along the view.
 // Scene::DrawListBatches gives a copy of the scene depth (unit 8) to graphs in the see-through pass only; elsewhere
 // (u_HasSceneDepth 0) it reads deep. The web build leaves it out (a fragment shader gets 16 textures there).
@@ -674,6 +694,54 @@ vec3 SGSceneColor(vec2 uv, float blur) {
 float SGSceneColorOn() { return float(u_HasSceneColor); }
 #endif
 // @GRAPH_CODE
+#ifdef MDB_TERRAIN_GRAPH
+// A graph layer at one point (st = metres / its tiling, so UV repeats with the layer): colour, tangent normal XY
+// (the terrain's UV axes), roughness, height (Alpha when connected: MDB_TG<n>_HEIGHT, else the colour's brightness)
+TerrainTap TerrainGraphFrom(SGOut g, bool height) {
+    TerrainTap t;
+    t.color = vec4(max(g.BaseColor, vec3(0.0)), 1.0);
+    t.surf = vec4(g.HasNormal ? g.Normal.xy : vec2(0.0), g.Roughness, height ? clamp(g.Alpha, 0.0, 1.0) : dot(t.color.rgb, vec3(0.2126, 0.7152, 0.0722)));
+    return t;
+}
+TerrainTap TerrainGraphTap(int layer, vec2 st) {
+    SGIn i;
+    i.UV = st;
+    i.WorldPos = v_WorldPos;
+    i.WorldNormal = normalize(v_Normal);
+    i.ViewDir = normalize(u_ViewPos - v_WorldPos);
+    i.Time = u_SceneWindTime;
+    i.ScreenUV = v_CurClip.xy / v_CurClip.w * 0.5 + 0.5;
+#ifdef MDB_TG0
+#ifdef MDB_TG0_HEIGHT
+    if (layer == 0) return TerrainGraphFrom(TerrainGraph0(i), true);
+#else
+    if (layer == 0) return TerrainGraphFrom(TerrainGraph0(i), false);
+#endif
+#endif
+#ifdef MDB_TG1
+#ifdef MDB_TG1_HEIGHT
+    if (layer == 1) return TerrainGraphFrom(TerrainGraph1(i), true);
+#else
+    if (layer == 1) return TerrainGraphFrom(TerrainGraph1(i), false);
+#endif
+#endif
+#ifdef MDB_TG2
+#ifdef MDB_TG2_HEIGHT
+    if (layer == 2) return TerrainGraphFrom(TerrainGraph2(i), true);
+#else
+    if (layer == 2) return TerrainGraphFrom(TerrainGraph2(i), false);
+#endif
+#endif
+#ifdef MDB_TG3
+#ifdef MDB_TG3_HEIGHT
+    if (layer == 3) return TerrainGraphFrom(TerrainGraph3(i), true);
+#else
+    if (layer == 3) return TerrainGraphFrom(TerrainGraph3(i), false);
+#endif
+#endif
+    return TerrainTap(vec4(1.0), vec4(0.0, 0.0, 1.0, 0.5));
+}
+#endif
 
 // Grass shading the ground (FoliageRenderer::BindGroundShade, storage buffer binding 10): per grass field, a map over
 // its area of how much grass covers each spot (0..1, built from the clumps where they grow) and the height of the

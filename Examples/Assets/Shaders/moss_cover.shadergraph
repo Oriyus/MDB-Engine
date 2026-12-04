@@ -1,0 +1,37 @@
+{
+  "version": 1,
+  "settings": { "unlit": false },
+  "params": [
+    { "name": "Base", "type": "color", "default": [0.46, 0.44, 0.41] },
+    { "name": "Moss", "type": "color", "default": [0.25, 0.34, 0.11] },
+    { "name": "Coverage", "type": "float", "default": 0.45 },
+    { "name": "Scale", "type": "float", "default": 8.0 }
+  ],
+  "nodes": [
+    { "id": 1, "type": "Output", "pos": [900, 0], "values": {} },
+    { "id": 2, "type": "Subgraph", "pos": [220, 0], "values": { "graph": "Shaders/Sub/patchy_mask.shadergraph", "Softness": 0.12 } },
+    { "id": 3, "type": "Property", "pos": [0, -160], "values": { "param": "Base" } },
+    { "id": 4, "type": "Property", "pos": [0, -90], "values": { "param": "Moss" } },
+    { "id": 5, "type": "Property", "pos": [0, 60], "values": { "param": "Coverage" } },
+    { "id": 6, "type": "Property", "pos": [0, 0], "values": { "param": "Scale" } },
+    { "id": 7, "type": "Lerp", "pos": [460, -120], "values": {} },
+    { "id": 8, "type": "Subgraph", "pos": [220, 200], "values": { "graph": "Shaders/Sub/patchy_mask.shadergraph", "Scale": 17.0, "Coverage": 0.5, "Softness": 0.5 } },
+    { "id": 9, "type": "Remap", "pos": [460, 200], "values": { "In Min": 0.0, "In Max": 1.0, "Out Min": 0.78, "Out Max": 1.18 } },
+    { "id": 10, "type": "Multiply", "pos": [680, -60], "values": {} },
+    { "id": 11, "type": "Lerp", "pos": [680, 100], "values": { "A": 0.72, "B": 0.95 } }
+  ],
+  "links": [
+    { "from": [6, "Value"], "to": [2, "Scale"] },
+    { "from": [5, "Value"], "to": [2, "Coverage"] },
+    { "from": [3, "Value"], "to": [7, "A"] },
+    { "from": [4, "Value"], "to": [7, "B"] },
+    { "from": [2, "Mask"], "to": [7, "T"] },
+    { "from": [8, "Height"], "to": [9, "In"] },
+    { "from": [7, "Out"], "to": [10, "A"] },
+    { "from": [9, "Out"], "to": [10, "B"] },
+    { "from": [2, "Mask"], "to": [11, "T"] },
+    { "from": [10, "Out"], "to": [1, "BaseColor"] },
+    { "from": [11, "Out"], "to": [1, "Roughness"] },
+    { "from": [2, "Height"], "to": [1, "Alpha"] }
+  ]
+}

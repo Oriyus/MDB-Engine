@@ -24,6 +24,7 @@
 #include "Runtime/LevelStreaming.h"
 #include "Scene/EntityJson.h"          // glm <-> json
 #include "Renderer/MaterialAsset.h"
+#include "Renderer/ShaderGraph.h"
 #include "Runtime/UILayout.h"
 #include "Runtime/Localization.h"
 #include "Runtime/UIDocument.h"
@@ -1805,7 +1806,7 @@ namespace Engine {
             return Lua->create_table_with("draw_calls", c.DrawCalls, "triangles", c.Triangles,
                 "instances", c.Instances, "culled", c.Culled, "shadow_skipped", c.ShadowSkipped, "particles", c.Particles,
                 "static_batches", c.StaticBatches, "static_merged", c.StaticMerged, "decals", c.Decals, "decals_on_glass", c.DecalsOnGlass, "particle_motion", c.ParticleMotion, "scene_color_copies", c.SceneColorCopies, "atlas_lights_hidden", c.AtlasLightsHidden, "terrain_lod_morphing", c.TerrainLodMorphing, "foliage", c.Foliage,
-                "lod_reduced", c.LodReduced, "lod_culled", c.LodCulled, "terrain_lod_reduced", c.TerrainLodReduced,
+                "lod_reduced", c.LodReduced, "lod_culled", c.LodCulled, "terrain_lod_reduced", c.TerrainLodReduced, "terrain_graph_layers", c.TerrainGraphLayers,
                 "lights", c.Lights, "lights_visible", c.LightsVisible, "lights_per_cluster", c.LightsPerCluster,
                 "shadowed_lights", c.ShadowedLights, "atlas_lights", c.AtlasLights, "atlas_smallest", c.AtlasSmallest,
                 "atlas_largest", c.AtlasLargest, "atlas_used", c.AtlasUsed / 1000.0,
@@ -3994,6 +3995,40 @@ namespace Engine {
             if (t.Data.use_count() > 1) t.Data = std::make_shared<TerrainData>(*t.Data);
             return t.Data.get();
         };
+        // layer(e, n) -> { material, tiling, variation, color, roughness, graph (drawn by its shader graph) } (n 1..4);
+        // set_layer(e, n, { material = path | "", tiling, variation, color, roughness }) (unknown key = error)
+        auto terrainOf = [this](const ScriptEntity& e, int n) -> TerrainComponent& {
+            auto* t = ActiveScene->Registry().try_get<TerrainComponent>(e.Handle);
+            if (!t) throw std::runtime_error("terrain.layer: not a terrain");
+            if (n < 1 || n > TerrainComponent::MaxLayers) throw std::runtime_error("terrain.layer: layers are 1..4");
+            return *t;
+        };
+        terrain.set_function("layer", [this, terrainOf](const ScriptEntity& e, int n) {
+            TerrainComponent& t = terrainOf(e, n);
+            const TerrainLayer& L = t.Layers[n - 1];
+            const MaterialAsset* m = L.LayerMaterial.Asset.get();
+            const bool graph = t.Data && (t.Data->Material.GraphLayers & (1 << (n - 1))) != 0;
+            return Lua->create_table_with("material", L.LayerMaterial.Path, "tiling", L.Tiling, "variation", L.Variation,
+                "color", L.Color, "roughness", L.Roughness, "graph", graph, "graph_ready", m && m->LayerGraph != nullptr);
+        });
+        terrain.set_function("set_layer", [this, terrainOf](const ScriptEntity& e, int n, sol::table o) {
+            TerrainComponent& t = terrainOf(e, n);
+            TerrainLayer& L = t.Layers[n - 1];
+            for (auto& [k, v] : o) {
+                const std::string key = k.as<std::string>();
+                if (key == "material") {
+                    const std::string path = v.as<std::string>();
+                    auto m = path.empty() || !Resources.LoadMaterial ? nullptr : Resources.LoadMaterial(path);
+                    if (!path.empty() && (!m || m->Missing)) throw std::runtime_error("terrain.set_layer: no material file '" + path + "'");
+                    L.LayerMaterial = MaterialSlot{ path, m };
+                }
+                else if (key == "tiling") L.Tiling = std::max(v.as<float>(), 0.01f);
+                else if (key == "variation") L.Variation = std::clamp(v.as<float>(), 0.0f, 1.0f);
+                else if (key == "color") L.Color = v.as<glm::vec3>();
+                else if (key == "roughness") L.Roughness = std::clamp(v.as<float>(), 0.0f, 1.0f);
+                else throw std::runtime_error("terrain.set_layer: unknown key '" + key + "'");
+            }
+        });
         terrain.set_function("sculpt", [this, pickTerrain, ownTerrain](const glm::vec3& pos, sol::optional<sol::table> opts) -> bool {
             TerrainBrush b;
             std::string mode = "raise";
@@ -5227,6 +5262,33 @@ namespace Engine {
             }
             if (!m->Parent().empty()) t["parent"] = m->Parent();
             t["error"] = m->Error;                          // "" = fine (a graph that fails to compile says so)
+            t["terrain_graph"] = m->LayerGraph != nullptr;  // usable on a terrain layer
+            return t;
+        });
+        // A shader graph file: { ok, errors, node_errors { [id] = text }, uses (sub-graph files), subgraph, inputs / outputs
+        // ({ name, type }), params (names, sub-graphs' included), nodes (count after expanding sub-graphs) }
+        mt.set_function("graph_info", [this](const std::string& path) {
+            auto g = LoadShaderGraphFile(path);
+            if (!g) throw std::runtime_error("material.graph_info: can't read '" + path + "'");
+            const SGCompiled c = CompileShaderGraph(*g);
+            sol::table t = Lua->create_table();
+            t["ok"] = c.Ok;
+            sol::table errs = Lua->create_table(), nerrs = Lua->create_table(), uses = Lua->create_table(), params = Lua->create_table();
+            for (const std::string& e : c.Errors) errs.add(e);
+            for (const auto& [id, e] : c.NodeErrors) nerrs[id] = e;
+            for (const std::string& u : c.Uses) uses.add(u);
+            for (const SGParam& p : c.Params) if (!p.Name.empty() && p.Name[0] != '_') params.add(p.Name);
+            t["errors"] = errs; t["node_errors"] = nerrs; t["uses"] = uses; t["params"] = params;
+            t["subgraph"] = g->IsSubgraph;
+            auto ports = [&](const std::vector<SGPort>& v) {
+                sol::table l = Lua->create_table();
+                for (const SGPort& p : v) l.add(Lua->create_table_with("name", p.Name, "type", p.Type));
+                return l;
+            };
+            t["inputs"] = ports(g->Inputs);
+            t["outputs"] = ports(g->Outputs);
+            t["nodes"] = (int)(ShaderGraphHasSubgraphs(*g) ? ResolveShaderGraph(*g).Graph.Nodes.size() : g->Nodes.size());
+            t["code"] = c.Code;
             return t;
         });
         // A shader graph material's param, for everything using the file; put back when Play stops

@@ -30,6 +30,7 @@ namespace {
         if (c == "Vector") return IM_COL32(60, 150, 190, 255);
         if (c == "Procedural") return IM_COL32(190, 120, 50, 255);
         if (c == "Surface") return IM_COL32(170, 150, 50, 255);
+        if (c == "Sub-graph") return IM_COL32(40, 120, 110, 255);
         return IM_COL32(170, 70, 70, 255);
     }
     ImU32 TypeColor(int t) {
@@ -181,6 +182,8 @@ int ShaderGraphEditor::AddNode(const std::string& type, const glm::vec2& pos) {
     n.Pos = pos;
     if (type == "Property" && !m_Graph.Params.empty()) n.Values["param"] = m_Graph.Params.front().Name;
     if (type == "Color") n.Values["Color"] = json::array({ 1.0, 1.0, 1.0, 1.0 });
+    if (type == "Subgraph Input" && !m_Graph.Inputs.empty()) n.Values["input"] = m_Graph.Inputs.front().Name;
+    if (type == "Subgraph") { const auto files = SubgraphFiles(); if (!files.empty()) n.Values["graph"] = files.front(); }
     m_Graph.Nodes.push_back(n);
     m_Selected = { n.Id };
     Changed();
@@ -250,9 +253,9 @@ float ShaderGraphEditor::NodeWidth(const SGNode& n) const {
     const SGNodeDef* d = ShaderGraphNode(n.Type);
     if (!d) return 140.0f;
     float in = 0.0f, out = 0.0f;
-    for (const SGPinDef& p : d->In) in = std::max(in, ImGui::CalcTextSize(p.Name.c_str()).x + 46.0f);
+    for (const SGPinDef& p : ShaderGraphInputs(m_Graph, n)) in = std::max(in, ImGui::CalcTextSize(p.Name.c_str()).x + 46.0f);
     for (const SGPinDef& p : ShaderGraphOutputs(m_Graph, n)) out = std::max(out, ImGui::CalcTextSize(p.Name.c_str()).x);
-    const std::string title = n.Type == "Property" ? n.Values.value("param", std::string("Property")) : n.Type;
+    const std::string title = NodeTitle(n);
     return std::max({ ShowsPreview(n) ? (float)SGNodePreviews::Size + 2.0f * kPad : 130.0f, 130.0f, ImGui::CalcTextSize(title.c_str()).x + 24.0f, in + out + 36.0f });
 }
 
@@ -260,7 +263,7 @@ bool ShaderGraphEditor::ShowsPreview(const SGNode& n) const { return m_ShowPrevi
 
 float ShaderGraphEditor::NodeHeight(const SGNode& n) const {
     const SGNodeDef* d = ShaderGraphNode(n.Type);
-    const int rows = d ? (int)std::max(d->In.size(), ShaderGraphOutputs(m_Graph, n).size()) : 1;
+    const int rows = d ? (int)std::max(ShaderGraphInputs(m_Graph, n).size(), ShaderGraphOutputs(m_Graph, n).size()) : 1;
     return kHeader + rows * kRow + kPad + (ShowsPreview(n) ? (float)SGNodePreviews::Size + kPad : 0.0f);
 }
 
@@ -274,9 +277,10 @@ bool ShaderGraphEditor::PinAt(const ImVec2& m, PinRef& out) const {
     for (const SGNode& n : m_Graph.Nodes) {
         const SGNodeDef* d = ShaderGraphNode(n.Type);
         if (!d) continue;
-        for (int i = 0; i < (int)d->In.size(); i++) {
+        const auto ins = ShaderGraphInputs(m_Graph, n);
+        for (int i = 0; i < (int)ins.size(); i++) {
             const ImVec2 p = PinPos(n, i, false);
-            if (std::abs(m.x - p.x) <= r && std::abs(m.y - p.y) <= r) { out = { n.Id, d->In[i].Name, false, d->In[i].Type }; return true; }
+            if (std::abs(m.x - p.x) <= r && std::abs(m.y - p.y) <= r) { out = { n.Id, ins[i].Name, false, ins[i].Type }; return true; }
         }
         const auto outs = ShaderGraphOutputs(m_Graph, n);
         for (int i = 0; i < (int)outs.size(); i++) {
@@ -291,7 +295,7 @@ int ShaderGraphEditor::NodeAt(const ImVec2& m) const {
     for (int i = (int)m_Graph.Nodes.size() - 1; i >= 0; i--) {
         const SGNode& n = m_Graph.Nodes[i];
         const SGNodeDef* d = ShaderGraphNode(n.Type);
-        const int rows = d ? (int)std::max(d->In.size(), ShaderGraphOutputs(m_Graph, n).size()) : 1;
+        const int rows = d ? (int)std::max(ShaderGraphInputs(m_Graph, n).size(), ShaderGraphOutputs(m_Graph, n).size()) : 1;
         const ImVec2 a = ToScreen(n.Pos), b = ToScreen(n.Pos + glm::vec2(NodeWidth(n), NodeHeight(n)));
         if (m.x >= a.x && m.x <= b.x && m.y >= a.y && m.y <= b.y) return n.Id;
     }
@@ -304,7 +308,7 @@ void ShaderGraphEditor::FrameAll() {
     for (const SGNode& n : m_Graph.Nodes) {
         mn = glm::min(mn, n.Pos);
         const SGNodeDef* d = ShaderGraphNode(n.Type);
-        const int rows = d ? (int)std::max(d->In.size(), ShaderGraphOutputs(m_Graph, n).size()) : 1;
+        const int rows = d ? (int)std::max(ShaderGraphInputs(m_Graph, n).size(), ShaderGraphOutputs(m_Graph, n).size()) : 1;
         mx = glm::max(mx, n.Pos + glm::vec2(NodeWidth(n), NodeHeight(n)));
     }
     const glm::vec2 size = mx - mn + glm::vec2(60.0f);
@@ -316,7 +320,8 @@ void ShaderGraphEditor::FrameAll() {
 void ShaderGraphEditor::DrawNode(ImDrawList* dl, const SGNode& n) {
     const SGNodeDef* d = ShaderGraphNode(n.Type);
     const auto outs = ShaderGraphOutputs(m_Graph, n);
-    const int rows = d ? (int)std::max(d->In.size(), outs.size()) : 1;
+    const auto ins = ShaderGraphInputs(m_Graph, n);
+    const int rows = d ? (int)std::max(ins.size(), outs.size()) : 1;
     const float w = NodeWidth(n);
     const ImVec2 a = ToScreen(n.Pos), b = ToScreen(n.Pos + glm::vec2(w, NodeHeight(n)));
     const float round = 5.0f * m_Zoom, fs = ImGui::GetFontSize() * m_Zoom;
@@ -327,8 +332,7 @@ void ShaderGraphEditor::DrawNode(ImDrawList* dl, const SGNode& n) {
     dl->AddRectFilled(a, b, IM_COL32(36, 38, 44, 240), round);
     const ImVec2 hb(b.x, a.y + kHeader * m_Zoom);
     dl->AddRectFilled(a, hb, d ? CategoryColor(d->Category) : IM_COL32(120, 40, 40, 255), round, ImDrawFlags_RoundCornersTop);
-    std::string title = n.Type;
-    if (n.Type == "Property") title = n.Values.value("param", std::string("(no param)"));
+    const std::string title = NodeTitle(n);
     if (fs > 5.0f) dl->AddText(font, fs, ImVec2(a.x + 8.0f * m_Zoom, a.y + (kHeader * m_Zoom - fs) * 0.5f), IM_COL32(240, 240, 240, 255), title.c_str());
     ImU32 border = selected ? IM_COL32(255, 200, 80, 255) : IM_COL32(15, 15, 18, 255);
     if (err != m_Compiled.NodeErrors.end()) border = IM_COL32(240, 70, 60, 255);
@@ -336,8 +340,8 @@ void ShaderGraphEditor::DrawNode(ImDrawList* dl, const SGNode& n) {
     if (!d) return;
 
     const float pr = std::max(kPinR * m_Zoom, 2.5f);
-    for (int i = 0; i < (int)d->In.size(); i++) {
-        const SGPinDef& p = d->In[i];
+    for (int i = 0; i < (int)ins.size(); i++) {
+        const SGPinDef& p = ins[i];
         const ImVec2 c = PinPos(n, i, false);
         bool linked = false;
         for (const SGLink& l : m_Graph.Links) if (l.ToNode == n.Id && l.ToPin == p.Name) { linked = true; break; }
@@ -417,7 +421,7 @@ void ShaderGraphEditor::DrawCanvas() {
         const auto outs = ShaderGraphOutputs(m_Graph, *from);
         int oi = -1, ii = -1;
         for (int i = 0; i < (int)outs.size(); i++) if (outs[i].Name == l.FromPin) oi = i;
-        for (int i = 0; i < (int)td->In.size(); i++) if (td->In[i].Name == l.ToPin) ii = i;
+        for (int i = 0; i < (int)ShaderGraphInputs(m_Graph, *to).size(); i++) if (ShaderGraphInputs(m_Graph, *to)[i].Name == l.ToPin) ii = i;
         if (oi < 0 || ii < 0) continue;
         bezier(PinPos(*from, oi, true), PinPos(*to, ii, false), TypeColor(outs[oi].Type));
     }
@@ -461,6 +465,9 @@ void ShaderGraphEditor::DrawCanvas() {
             m_LinkFrom = pin;
         }
         else if (const int id = NodeAt(mouse)) {
+            if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))   // a sub-graph: open its file
+                if (const SGNode* sn = m_Graph.Find(id); sn && sn->Type == "Subgraph" && !sn->Values.value("graph", std::string()).empty())
+                    m_OpenLater = sn->Values.value("graph", std::string());
             if (io.KeyCtrl) { if (m_Selected.count(id)) m_Selected.erase(id); else m_Selected.insert(id); }
             else if (!m_Selected.count(id)) m_Selected = { id };
             m_Dragging = id;
@@ -496,7 +503,7 @@ void ShaderGraphEditor::DrawCanvas() {
             const SGNodeDef* d = n ? ShaderGraphNode(n->Type) : nullptr;
             if (!n || !d) return mouse;
             if (m_LinkFrom.Output) { const auto o = ShaderGraphOutputs(m_Graph, *n); for (int i = 0; i < (int)o.size(); i++) if (o[i].Name == m_LinkFrom.Pin) return PinPos(*n, i, true); }
-            else for (int i = 0; i < (int)d->In.size(); i++) if (d->In[i].Name == m_LinkFrom.Pin) return PinPos(*n, i, false);
+            else for (int i = 0; i < (int)ShaderGraphInputs(m_Graph, *n).size(); i++) if (ShaderGraphInputs(m_Graph, *n)[i].Name == m_LinkFrom.Pin) return PinPos(*n, i, false);
             return mouse;
         }();
         if (m_LinkFrom.Output) bezier(from, mouse, TypeColor(m_LinkFrom.Type));
@@ -612,7 +619,7 @@ void ShaderGraphEditor::DrawAddMenu() {
             if (const SGNode* n = m_Graph.Find(id)) {
                 const SGNodeDef* d = ShaderGraphNode(n->Type);
                 if (m_LinkFrom.Output) {
-                    for (const auto& p : d->In) if (Compatible(p.Type, m_LinkFrom.Type)) { Connect(m_LinkFrom, { id, p.Name, false, p.Type }); break; }
+                    for (const auto& p : ShaderGraphInputs(m_Graph, *n)) if (Compatible(p.Type, m_LinkFrom.Type)) { Connect(m_LinkFrom, { id, p.Name, false, p.Type }); break; }
                 }
                 else {
                     SGNode moved = *n;
@@ -765,7 +772,30 @@ void ShaderGraphEditor::DrawNodeProperties() {
         for (const SGLink& l : m_Graph.Links) if (l.ToNode == n->Id && l.ToPin == pin) return true;
         return false;
     };
-    if (n->Type == "Property") {
+    if (n->Type == "Subgraph") {
+        const std::string cur = n->Values.value("graph", std::string());
+        if (ImGui::BeginCombo("Sub-graph", cur.empty() ? "(pick one)" : cur.c_str())) {
+            for (const std::string& f : SubgraphFiles())
+                if (f != m_Path && ImGui::Selectable(f.c_str(), f == cur)) { n->Values["graph"] = f; changed = true; }
+            ImGui::EndCombo();
+        }
+        if (ImGui::BeginDragDropTarget()) {
+            const std::string dropped = AssetBrowser::AcceptDrop({ AssetBrowser::Kind::ShaderGraph });
+            if (!dropped.empty() && dropped != m_Path) { n->Values["graph"] = dropped; changed = true; }
+            ImGui::EndDragDropTarget();
+        }
+        if (!cur.empty() && ImGui::Button("Open the sub-graph")) m_OpenLater = cur;
+        ImGui::TextDisabled("Shaders saved with Graph settings > Sub-graph on.");
+    }
+    else if (n->Type == "Subgraph Input") {
+        const std::string cur = n->Values.value("input", std::string());
+        if (ImGui::BeginCombo("Input", cur.empty() ? "(pick one)" : cur.c_str())) {
+            for (const SGPort& p : m_Graph.Inputs)
+                if (ImGui::Selectable(p.Name.c_str(), p.Name == cur)) { n->Values["input"] = p.Name; changed = true; }
+            ImGui::EndCombo();
+        }
+    }
+    else if (n->Type == "Property") {
         const std::string cur = n->Values.value("param", std::string());
         if (ImGui::BeginCombo("Param", cur.empty() ? "(pick one)" : cur.c_str())) {
             for (const SGParam& p : m_Graph.Params)
@@ -794,8 +824,9 @@ void ShaderGraphEditor::DrawNodeProperties() {
         ImGui::TextDisabled("Or connect a texture param (materials can then change it).");
     }
     // unconnected inputs: their values
-    if (!d->Special || n->Type == "Output" || n->Type == "Sample Normal Map" || n->Type == "Triplanar" || n->Type == "Sample Texture") {
-        for (const SGPinDef& p : d->In) {
+    if (!d->Special || n->Type == "Output" || n->Type == "Sample Normal Map" || n->Type == "Triplanar" || n->Type == "Sample Texture" ||
+        n->Type == "Subgraph" || n->Type == "Subgraph Output") {
+        for (const SGPinDef& p : ShaderGraphInputs(m_Graph, *n)) {
             if (p.Type == 5 || linked(p.Name)) continue;
             ImGui::PushID(p.Name.c_str());
             const bool has = n->Values.contains(p.Name);
@@ -864,12 +895,116 @@ void ShaderGraphEditor::DrawProblems() {
     }
 }
 
+// A sub-graph's inputs or outputs: name (renames follow into its nodes and links), type, an input's default
+void ShaderGraphEditor::DrawPorts(std::vector<SGPort>& ports, bool inputs) {
+    ImGui::SeparatorText(inputs ? "Inputs" : "Outputs");
+    static const char* kTypes[] = { "float", "vec2", "vec3", "vec4", "texture" };
+    static const char* kDefaultNodes[] = { "", "UV", "Position", "Normal", "View Direction", "Screen Position", "Time" };
+    int remove = -1;
+    for (int i = 0; i < (int)ports.size(); i++) {
+        SGPort& p = ports[i];
+        ImGui::PushID(inputs ? i : 1000 + i);
+        char buf[64];
+        std::snprintf(buf, sizeof(buf), "%s", p.Name.c_str());
+        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x * 0.45f);
+        if (ImGui::InputText("##name", buf, sizeof(buf), ImGuiInputTextFlags_EnterReturnsTrue) && buf[0]) {
+            const std::string old = p.Name, name = buf;
+            bool taken = false;
+            for (const SGPort& q : ports) if (q.Name == name) taken = true;
+            if (!taken) {
+                p.Name = name;
+                if (inputs) { for (SGNode& n : m_Graph.Nodes) if (n.Type == "Subgraph Input" && n.Values.value("input", std::string()) == old) n.Values["input"] = name; }
+                else for (SGLink& l : m_Graph.Links) {
+                    const SGNode* to = m_Graph.Find(l.ToNode);
+                    if (to && to->Type == "Subgraph Output" && l.ToPin == old) l.ToPin = name;
+                }
+                Changed();
+            }
+        }
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(70.0f);
+        int t = 0;
+        for (int k = 0; k < 5; k++) if (p.Type == kTypes[k]) t = k;
+        if (ImGui::Combo("##type", &t, kTypes, inputs ? 5 : 4)) { p.Type = kTypes[t]; Changed(); }
+        ImGui::SameLine();
+        if (ImGui::SmallButton("x")) remove = i;
+        if (inputs) {
+            if (p.Type == "texture") { if (ImagePicker("Default image", p.Texture)) Changed(); }
+            else {
+                int dn = 0;
+                for (int k = 1; k < 7; k++) if (p.DefaultNode == kDefaultNodes[k]) dn = k;
+                ImGui::SetNextItemWidth(130.0f);
+                if (ImGui::Combo("Default", &dn, [](void*, int k, const char** out) { *out = k == 0 ? "a value" : kDefaultNodes[k]; return true; }, nullptr, 7)) {
+                    p.DefaultNode = kDefaultNodes[dn]; Changed();
+                }
+                if (p.DefaultNode.empty()) {
+                    const int dims = p.Type == "float" ? 1 : p.Type[3] - '0';
+                    json v = json::array();
+                    for (int k = 0; k < dims; k++) v.push_back(p.Default[k]);
+                    if (ValueEditor("##def", v, dims)) {
+                        for (int k = 0; k < dims && k < (int)v.size(); k++) p.Default[k] = v[k].get<float>();
+                        Changed();
+                    }
+                }
+            }
+        }
+        ImGui::PopID();
+    }
+    if (remove >= 0) { ports.erase(ports.begin() + remove); Changed(); }
+    if (ImGui::SmallButton(inputs ? "+ Input" : "+ Output")) {
+        std::string base = inputs ? "In" : "Out", name = base;
+        for (int k = 2; std::any_of(ports.begin(), ports.end(), [&](const SGPort& q) { return q.Name == name; }); k++) name = base + std::to_string(k);
+        SGPort p; p.Name = name;
+        ports.push_back(p);
+        Changed();
+    }
+}
+
+std::string ShaderGraphEditor::NodeTitle(const SGNode& n) const {
+    if (n.Type == "Property") return n.Values.value("param", std::string("(no param)"));
+    if (n.Type == "Subgraph") {
+        const std::string f = n.Values.value("graph", std::string());
+        return f.empty() ? "Sub-graph" : fs::u8path(f).stem().string();
+    }
+    if (n.Type == "Subgraph Input") return "In: " + n.Values.value("input", std::string("?"));
+    if (n.Type == "Subgraph Output") return "Outputs";
+    return n.Type;
+}
+
+std::vector<std::string> ShaderGraphEditor::SubgraphFiles() const {
+    std::vector<std::string> out;
+    std::error_code ec;
+    for (auto it = fs::recursive_directory_iterator(fs::u8path(m_AssetDir), ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+        if (!it->is_regular_file(ec) || it->path().extension() != ".shadergraph") continue;
+        const std::string rel = fs::relative(it->path(), fs::u8path(m_AssetDir), ec).generic_string();
+        if (rel == m_Path) { if (m_Graph.IsSubgraph) out.push_back(rel); continue; }
+        if (auto g = LoadShaderGraphFile(rel); g && g->IsSubgraph) out.push_back(rel);
+    }
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
 void ShaderGraphEditor::DrawSidePanel() {
     m_Preview.Draw(std::clamp(ImGui::GetContentRegionAvail().x * 0.8f, 150.0f, 280.0f) + ImGui::GetFrameHeightWithSpacing() * 2.0f);
     ImGui::SeparatorText("Settings");
-    if (ImGui::Checkbox("Unlit", &m_Graph.Unlit)) Changed();
-    ImGui::SetItemTooltip("Its colour only (base colour + emission), no lights or shadows");
-    ImGui::TextDisabled("Alpha mode, cutoff and double-sided are the material's.");
+    if (ImGui::Checkbox("Sub-graph", &m_Graph.IsSubgraph)) {
+        if (m_Graph.IsSubgraph) {                       // its outputs node, if it has none yet
+            bool has = false;
+            for (const SGNode& n : m_Graph.Nodes) if (n.Type == "Subgraph Output") has = true;
+            if (!has) { glm::vec2 at(320.0f, 200.0f); for (const SGNode& n : m_Graph.Nodes) if (n.Type == "Output") at = n.Pos + glm::vec2(0.0f, 260.0f); AddNode("Subgraph Output", at); }
+        }
+        Changed();
+    }
+    ImGui::SetItemTooltip("A node for other graphs (the Subgraph node): its Inputs and Outputs become that node's pins. Not a material's shader.");
+    if (!m_Graph.IsSubgraph) {
+        if (ImGui::Checkbox("Unlit", &m_Graph.Unlit)) Changed();
+        ImGui::SetItemTooltip("Its colour only (base colour + emission), no lights or shadows");
+        ImGui::TextDisabled("Alpha mode, cutoff and double-sided are the material's.");
+    }
+    else {
+        DrawPorts(m_Graph.Inputs, true);
+        DrawPorts(m_Graph.Outputs, false);
+    }
     DrawParams();
     DrawNodeProperties();
     DrawProblems();
@@ -883,6 +1018,7 @@ void ShaderGraphEditor::Draw(bool* open) {
     if (!ImGui::Begin(title.c_str(), open, ImGuiWindowFlags_MenuBar)) { ImGui::End(); return; }
     m_Focused = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
     m_Visible = true;
+    if (!m_OpenLater.empty()) { const std::string p = m_OpenLater; m_OpenLater.clear(); Open(p); }
     ImGuiIO& io = ImGui::GetIO();
 
     if (ImGui::BeginMenuBar()) {

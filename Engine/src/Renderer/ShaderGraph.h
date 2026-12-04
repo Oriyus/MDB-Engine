@@ -47,8 +47,27 @@ namespace Engine {
         int FromNode = 0; std::string FromPin;
         int ToNode = 0;   std::string ToPin;
     };
+    // A sub-graph's input or output (a pin of the Subgraph node that uses it). Types as params (no "color": vec3).
+    // Default (inputs, when the user's node leaves the pin unconnected and unset): numbers, a texture path, or the name
+    // of an Input node (DefaultNode: "UV", "Position", "Normal", "View Direction", "Screen Position", "Time").
+    struct SGPort {
+        std::string Name;
+        std::string Type = "float";               // float vec2 vec3 vec4 texture
+        glm::vec4 Default{ 0.0f };
+        std::string Texture;                      // texture inputs: the default image
+        std::string DefaultNode;                  // an Input node's output as the default instead of numbers
+    };
+    // Sub-graphs: a .shadergraph with "subgraph": true is a node for other graphs (the "Subgraph" node, values
+    // { "graph": "Shaders/x.shadergraph" }): its "inputs" become the node's input pins and its "outputs" its output pins.
+    // Inside, "Subgraph Input" nodes (values { "input": name }) give an input and one "Subgraph Output" node takes the
+    // outputs. Its params join the using graph's (by name; the using graph's own win), so materials can set them.
+    //   { "subgraph": true, "inputs": [ { "name": "UV", "type": "vec2", "default": "UV" } ],
+    //     "outputs": [ { "name": "Height", "type": "float" } ], "nodes": [...], "links": [...] }
+    // Compiling expands every Subgraph node in place (ResolveShaderGraph), sub-graphs in sub-graphs too (8 deep).
     struct ShaderGraph {
         bool Unlit = false;                       // settings: its colour only, no lighting
+        bool IsSubgraph = false;                  // a node for other graphs (no Output node)
+        std::vector<SGPort> Inputs, Outputs;      // sub-graphs: the pins
         std::vector<SGParam> Params;
         std::vector<SGNode> Nodes;
         std::vector<SGLink> Links;
@@ -80,8 +99,27 @@ namespace Engine {
     };
     const std::vector<SGNodeDef>& ShaderGraphNodes();
     const SGNodeDef* ShaderGraphNode(const std::string& type);
-    // The output pins of a node as placed (a Property's output takes its param's type)
+    // The pins of a node as placed (a Property's output takes its param's type; a Subgraph node's come from its file,
+    // Subgraph Input / Output from the graph's own ports)
     std::vector<SGPinDef> ShaderGraphOutputs(const ShaderGraph& g, const SGNode& n);
+    std::vector<SGPinDef> ShaderGraphInputs(const ShaderGraph& g, const SGNode& n);
+
+    // How a Subgraph node finds its file (Assets path -> the graph as written, null = can't read it). ResourceLibrary
+    // sets it (the editor's unsaved copy wins); without one, sub-graphs fail to compile.
+    using ShaderGraphLoader = std::function<std::shared_ptr<const ShaderGraph>(const std::string& path)>;
+    void SetShaderGraphLoader(ShaderGraphLoader loader);
+    std::shared_ptr<const ShaderGraph> LoadShaderGraphFile(const std::string& path);   // through the loader
+    // Every Subgraph node expanded in place: the result has no Subgraph nodes. Origin maps each node of the result to
+    // the node of g it came from (its own id, or the Subgraph node it is inside); Uses = every file reached (deps).
+    struct SGResolved {
+        ShaderGraph Graph;
+        std::map<int, int> Origin;
+        std::vector<std::string> Uses;
+        std::vector<std::string> Errors;          // a missing / looping / too deep file: "node 4: ..." style messages
+        std::map<int, std::string> NodeErrors;    // per node of g
+    };
+    SGResolved ResolveShaderGraph(const ShaderGraph& g);
+    bool ShaderGraphHasSubgraphs(const ShaderGraph& g);
     const char* ShaderGraphTypeName(int type);    // "float" "vec2" ... "texture"
 
     // ---------------------------------------------------------------- compiling
@@ -101,8 +139,22 @@ namespace Engine {
         bool Spatial = false;                     // previews: it depends on position / normal / view (shown on a sphere)
         bool UsesSceneColor = false;              // a Scene Color node feeds the surface (the renderer copies the scene for it)
         bool Unlit = false;
+        bool WritesNormal = false;                // Normal (tangent) is connected
+        std::vector<std::string> Uses;            // the sub-graph files it expanded (a change to one recompiles it)
+    };
+    // How to compile: the function's name, the uniforms' prefix, whether to include the shared structs and helpers
+    // (ShaderGraphCommonCode) and whether samplers get layout(binding) units (else units are set after linking).
+    // Terrain layers compile each layer graph as TerrainGraph<n> with prefix u_TG<n>_ into one program.
+    struct SGCompileOptions {
+        std::string Function = "GraphSurface";
+        std::string Prefix = "u_SG";
+        bool Common = true;
+        bool SamplerBindings = true;
+        int FirstUnit = 22;
     };
     SGCompiled CompileShaderGraph(const ShaderGraph& g);
+    SGCompiled CompileShaderGraph(const ShaderGraph& g, const SGCompileOptions& options);
+    std::string ShaderGraphCommonCode();          // SGIn / SGOut and the node helpers
     // One node output alone, for the editor's thumbnails: vec4 GraphPreview(SGIn IN) (a float as grey, a vec2 as red / green)
     SGCompiled CompileShaderGraphPreview(const ShaderGraph& g, int nodeId, int output);
 
@@ -111,17 +163,19 @@ namespace Engine {
     // Made on first use (a GL context is needed); shared by every graph with the same code.
     class SGProgram {
     public:
-        explicit SGProgram(std::string code, std::string vertexCode = "");
+        explicit SGProgram(std::string code, std::string vertexCode = "", std::string defines = "#define MDB_GRAPH 1");
         ~SGProgram();
         Shader* Get(int variant);                 // null if it failed to compile (Error says why)
         const std::string& Error() const { return m_Error; }
         const std::string& Code() const { return m_Code; }
         // Where the engine's shaders are (SceneRenderer sets it), and the program for some code (cached)
         static void SetShaderDir(const std::string& dir);
-        static std::shared_ptr<SGProgram> For(const std::string& code, const std::string& vertexCode = "");
+        // defines: what the host shaders are told (terrain layer programs: MDB_TERRAIN_GRAPH, MDB_TG<n>, not MDB_GRAPH)
+        static std::shared_ptr<SGProgram> For(const std::string& code, const std::string& vertexCode = "",
+                                              const std::string& defines = "#define MDB_GRAPH 1");
         static void ReloadAll();                  // F5: build every variant again
     private:
-        std::string m_Code, m_VertexCode, m_Error;
+        std::string m_Code, m_VertexCode, m_Defines, m_Error;
         std::unique_ptr<Shader> m_Variants[4];
         bool m_Tried[4] = {};
     };

@@ -1,0 +1,42 @@
+{
+  "version": 1,
+  "settings": { "unlit": false },
+  "subgraph": true,
+  "inputs": [
+    { "name": "UV", "type": "vec2", "default": "UV" },
+    { "name": "Scale", "type": "float", "default": 3.0 },
+    { "name": "Coverage", "type": "float", "default": 0.5 },
+    { "name": "Softness", "type": "float", "default": 0.15 }
+  ],
+  "outputs": [
+    { "name": "Mask", "type": "float" },
+    { "name": "Height", "type": "float" }
+  ],
+  "params": [],
+  "nodes": [
+    { "id": 1, "type": "Subgraph Input", "pos": [0, 0], "values": { "input": "UV" } },
+    { "id": 2, "type": "Subgraph Input", "pos": [0, 70], "values": { "input": "Scale" } },
+    { "id": 3, "type": "Subgraph Input", "pos": [0, 160], "values": { "input": "Coverage" } },
+    { "id": 4, "type": "Subgraph Input", "pos": [0, 240], "values": { "input": "Softness" } },
+    { "id": 5, "type": "Fractal Noise", "pos": [200, 0], "values": {} },
+    { "id": 6, "type": "One Minus", "pos": [200, 160], "values": {} },
+    { "id": 7, "type": "Subtract", "pos": [380, 140], "values": {} },
+    { "id": 8, "type": "Add", "pos": [380, 240], "values": {} },
+    { "id": 9, "type": "Smoothstep", "pos": [560, 80], "values": {} },
+    { "id": 10, "type": "Subgraph Output", "pos": [760, 40], "values": {} }
+  ],
+  "links": [
+    { "from": [1, "Value"], "to": [5, "UV"] },
+    { "from": [2, "Value"], "to": [5, "Scale"] },
+    { "from": [3, "Value"], "to": [6, "In"] },
+    { "from": [6, "Out"], "to": [7, "A"] },
+    { "from": [4, "Value"], "to": [7, "B"] },
+    { "from": [6, "Out"], "to": [8, "A"] },
+    { "from": [4, "Value"], "to": [8, "B"] },
+    { "from": [7, "Out"], "to": [9, "Edge 1"] },
+    { "from": [8, "Out"], "to": [9, "Edge 2"] },
+    { "from": [5, "Out"], "to": [9, "In"] },
+    { "from": [9, "Out"], "to": [10, "Mask"] },
+    { "from": [5, "Out"], "to": [10, "Height"] }
+  ]
+}
