@@ -33,6 +33,9 @@ namespace Engine {
         ObjectiveKind Kind = ObjectiveKind::Count;
         int Target = 1;
         std::string Event, Npc, Check;
+        // Where it points (quest.markers(), the minimap's and screen's quest markers): an entity name, or "x, y, z";
+        // "" = a kill objective's living NPCs, else none
+        std::string Marker;
         bool Optional = false, Hidden = false;
     };
 

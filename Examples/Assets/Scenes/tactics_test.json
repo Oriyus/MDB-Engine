@@ -2803,6 +2803,7 @@
     }
   ],
   "settings": {
+    "map": { "image": "Maps/tactics_test.png", "center": [0.0, 0.0], "size": 28.25 },
     "ao": {
       "bias": 0.02500000037252903,
       "enabled": true,

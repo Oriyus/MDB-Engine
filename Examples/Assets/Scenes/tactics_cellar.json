@@ -1545,6 +1545,7 @@
     }
   ],
   "settings": {
+    "map": { "image": "Maps/tactics_cellar.png", "center": [0.0, 0.0], "size": 15.65 },
     "ao": {
       "bias": 0.02500000037252903,
       "enabled": true,

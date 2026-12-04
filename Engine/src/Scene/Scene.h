@@ -54,6 +54,7 @@ namespace Engine {
         std::optional<LevelStreamComponent>         LevelStream;
         std::optional<ReverbZoneComponent>          ReverbZone;
         std::optional<NavLinkComponent>             NavLink;
+        std::optional<MapMarkerComponent>           MapMarker;
         std::optional<DecalComponent>               DecalBox;
         std::optional<VehicleComponent>             Vehicle;
         std::optional<ClothComponent>               Cloth;
@@ -137,6 +138,8 @@ namespace Engine {
         // The share of sunlight the clouds let through at p as lit.frag sees it (1 = none in the way or no map): reads
         // the map back from the GPU (a stall: for tests and tools, not every frame)
         float CloudShadowAt(const glm::vec3& p) const;
+        // The world box round every mesh part and terrain (a map's extent); false if there is none
+        bool LevelBounds(glm::vec3& lo, glm::vec3& hi);
         glm::mat4 SeeThroughProjection{ 1.0f };
         // A copy of the HDR picture before that pass, with mips (the Scene Color node), 0 = none: set by the renderer only
         // when a see-through batch's graph reads it
@@ -179,6 +182,16 @@ namespace Engine {
             bool operator==(const ReflectionSettings&) const = default;
         } Reflections;
         SkySettings Sky;                   // the physical sky and the time of day (Scene/Sky.h; "sky" settings section)
+        // The level's map (the minimap's picture; "map" settings section): an image of the level seen from straight above,
+        // north (-Z) up and +X right, covering Size metres round Center (x, z). Baked by the editor (Scene Settings >
+        // Minimap) or minimap.bake{}; Size 0 = no map.
+        struct MapSettings {
+            std::string Image;
+            glm::vec2 Center{ 0.0f };
+            float Size = 0.0f;
+            uint32_t Revision = 0;         // runtime: bumped by each bake, so UI images reload ("?<revision>")
+            bool operator==(const MapSettings& o) const { return Image == o.Image && Center == o.Center && Size == o.Size; }
+        } Map;
         bool TintLodLevels = false;        // debug (Viewport > Debug > LOD Levels): colour parts by their level, not saved
         bool ClusterDebug = false;         // debug (Viewport > Debug > Light Clusters): tint by how many point lights each pixel weighs, not saved
 #ifdef __EMSCRIPTEN__

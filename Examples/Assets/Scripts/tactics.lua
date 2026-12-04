@@ -618,6 +618,7 @@ function on_update(self, dt)
     draw_target(mx, my, inside)
     if input.key_pressed(Key.J) then journal.toggle() end   -- the quest journal (EngineAssets/Scripts/Lib/journal.lua)
     journal.update()                                          -- its notices, the tracked quest, the window
+    minimap.update{ player = hero and hero.e, x = 0.91, y = 0.79, size = 160, range = 40 }   -- map + quest markers (Lib/minimap.lua)
     if input.key_pressed(Key.C) then toggle_combat() end
     if hero_turn and input.key_pressed(Key.Space) then end_turn() end
     if input.key_pressed(Key.F6) then save_to("quick") end

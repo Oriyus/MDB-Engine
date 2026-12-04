@@ -79,3 +79,5 @@ Desktop.ini
 /Examples/Assets/Sequences/_test/
 # written by Scripts/refactor_test.lua
 /Examples/Assets/_refactor_test/
+# written by Scripts/marker_test.lua
+/Examples/Assets/Maps/_test/

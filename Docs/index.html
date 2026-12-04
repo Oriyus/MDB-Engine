@@ -1279,6 +1279,7 @@ function on_event(self, name, data) if name == "stream_loaded" then log(data.sce
 <table>
 <tr><th>Script</th><th>Checks</th></tr>
 <tr><td><code>cloud_test.lua</code></td><td>Volumetric clouds: settings and clamping, only with the physical sky and cover, the shadow map holding cloud and gaps, drifting with the wind, shadow strength, none at night (13, 8 on the web; <code>MDB_SCENE=demo.json</code>)</td></tr>
+<tr><td><code>marker_test.lua</code></td><td>Map markers, quest markers and the minimap: add_map_marker and its settings, markers.list, projecting points in front of and behind the camera, objective markers (entity, x y z, kill targets), giver markers, baking a map, to_map, the library drawing (24; <code>MDB_SCENE=demo.json</code>)</td></tr>
 <tr><td><code>lod_gen_test.lua</code></td><td>Generated levels of detail: triangles per level, names, a level shared by name, a model of two materials, a skinned model drawn posed at its coarsest level, errors (15; <code>MDB_SCENE=demo.json</code>)</td></tr>
 <tr><td><code>nav_test.lua</code></td><td>Navigation grid (22 checks)</td></tr>
 <tr><td><code>nav_link_test.lua</code></td><td>Nav links and unit avoidance: a gap crossed by a jump link, path links reported, both ways / one way, grid cost, the cheaper link, disabled / removed, kept across a re-bake, move_to jumping it; units steered round, blocked, self, explicit lists, characters (28; <code>MDB_SCENE=demo.json</code>)</td></tr>
@@ -1654,9 +1655,36 @@ MDBEditor.exe &gt; log.txt</code></pre>
 </ul>
 </section>
 
+<section class="doc" data-group="Engine" id="engine-minimap">
+<h2>Map markers and the minimap</h2>
+<p>A round <b>minimap</b> in a corner showing the level from above round the player, and <b>markers</b>: icons on the map and floating over their places on screen, with the distance, waiting at the screen's edge when they point off it. Three things feed them:</p>
+<ul>
+  <li><b>Map Marker</b> components (Create &rsaquo; Map Marker, or Add Component on any entity): an icon (dot, ring, diamond, square, triangle, star, exclaim, question, or an image dropped from Assets), colour, label (<code>{@key}</code> works), size, on the map and / or on screen, the height it floats at, a range it shows within, and <b>Keep at the screen edge</b>. Saved in the scene as <code>"mapMarker"</code>.</li>
+  <li><b>Quest markers</b>: an objective's <b>Marker</b> (Quests window; JSON <code>"marker"</code>) names an entity in the level, or <code>x, y, z</code>; it shows while the objective is open (and not hidden) on the tracked quest. A kill objective without one marks every living NPC to kill. Quests not started yet put an <b>!</b> over their giver NPC.</li>
+  <li><b>The map picture</b>: Scene Settings &rsaquo; <b>Minimap</b> &rsaquo; <b>Bake the map</b> draws the level from straight above (north = -Z up) into <code>Maps/&lt;scene&gt;.png</code>: the whole level by default (<b>Fit to the level</b>), or the middle and size you set, 256 to 2048 pixels. It uses the scene's own lighting with a nearly orthographic camera, without fog, clouds or TAA; places where nothing was drawn are clear, and a dark (night) level is brightened to stay readable. Save the scene to keep it (settings section <code>"map"</code>). Bake again after changing the level.</li>
+</ul>
+<p>Drawing is a script library, <code>EngineAssets/Scripts/Lib/minimap.lua</code> (loaded for every script, like the journal): call <code>minimap.update{ player = self }</code> every frame from one script. The map turns so the camera's view is up (<code>rotate = false</code>: north up, the player's arrow turns); markers farther than the map shows wait at its rim. It only reads public calls (below), so a game can draw its own.</p>
+<pre><code class="lua">minimap.update{ player = self, x = 0.89, y = 0.2, size = 190, range = 60, rotate = true,
+                map = true, world = true, quests = true, givers = true, all_quests = false }
+e:add_map_marker{ icon = "star", color = vec3(1, 0.8, 0.2), label = "Shrine", range = 50, edge = true }
+e.map_marker.visible = false                    -- also icon, color, label, size, world, map, height, range, edge
+for _, m in ipairs(markers.list()) do ... end   -- every visible marker: entity, position, top, icon, color, label, ...
+local p = markers.project(pos, 0.05)            -- x, y, depth, on_screen, edge_x, edge_y, angle (also behind the camera)
+for _, q in ipairs(quest.markers{ all = false, givers = true }) do ... end   -- kind, quest, objective, text, position, entity, icon, color
+local info = minimap.info()                     -- image, file, center, size (nil: no map)
+local u, v = minimap.to_map(pos)                -- 0..1 across the picture (u east, v south)
+minimap.bake{ path = "Maps/arena.png", resolution = 1024 }   -- center / size default to the whole level; true or false, why
+minimap.set{ image = "Maps/upstairs.png", center = vec3(0, 0, 0), size = 40 }   -- another picture for this Play (nil: none)
+ui.map(image, x, y, size, { center = { u, v }, span = 0.25, rotation = r, circle = true })   -- the drawing pieces
+ui.shape("diamond", x, y, 22, { color = vec3(1, 0.8, 0.2), rotation = 0, outline = 1.5 })
+local cam = scene.camera()                      -- the camera the game is seen through; scene.view_aspect() its width / height</code></pre>
+<p>Examples: the village (<code>village_player.lua</code>; markers on the well, the signpost and the dead tree; <code>Maps/village.png</code>), both tactics levels (bottom right; the Sage's errand points at the cellar pad, then the chest; goblins to kill are marked).</p>
+<p><b>Limits:</b> one picture per level (no floors: switch with <code>minimap.set</code>), baked, not live (moving things show only as markers), no fog of war on the map, no world map / full-screen map yet.</p>
+</section>
+
 <section class="doc" data-group="Editor" id="editor-quests">
 <h2>Quests window</h2>
-<p><b>Window &gt; Quests</b> (or double-click <code>Data/quests.json</code> in Assets) edits the <a href="#engine-quests">quests</a>: the list on the left (search, <b>+ New</b>, right-click Duplicate / Delete), the selected quest on the right: id (renaming updates the next lists), title, category, giver (the database's NPCs), description, rewards, <b>Completes by itself</b>, the objectives (kind, target, event, NPC or condition, optional, hidden; right-click to move or delete), next quests and the Lua run on start / complete / fail. The problems line names empty or repeated ids, objectives missing what their kind needs, unknown NPCs and next quests, and chains that lead back to themselves. Ctrl+S saves, Ctrl+Z / Ctrl+Y undo, Ctrl+D duplicates, Delete deletes. Every change goes live: a running game reads the new definitions at once.</p>
+<p><b>Window &gt; Quests</b> (or double-click <code>Data/quests.json</code> in Assets) edits the <a href="#engine-quests">quests</a>: the list on the left (search, <b>+ New</b>, right-click Duplicate / Delete), the selected quest on the right: id (renaming updates the next lists), title, category, giver (the database's NPCs), description, rewards, <b>Completes by itself</b>, the objectives (kind, target, event, NPC or condition, marker (<a href="#engine-minimap">quest markers</a>), optional, hidden; right-click to move or delete), next quests and the Lua run on start / complete / fail. The problems line names empty or repeated ids, objectives missing what their kind needs, unknown NPCs and next quests, and chains that lead back to themselves. Ctrl+S saves, Ctrl+Z / Ctrl+Y undo, Ctrl+D duplicates, Delete deletes. Every change goes live: a running game reads the new definitions at once.</p>
 <p>While playing, each quest shows its state in the game (and each objective its count), with <b>Start</b>, <b>Complete</b>, <b>Fail</b> and <b>Reset</b> buttons for trying a quest out. Renaming an NPC's id in the Database window updates the quests' givers and kill targets too.</p>
 </section>
 

@@ -2,6 +2,7 @@
 #include "Core/Input.h"
 #include "Core/Rumble.h"
 #include "Renderer/Thumbnail.h"
+#include "Renderer/MapBake.h"
 #include "Core/Log.h"
 #include "Core/SplashScreen.h"
 #include "Core/EntryPoint.h"
@@ -142,6 +143,9 @@ public:
         }
         m_Session->SetThumbnailSource([this](std::vector<uint8_t>& px, int& tw, int& th) {   // save-game thumbnails: the last frame, 320 wide
             return m_Renderer && Engine::ReadTextureScaled(m_Renderer->GetOutput(), m_Renderer->GetWidth(), m_Renderer->GetHeight(), 320, px, tw, th);
+        });
+        m_Session->Scripts().SetMapBaker([this](const std::string& file, const glm::vec2& c, float size, int px) {   // minimap.bake{}
+            return m_Renderer ? Engine::BakeLevelMap(*m_Renderer, m_Scene, file, c, size, px) : std::string("no renderer");
         });
         // The editor's own listening levels (Scene Settings > Audio), kept across runs
         if (LoadAudioMix(EditorAudioFile(), m_SavedMix)) m_Session->Audio().SetMix(m_SavedMix);
@@ -3338,6 +3342,11 @@ private:
             place(e);
             e.Get<TransformComponent>().Position.y += 1.5f;
         }
+        if (ImGui::MenuItem("Map Marker")) {                    // an icon on the minimap and over it on screen
+            Entity e = m_Scene.CreateEntity("Map Marker");
+            e.Add<MapMarkerComponent>();
+            place(e);
+        }
         if (ImGui::MenuItem("Nav Link")) {                      // a jump / ladder / drop the nav grid doesn't have
             Entity e = m_Scene.CreateEntity("Nav Link");
             e.Add<NavLinkComponent>();
@@ -3744,6 +3753,61 @@ private:
             ImGui::PopID();
         }
 
+        if (ImGui::CollapsingHeader("Minimap")) {
+            ImGui::PushID("minimap");
+            auto& m = m_Scene.Map;
+            ImGui::TextWrapped("A picture of the level from straight above (north = -Z up) for minimaps: minimap.lua draws it with the "
+                               "map markers and quest markers. Save the scene to keep it.");
+            if (m.Size > 0.0f) {
+                ImGui::TextDisabled("%s", m.Image.c_str());
+                float c[2] = { m.Center.x, m.Center.y };
+                if (ImGui::DragFloat2("Middle (x, z)", c, 0.5f)) m.Center = glm::vec2(c[0], c[1]);
+                ImGui::DragFloat("Size", &m.Size, 0.5f, 1.0f, 100000.0f, "%.0f m");
+            } else ImGui::TextDisabled("No map yet");
+            ImGui::SetNextItemWidth(120.0f);
+            const int sizes[] = { 256, 512, 1024, 2048 };
+            if (ImGui::BeginCombo("Pixels", std::to_string(m_MapPixels).c_str())) {
+                for (int s : sizes) if (ImGui::Selectable(std::to_string(s).c_str(), s == m_MapPixels)) m_MapPixels = s;
+                ImGui::EndCombo();
+            }
+            if (ImGui::Button(m.Size > 0.0f ? "Bake again" : "Bake the map")) {
+                glm::vec3 lo, hi;
+                if (m.Size <= 0.0f && m_Scene.LevelBounds(lo, hi)) {      // first bake: the whole level
+                    m.Center = glm::vec2((lo.x + hi.x) * 0.5f, (lo.z + hi.z) * 0.5f);
+                    m.Size = std::max(hi.x - lo.x, hi.z - lo.z) * 1.05f + 2.0f;
+                }
+                const std::string stem = m_SceneFile.empty() ? std::string("map") : std::filesystem::path(m_SceneFile).stem().string();
+                const std::string rel = m.Image.empty() ? "Maps/" + stem + ".png" : m.Image;
+                const std::string err = m.Size > 0.0f ? Engine::BakeLevelMap(*m_Renderer, m_Scene, Projects::Current().AssetDir() + rel, m.Center, m.Size, m_MapPixels)
+                                                      : std::string("the level has nothing to draw");
+                if (err.empty()) { m.Image = rel; m.Revision++; m_MapStatus = "Baked " + rel; }
+                else m_MapStatus = "Not baked: " + err;
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Fit to the level")) {
+                glm::vec3 lo, hi;
+                if (m_Scene.LevelBounds(lo, hi)) {
+                    m.Center = glm::vec2((lo.x + hi.x) * 0.5f, (lo.z + hi.z) * 0.5f);
+                    m.Size = std::max(hi.x - lo.x, hi.z - lo.z) * 1.05f + 2.0f;
+                }
+            }
+            if (m.Size > 0.0f) { ImGui::SameLine(); if (ImGui::Button("Remove")) m = Engine::Scene::MapSettings{ {}, {}, 0.0f, m.Revision + 1 }; }
+            if (!m_MapStatus.empty()) ImGui::TextDisabled("%s", m_MapStatus.c_str());
+            if (m.Size > 0.0f && !m.Image.empty()) {
+                const std::string key = m.Image + "?" + std::to_string(m.Revision);
+                if (key != m_MapPreviewKey) {
+                    m_MapPreviewKey = key;
+                    const std::string file = Projects::Current().AssetDir() + m.Image;
+                    m_MapPreview = std::filesystem::exists(file) ? std::make_shared<Engine::Texture2D>(file, false, false) : nullptr;
+                }
+                if (m_MapPreview && m_MapPreview->GetID()) {
+                    const float w = std::min(ImGui::GetContentRegionAvail().x, 260.0f);
+                    ImGui::Image((ImTextureID)(intptr_t)m_MapPreview->GetID(), ImVec2(w, w), ImVec2(0, 1), ImVec2(1, 0));
+                }
+            }
+            ImGui::PopID();
+        }
+
         if (ImGui::CollapsingHeader("Screen-Space Reflections")) {
             auto& r = m_Scene.Reflections;
             ImGui::Checkbox("Enabled##ssr", &r.Enabled);
@@ -4008,6 +4072,7 @@ private:
         m_Scene.Lod = Engine::Scene::LodSettings{};             // nor its level-of-detail scale
         m_Scene.Reflections = Engine::Scene::ReflectionSettings{};
         m_Scene.Sky = Engine::SkySettings{};
+        m_Scene.Map = Engine::Scene::MapSettings{};
         {
             Entity e = m_Scene.CreateEntity("Floor");
             e.Get<TransformComponent>().Position = glm::vec3(0.0f, -1.0f, 0.0f);
@@ -7271,6 +7336,41 @@ private:
             ImGui::PopID();
         }
 
+        if (e.Has<MapMarkerComponent>() && ImGui::CollapsingHeader("Map Marker", ImGuiTreeNodeFlags_DefaultOpen)) {
+            auto& m = e.Get<MapMarkerComponent>();
+            ImGui::PushID("mapmarker");
+            ImGui::Checkbox("Visible", &m.Visible);
+            static const char* icons[] = { "dot", "ring", "diamond", "square", "triangle", "star", "exclaim", "question" };
+            if (ImGui::BeginCombo("Icon", m.Icon.c_str())) {
+                for (const char* i : icons) if (ImGui::Selectable(i, m.Icon == i)) m.Icon = i;
+                ImGui::EndCombo();
+            }
+            if (ImGui::BeginDragDropTarget()) {                 // or an image from Assets
+                if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload("MDB_ASSET")) m.Icon = std::string((const char*)p->Data, p->DataSize - 1);
+                ImGui::EndDragDropTarget();
+            }
+            ImGui::SetItemTooltip("A shape, or drop an image from Assets");
+            ImGui::ColorEdit3("Color", &m.Color.x);
+            char label[128];
+            std::snprintf(label, sizeof label, "%s", m.Label.c_str());
+            if (ImGui::InputText("Label", label, sizeof label)) m.Label = label;
+            ImGui::SetItemTooltip("Shown under the icon on screen ({@key} for a translated text)");
+            ImGui::DragFloat("Size", &m.Size, 0.02f, 0.05f, 20.0f, "x %.2f");
+            ImGui::Checkbox("On the map", &m.Map);
+            ImGui::SameLine();
+            ImGui::Checkbox("On screen", &m.World);
+            if (m.World) {
+                ImGui::DragFloat("Height", &m.Height, 0.05f, -100.0f, 100.0f, "%.2f m");
+                ImGui::SetItemTooltip("How far above the entity the on-screen icon floats");
+                ImGui::DragFloat("Range", &m.Range, 0.5f, 0.0f, 100000.0f, m.Range > 0.0f ? "%.0f m" : "always");
+                ImGui::SetItemTooltip("Shown on screen only within this distance of the camera (0 = always)");
+                ImGui::Checkbox("Keep at the screen edge", &m.Edge);
+                ImGui::SetItemTooltip("Off screen, the icon waits at the edge pointing the way");
+            }
+            if (ImGui::Button("Remove##mm")) e.Remove<MapMarkerComponent>();
+            ImGui::PopID();
+        }
+
         if (e.Has<NavLinkComponent>() && ImGui::CollapsingHeader("Nav Link", ImGuiTreeNodeFlags_DefaultOpen)) {
             auto& n = e.Get<NavLinkComponent>();
             ImGui::PushID("navlink");
@@ -7924,6 +8024,7 @@ private:
             if (!e.Has<LevelStreamComponent>() && ImGui::MenuItem("Level Stream")) e.Add<LevelStreamComponent>();
             if (!e.Has<ReverbZoneComponent>() && ImGui::MenuItem("Reverb Zone")) e.Add<ReverbZoneComponent>();
             if (!e.Has<NavLinkComponent>() && ImGui::MenuItem("Nav Link")) e.Add<NavLinkComponent>();
+            if (!e.Has<MapMarkerComponent>() && ImGui::MenuItem("Map Marker")) e.Add<MapMarkerComponent>();
             if (!e.Has<ClothComponent>() && ImGui::MenuItem("Cloth")) {
                 e.Add<ClothComponent>();
                 if (!e.Has<MeshRendererComponent>()) e.Add<MeshRendererComponent>().DoubleSided = true;
@@ -8160,6 +8261,10 @@ private:
     std::string m_PendingHide;       // MDB_HIDE test hook
     bool m_EditorGameCulling = true; // Viewport > Camera > Cull Like the Game Camera
     int m_GenLodLevels = 3;          // Inspector > Levels of detail > Generate levels
+    int m_MapPixels = 1024;          // Scene Settings > Minimap
+    std::shared_ptr<Engine::Texture2D> m_MapPreview;   // the baked map, shown there
+    std::string m_MapPreviewKey;
+    std::string m_MapStatus;
     float m_GenLodRatio = 0.5f;
     bool  m_Num1Down = false, m_Num2Down = false, m_Num3Down = false, m_Num4Down = false;
 

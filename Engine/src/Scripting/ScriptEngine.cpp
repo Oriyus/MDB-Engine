@@ -109,6 +109,7 @@ namespace Engine {
         struct LightVolumeRef { ScriptEntity E; };
         struct ReverbZoneRef { ScriptEntity E; };
         struct NavLinkRef { ScriptEntity E; };
+        struct MapMarkerRef { ScriptEntity E; };
         struct DecalRef { ScriptEntity E; };
         struct JointRef { ScriptEntity E; };
         struct RagdollRef { ScriptEntity E; };
@@ -406,6 +407,9 @@ namespace Engine {
         void ReportError(const std::string& msg);
 
         ScriptEntity Wrap(entt::entity h) const { return ScriptEntity{ h, ActiveScene }; }
+        ScriptEngine::MapBaker Baker;                     // minimap.bake{} (the app's; null = not available)
+        // A quest marker's target: an entity name, or "x, y, z"; false if neither is found
+        bool MarkerTarget(const std::string& m, glm::vec3& pos, entt::entity& entity) const;
         // Decal components from Lua: a shape name (an unknown one is an error), an image under Assets (a missing one too)
         static Decal::Shape LuaDecalShape(const std::string& s) {
             if (s == "circle") return Decal::Shape::Circle;
@@ -1221,6 +1225,34 @@ namespace Engine {
                 e.Owner->Registry().emplace_or_replace<ReverbZoneComponent>(e.Handle, z);
                 return ReverbZoneRef{ e };
             },
+            "map_marker", sol::readonly_property([](const ScriptEntity& e) -> sol::optional<MapMarkerRef> {
+                if (e.Has<MapMarkerComponent>()) return MapMarkerRef{ e };
+                return sol::nullopt;
+            }),
+            "add_map_marker", [](const ScriptEntity& e, sol::optional<sol::table> opts) {
+                if (!e.Valid()) throw std::runtime_error("entity no longer exists");
+                MapMarkerComponent m;
+                if (opts) {
+                    for (auto& [k, v] : *opts) {
+                        const std::string key = k.is<std::string>() ? k.as<std::string>() : std::string("?");
+                        static const char* known[] = { "icon", "color", "label", "size", "world", "map", "height", "range", "edge", "visible" };
+                        if (std::find_if(std::begin(known), std::end(known), [&](const char* x) { return key == x; }) == std::end(known))
+                            throw std::runtime_error("add_map_marker: unknown key '" + key + "'");
+                    }
+                    m.Icon = opts->get<sol::optional<std::string>>("icon").value_or(m.Icon);
+                    m.Color = opts->get<sol::optional<glm::vec3>>("color").value_or(m.Color);
+                    m.Label = opts->get<sol::optional<std::string>>("label").value_or("");
+                    m.Size = std::clamp(opts->get<sol::optional<float>>("size").value_or(1.0f), 0.05f, 20.0f);
+                    m.World = opts->get<sol::optional<bool>>("world").value_or(true);
+                    m.Map = opts->get<sol::optional<bool>>("map").value_or(true);
+                    m.Height = opts->get<sol::optional<float>>("height").value_or(m.Height);
+                    m.Range = std::max(opts->get<sol::optional<float>>("range").value_or(0.0f), 0.0f);
+                    m.Edge = opts->get<sol::optional<bool>>("edge").value_or(false);
+                    m.Visible = opts->get<sol::optional<bool>>("visible").value_or(true);
+                }
+                e.Owner->Registry().emplace_or_replace<MapMarkerComponent>(e.Handle, m);
+                return MapMarkerRef{ e };
+            },
             "nav_link", sol::readonly_property([](const ScriptEntity& e) -> sol::optional<NavLinkRef> {
                 if (e.Has<NavLinkComponent>()) return NavLinkRef{ e };
                 return sol::nullopt;
@@ -1463,6 +1495,7 @@ namespace Engine {
                 if (kind == "light_volume") return e.Has<LightProbeVolumeComponent>();
                 if (kind == "reverb_zone") return e.Has<ReverbZoneComponent>();
                 if (kind == "nav_link") return e.Has<NavLinkComponent>();
+                if (kind == "map_marker") return e.Has<MapMarkerComponent>();
                 if (kind == "decal") return e.Has<DecalComponent>();
                 if (kind == "behavior") return e.Has<BehaviorTreeComponent>();
                 if (kind == "joint") return e.Has<JointComponent>();
@@ -1492,6 +1525,7 @@ namespace Engine {
                 else if (kind == "light_volume") reg.remove<LightProbeVolumeComponent>(e.Handle);
                 else if (kind == "reverb_zone") reg.remove<ReverbZoneComponent>(e.Handle);
                 else if (kind == "nav_link") reg.remove<NavLinkComponent>(e.Handle);
+                else if (kind == "map_marker") reg.remove<MapMarkerComponent>(e.Handle);
                 else if (kind == "decal") reg.remove<DecalComponent>(e.Handle);
                 else if (kind == "behavior") reg.remove<BehaviorTreeComponent>(e.Handle);   // UpdateBehaviors stops the run
                 else if (kind == "joint") reg.remove<JointComponent>(e.Handle);
@@ -2030,6 +2064,37 @@ namespace Engine {
             UIC.Bar(fraction, optF(opts, "w", 0.0f), optF(opts, "h", 0.0f), color, back, optS(opts, "text", ""));
         });
         // Laid out: ui.image(path [, opts]). Placed: ui.image(path, x, y, w [, h] [, opts])
+        // ui.map(image, x, y, size [, { center = { u, v }, span, rotation, circle, color, alpha }]): a part of a map picture in a
+        // disc (or square) size px across round x, y: center = the picture's point in the middle, span = the share of the
+        // picture across, rotation = radians the picture turns (clockwise)
+        ui.set_function("map", [push, optF, optB, optV](const std::string& image, float x, float y, float size, sol::optional<sol::table> opts) {
+            ScriptUIItem m;
+            m.Kind = ScriptUIItem::Type::Map;
+            m.Text = image;
+            m.X = x; m.Y = y; m.Size = size;
+            if (opts) {
+                if (sol::optional<sol::table> c = (*opts)["center"]; c) m.MapView = glm::vec3(c->get<sol::optional<float>>(1).value_or(0.5f), c->get<sol::optional<float>>(2).value_or(0.5f), m.MapView.z);
+                m.MapView.z = std::max(optF(opts, "span", 1.0f), 1e-4f);
+                m.Rotation = optF(opts, "rotation", 0.0f);
+                m.Circle = optB(opts, "circle", true);
+                optV(opts, "color", m.Color);
+                m.Alpha = optF(opts, "alpha", 1.0f);
+            }
+            push(std::move(m));
+        });
+        // ui.shape(name, x, y, size [, { color, alpha, rotation, outline }]): an icon size px tall round x, y: dot, ring,
+        // diamond, square, triangle, arrow, star, exclaim, question, or an image path; rotation radians clockwise
+        ui.set_function("shape", [push, optF, optV](const std::string& name, float x, float y, float size, sol::optional<sol::table> opts) {
+            ScriptUIItem s;
+            s.Kind = ScriptUIItem::Type::Shape;
+            s.Text = name;
+            s.X = x; s.Y = y; s.Size = size;
+            optV(opts, "color", s.Color);
+            s.Alpha = optF(opts, "alpha", 1.0f);
+            s.Rotation = optF(opts, "rotation", 0.0f);
+            s.Thickness = optF(opts, "outline", name == "ring" ? 0.0f : 1.5f);   // a ring: its width (0 = a quarter of its size)
+            push(std::move(s));
+        });
         ui.set_function("image", [this, push, style, optF, optV, tableAt, isPlaced](const std::string& path, sol::variadic_args va) {
             if (isPlaced(va, 3)) {
                 ScriptUIItem img;
@@ -2137,7 +2202,7 @@ namespace Engine {
         });
         // Tests: the items drawn so far this frame, from `first` (1-based) on: { kind, text, x, y, w, h, alpha, size }
         ui.set_function("drawn_items", [this](sol::optional<int> first, sol::this_state ts) {
-            static const char* kinds[] = { "text", "rect", "image", "button", "border", "clip_push", "clip_pop" };
+            static const char* kinds[] = { "text", "rect", "image", "button", "border", "clip_push", "clip_pop", "map", "shape" };
             sol::state_view lua(ts);
             sol::table out = lua.create_table();
             for (size_t i = (size_t)std::max(first.value_or(1) - 1, 0); i < UI.size(); i++) {
@@ -3376,6 +3441,18 @@ namespace Engine {
             "visible", sol::property(
                 [](const DecalRef& d) { return d.E.Get<DecalComponent>().Visible; },
                 [](const DecalRef& d, bool v) { d.E.Get<DecalComponent>().Visible = v; }));
+        auto mm = [](const MapMarkerRef& r) -> MapMarkerComponent& { return r.E.Get<MapMarkerComponent>(); };
+        lua.new_usertype<MapMarkerRef>("MapMarker", sol::no_constructor,
+            "icon", sol::property([mm](const MapMarkerRef& r) { return mm(r).Icon; }, [mm](const MapMarkerRef& r, const std::string& v) { mm(r).Icon = v; }),
+            "color", sol::property([mm](const MapMarkerRef& r) { return mm(r).Color; }, [mm](const MapMarkerRef& r, const glm::vec3& v) { mm(r).Color = v; }),
+            "label", sol::property([mm](const MapMarkerRef& r) { return mm(r).Label; }, [mm](const MapMarkerRef& r, const std::string& v) { mm(r).Label = v; }),
+            "size", sol::property([mm](const MapMarkerRef& r) { return mm(r).Size; }, [mm](const MapMarkerRef& r, float v) { mm(r).Size = std::clamp(v, 0.05f, 20.0f); }),
+            "world", sol::property([mm](const MapMarkerRef& r) { return mm(r).World; }, [mm](const MapMarkerRef& r, bool v) { mm(r).World = v; }),
+            "map", sol::property([mm](const MapMarkerRef& r) { return mm(r).Map; }, [mm](const MapMarkerRef& r, bool v) { mm(r).Map = v; }),
+            "height", sol::property([mm](const MapMarkerRef& r) { return mm(r).Height; }, [mm](const MapMarkerRef& r, float v) { mm(r).Height = v; }),
+            "range", sol::property([mm](const MapMarkerRef& r) { return mm(r).Range; }, [mm](const MapMarkerRef& r, float v) { mm(r).Range = std::max(v, 0.0f); }),
+            "edge", sol::property([mm](const MapMarkerRef& r) { return mm(r).Edge; }, [mm](const MapMarkerRef& r, bool v) { mm(r).Edge = v; }),
+            "visible", sol::property([mm](const MapMarkerRef& r) { return mm(r).Visible; }, [mm](const MapMarkerRef& r, bool v) { mm(r).Visible = v; }));
         lua.new_usertype<NavLinkRef>("NavLink", sol::no_constructor,
             "end_point", sol::property(                       // in the entity's space
                 [](const NavLinkRef& n) { return n.E.Get<NavLinkComponent>().End; },
@@ -3777,6 +3854,15 @@ namespace Engine {
         // Where a world point is on the view (the inverse of screen_ray): x, y (0..1, top left origin), whether it
         // is in front of the camera and inside the view, and its depth (metres along the view direction).
         // Behind the camera x, y are nil. Health bars and floating text follow units with it.
+        scene.set_function("view_aspect", [this]() { return ViewAspect; });   // width / height of the game view
+        scene.set_function("camera", [this]() -> sol::object {               // the camera the game is seen through (nil = none)
+            entt::entity cam = entt::null;
+            for (auto [e, c] : ActiveScene->Registry().view<CameraComponent>().each()) {
+                if (cam == entt::null) cam = e;
+                if (c.Primary) { cam = e; break; }
+            }
+            return cam == entt::null ? sol::make_object(*Lua, sol::lua_nil) : MakeEntity(cam);
+        });
         scene.set_function("world_to_screen", [this](const glm::vec3& world) -> std::tuple<sol::object, sol::object, bool, float> {
             auto& reg = ActiveScene->Registry();
             entt::entity chosen = entt::null;
@@ -5306,7 +5392,8 @@ namespace Engine {
                 for (size_t p = text.find(key); p != std::string::npos; p = text.find(key, p)) text.replace(p, key.size(), std::to_string(val));
             const bool shown = !o.Hidden || count > 0 || done || (status != QuestStatus::Active && status != QuestStatus::Inactive);
             objs[i++] = Lua->create_table_with("id", o.Id, "text", text, "kind", ObjectiveKindName(o.Kind), "count", count, "target", o.Target,
-                                               "done", done, "optional", o.Optional, "hidden", o.Hidden, "shown", shown);
+                                               "done", done, "optional", o.Optional, "hidden", o.Hidden, "shown", shown,
+                                               "marker", o.Marker);
         }
         t["objectives"] = objs;
         sol::table notes = Lua->create_table();
@@ -5447,6 +5534,185 @@ namespace Engine {
             int i = 1;
             for (const QuestDef* d : AllQuestDefs()) t[i++] = d->Id;
             return t;
+        });
+        // markers{ all, givers }: where quests point now: the open (shown) objectives of the tracked quest (all = every
+        // active one) with a marker, or a kill objective's living NPCs; givers = quests not started whose giver NPC is here
+        q.set_function("markers", [this](sol::optional<sol::table> opts) {
+            bool all = false, givers = true;
+            if (opts) {
+                for (auto& [k, v] : *opts) {
+                    const std::string key = k.is<std::string>() ? k.as<std::string>() : std::string("?");
+                    if (key != "all" && key != "givers") throw std::runtime_error("quest.markers: unknown key '" + key + "'");
+                }
+                all = opts->get<sol::optional<bool>>("all").value_or(false);
+                givers = opts->get<sol::optional<bool>>("givers").value_or(true);
+            }
+            std::vector<std::string> ids;
+            if (all) { for (const auto& [qid, s] : Quests.All()) if (s.Status == QuestStatus::Active) ids.push_back(qid); }
+            else {
+                std::string id = Quests.Tracked;
+                if (id.empty() || Quests.Status(id) != QuestStatus::Active) {
+                    id.clear();
+                    int best = -1;
+                    for (const auto& [qid, s] : Quests.All())
+                        if (s.Status == QuestStatus::Active && s.Order > best && QuestDefOf(qid)) { best = s.Order; id = qid; }
+                }
+                if (!id.empty()) ids.push_back(id);
+            }
+            auto& reg = ActiveScene->Registry();
+            sol::table out = Lua->create_table();
+            int n = 1;
+            auto add = [&](const char* kind, const std::string& quest, const std::string& objective, const std::string& text,
+                           const glm::vec3& pos, entt::entity e, const char* icon, const glm::vec3& color) {
+                sol::table t = Lua->create_table_with("kind", kind, "quest", quest, "objective", objective, "text", text,
+                                                      "position", pos, "icon", icon, "color", color);
+                if (e != entt::null) t["entity"] = Wrap(e);
+                out[n++] = t;
+            };
+            for (const std::string& id : ids) {
+                const QuestDef* d = QuestDefOf(id);
+                if (!d) continue;
+                for (const auto& o : d->Objectives) {
+                    const int count = Quests.Count(id, o.Id);
+                    if (Quests.ObjectiveDone(id, o.Id) || (o.Hidden && count == 0)) continue;
+                    std::string text = o.Text;
+                    for (auto [key, val] : { std::pair<std::string, int>{ "{count}", count }, { "{target}", o.Target } })
+                        for (size_t p = text.find(key); p != std::string::npos; p = text.find(key, p)) text.replace(p, key.size(), std::to_string(val));
+                    glm::vec3 pos;
+                    entt::entity e = entt::null;
+                    if (!o.Marker.empty()) {
+                        if (MarkerTarget(o.Marker, pos, e)) add("objective", id, o.Id, text, pos, e, "diamond", glm::vec3(1.0f, 0.82f, 0.25f));
+                    } else if (o.Kind == ObjectiveKind::Kill) {
+                        for (auto [h, npc] : reg.view<NpcComponent>().each())
+                            if (npc.Id == o.Npc && !npc.Dead)
+                                add("objective", id, o.Id, text, glm::vec3(ActiveScene->GetWorldMatrix(h)[3]), h, "diamond", glm::vec3(1.0f, 0.35f, 0.25f));
+                    }
+                }
+            }
+            if (givers)
+                for (const QuestDef* d : AllQuestDefs()) {
+                    if (d->Giver.empty() || Quests.Status(d->Id) != QuestStatus::Inactive) continue;
+                    for (auto [h, npc] : reg.view<NpcComponent>().each())
+                        if (npc.Id == d->Giver && !npc.Dead)
+                            add("giver", d->Id, "", d->Title, glm::vec3(ActiveScene->GetWorldMatrix(h)[3]), h, "exclaim", glm::vec3(1.0f, 0.82f, 0.25f));
+                }
+            return out;
+        });
+
+        // ---- markers: the scene's map markers (MapMarkerComponent), for the minimap / HUD to draw
+        sol::table mk = lua.create_named_table("markers");
+        mk.set_function("list", [this]() {
+            sol::table out = Lua->create_table();
+            int n = 1;
+            auto& reg = ActiveScene->Registry();
+            for (auto [h, m] : reg.view<MapMarkerComponent>().each()) {
+                if (!m.Visible) continue;
+                if (const auto* r = reg.try_get<MeshRendererComponent>(h); r && r->Hidden) continue;
+                const glm::vec3 p = glm::vec3(ActiveScene->GetWorldMatrix(h)[3]);
+                out[n++] = Lua->create_table_with("entity", Wrap(h), "position", p, "top", p + glm::vec3(0.0f, m.Height, 0.0f),
+                    "icon", m.Icon, "color", m.Color, "label", Localization::Get().Expand(m.Label), "size", m.Size,
+                    "world", m.World, "map", m.Map, "range", m.Range, "edge", m.Edge);
+            }
+            return out;
+        });
+
+        // project(pos [, margin]) -> { x, y, depth, on_screen, edge_x, edge_y, angle }: where a world point is on screen
+        // through the game camera (x, y 0..1; on_screen = in front and inside, margin = 0..0.5 kept clear at the sides), and
+        // the point on the screen's edge (inside the margin) in its direction, also when it is behind the camera; angle =
+        // radians clockwise from up towards it. nil without a camera.
+        mk.set_function("project", [this](const glm::vec3& world, sol::optional<float> marginOpt) -> sol::object {
+            auto& reg = ActiveScene->Registry();
+            entt::entity cam = entt::null;
+            for (auto [e, c] : reg.view<CameraComponent>().each()) {
+                if (cam == entt::null) cam = e;
+                if (c.Primary) { cam = e; break; }
+            }
+            if (cam == entt::null) return sol::make_object(*Lua, sol::lua_nil);
+            glm::vec3 p, scale;
+            glm::quat q;
+            Scene::Decompose(ActiveScene->GetWorldMatrix(cam), p, q, scale);
+            const glm::vec3 local = glm::inverse(q) * (world - p);
+            const float depth = -local.z;
+            const float t = std::tan(glm::radians(reg.get<CameraComponent>(cam).FOV) * 0.5f);
+            const float margin = std::clamp(marginOpt.value_or(0.04f), 0.0f, 0.45f);
+            float x = 0.5f, y = 0.5f;
+            bool on = false;
+            if (depth > 1e-4f) {
+                x = (local.x / depth) / (t * ViewAspect) * 0.5f + 0.5f;
+                y = 0.5f - (local.y / depth) / t * 0.5f;
+                on = x >= margin && x <= 1.0f - margin && y >= margin && y <= 1.0f - margin;
+            }
+            // the direction on screen: from the middle towards it (behind: the way to turn), aspect-correct
+            glm::vec2 d(local.x / (t * ViewAspect), -local.y / t);
+            if (depth <= 1e-4f) { if (glm::length(d) < 1e-5f) d = glm::vec2(0.0f, 1.0f); }
+            else d /= depth;
+            if (glm::length(d) < 1e-6f) d = glm::vec2(0.0f, -1.0f);
+            const float half = 0.5f - margin;
+            const float k = half / std::max(std::abs(d.x) * 0.5f, std::abs(d.y) * 0.5f);   // NDC half-extents 1 -> 0.5 of the view
+            const float ex = on ? x : 0.5f + d.x * 0.5f * k, ey = on ? y : 0.5f + d.y * 0.5f * k;
+            const float angle = std::atan2(d.x * ViewAspect, -d.y);
+            return sol::make_object(*Lua, Lua->create_table_with("x", x, "y", y, "depth", depth, "on_screen", on,
+                "edge_x", ex, "edge_y", ey, "angle", angle));
+        });
+
+        // ---- minimap: the level's map picture (Scene::Map; Scene Settings > Minimap)
+        sol::table mp = lua.create_named_table("minimap");
+        mp.set_function("info", [this]() -> sol::object {
+            const auto& m = ActiveScene->Map;
+            if (m.Size <= 0.0f || m.Image.empty()) return sol::make_object(*Lua, sol::lua_nil);
+            const std::string image = m.Revision > 0 ? m.Image + "?" + std::to_string(m.Revision) : m.Image;
+            return sol::make_object(*Lua, Lua->create_table_with("image", image, "file", m.Image,
+                "center", glm::vec3(m.Center.x, 0.0f, m.Center.y), "size", m.Size));
+        });
+        // set{ image, center, size } (or nil: no map) for this Play
+        mp.set_function("set", [this](sol::optional<sol::table> t) {
+            auto& m = ActiveScene->Map;
+            if (!t) { m = Scene::MapSettings{ {}, {}, 0.0f, m.Revision + 1 }; return; }
+            for (auto& [k, v] : *t) {
+                const std::string key = k.is<std::string>() ? k.as<std::string>() : std::string("?");
+                if (key != "image" && key != "center" && key != "size") throw std::runtime_error("minimap.set: unknown key '" + key + "'");
+            }
+            m.Image = t->get<sol::optional<std::string>>("image").value_or(m.Image);
+            if (auto c = t->get<sol::optional<glm::vec3>>("center")) m.Center = glm::vec2(c->x, c->z);
+            m.Size = std::max(t->get<sol::optional<float>>("size").value_or(m.Size), 0.0f);
+            m.Revision++;
+        });
+        // to_map(pos) -> u, v: where a world point is on the picture (0..1; u east, v south); nil without a map
+        mp.set_function("to_map", [this](const glm::vec3& p) -> std::tuple<sol::object, sol::object> {
+            const auto& m = ActiveScene->Map;
+            if (m.Size <= 0.0f) return { sol::make_object(*Lua, sol::lua_nil), sol::make_object(*Lua, sol::lua_nil) };
+            return { sol::make_object(*Lua, (p.x - m.Center.x) / m.Size + 0.5f), sol::make_object(*Lua, (p.z - m.Center.y) / m.Size + 0.5f) };
+        });
+        // bake{ path ("Maps/<scene>.png"), center (vec3; default the level's middle), size (m), resolution (px) }:
+        // draws the level from straight above into the picture and makes it the level's map -> true, or false + why
+        mp.set_function("bake", [this](sol::optional<sol::table> t) -> std::tuple<bool, std::string> {
+            if (!Baker) return { false, "this app can't bake maps" };
+            std::string path = "Maps/map.png";
+            glm::vec2 center(0.0f);
+            float size = 0.0f;
+            int px = 1024;
+            bool hasCenter = false;
+            if (t) {
+                for (auto& [k, v] : *t) {
+                    const std::string key = k.is<std::string>() ? k.as<std::string>() : std::string("?");
+                    if (key != "path" && key != "center" && key != "size" && key != "resolution") throw std::runtime_error("minimap.bake: unknown key '" + key + "'");
+                }
+                path = t->get<sol::optional<std::string>>("path").value_or(path);
+                if (auto c = t->get<sol::optional<glm::vec3>>("center")) { center = glm::vec2(c->x, c->z); hasCenter = true; }
+                size = t->get<sol::optional<float>>("size").value_or(0.0f);
+                px = std::clamp(t->get<sol::optional<int>>("resolution").value_or(px), 64, 4096);
+            }
+            if (size <= 0.0f || !hasCenter) {          // the level's extent: every mesh and terrain, a little margin
+                glm::vec3 lo, hi;
+                if (!ActiveScene->LevelBounds(lo, hi)) return { false, "the level has nothing to draw" };
+                if (!hasCenter) center = glm::vec2((lo.x + hi.x) * 0.5f, (lo.z + hi.z) * 0.5f);
+                if (size <= 0.0f) size = std::max(hi.x - lo.x, hi.z - lo.z) * 1.05f + 2.0f;
+            }
+            const std::string err = Baker(AssetDir + path, center, size, px);
+            if (!err.empty()) return { false, err };
+            auto& m = ActiveScene->Map;
+            m.Image = path; m.Center = center; m.Size = size; m.Revision++;
+            return { true, "" };
         });
     }
 
@@ -5876,6 +6142,18 @@ namespace Engine {
         if (scripts.is_object()) m_Impl->LaterRestore.update(scripts);
     }
     void ScriptEngine::SetViewAspect(float aspect) { if (aspect > 0.0f) m_Impl->ViewAspect = aspect; }
+    void ScriptEngine::SetMapBaker(MapBaker baker) { m_Impl->Baker = std::move(baker); }
+
+    bool ScriptEngine::Impl::MarkerTarget(const std::string& m, glm::vec3& pos, entt::entity& entity) const {
+        entity = entt::null;
+        float x, y, z;
+        char rest;
+        if (std::sscanf(m.c_str(), " %f , %f , %f %c", &x, &y, &z, &rest) == 3) { pos = glm::vec3(x, y, z); return true; }
+        auto& reg = ActiveScene->Registry();
+        for (auto h : reg.view<TagComponent>())
+            if (reg.get<TagComponent>(h).Tag == m) { entity = h; pos = glm::vec3(ActiveScene->GetWorldMatrix(h)[3]); return true; }
+        return false;
+    }
     void ScriptEngine::SetHost(ScriptHost* host) { m_Impl->Host = host; }
     void ScriptEngine::SetVideo(VideoHost* video) { m_Impl->Video = video; }
 

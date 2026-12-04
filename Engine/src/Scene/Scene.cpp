@@ -780,6 +780,7 @@ namespace Engine {
         if (auto* c = m_Registry.try_get<LevelStreamComponent>(handle))      s.LevelStream = *c;
         if (auto* c = m_Registry.try_get<ReverbZoneComponent>(handle))       s.ReverbZone = *c;
         if (auto* c = m_Registry.try_get<NavLinkComponent>(handle))          s.NavLink = *c;
+        if (auto* c = m_Registry.try_get<MapMarkerComponent>(handle))        s.MapMarker = *c;
         if (auto* c = m_Registry.try_get<DecalComponent>(handle))            s.DecalBox = *c;
         if (auto* c = m_Registry.try_get<VehicleComponent>(handle))          s.Vehicle = *c;
         if (auto* c = m_Registry.try_get<ClothComponent>(handle))            { s.Cloth = *c; s.Cloth->Active = false; }
@@ -824,6 +825,7 @@ namespace Engine {
         if (s.LevelStream)      m_Registry.emplace<LevelStreamComponent>(e, *s.LevelStream);
         if (s.ReverbZone)       m_Registry.emplace<ReverbZoneComponent>(e, *s.ReverbZone);
         if (s.NavLink)          m_Registry.emplace<NavLinkComponent>(e, *s.NavLink);
+        if (s.MapMarker)        m_Registry.emplace<MapMarkerComponent>(e, *s.MapMarker);
         if (s.DecalBox)         m_Registry.emplace<DecalComponent>(e, *s.DecalBox);
         if (s.Vehicle)          m_Registry.emplace<VehicleComponent>(e, *s.Vehicle);
         if (s.Cloth)            m_Registry.emplace<ClothComponent>(e, *s.Cloth);
@@ -2646,6 +2648,29 @@ namespace Engine {
         shader.SetVec2("u_SceneWindDir", glm::vec2(std::cos(a), std::sin(a)));
         shader.SetFloat("u_SceneWindSpeed", Wind.Speed);
         shader.SetFloat("u_SceneWindStrength", Wind.Strength);
+    }
+
+    bool Scene::LevelBounds(glm::vec3& lo, glm::vec3& hi) {
+        lo = glm::vec3(FLT_MAX); hi = glm::vec3(-FLT_MAX);
+        bool any = false;
+        auto grow = [&](const glm::mat4& m, const glm::vec3& a, const glm::vec3& b) {
+            for (int i = 0; i < 8; i++) {
+                const glm::vec3 c((i & 1) ? b.x : a.x, (i & 2) ? b.y : a.y, (i & 4) ? b.z : a.z);
+                const glm::vec3 w = glm::vec3(m * glm::vec4(c, 1.0f));
+                lo = glm::min(lo, w); hi = glm::max(hi, w);
+            }
+            any = true;
+        };
+        for (auto [h, mr] : m_Registry.view<MeshRendererComponent>().each()) {
+            if (!mr.Geometry) continue;
+            glm::vec3 a, b;
+            mr.Geometry->GetLocalBounds(a, b);
+            if (glm::any(glm::greaterThan(a, b))) continue;
+            grow(GetWorldMatrix(h) * mr.LocalOffset, a, b);
+        }
+        for (auto [h, t] : m_Registry.view<TerrainComponent>().each())
+            grow(GetWorldMatrix(h), glm::vec3(-t.Size.x * 0.5f, 0.0f, -t.Size.y * 0.5f), glm::vec3(t.Size.x * 0.5f, 0.0f, t.Size.y * 0.5f));
+        return any;
     }
 
     float Scene::CloudShadowAt(const glm::vec3& p) const {

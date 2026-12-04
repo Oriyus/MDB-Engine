@@ -29,6 +29,7 @@
 #include "Renderer/SceneRenderer.h"
 #include "Renderer/FlickerMeter.h"
 #include "Renderer/Thumbnail.h"
+#include "Renderer/MapBake.h"
 #include "Scene/Scene.h"
 #include "Scene/Entity.h"
 #include "Scene/Components.h"
@@ -228,6 +229,9 @@ public:
         m_Session->SetSaveDirectory(m_Cfg.SaveDir);
         m_Session->SetThumbnailSource([this](std::vector<uint8_t>& px, int& tw, int& th) {   // save-game thumbnails: the last frame, 320 wide
             return m_Renderer && Engine::ReadTextureScaled(m_Renderer->GetOutput(), m_Renderer->GetWidth(), m_Renderer->GetHeight(), 320, px, tw, th);
+        });
+        m_Session->Scripts().SetMapBaker([this](const std::string& file, const glm::vec2& c, float size, int px) {   // minimap.bake{}
+            return m_Renderer ? Engine::BakeLevelMap(*m_Renderer, m_Scene, file, c, size, px) : std::string("no renderer");
         });
         // Test hook MDB_TEST_SCRIPT=Scripts/x.lua: an entity "Test" running that script, as in the editor (on the web,
         // ?MDB_TEST_SCRIPT=... runs the same tests in a browser)

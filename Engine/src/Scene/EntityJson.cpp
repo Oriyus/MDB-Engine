@@ -309,6 +309,19 @@ namespace Engine {
             if (!n.Enabled) jn["enabled"] = false;
             j["navLink"] = jn;
         }
+        if (e.Has<MapMarkerComponent>()) {
+            const auto& m = e.Get<MapMarkerComponent>();
+            json jm = { { "icon", m.Icon }, { "color", m.Color } };
+            if (!m.Label.empty()) jm["label"] = m.Label;
+            if (m.Size != 1.0f) jm["size"] = m.Size;
+            if (!m.World) jm["world"] = false;
+            if (!m.Map) jm["map"] = false;
+            if (m.Height != 2.0f) jm["height"] = m.Height;
+            if (m.Range > 0.0f) jm["range"] = m.Range;
+            if (m.Edge) jm["edge"] = true;
+            if (!m.Visible) jm["visible"] = false;
+            j["mapMarker"] = jm;
+        }
         if (e.Has<DecalComponent>()) {
             auto& d = e.Get<DecalComponent>();
             static const char* kShapes[] = { "circle", "square", "texture" };
@@ -861,6 +874,21 @@ namespace Engine {
             l.Auto = jl.value("auto", true);
             e.Add<LevelStreamComponent>(l);
         }
+        if (j.contains("mapMarker") && j["mapMarker"].is_object()) {
+            const auto& jm = j["mapMarker"];
+            MapMarkerComponent m;
+            m.Icon = jm.value("icon", m.Icon);
+            if (jm.contains("color")) m.Color = jm["color"].get<glm::vec3>();
+            m.Label = jm.value("label", std::string());
+            m.Size = std::clamp(jm.value("size", 1.0f), 0.05f, 20.0f);
+            m.World = jm.value("world", true);
+            m.Map = jm.value("map", true);
+            m.Height = jm.value("height", 2.0f);
+            m.Range = std::max(jm.value("range", 0.0f), 0.0f);
+            m.Edge = jm.value("edge", false);
+            m.Visible = jm.value("visible", true);
+            e.Add<MapMarkerComponent>(m);
+        }
         if (j.contains("navLink") && j["navLink"].is_object()) {
             const auto& jn = j["navLink"];
             NavLinkComponent n;
@@ -1075,6 +1103,7 @@ namespace Engine {
         if (e.Has<LevelStreamComponent>())      e.Remove<LevelStreamComponent>();
         if (e.Has<ReverbZoneComponent>())       e.Remove<ReverbZoneComponent>();
         if (e.Has<NavLinkComponent>())          e.Remove<NavLinkComponent>();
+        if (e.Has<MapMarkerComponent>())        e.Remove<MapMarkerComponent>();
         if (e.Has<DecalComponent>())            e.Remove<DecalComponent>();
         if (e.Has<VehicleComponent>())          e.Remove<VehicleComponent>();
         if (e.Has<ClothComponent>())            e.Remove<ClothComponent>();

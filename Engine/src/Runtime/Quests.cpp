@@ -59,6 +59,7 @@ namespace Engine {
             if (o.Kind == ObjectiveKind::Event) jo["event"] = o.Event;
             if (o.Kind == ObjectiveKind::Kill) jo["npc"] = o.Npc;
             if (o.Kind == ObjectiveKind::Check) jo["check"] = o.Check;
+            if (!o.Marker.empty()) jo["marker"] = o.Marker;
             if (o.Optional) jo["optional"] = true;
             if (o.Hidden) jo["hidden"] = true;
             objs.push_back(std::move(jo));
@@ -108,6 +109,7 @@ namespace Engine {
                 o.Event = jo.value("event", std::string());
                 o.Npc = jo.value("npc", std::string());
                 o.Check = jo.value("check", std::string());
+                o.Marker = jo.value("marker", std::string());
                 o.Optional = jo.value("optional", false);
                 o.Hidden = jo.value("hidden", false);
                 if (o.Kind == ObjectiveKind::Check) o.Target = 1;

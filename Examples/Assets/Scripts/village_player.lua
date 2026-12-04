@@ -71,6 +71,7 @@ local function update_crouch(self, ch)
 end
 
 function on_update(self, dt)
+    minimap.update{ player = self }                   -- the round map (Maps/village.png) and the markers on screen
     local ch = self.character
     if not ch then return end
     update_crouch(self, ch)

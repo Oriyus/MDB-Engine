@@ -4,6 +4,8 @@
 #include "Core/Log.h"
 #include "Runtime/Localization.h"
 #include "Core/Project.h"
+#include <glad/glad.h>
+#include <cmath>
 
 #include <algorithm>
 #include <cfloat>
@@ -162,13 +164,17 @@ namespace Engine {
     }
 
     const Texture2D* UITextureCache::Get(const std::string& asked) {
-        // "file:<absolute path>[?anything]" = a file outside Assets (save-game thumbnails; the ?part only renews the cache key)
+        // "file:<absolute path>[?anything]" = a file outside Assets (save-game thumbnails); an Assets path may end in
+        // "?anything" too (a baked minimap). The ?part only renews the cache key: a new one reads the file again.
         const bool outside = asked.rfind("file:", 0) == 0;
-        const std::string path = outside ? asked : Localization::Get().AssetPath(asked);   // an image with words on it, per language
+        const size_t q = outside ? std::string::npos : asked.find('?');
+        const std::string bare = q == std::string::npos ? asked : asked.substr(0, q);
+        const std::string local = outside ? asked : Localization::Get().AssetPath(bare);   // an image with words on it, per language
+        const std::string path = q == std::string::npos ? local : local + asked.substr(q);
         if (auto it = m_Textures.find(path); it != m_Textures.end()) return it->second.get();
         if (m_Failed.count(path)) return nullptr;
         const std::string file = outside ? asked.substr(5, asked.find('?') == std::string::npos ? std::string::npos : asked.find('?') - 5)
-                                         : m_AssetDir + path;
+                                         : m_AssetDir + local;
         auto tex = std::make_shared<Texture2D>(file, false, false);   // UI: crisp, never compressed
         if (tex->GetID() == 0 || tex->GetWidth() == 0) {
             m_Failed.insert(path);
@@ -275,6 +281,96 @@ namespace Engine {
                 // GL textures are stored bottom-up: flip V
                 dl->AddImageRounded(id, at(it.X, it.Y), at(it.X + it.W, it.Y + h),
                     ImVec2(0, 1), ImVec2(1, 0), ToColor(it.Color, it.Alpha), it.Rounding * scale);
+                break;
+            }
+
+            case ScriptUIItem::Type::Map: {
+                const Texture2D* tex = textures ? textures->Get(it.Text) : nullptr;
+                if (!tex) break;
+                glTextureParameteri(tex->GetID(), GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);   // past the picture: its edge (clear)
+                glTextureParameteri(tex->GetID(), GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+                const ImVec2 c = at(it.X, it.Y);
+                const float r = it.Size * scale * 0.5f;
+                const float cs = std::cos(it.Rotation), sn = std::sin(it.Rotation);
+                const ImU32 col = ToColor(it.Color, it.Alpha);
+                // a point on screen (offset from the middle, y down) -> its place in the picture (top = north), turned
+                auto uv = [&](float dx, float dy) {
+                    const float mx = dx * cs - dy * sn, my = dx * sn + dy * cs;
+                    const float u = it.MapView.x + mx / (2.0f * r) * it.MapView.z, v = it.MapView.y + my / (2.0f * r) * it.MapView.z;
+                    return ImVec2(u, 1.0f - v);              // GL textures are stored bottom-up
+                };
+                const int n = it.Circle ? 64 : 4;
+                dl->PushTextureID((ImTextureID)(intptr_t)tex->GetID());
+                dl->PrimReserve(n * 3, n + 1);
+                const ImDrawIdx base = (ImDrawIdx)dl->_VtxCurrentIdx;
+                dl->PrimWriteVtx(c, uv(0.0f, 0.0f), col);
+                for (int i = 0; i < n; i++) {
+                    const float a = it.Circle ? (float)i / n * 6.2831853f : (0.785398f + (float)i * 1.5707963f);
+                    const float rr = it.Circle ? r : r * 1.4142136f;
+                    const float dx = std::cos(a) * rr, dy = std::sin(a) * rr;
+                    dl->PrimWriteVtx(ImVec2(c.x + dx, c.y + dy), uv(dx, dy), col);
+                }
+                for (int i = 0; i < n; i++) {
+                    dl->PrimWriteIdx(base);
+                    dl->PrimWriteIdx((ImDrawIdx)(base + 1 + i));
+                    dl->PrimWriteIdx((ImDrawIdx)(base + 1 + (i + 1) % n));
+                }
+                dl->PopTextureID();
+                break;
+            }
+
+            case ScriptUIItem::Type::Shape: {
+                const ImVec2 c = at(it.X, it.Y);
+                const float s = std::max(it.Size * scale, 1.0f) * 0.5f;
+                const ImU32 col = ToColor(it.Color, it.Alpha);
+                const ImU32 edge = ToColor(it.Color * 0.25f, it.Alpha * 0.85f);
+                const float line = it.Thickness > 0.0f ? std::max(1.0f, it.Thickness * scale) : 0.0f;
+                if (it.Text.find('.') != std::string::npos) {           // an image icon
+                    if (const Texture2D* tex = textures ? textures->Get(it.Text) : nullptr)
+                        dl->AddImage((ImTextureID)(intptr_t)tex->GetID(), ImVec2(c.x - s, c.y - s), ImVec2(c.x + s, c.y + s),
+                            ImVec2(0, 1), ImVec2(1, 0), col);
+                    break;
+                }
+                const float cs = std::cos(it.Rotation), sn = std::sin(it.Rotation);
+                auto P = [&](float x, float y) { return ImVec2(c.x + (x * cs - y * sn) * s, c.y + (x * sn + y * cs) * s); };
+                auto poly = [&](std::initializer_list<ImVec2> pts) {
+                    std::vector<ImVec2> v(pts);
+                    dl->AddConvexPolyFilled(v.data(), (int)v.size(), col);
+                    if (line > 0.0f) dl->AddPolyline(v.data(), (int)v.size(), edge, ImDrawFlags_Closed, line);
+                };
+                const std::string& sh = it.Text;
+                if (sh == "ring") {
+                    dl->AddCircle(c, s * 0.85f, col, 48, line > 0.0f ? line : std::max(2.0f, s * 0.28f));
+                } else if (sh == "square") {
+                    poly({ P(-0.75f, -0.75f), P(0.75f, -0.75f), P(0.75f, 0.75f), P(-0.75f, 0.75f) });
+                } else if (sh == "diamond") {
+                    poly({ P(0, -1), P(0.75f, 0), P(0, 1), P(-0.75f, 0) });
+                } else if (sh == "triangle") {
+                    poly({ P(0, -1), P(0.9f, 0.7f), P(-0.9f, 0.7f) });
+                } else if (sh == "arrow") {           // a chevron pointing up (the player on a map)
+                    const ImVec2 v[4] = { P(0, -1), P(0.75f, 0.85f), P(0, 0.4f), P(-0.75f, 0.85f) };
+                    dl->AddTriangleFilled(v[0], v[1], v[2], col);
+                    dl->AddTriangleFilled(v[0], v[2], v[3], col);
+                    if (line > 0.0f) dl->AddPolyline(v, 4, edge, ImDrawFlags_Closed, line);
+                } else if (sh == "star") {
+                    ImVec2 v[10];
+                    for (int i = 0; i < 10; i++) {
+                        const float a = -1.5707963f + (float)i * 0.6283185f, rr = (i & 1) ? 0.42f : 1.0f;
+                        v[i] = P(std::cos(a) * rr, std::sin(a) * rr);
+                    }
+                    for (int i = 0; i < 10; i++) dl->AddTriangleFilled(c, v[i], v[(i + 1) % 10], col);
+                    if (line > 0.0f) dl->AddPolyline(v, 10, edge, ImDrawFlags_Closed, line);
+                } else if (sh == "exclaim" || sh == "question") {   // a disc with the mark on it (quest givers)
+                    dl->AddCircleFilled(c, s, col, 32);
+                    if (line > 0.0f) dl->AddCircle(c, s, edge, 32, line);
+                    const char* mark = sh == "exclaim" ? "!" : "?";
+                    const float px = s * 1.5f;
+                    const ImVec2 ext = bold->CalcTextSizeA(px, FLT_MAX, 0.0f, mark);
+                    dl->AddText(bold, px, ImVec2(c.x - ext.x * 0.5f, c.y - ext.y * 0.5f), ToColor(glm::vec3(0.08f), it.Alpha), mark);
+                } else {                              // "dot" and anything unknown
+                    dl->AddCircleFilled(c, s, col, 48);
+                    if (line > 0.0f) dl->AddCircle(c, s, edge, 48, line);
+                }
                 break;
             }
 

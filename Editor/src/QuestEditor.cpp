@@ -388,6 +388,8 @@ void QuestEditor::DrawObjectives(QuestDef& q) {
                 Text("Condition", o.Check);
                 ImGui::SetItemTooltip("A Lua expression, e.g. (game.gold or 0) >= 50");
             }
+            Text("Marker", o.Marker);
+            ImGui::SetItemTooltip("Where the quest marker points while this objective is open: an entity's name in the level,\nor x, y, z. Empty: a kill objective marks the living NPCs to kill; others show none.");
             ImGui::Checkbox("Optional", &o.Optional);
             ImGui::SameLine();
             ImGui::Checkbox("Hidden until progress", &o.Hidden);

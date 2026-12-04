@@ -59,7 +59,11 @@ namespace Engine {
     // order (later items on top). Positions and sizes are 0..1 of the view's width / height.
     struct ScriptUIItem {
         // Border: a rectangle outline. ClipPush / ClipPop: later items are cut to X, Y, W, H (nested).
-        enum class Type { Text, Rect, Image, Button, Border, ClipPush, ClipPop };
+        // Map: a part of a map image (Text) in a circle (or square) of Size px round X, Y: MapView = (u, v) at the middle and
+        // the width of image shown, turned by Rotation. Shape: an icon (Text = dot, ring, diamond, square, triangle, arrow,
+        // star, exclaim, question, or an image path) Size px tall round X, Y, turned by Rotation (radians, clockwise),
+        // outlined Thickness px.
+        enum class Type { Text, Rect, Image, Button, Border, ClipPush, ClipPop, Map, Shape };
         Type Kind = Type::Text;
         std::string Text;                   // the text, a button's label, or an image path ("Textures/x.png")
         float X = 0.0f, Y = 0.0f;           // text: anchor (see Align); others: top left
@@ -75,6 +79,9 @@ namespace Engine {
         bool Shadow = true;                 // text: a soft drop shadow
         float Thickness = 1.0f;             // border width in pixels at 720p
         float Slice = 0.0f;                 // image: 9-slice frame, this many texture pixels kept unstretched on each side
+        float Rotation = 0.0f;              // map / shape: radians, clockwise on screen
+        glm::vec3 MapView{ 0.5f, 0.5f, 1.0f };   // map: u, v at the middle, the share of the image across
+        bool Circle = true;                 // map: a disc (false: a square)
         std::string Image;                  // button: a 9-slice frame image ("Textures/x.png") tinted by Color, instead of
                                             // the rounded face (Slice: its unstretched border, texture pixels)
     };
@@ -513,6 +520,10 @@ namespace Engine {
         // Destroy an entity (and its subtree) when nothing iterates, calling on_destroy, like e:destroy()
         void DestroyLater(entt::entity e);
         void SetViewAspect(float aspect);          // width / height of the game view, for scene.screen_ray
+        // minimap.bake{}: the app (which owns the renderer) draws the level from above into a picture. Called with the
+        // absolute file, the middle (x, z), the size in metres and the picture's pixels; returns "" when written, else why not
+        using MapBaker = std::function<std::string(const std::string& file, const glm::vec2& center, float size, int pixels)>;
+        void SetMapBaker(MapBaker baker);
         void SetHost(ScriptHost* host);            // for saves.* and level.*
         void SetVideo(VideoHost* video);           // for video.* (null: video.available() is false)
         void SetSettingsFile(const std::string& file);   // the player's settings file, for prefs.* (read now)

@@ -16,13 +16,15 @@
           "id": "cellar",
           "text": "Go down to the cellar",
           "kind": "check",
-          "check": "level.current() == \"tactics_cellar.json\""
+          "check": "level.current() == \"tactics_cellar.json\"",
+          "marker": "Exit: tactics_cellar.json > From Yard"
         },
         {
           "id": "chest",
           "text": "Open the chest",
           "kind": "event",
-          "event": "chest_opened"
+          "event": "chest_opened",
+          "marker": "Chest: helmet"
         },
         {
           "id": "guard",

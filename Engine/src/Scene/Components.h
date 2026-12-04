@@ -747,6 +747,21 @@ namespace Engine {
         bool Enabled = true;
     };
 
+    // A map marker: shows the entity on the minimap and / or as a floating icon over it on screen (drawn by scripts:
+    // EngineAssets/Scripts/Lib/minimap.lua reads markers.list()). JSON "mapMarker".
+    struct MapMarkerComponent {
+        std::string Icon = "diamond";         // dot, ring, diamond, square, triangle, star, exclaim, question; or an image ("Textures/x.png")
+        glm::vec3 Color{ 1.0f, 0.82f, 0.25f };   // sRGB
+        std::string Label;                    // shown under the world icon ({@key} works); "" = none
+        float Size = 1.0f;                    // x the default icon size
+        bool World = true;                    // a floating icon over the entity on screen
+        bool Map = true;                      // on the minimap
+        float Height = 2.0f;                  // metres above the entity's origin (the world icon)
+        float Range = 0.0f;                   // the world icon shows within this distance of the camera (0 = always)
+        bool Edge = false;                    // off screen, the world icon waits at the screen's edge (pointing the way)
+        bool Visible = true;
+    };
+
     // Marks an entity as part of a prefab instance (see Scene/Prefab.h). Path is relative to the
     // asset directory, e.g. "Prefabs/coin.json". Node says which part of the prefab: 0 is the root,
     // other values are the keys of the prefab's child nodes.
