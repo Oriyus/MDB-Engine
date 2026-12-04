@@ -296,18 +296,27 @@ vec3 sg_hue(vec3 c, float h) {
     const vec3 k = vec3(0.57735); float a = h * 6.28318;
     return c * cos(a) + cross(k, c) * sin(a) + k * dot(k, c) * (1.0 - cos(a));
 }
+// How many metres of p one pixel covers (fragment shaders); 0 in vertex code (no derivatives there: full detail)
+#ifdef MDB_GRAPH_VERTEX
+float sg_footprint(vec2 p) { return 0.0; }
+#else
+float sg_footprint(vec2 p) { return max(length(dFdx(p)), length(dFdy(p))); }
+#endif
 // Four directional sine waves (angles and lengths spread about the main one), deep-water dispersion: omega = sqrt(g k).
-// x = height, y / z = its slope along world X / Z
+// x = height, y / z = its slope along world X / Z. A wave shorter than a few pixels fades out (to its mean, 0): sampled
+// that coarsely its sine aliases into moire stripes, regular bands across the surface that look like tiling.
 vec3 sg_waves(vec2 p, vec2 dir, float len, float amp, float speed, float t) {
     const float turn[4] = float[](0.0, 0.45, -0.6, 1.1);
     const float scale[4] = float[](1.0, 0.62, 0.41, 0.27);
     float a0 = atan(dir.y, dir.x + 1e-6);
+    float fw = sg_footprint(p);
     vec3 r = vec3(0.0);
     for (int i = 0; i < 4; i++) {
-        float k = 6.28318 / max(len * scale[i], 0.01);
+        float wl = max(len * scale[i], 0.01);
+        float k = 6.28318 / wl;
         vec2 d = vec2(cos(a0 + turn[i]), sin(a0 + turn[i]));
         float ph = k * dot(d, p) - sqrt(9.81 * k) * speed * t + float(i) * 1.7;
-        float a = amp * scale[i];
+        float a = amp * scale[i] * smoothstep(2.0 * fw, 6.0 * fw, wl);
         r.x += a * sin(ph);
         r.yz += d * (a * k * cos(ph));
     }

@@ -112,7 +112,7 @@ TerrainTap HexCopy(sampler2D col, sampler2D surf, bool useCol, int maps, vec2 st
     float a = (r.z * 2.0 - 1.0) * 3.14159265 * amount;
     mat2 rot = mat2(cos(a), sin(a), -sin(a), cos(a));
     vec2 cen = vec2(float(v.x) + 0.5 * float(v.y), 0.8660254 * float(v.y)) / 3.4641016;   // the vertex in st
-    return TerrainFetch(col, surf, useCol, maps, rot * (st - cen) + cen + r.xy * amount, dx, dy, rot);
+    return TerrainFetch(col, surf, useCol, maps, rot * (st - cen) + cen + r.xy, dx, dy, rot);   // offset: always a whole repeat; Variation turns
 }
 TerrainTap TerrainSample(sampler2D col, sampler2D surf, bool useCol, int maps, vec2 st, vec2 dx, vec2 dy,
                          float amount, uint seed) {

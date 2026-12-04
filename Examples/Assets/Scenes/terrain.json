@@ -635,7 +635,7 @@
             "roughnessMap": "Textures/Terrain/sand_rough.png",
             "texture": "texture:Textures/Terrain/sand.jpg",
             "tiling": 4.0,
-            "variation": 1.0
+            "variation": 0.12
           }
         ],
         "resolution": 257,
