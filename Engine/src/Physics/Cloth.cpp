@@ -9,6 +9,7 @@
 #include <Jolt/Physics/SoftBody/SoftBodyManifold.h>
 
 #include "Physics/Cloth.h"
+#include "Scene/Water.h"
 #include "Scene/Cloth.h"
 #include "Scene/Scene.h"
 #include "Renderer/Mesh.h"
@@ -284,6 +285,8 @@ namespace Engine {
         const float wa = glm::radians(wind.Direction), t = scene.WindTime;
         const glm::vec3 windDir(std::cos(wa), 0.0f, std::sin(wa));
         std::vector<JPH::BodyID> wake;
+        const bool water = !reg.view<WaterComponent>().empty();
+        const float gravity = m->System.GetGravity().Length();
         for (auto& [e, b] : m->Bindings) {
             if (!reg.valid(e)) continue;
             const auto* c = reg.try_get<ClothComponent>(e);
@@ -339,6 +342,29 @@ namespace Engine {
                         for (auto* v : { &A, &B, &C }) if (v->mInvMass > 0.0f) v->mVelocity += J(f * (v->mInvMass * dt));
                     }
                     awake = true;
+                }
+                // water: a vertex under a surface is lifted (more the deeper, over a layer twice its thickness) and
+                // dragged along with the water's current
+                if (water && c->Buoyancy > 0.0f) {
+                    glm::vec3 lo(1e30f), hi(-1e30f);
+                    for (const auto& v : verts) { const glm::vec3 p = com + G(v.mPosition); lo = glm::min(lo, p); hi = glm::max(hi, p); }
+                    WaterSample probe;
+                    if (WaterAt(scene, (lo + hi) * 0.5f, probe, 0.0f, true) && lo.y < probe.SurfaceY + 0.5f) {
+                        const float layer = std::max(c->Thickness * 2.0f, 0.05f);
+                        for (auto& v : verts) {
+                            if (v.mInvMass <= 0.0f) continue;
+                            WaterSample ws;
+                            if (!WaterAt(scene, com + G(v.mPosition), ws)) continue;
+                            const float under = std::min(std::max(ws.Depth, 0.0f) / layer, 1.0f);
+                            const auto* wc = reg.try_get<WaterComponent>(ws.Water);
+                            const float drag = wc ? wc->Drag : 0.6f;
+                            glm::vec3 vel = G(v.mVelocity);
+                            vel.y += gravity * c->Buoyancy * under * dt;
+                            vel += (ws.Current - vel) * std::min(1.0f, 3.0f * drag * under * dt);
+                            v.mVelocity = J(vel);
+                            awake = true;
+                        }
+                    }
                 }
                 if (glm::dot(b.Impulse, b.Impulse) > 0.0f && b.FreeCount) {
                     const JPH::Vec3 dv = J(b.Impulse / b.FreeMass);

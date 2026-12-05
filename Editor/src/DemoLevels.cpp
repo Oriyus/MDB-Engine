@@ -864,6 +864,45 @@ void BuildRoadsDemo(Scene& scene, const LevelAssets& a, PrefabLibrary&) {
         wc.SplashSound = "Sounds/splash.wav";
     }
 
+    // A swimmer walking from the south-east shore out into the lake and back (swimmer.lua), and a sheet afloat
+    {
+        const glm::vec2 shore(66.0f, 76.0f);
+        float y = 0.0f;
+        TerrainSurfaceAt(scene, shore.x, shore.y, y);
+        Entity e = scene.CreateEntity("Swimmer");
+        e.Get<TransformComponent>().Position = glm::vec3(shore.x, y + 0.05f, shore.y);
+        auto& c = e.Add<CharacterControllerComponent>();
+        c.Center = glm::vec3(0.0f, 0.5f * c.Height, 0.0f);       // the origin at its feet
+        e.Add<ScriptComponent>().Path = "Scripts/swimmer.lua";
+        Entity model = scene.CreateEntity("Model");
+        auto& mr = model.Add<MeshRendererComponent>();
+        mr.Geometry = a.Capsule;
+        SetLook(a, mr, "Swimmer", glm::vec3(0.95f, 0.55f, 0.15f), 0.6f);
+        auto& mt = model.Get<TransformComponent>();
+        mt.Position = c.Center;
+        mt.Scale = glm::vec3(2.0f * c.Radius, 0.5f * c.Height, 2.0f * c.Radius);
+        scene.SetParent(model.GetHandle(), e.GetHandle(), false);
+        Entity nose = scene.CreateEntity("Nose");
+        auto& nr = nose.Add<MeshRendererComponent>();
+        nr.Geometry = a.Cube;
+        SetLook(a, nr, "Swimmer nose", glm::vec3(0.2f, 0.2f, 0.25f), 0.6f);
+        auto& nt = nose.Get<TransformComponent>();
+        nt.Position = glm::vec3(0.0f, 1.45f, 0.38f);
+        nt.Scale = glm::vec3(0.25f, 0.12f, 0.2f);
+        scene.SetParent(nose.GetHandle(), e.GetHandle(), false);
+    }
+    {
+        Entity s = scene.CreateEntity("Lake Sheet");
+        s.Get<TransformComponent>().Position = glm::vec3(lake.x - 4.0f, low + 1.6f, lake.y + 3.0f);
+        auto& cl = s.Add<ClothComponent>();
+        cl.Size = glm::vec2(2.5f, 2.5f);
+        cl.Pin = ClothPin::None;
+        cl.Wind = 0.3f;
+        auto& mr = s.Add<MeshRendererComponent>();
+        mr.DoubleSided = true;
+        SetLook(a, mr, "Lake Sheet", glm::vec3(0.85f, 0.8f, 0.65f), 0.9f);
+    }
+
     // Grass on the grass layer
     {
         Entity g = scene.CreateEntity("Meadow grass");

@@ -41,6 +41,9 @@ namespace Engine {
         glm::vec3 Steer{ 0.0f };          // the sideways velocity it was given last step: the wanted move, steered round others (Avoid)
         glm::vec3 GroundPoint{ 0.0f };
         entt::entity GroundEntity = entt::null;
+        bool Swimming = false;            // in water deeper than its SwimDepth: floating, no gravity
+        float WaterDepth = 0.0f;          // m of water over its feet (0 = not in water)
+        entt::entity Water = entt::null;  // the water its feet are in
     };
 
     // A joint (JointComponent) as it stands after the last fixed step
@@ -120,11 +123,12 @@ namespace Engine {
         // own; gravity x GravityScale is added; the sideways velocity is the wanted one from SetCharacterMove, plus
         // the ground's while standing. A character gets created on the spot like bodies (Find).
         bool HasCharacter(entt::entity e) const;
-        // The wanted sideways velocity (m/s, world; y is ignored). Kept until changed: set it every frame.
+        // The wanted sideways velocity (m/s, world). Kept until changed: set it every frame. y is used only while
+        // swimming: down dives, up rises (no higher than it floats).
         void SetCharacterMove(entt::entity e, const glm::vec3& velocity);
         glm::vec3 GetCharacterMove(entt::entity e);
         // Leave the ground upwards at this speed in the next fixed step. Does nothing (returns false) unless
-        // standing on walkable ground now.
+        // standing on walkable ground now, or swimming near the surface (it leaps out).
         bool CharacterJump(entt::entity e, float speed);
         // Replace the velocity (a launch, a knock-up): the vertical part is kept until it lands; the sideways part
         // is the wanted move from the next step on.

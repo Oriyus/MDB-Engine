@@ -6945,10 +6945,19 @@ private:
                     "(one that can't or doesn't go round: a narrow way, the player). 0 = it holds its ground.");
             }
             ImGui::DragFloat("Gravity scale", &c.GravityScale, 0.01f, -10.0f, 10.0f);
+            ImGui::Checkbox("Swims", &c.Swim);
+            ImGui::SetItemTooltip("In water deeper than Swim depth it swims: no gravity, it floats with its feet that deep,\n"
+                "drifts with the water and moves slower (a move's y dives and rises). Off: it wades and sinks.");
+            if (c.Swim) {
+                ImGui::DragFloat("Swim depth", &c.SwimDepth, 0.01f, 0.05f, 10.0f, "%.2f m");
+                ImGui::SetItemTooltip("Metres of water over its feet at which it starts to swim; it floats with its feet this deep");
+                ImGui::SliderFloat("Swim speed", &c.SwimSpeed, 0.0f, 2.0f, "x %.2f");
+            }
             if (m_PlayState != PlayState::Edit && m_Session) {
                 const CharacterState s = m_Session->Physics().GetCharacterState(e.GetHandle());
-                ImGui::TextDisabled("%s, %.2f m/s", s.Grounded ? "grounded" : s.OnSteepGround ? "on steep ground" : "in the air",
+                ImGui::TextDisabled("%s, %.2f m/s", s.Swimming ? "swimming" : s.Grounded ? "grounded" : s.OnSteepGround ? "on steep ground" : "in the air",
                     glm::length(glm::vec2(s.Velocity.x, s.Velocity.z)));
+                if (s.Water != entt::null) { ImGui::SameLine(); ImGui::TextDisabled("(%.2f m of water)", s.WaterDepth); }
             }
             if (ImGui::Button("Remove##character")) e.Remove<CharacterControllerComponent>();
             ImGui::PopID();
@@ -7413,6 +7422,8 @@ private:
                                       "and height and its weight is steered back over its feet; pushed further than the limit, it falls");
                 if (rc.Balance > 0.0f) ImGui::DragFloat("Balance limit", &rc.BalanceLimit, 0.01f, 0.01f, 2.0f, "%.2f m");
             }
+            ImGui::DragFloat("Buoyancy##ragdoll", &rc.Buoyancy, 0.01f, 0.0f, 10.0f, "%.2f");
+            ImGui::SetItemTooltip("In water: x the water's Density, how its parts float (1 = about level with the surface, 0 = sinks)");
             if (model && model->IsSkinned()) {
                 if (ImGui::Button("Fit to skeleton")) FitRagdoll(*model, mr->LocalOffset, rc);
                 ImGui::SetItemTooltip("Replace the parts by ones fitted to the bones and the mesh around them (and set the mass)");
@@ -7582,6 +7593,8 @@ private:
             ImGui::DragFloat("Wind", &c.Wind, 0.01f, -10.0f, 10.0f, "%.2f");
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("How much the scene wind (Scene Settings > Wind) pushes it");
             ImGui::DragFloat("Gravity scale", &c.GravityScale, 0.01f, -10.0f, 10.0f, "%.2f");
+            ImGui::DragFloat("Buoyancy##cloth", &c.Buoyancy, 0.01f, 0.0f, 10.0f, "%.2f");
+            ImGui::SetItemTooltip("In water: how its vertices under the surface are lifted (above 1 it floats, 0 = it sinks)");
             bool tears = c.Tear > 0.0f;
             if (ImGui::Checkbox("Tears", &tears)) c.Tear = tears ? 1.6f : 0.0f;
             ImGui::SetItemTooltip("An edge stretched too far rips: its triangles are torn out (a torn ball goes flat)");

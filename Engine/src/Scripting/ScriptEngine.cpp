@@ -857,7 +857,21 @@ namespace Engine {
                 [charComp](const CharRef& c, float v) { charComp(c).AvoidHorizon = v; }),
             "avoid_yield", sol::property([charComp](const CharRef& c) { return charComp(c).AvoidYield; },
                 [charComp](const CharRef& c, float v) { charComp(c).AvoidYield = v; }),
-            "steer", sol::readonly_property([charPhys](const CharRef& c) { return charPhys(c).GetCharacterState(c.E.Handle).Steer; }));
+            "steer", sol::readonly_property([charPhys](const CharRef& c) { return charPhys(c).GetCharacterState(c.E.Handle).Steer; }),
+            // water: swim (on / off), swim_depth (m of water over the feet), swim_speed (x the move); read-only swimming,
+            // water_depth, water (the entity or nil)
+            "swim", sol::property([charComp](const CharRef& c) { return charComp(c).Swim; },
+                [charComp](const CharRef& c, bool v) { charComp(c).Swim = v; }),
+            "swim_depth", sol::property([charComp](const CharRef& c) { return charComp(c).SwimDepth; },
+                [charComp](const CharRef& c, float v) { charComp(c).SwimDepth = std::max(v, 0.05f); }),
+            "swim_speed", sol::property([charComp](const CharRef& c) { return charComp(c).SwimSpeed; },
+                [charComp](const CharRef& c, float v) { charComp(c).SwimSpeed = std::max(v, 0.0f); }),
+            "swimming", sol::readonly_property([charPhys](const CharRef& c) { return charPhys(c).GetCharacterState(c.E.Handle).Swimming; }),
+            "water_depth", sol::readonly_property([charPhys](const CharRef& c) { return charPhys(c).GetCharacterState(c.E.Handle).WaterDepth; }),
+            "water", sol::readonly_property([this, charPhys](const CharRef& c) -> sol::object {
+                const entt::entity w = charPhys(c).GetCharacterState(c.E.Handle).Water;
+                return w == entt::null ? sol::make_object(*Lua, sol::lua_nil) : MakeEntity(w);
+            }));
 
         lua.new_usertype<BodyRef>("Body", sol::no_constructor,
             "velocity", sol::property(
@@ -1003,6 +1017,9 @@ namespace Engine {
                     c.AvoidPriority = opts->get<sol::optional<float>>("avoid_priority").value_or(c.AvoidPriority);
                     c.AvoidHorizon = opts->get<sol::optional<float>>("avoid_horizon").value_or(c.AvoidHorizon);
                     c.AvoidYield = opts->get<sol::optional<float>>("avoid_yield").value_or(c.AvoidYield);
+                    c.Swim = opts->get<sol::optional<bool>>("swim").value_or(c.Swim);
+                    c.SwimDepth = std::max(opts->get<sol::optional<float>>("swim_depth").value_or(c.SwimDepth), 0.05f);
+                    c.SwimSpeed = std::max(opts->get<sol::optional<float>>("swim_speed").value_or(c.SwimSpeed), 0.0f);
                 }
                 e.Owner->Registry().emplace_or_replace<CharacterControllerComponent>(e.Handle, c);
                 if (Physics) Physics->Invalidate(e.Handle);    // a rigid body of its own is dropped (the character is its body)
@@ -1138,7 +1155,7 @@ namespace Engine {
                 ClothComponent c;
                 if (opts) {
                     static const std::set<std::string> known = { "shape", "width", "height", "segments", "mass", "stiffness", "bend",
-                        "damping", "friction", "pressure", "thickness", "wind", "gravity_scale", "pin", "tear" };
+                        "damping", "friction", "pressure", "thickness", "wind", "gravity_scale", "pin", "tear", "buoyancy" };
                     for (auto& [k, val] : *opts)
                         if (!k.is<std::string>() || !known.count(k.as<std::string>()))
                             throw std::runtime_error("add_cloth: unknown key '" + (k.is<std::string>() ? k.as<std::string>() : std::string("?")) + "'");
@@ -1160,6 +1177,7 @@ namespace Engine {
                     c.Wind = opts->get<sol::optional<float>>("wind").value_or(c.Wind);
                     c.GravityScale = opts->get<sol::optional<float>>("gravity_scale").value_or(c.GravityScale);
                     c.Tear = std::max(opts->get<sol::optional<float>>("tear").value_or(c.Tear), 0.0f);
+                    c.Buoyancy = std::max(opts->get<sol::optional<float>>("buoyancy").value_or(c.Buoyancy), 0.0f);
                 }
                 auto& reg = e.Owner->Registry();
                 reg.emplace_or_replace<ClothComponent>(e.Handle, c);
@@ -1451,6 +1469,7 @@ namespace Engine {
                     rc.Hold = std::clamp(opts->get<sol::optional<float>>("hold").value_or(rc.Hold), 0.0f, 1.0f);
                     rc.Balance = std::clamp(opts->get<sol::optional<float>>("balance").value_or(rc.Balance), 0.0f, 1.0f);
                     rc.BalanceLimit = std::max(opts->get<sol::optional<float>>("balance_limit").value_or(rc.BalanceLimit), 0.01f);
+                    rc.Buoyancy = std::max(opts->get<sol::optional<float>>("buoyancy").value_or(rc.Buoyancy), 0.0f);
                 }
                 if (!reg.all_of<AnimatorComponent>(e.Handle)) reg.emplace<AnimatorComponent>(e.Handle);
                 reg.emplace_or_replace<RagdollComponent>(e.Handle, rc);
@@ -3316,6 +3335,7 @@ namespace Engine {
             MDB_CLOTH_FLOAT("wind", Wind, -100.0f, 100.0f),
             MDB_CLOTH_FLOAT("gravity_scale", GravityScale, -100.0f, 100.0f),
             MDB_CLOTH_FLOAT("tear", Tear, 0.0f, 100.0f),
+            MDB_CLOTH_FLOAT("buoyancy", Buoyancy, 0.0f, 100.0f),
             "triangles", sol::readonly_property([cstate](const ClothRef& c) { return cstate(c).second.Triangles; }),
             "torn", sol::readonly_property([cstate](const ClothRef& c) { return cstate(c).second.Torn; }),
             // tear out the triangles round a world point (next step), e.g. a blade or a shot; false if not simulated
@@ -3434,6 +3454,9 @@ namespace Engine {
             "balance_limit", sol::property(
                 [](const RagdollRef& r) { return r.E.Get<RagdollComponent>().BalanceLimit; },
                 [](const RagdollRef& r, float v) { r.E.Get<RagdollComponent>().BalanceLimit = std::max(v, 0.01f); }),
+            "buoyancy", sol::property(
+                [](const RagdollRef& r) { return r.E.Get<RagdollComponent>().Buoyancy; },
+                [](const RagdollRef& r, float v) { r.E.Get<RagdollComponent>().Buoyancy = std::max(v, 0.0f); }),
             "balanced", sol::readonly_property([this](const RagdollRef& r) {
                 r.E.Get<RagdollComponent>();
                 float err;

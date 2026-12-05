@@ -119,6 +119,9 @@ namespace Engine {
             if (c.AvoidPriority != 0.5f) j["character"]["avoidPriority"] = c.AvoidPriority;
             if (c.AvoidHorizon != 1.5f) j["character"]["avoidHorizon"] = c.AvoidHorizon;
             if (c.AvoidYield != 1.0f) j["character"]["avoidYield"] = c.AvoidYield;
+            if (!c.Swim) j["character"]["swim"] = false;
+            if (c.SwimDepth != 1.3f) j["character"]["swimDepth"] = c.SwimDepth;
+            if (c.SwimSpeed != 0.6f) j["character"]["swimSpeed"] = c.SwimSpeed;
         }
         if (e.Has<ColliderComponent>()) {
             auto& c = e.Get<ColliderComponent>();
@@ -232,6 +235,7 @@ namespace Engine {
             if (rc.Hold != def.Hold) jr["hold"] = rc.Hold;
             if (rc.Balance != def.Balance) jr["balance"] = rc.Balance;
             if (rc.BalanceLimit != def.BalanceLimit) jr["balanceLimit"] = rc.BalanceLimit;
+            if (rc.Buoyancy != def.Buoyancy) jr["buoyancy"] = rc.Buoyancy;
             j["ragdoll"] = jr;
         }
         if (e.Has<ReflectionProbeComponent>()) {
@@ -286,6 +290,7 @@ namespace Engine {
             opt("thickness", c.Thickness, d.Thickness); opt("wind", c.Wind, d.Wind); opt("gravityScale", c.GravityScale, d.GravityScale);
             if (c.Pin != d.Pin) jc["pin"] = ClothPinName(c.Pin);
             opt("tear", c.Tear, d.Tear);
+            opt("buoyancy", c.Buoyancy, d.Buoyancy);
             j["cloth"] = jc;
         }
         if (e.Has<BehaviorTreeComponent>()) {
@@ -659,6 +664,9 @@ namespace Engine {
             c.AvoidPriority = jc.value("avoidPriority", c.AvoidPriority);
             c.AvoidHorizon = jc.value("avoidHorizon", c.AvoidHorizon);
             c.AvoidYield = jc.value("avoidYield", c.AvoidYield);
+            c.Swim = jc.value("swim", c.Swim);
+            c.SwimDepth = std::max(jc.value("swimDepth", c.SwimDepth), 0.05f);
+            c.SwimSpeed = std::max(jc.value("swimSpeed", c.SwimSpeed), 0.0f);
             e.Add<CharacterControllerComponent>(c);
         }
         if (j.contains("collider")) {
@@ -799,6 +807,7 @@ namespace Engine {
             rc.Hold = jr.value("hold", rc.Hold);
             rc.Balance = jr.value("balance", rc.Balance);
             rc.BalanceLimit = jr.value("balanceLimit", rc.BalanceLimit);
+            rc.Buoyancy = std::max(jr.value("buoyancy", rc.Buoyancy), 0.0f);
             if (jr.contains("parts") && jr["parts"].is_array()) {
                 for (const auto& jp : jr["parts"]) {
                     RagdollPart p;
@@ -904,6 +913,7 @@ namespace Engine {
             c.GravityScale = jc.value("gravityScale", c.GravityScale);
             if (jc.contains("pin")) ClothPinFromName(jc["pin"].get<std::string>(), c.Pin);
             c.Tear = std::max(jc.value("tear", c.Tear), 0.0f);
+            c.Buoyancy = std::max(jc.value("buoyancy", c.Buoyancy), 0.0f);
             e.Add<ClothComponent>(c);
         }
         if (j.contains("behavior") && j["behavior"].is_object()) {

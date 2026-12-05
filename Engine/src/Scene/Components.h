@@ -126,6 +126,11 @@ namespace Engine {
         float AvoidPriority = 0.5f;      // 0..1: two avoiding characters share the steering by it (1 = the others make way)
         float AvoidHorizon = 1.5f;       // s: how far ahead it looks for characters it would walk into
         float AvoidYield = 1.0f;         // m/s: standing still (no move), it steps aside this fast for one about to walk into it (0 = never)
+        // Water (WaterComponent, rivers): with more than SwimDepth of water over its feet it swims: no gravity, it floats
+        // with its feet that deep, drifts with the water and moves at SwimSpeed x its wanted move (a move's y dives / rises)
+        bool Swim = true;
+        float SwimDepth = 1.3f;          // m (x the Y scale)
+        float SwimSpeed = 0.6f;          // x the wanted move while swimming
     };
 
     // An extra shape for the rigid body of the nearest ancestor that has one (a compound collider):
@@ -330,6 +335,7 @@ namespace Engine {
         float GravityScale = 1.0f;
         ClothPin Pin = ClothPin::Top;
         float Tear = 0.0f;                // an edge stretched past this many times its rest length tears (0 = never; > 1)
+        float Buoyancy = 1.2f;            // in water (WaterComponent): how it floats (each vertex under the surface is lifted; 0 = sinks)
         // runtime
         std::shared_ptr<Renderable> RestMesh;   // the shape at rest (drawn outside Play)
         uint64_t RestHash = 0;
@@ -393,6 +399,8 @@ namespace Engine {
         // go and falls (Lua e.ragdoll.balanced turns false). Set Balance to 0 and back to try again.
         float Balance = 0.0f;
         float BalanceLimit = 0.2f;
+        // In water (WaterComponent): x the water's Density, each part floats by its share (1 = about level with the surface)
+        float Buoyancy = 1.1f;
 
         // Runtime (not saved): written by PhysicsWorld, read by Scene::UpdateAnimations / ApplyRagdolls
         float Weight = 0.0f;              // 1 = the bodies pose the bones, fading to 0 after Active goes off

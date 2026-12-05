@@ -424,6 +424,14 @@ namespace Engine {
         CharacterControllerComponent Built;          // the settings the capsule was made with
         glm::vec3 BuiltScale{ 1.0f };
         uint32_t InnerId = 0;                        // the inner body's BodyID (index + sequence)
+        // water (PrepareCharacter)
+        float MoveY = 0.0f;                          // the wanted move's y: diving / rising while swimming
+        bool Swimming = false;
+        float SwimCooldown = 0.0f;                   // s after leaping out before it may swim again
+        float WaterDepth = 0.0f;                     // m of water over its feet (0 = none)
+        float WaterSurface = 0.0f;
+        glm::vec3 WaterCurrent{ 0.0f };
+        entt::entity Water = entt::null;
     };
 
     // Keeps the two bodies of a joint from colliding with each other (JointComponent::CollideConnected off). A body
@@ -541,6 +549,25 @@ namespace Engine {
         // Water (WaterComponent): every dynamic body whose box reaches into a water gets Jolt's buoyancy impulse (its
         // shape's volume under the wavy surface's plane there, x its Buoyancy x the water's Density; drag; the current)
         // each fixed step. In = more than 2% of its box under; out = nothing under for 10 steps (bobbing doesn't count)
+        void TrackWater(entt::entity e, entt::entity water, float frac, float speed, const glm::vec3& point, float mass, const glm::vec3& mid) {
+            WaterTrack& t = WaterTracks[e];
+            if (!t.In && frac > 0.02f && water != entt::null) {
+                t.In = true;
+                t.Water = water;
+                t.Out = 0;
+                QueuedWater.push_back({ e, water, true, speed, point, mass });
+            }
+            else if (t.In) {
+                if (frac <= 0.0f) {
+                    if (++t.Out >= 10) {
+                        QueuedWater.push_back({ e, t.Water, false, 0.0f, mid, mass });
+                        t = WaterTrack{};
+                    }
+                }
+                else { t.Out = 0; if (water != entt::null) t.Water = water; }
+            }
+            t.Submerged = frac;
+        }
         void ApplyWater(Scene& scene, entt::registry& reg, float dt) {
             if (reg.view<WaterComponent>().empty() && WaterTracks.empty()) return;
             auto& bi = System.GetBodyInterface();
@@ -559,7 +586,7 @@ namespace Engine {
                     const auto& w = reg.get<WaterComponent>(ws.Water);
                     const glm::vec3 v = ToGlm(bi.GetLinearVelocity(b.Id));
                     bi.ApplyBuoyancyImpulse(b.Id, JPH::RVec3(ws.Surface.x, ws.Surface.y, ws.Surface.z), ToJolt(ws.Normal),
-                        rb->Buoyancy * w.Density, w.Drag, w.AngularDrag, ToJolt(w.Current), g, dt);
+                        rb->Buoyancy * w.Density, w.Drag, w.AngularDrag, ToJolt(ws.Current), g, dt);
                     frac = glm::clamp((ws.SurfaceY - lo.y) / std::max(hi.y - lo.y, 1e-4f), 0.0f, 1.0f);
                     // Jolt's drag is quadratic, so small motions (bobbing, a slow drift) hardly slow: add a linear
                     // pull towards the water's own motion, stronger the more of it is under
@@ -585,6 +612,47 @@ namespace Engine {
                     else { t.Out = 0; t.Water = ws.Water; }
                 }
                 t.Submerged = frac;
+            }
+            // Characters: in / out by how much of their height is under (PrepareCharacter measured it this step)
+            for (auto& [e, cb] : Characters) {
+                if (!reg.valid(e)) continue;
+                const float height = std::max(cb.Built.Height * std::abs(cb.BuiltScale.y), 0.05f);
+                const float frac = cb.Water != entt::null ? glm::clamp(cb.WaterDepth / height, 0.0f, 1.0f) : 0.0f;
+                TrackWater(e, cb.Water, frac, std::max(-cb.Ch->GetLinearVelocity().GetY(), 0.0f),
+                    glm::vec3(cb.CurPos.x, cb.WaterSurface, cb.CurPos.z), reg.get<CharacterControllerComponent>(e).Mass, cb.CurPos);
+            }
+            // Ragdolls: every simulated part floats by itself (its share of the ragdoll's buoyancy); in / out by the root
+            for (auto& [e, rb] : Ragdolls) {
+                if (!rb.Dynamic || !reg.valid(e)) continue;
+                const auto* rc = reg.try_get<RagdollComponent>(e);
+                if (!rc) continue;
+                float rootFrac = 0.0f, rootSpeed = 0.0f, mass = 0.0f;
+                entt::entity rootWater = entt::null;
+                glm::vec3 rootPoint(0.0f), rootMid(0.0f);
+                for (size_t k = 0; k < rb.Nodes.size(); k++) {
+                    const JPH::BodyID id = rb.R->GetBodyID((int)k);
+                    mass += k < rb.Mass.size() ? rb.Mass[k] : 0.0f;
+                    const JPH::AABox box = bi.GetTransformedShape(id).GetWorldSpaceBounds();
+                    const glm::vec3 lo = ToGlm(box.mMin), hi = ToGlm(box.mMax), mid = (lo + hi) * 0.5f;
+                    WaterSample ws;
+                    float frac = 0.0f;
+                    if (WaterAt(scene, mid, ws, (hi.y - lo.y) * 0.5f)) {
+                        const auto& w = reg.get<WaterComponent>(ws.Water);
+                        bi.ApplyBuoyancyImpulse(id, JPH::RVec3(ws.Surface.x, ws.Surface.y, ws.Surface.z), ToJolt(ws.Normal),
+                            rc->Buoyancy * w.Density, w.Drag, w.AngularDrag, ToJolt(ws.Current), g, dt);
+                        frac = glm::clamp((ws.SurfaceY - lo.y) / std::max(hi.y - lo.y, 1e-4f), 0.0f, 1.0f);
+                        if (frac > 0.0f) {
+                            const glm::vec3 nv = ToGlm(bi.GetLinearVelocity(id));
+                            bi.SetLinearVelocity(id, ToJolt(nv + (ws.Current - nv) * std::min(1.0f, 3.0f * w.Drag * frac * dt)));
+                        }
+                    }
+                    if (k == 0) {
+                        rootFrac = frac; rootWater = frac > 0.0f ? ws.Water : entt::null; rootMid = mid;
+                        rootPoint = ws.Surface;
+                        rootSpeed = std::max(-bi.GetLinearVelocity(id).GetY(), 0.0f);
+                    }
+                }
+                TrackWater(e, rootWater, rootFrac, rootSpeed, rootPoint, mass, rootMid);
             }
             for (auto it = WaterTracks.begin(); it != WaterTracks.end();) {
                 if (Bindings.count(it->first) || Characters.count(it->first) || Ragdolls.count(it->first)) { ++it; continue; }
@@ -1517,6 +1585,54 @@ namespace Engine {
             const glm::vec3 cur = ToGlm(ch.GetLinearVelocity());
             const bool onGround = ch.GetGroundState() == JPH::CharacterBase::EGroundState::OnGround;
 
+            // Water: how deep its feet are; with more than SwimDepth (x its Y scale) it swims, until it stands in less
+            // than 0.2 m under that (a little lower, so it doesn't flicker at the depth)
+            {
+                const JPH::RVec3 pp = ch.GetPosition();
+                const float sy = std::abs(cb.BuiltScale.y);
+                const glm::vec3 pos((float)pp.GetX(), (float)pp.GetY(), (float)pp.GetZ());
+                const float feet = pos.y + (cb.Built.Center.y - cb.Built.Height * 0.5f) * sy;
+                cb.Water = entt::null;
+                cb.WaterDepth = 0.0f;
+                cb.WaterCurrent = glm::vec3(0.0f);
+                WaterSample ws;
+                if (Sc && Reg && !Reg->view<WaterComponent>().empty() && WaterAt(*Sc, glm::vec3(pos.x, feet, pos.z), ws)) {
+                    cb.Water = ws.Water;
+                    cb.WaterDepth = std::max(ws.Depth, 0.0f);
+                    cb.WaterSurface = ws.SurfaceY;
+                    cb.WaterCurrent = ws.Current;
+                }
+                cb.SwimCooldown = std::max(cb.SwimCooldown - dt, 0.0f);
+                const float swimDepth = std::max(c.SwimDepth, 0.05f) * sy;
+                if (!c.Swim || cb.Water == entt::null || cb.SwimCooldown > 0.0f) cb.Swimming = false;
+                else if (!cb.Swimming && cb.WaterDepth > swimDepth) cb.Swimming = true;
+                else if (cb.Swimming && onGround && cb.WaterDepth < swimDepth - 0.2f * sy) cb.Swimming = false;
+                if (cb.Swimming) {
+                    // floats with its feet swimDepth under the surface (a move up rises no higher), dives with a move
+                    // down, drifts with the water; no gravity
+                    const float target = cb.WaterSurface - swimDepth;
+                    float wantY;
+                    if (cb.Jump > 0.0f && feet > target - 0.3f * sy) {        // a leap out (onto a bank)
+                        wantY = cb.Jump;
+                        cb.Swimming = false;
+                        cb.SwimCooldown = 0.6f;
+                        glm::vec3 v(cb.Steer.x, cb.Jump, cb.Steer.z);
+                        cb.Jump = 0.0f;
+                        cb.Launched = true;
+                        ch.SetLinearVelocity(ToJolt(v));
+                        return;
+                    }
+                    if (cb.MoveY < -0.01f) wantY = cb.MoveY;
+                    else wantY = std::clamp((target - feet) * 2.5f, -2.5f, 2.5f) + (feet < target ? std::max(cb.MoveY, 0.0f) : 0.0f);
+                    cb.Jump = 0.0f;
+                    cb.Launched = false;
+                    glm::vec3 v = cb.WaterCurrent + glm::vec3(cb.Steer.x, 0.0f, cb.Steer.z) * std::max(c.SwimSpeed, 0.0f);
+                    v.y = cur.y + (wantY + cb.WaterCurrent.y - cur.y) * (1.0f - std::exp(-8.0f * dt));
+                    ch.SetLinearVelocity(ToJolt(v));
+                    return;
+                }
+            }
+
             glm::vec3 v;
             if (cb.Jump > 0.0f) {                     // asked for while grounded: leave the ground's motion upwards
                 v = groundV;
@@ -1755,7 +1871,7 @@ namespace Engine {
             const JPH::Vec3 gravity = System.GetGravity() * c.GravityScale;
             const JPH::RVec3 before = ch.GetPosition();
             JPH::CharacterVirtual::ExtendedUpdateSettings us;
-            us.mStickToFloorStepDown = JPH::Vec3(0.0f, -std::max(c.StickDown, 0.0f), 0.0f);
+            us.mStickToFloorStepDown = JPH::Vec3(0.0f, cb.Swimming ? 0.0f : -std::max(c.StickDown, 0.0f), 0.0f);
             us.mWalkStairsStepUp = JPH::Vec3(0.0f, std::max(c.StepHeight, 0.0f), 0.0f);
             ch.ExtendedUpdate(dt, gravity, us, System.GetDefaultBroadPhaseLayerFilter(Layers::Moving),
                 System.GetDefaultLayerFilter(Layers::Moving), CharacterFilter(OwnRagdollParts(e)), {}, Temp);
@@ -2780,7 +2896,7 @@ namespace Engine {
     uint32_t PhysicsWorld::CharacterCount() const { return (uint32_t)m_Impl->Characters.size(); }
 
     void PhysicsWorld::SetCharacterMove(entt::entity e, const glm::vec3& v) {
-        if (CharBinding* c = m_Impl->FindCharacter(e)) c->Move = glm::vec3(v.x, 0.0f, v.z);
+        if (CharBinding* c = m_Impl->FindCharacter(e)) { c->Move = glm::vec3(v.x, 0.0f, v.z); c->MoveY = v.y; }
     }
 
     glm::vec3 PhysicsWorld::GetCharacterMove(entt::entity e) {
@@ -2790,7 +2906,7 @@ namespace Engine {
 
     bool PhysicsWorld::CharacterJump(entt::entity e, float speed) {
         CharBinding* c = m_Impl->FindCharacter(e);
-        if (!c || speed <= 0.0f || c->Ch->GetGroundState() != JPH::CharacterBase::EGroundState::OnGround) return false;
+        if (!c || speed <= 0.0f || (!c->Swimming && c->Ch->GetGroundState() != JPH::CharacterBase::EGroundState::OnGround)) return false;
         c->Jump = speed;
         return true;
     }
@@ -2814,6 +2930,9 @@ namespace Engine {
         s.OnSteepGround = g == JPH::CharacterBase::EGroundState::OnSteepGround;
         s.Velocity = ToGlm(ch.GetLinearVelocity());
         s.Steer = c->Steer;
+        s.Swimming = c->Swimming;
+        s.WaterDepth = c->WaterDepth;
+        s.Water = c->Water;
         if (g != JPH::CharacterBase::EGroundState::InAir) {
             s.GroundNormal = ToGlm(ch.GetGroundNormal());
             s.GroundVelocity = ToGlm(ch.GetGroundVelocity());

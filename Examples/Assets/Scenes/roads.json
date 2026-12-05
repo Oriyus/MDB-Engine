@@ -7,7 +7,7 @@
         "near": 0.10000000149011612,
         "primary": true
       },
-      "id": 9713213445636705105,
+      "id": 13876336809621832667,
       "name": "Main Camera",
       "script": {
         "path": "Scripts/spline_ride.lua"
@@ -68,7 +68,7 @@
         "windSpeed": 1.0,
         "windStrength": 1.0
       },
-      "id": 5328404535599926480,
+      "id": 14158198825805783493,
       "name": "Meadow grass",
       "transform": {
         "position": [
@@ -89,7 +89,211 @@
       }
     },
     {
-      "id": 334466551911120646,
+      "cloth": {
+        "pin": "none",
+        "shape": "cloth",
+        "size": [
+          2.5,
+          2.5
+        ],
+        "wind": 0.30000001192092896
+      },
+      "id": 18387480855626608585,
+      "meshRenderer": {
+        "alphaCutoff": 0.5,
+        "alphaMode": "opaque",
+        "castShadows": true,
+        "doubleSided": true,
+        "geometry": "",
+        "localOffset": [
+          1.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          1.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          1.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ],
+        "materials": [
+          "Materials/Generated/Lake_Sheet.mat"
+        ],
+        "opacity": 1.0,
+        "static": false,
+        "useModelMaterials": false
+      },
+      "name": "Lake Sheet",
+      "transform": {
+        "position": [
+          46.0,
+          3.200000047683716,
+          66.0
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1.0,
+          1.0,
+          1.0
+        ]
+      }
+    },
+    {
+      "id": 16408148147171546630,
+      "meshRenderer": {
+        "alphaCutoff": 0.5,
+        "alphaMode": "opaque",
+        "castShadows": true,
+        "geometry": "cube",
+        "localOffset": [
+          1.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          1.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          1.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ],
+        "materials": [
+          "Materials/Generated/Swimmer_nose.mat"
+        ],
+        "opacity": 1.0,
+        "static": false,
+        "useModelMaterials": false
+      },
+      "name": "Nose",
+      "parent": 7509350206396304361,
+      "transform": {
+        "position": [
+          0.0,
+          1.4500000476837158,
+          0.3799999952316284
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "scale": [
+          0.25,
+          0.11999999731779099,
+          0.20000000298023224
+        ]
+      }
+    },
+    {
+      "id": 1759819211070375587,
+      "meshRenderer": {
+        "alphaCutoff": 0.5,
+        "alphaMode": "opaque",
+        "castShadows": true,
+        "geometry": "capsule",
+        "localOffset": [
+          1.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          1.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          1.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ],
+        "materials": [
+          "Materials/Generated/Swimmer.mat"
+        ],
+        "opacity": 1.0,
+        "static": false,
+        "useModelMaterials": false
+      },
+      "name": "Model",
+      "parent": 7509350206396304361,
+      "transform": {
+        "position": [
+          0.0,
+          0.8999999761581421,
+          0.0
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "scale": [
+          0.800000011920929,
+          0.8999999761581421,
+          0.800000011920929
+        ]
+      }
+    },
+    {
+      "character": {
+        "center": [
+          0.0,
+          0.8999999761581421,
+          0.0
+        ],
+        "gravityScale": 1.0,
+        "height": 1.7999999523162842,
+        "mass": 70.0,
+        "maxSlope": 50.0,
+        "pushStrength": 300.0,
+        "radius": 0.4000000059604645,
+        "stepHeight": 0.3499999940395355,
+        "stickDown": 0.5
+      },
+      "id": 7509350206396304361,
+      "name": "Swimmer",
+      "script": {
+        "path": "Scripts/swimmer.lua"
+      },
+      "transform": {
+        "position": [
+          66.0,
+          5.15283727645874,
+          76.0
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1.0,
+          1.0,
+          1.0
+        ]
+      }
+    },
+    {
+      "id": 13978323407592681634,
       "meshRenderer": {
         "alphaCutoff": 0.5,
         "alphaMode": "blend",
@@ -148,7 +352,7 @@
       }
     },
     {
-      "id": 4469857718347361892,
+      "id": 7123201828237317793,
       "meshRenderer": {
         "alphaCutoff": 0.5,
         "alphaMode": "opaque",
@@ -244,7 +448,7 @@
       }
     },
     {
-      "id": 12461382416005817927,
+      "id": 1881713327770573027,
       "meshRenderer": {
         "alphaCutoff": 0.5,
         "alphaMode": "blend",
@@ -359,7 +563,7 @@
       }
     },
     {
-      "id": 761217823629764168,
+      "id": 17931759384177823687,
       "name": "Terrain",
       "rigidBody": {
         "center": [
@@ -480,7 +684,7 @@
         ],
         "intensity": 2.200000047683716
       },
-      "id": 8515539324873326019,
+      "id": 16486248150485832778,
       "name": "Sun",
       "transform": {
         "position": [
