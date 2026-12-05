@@ -6520,6 +6520,13 @@ private:
         if (!m_ViewingGame && m_ShowNavGrid && m_PlayState != PlayState::Edit) DrawNavGrid(origin, size);
         if (m_PlayState != PlayState::Edit)   // kept while paused: the scripts did not run again
             DrawScriptUI(ImGui::GetWindowDrawList(), m_GameFonts, m_Session->Scripts().UIItems(), origin, size, &m_UITextures);
+        {
+            float x, y, h;                    // the IME's candidates by a script text field's caret (window pixels)
+            const ImVec2 base = ImGui::GetMainViewport()->Pos;
+            if (m_PlayState == PlayState::Play && m_ViewingGame && m_Session->Scripts().ImeCaret(x, y, h))
+                Engine::Input::SetImeCaret(true, origin.x - base.x + x * size.x, origin.y - base.y + y * size.y, h * size.y);
+            else Engine::Input::SetImeCaret(false);
+        }
         if (m_PlayState != PlayState::Edit && m_LoadAlpha > 0.0f)
             DrawLoadingScreen(ImGui::GetWindowDrawList(), m_GameFonts, m_Session->GetLoadingScreen(), m_LoadAlpha, m_LoadProgress,
                 origin, size, &m_UITextures);

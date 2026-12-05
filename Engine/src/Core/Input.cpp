@@ -99,4 +99,19 @@ namespace Engine {
 
     const std::vector<TextEvent>& Input::TextEvents() { return s_FrameText; }
 
+    // ---- IME
+    static std::string s_Preedit;
+    static int s_PreeditCursor = 0;
+    static bool s_ImeWanted = false;
+    static float s_ImeX = 0, s_ImeY = 0, s_ImeH = 0;
+
+    void Input::SetPreedit(const std::string& utf8, int cursor) { s_Preedit = utf8; s_PreeditCursor = cursor; }
+    const std::string& Input::Preedit() { return s_Preedit; }
+    int Input::PreeditCursor() { return s_PreeditCursor; }
+    void Input::SetImeCaret(bool wanted, float x, float y, float h) {
+        s_ImeWanted = wanted; s_ImeX = x; s_ImeY = y; s_ImeH = h;
+        if (!wanted) s_Preedit.clear();
+    }
+    bool Input::ImeCaret(float& x, float& y, float& h) { x = s_ImeX; y = s_ImeY; h = s_ImeH; return s_ImeWanted; }
+
 } // namespace Engine

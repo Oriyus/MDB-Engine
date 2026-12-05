@@ -142,6 +142,8 @@ namespace Engine {
                 float probe = 0.0f;
                 if (!UIPanelAnimKnown(anim)) out.push_back(label(n) + ": unknown anim '" + anim + "' (fade, slide_up, slide_down, slide_left, slide_right, pop)");
                 if (!ease.empty() && ease != "auto" && !UIEase(ease, 0.5f, probe)) out.push_back(label(n) + ": unknown ease '" + ease + "'");
+                const std::string dir = n.Props.value("dir", std::string());
+                if (!UIDirKnown(dir)) out.push_back(label(n) + ": unknown dir '" + dir + "' (auto, ltr, rtl)");
             }
             if (!n.IsContainer() && !n.Children.empty()) out.push_back(label(n) + " has children, which aren't drawn");
             if (n.Type == "button" && n.Name.empty() && !n.Props.contains("on_click") && !n.Props.contains("event"))
@@ -302,6 +304,9 @@ namespace Engine {
                     o.AnimTime = Num(n, "anim_time", 0.2f);
                     o.Ease = Raw(n, "ease", "");
                     if (o.Ease == "auto") o.Ease.clear();
+                    o.Dir = Raw(n, "dir", "");
+                    if (!UIDirKnown(o.Dir)) o.Dir.clear();               // (Issues lists it)
+                    o.MirrorPlace = Bool(n, "mirror_position", true);
                     float probe = 0.0f;
                     if (!UIPanelAnimKnown(o.Anim)) o.Anim.clear();      // (Issues lists it)
                     if (!o.Ease.empty() && !UIEase(o.Ease, 0.5f, probe)) o.Ease.clear();

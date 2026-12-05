@@ -407,6 +407,9 @@ namespace Engine {
             MousePrevValid = false;                       // no jump from where the free cursor was
         }
         std::vector<TextEvent> SimText;                   // ui.simulate_type / simulate_key, for the next frame
+        std::string SimPreedit;                           // ui.simulate_preedit (kept until ended)
+        int SimPreeditCursor = 0;
+        bool SimPreeditOn = false;
         std::string LastDevice = "keyboard";
         void LoadInputMap();
 
@@ -2369,6 +2372,9 @@ namespace Engine {
             o.Anim = optS(opts, "anim", "");
             o.AnimTime = optF(opts, "anim_time", 0.2f);
             o.Ease = optS(opts, "ease", "");
+            o.Dir = optS(opts, "dir", "");
+            o.MirrorPlace = optB(opts, "mirror_position", true);
+            if (!UIDirKnown(o.Dir)) throw std::runtime_error("ui.begin_panel: unknown dir '" + o.Dir + "' (auto, ltr, rtl)");
             float probe = 0.0f;
             if (!o.Ease.empty() && !UIEase(o.Ease, 0.5f, probe)) throw std::runtime_error("ui.begin_panel: unknown ease '" + o.Ease + "'");
             if (!UIPanelAnimKnown(o.Anim)) throw std::runtime_error("ui.begin_panel: unknown anim '" + o.Anim + "'");
@@ -2400,6 +2406,7 @@ namespace Engine {
                 t["x"] = it.X; t["y"] = it.Y; t["w"] = it.W; t["h"] = it.H;
                 t["alpha"] = it.Alpha;
                 t["size"] = it.Size;
+                t["align"] = it.Align;
                 out.add(t);
             }
             return out;
@@ -2510,6 +2517,25 @@ namespace Engine {
         ui.set_function("nav_focused", [this]() { return UIC.NavFocusedLast(); }); // the widget just placed has it
         ui.set_function("focus_default", [this]() { UIC.FocusDefault(); });       // back to the topmost panel's default
         ui.set_function("typing", [this]() { return UIC.KeyboardFocused(); });
+        // Right to left: ui.direction([ "auto" | "ltr" | "rtl" ]) -> the setting, and whether panels mirror now
+        ui.set_function("direction", [this](sol::optional<std::string> d) {
+            if (d) UIC.SetDirection(*d);
+            return std::make_tuple(UIC.Direction(), UIC.RightToLeft() ? std::string("rtl") : std::string("ltr"));
+        });
+        ui.set_function("mirrored", [this]() { return UIC.Mirrored(); });   // inside a mirrored panel
+        // Tests: an IME composition (text, cursor in code points; "" or nil ends it), as the window would report it
+        ui.set_function("simulate_preedit", [this](sol::optional<std::string> text, sol::optional<int> cursor) {
+            SimPreedit = text.value_or("");
+            SimPreeditCursor = cursor.value_or((int)TextShaping::Decode(SimPreedit).size());
+            SimPreeditOn = !SimPreedit.empty();
+        });
+        ui.set_function("preedit", [this]() { return UIC.Preedit(); });
+        // ime_caret() -> x, y, h (0..1 of the view) where the focused field's caret was drawn, else nil
+        ui.set_function("ime_caret", [this]() -> sol::object {
+            float x, y, h;
+            if (!UIC.ImeCaret(x, y, h)) return sol::make_object(*Lua, sol::lua_nil);
+            return sol::make_object(*Lua, Lua->create_table_with(1, x, 2, y, 3, h));
+        });
         ui.set_function("unfocus", [this]() { UIC.Unfocus(); });
         // Tests: type text / press keys ("backspace", "ctrl+a", "shift+left" ...) as if on the next frame
         ui.set_function("simulate_type", [this](const std::string& s) {
@@ -7094,6 +7120,7 @@ namespace Engine {
         return ok;
     }
     bool ScriptEngine::WantsKeyboard() const { return m_Impl->Lua && m_Impl->UIC.WantsKeyboard(); }
+    bool ScriptEngine::ImeCaret(float& x, float& y, float& h) const { return m_Impl->Lua && m_Impl->UIC.ImeCaret(x, y, h); }
     bool ScriptEngine::WantsBack() const { return m_Impl->Lua && m_Impl->UIC.WantsBack(); }
 
     bool ScriptEngine::ConsumeQuitRequest() {
@@ -7264,6 +7291,8 @@ namespace Engine {
         m.NavConfig = NavSettings{};
         m.NavUnits.clear();
         m.UIC.Reset();
+        m.UIC.SetDirection("auto");
+        m.SimPreeditOn = false;
         m.DragPayload = sol::object();
         m.SimPointer = false;
         m.UIWarned = false;
@@ -7354,6 +7383,9 @@ namespace Engine {
             const UIPointerState p{ raw.PtrX, raw.PtrY, raw.PtrInside, raw.PtrDown, raw.PtrRight, raw.Wheel };
             m.SampleInput(raw);    // before the UI frame: its navigation comes from the ui_* actions
             m.UIC.SetTextEvents(raw.Text);
+            if (m.SimPreeditOn) m.UIC.SetPreedit(m.SimPreedit, m.SimPreeditCursor);
+            else if (m.KeyboardAllowed && !m.ReplayIn) m.UIC.SetPreedit(Input::Preedit(), Input::PreeditCursor());
+            else m.UIC.SetPreedit("", 0);
             m.UIC.SetNav(m.NavInput());
             m.UIC.BeginFrame(m.UI, m.ViewAspect, p, dt);
             if (m.UIC.DragEndedLastFrame()) m.DragPayload = sol::object();

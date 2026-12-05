@@ -91,12 +91,16 @@ namespace Engine::TextShaping {
         return false;
     }
 
-    std::string ShapeArabic(const std::string& utf8) {
+    std::string ShapeArabic(const std::string& utf8, std::vector<int>* source) {
         bool any = false;
         for (unsigned char c : utf8) if (c == 0xD8 || c == 0xD9 || c == 0xDA || c == 0xDB) { any = true; break; }
-        if (!any) return utf8;
+        if (!any) {
+            if (source) { const size_t n = Decode(utf8).size(); source->resize(n); for (size_t i = 0; i < n; i++) (*source)[i] = (int)i; }
+            return utf8;
+        }
         const std::u32string in = Decode(utf8);
         std::u32string out;
+        std::vector<int> src;                                // per output code point: its input code point
         out.reserve(in.size());
         const int n = (int)in.size();
         auto prevLetter = [&](int i) -> const Forms* {       // the letter before i (marks skipped), if it joins forward
@@ -113,7 +117,7 @@ namespace Engine::TextShaping {
         for (int i = 0; i < n; i++) {
             const char32_t c = in[i];
             const Forms* f = FormsOf(c);
-            if (!f) { out.push_back(c); continue; }
+            if (!f) { out.push_back(c); src.push_back(i); continue; }
             const bool fromPrev = JoinsForward(prevLetter(i));
             const int ni = nextIndex(i);
             // lam + alef (madda, hamza above / below, plain): one ligature
@@ -122,7 +126,8 @@ namespace Engine::TextShaping {
                 char32_t lig = a == 0x0622 ? 0xFEF5 : a == 0x0623 ? 0xFEF7 : a == 0x0625 ? 0xFEF9 : a == 0x0627 ? 0xFEFB : 0;
                 if (lig) {
                     out.push_back(fromPrev ? lig + 1 : lig);
-                    for (int k = i + 1; k < ni; k++) out.push_back(in[k]);   // marks between them
+                    src.push_back(i);                                       // (the alef has no glyph of its own)
+                    for (int k = i + 1; k < ni; k++) { out.push_back(in[k]); src.push_back(k); }   // marks between them
                     i = ni;
                     continue;
                 }
@@ -133,7 +138,9 @@ namespace Engine::TextShaping {
             else if (fromPrev) form = f->Fin ? f->Fin : f->Iso;
             else if (toNext) form = f->Ini;
             out.push_back(form ? form : c);
+            src.push_back(i);
         }
+        if (source) *source = std::move(src);
         return Encode(out);
     }
 
@@ -192,10 +199,11 @@ namespace Engine::TextShaping {
         return Direction::Neutral;
     }
 
-    std::string VisualLine(const std::string& utf8, Direction paragraph, std::vector<int>* order) {
+    std::string VisualLine(const std::string& utf8, Direction paragraph, std::vector<int>* order, std::vector<int>* levels) {
         const std::u32string in = Decode(utf8);
         const int n = (int)in.size();
         if (order) { order->resize(n); for (int i = 0; i < n; i++) (*order)[i] = i; }
+        if (levels) levels->assign(n, 0);
         if (paragraph == Direction::Neutral) paragraph = FirstStrong(utf8);
         const bool rtl = paragraph == Direction::RightToLeft;
         if (!rtl && !HasRtl(utf8)) return utf8;
@@ -275,6 +283,7 @@ namespace Engine::TextShaping {
             out[i] = (level[k] & 1) ? Mirror(in[k]) : in[k];
         }
         if (order) *order = idx;
+        if (levels) *levels = level;
         return Encode(out);
     }
 

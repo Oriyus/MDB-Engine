@@ -86,6 +86,15 @@ namespace Engine {
         static void QueueTextEvent(const TextEvent& e);
         static void BeginTextFrame();
         static const std::vector<TextEvent>& TextEvents();
+        // IME composition (Windows): the text being composed and its cursor (code points), "" when none. The window
+        // reports it only while a game text field wants the IME (SetImeCaret each frame; window client pixels), and
+        // then draws no composition window of its own: the field shows it (UIContext::SetPreedit). What the IME
+        // commits arrives as characters (TextEvents).
+        static void SetPreedit(const std::string& utf8, int cursor);
+        static const std::string& Preedit();
+        static int PreeditCursor();
+        static void SetImeCaret(bool wanted, float x = 0.0f, float y = 0.0f, float h = 0.0f);
+        static bool ImeCaret(float& x, float& y, float& h);
     };
 
 } // namespace Engine

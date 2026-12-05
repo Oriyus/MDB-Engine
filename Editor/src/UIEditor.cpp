@@ -568,6 +568,18 @@ void UIEditor::DrawPreview() {
         ImGui::EndCombo();
     }
     ImGui::SameLine();
+    {                                          // which way auto panels lay out (the game: the language's)
+        static const char* kDirs[] = { "auto", "ltr", "rtl" };
+        ImGui::SetNextItemWidth(64);
+        if (ImGui::BeginCombo("##dir", m_UI.Direction().c_str())) {
+            for (const char* d : kDirs)
+                if (ImGui::Selectable(d, m_UI.Direction() == d)) m_UI.SetDirection(d);
+            ImGui::EndCombo();
+        }
+        ImGui::SetItemTooltip("Direction: auto = the current language's (right to left for Arabic, Hebrew...), ltr, rtl\n"
+                              "(mirrors every panel whose own Direction is auto)");
+    }
+    ImGui::SameLine();
     ImGui::Checkbox("Try it", &m_Try);
     ImGui::SetItemTooltip("The pointer works the layout as in the game: buttons light up and click, and their on_click runs on the\n"
                           "preview values. Off: click a widget to select it, drag to move its panel.");
@@ -986,6 +998,12 @@ void UIEditor::DrawWidget(UINode& n) {
         PropNumber(n, "Padding", "padding", -1.0f, 0.5f, -1.0f, 200.0f, "-1: the theme's");
         PropBool(n, "Close button", "close", false, "An x in the corner. Clicking it makes ui.show return the panel's name and runs On close.");
         PropExpr(n, "On close", "on_close", "Lua, e.g. open = false", "Lua statements run when its x is clicked");
+        ImGui::SeparatorText("Direction");
+        PropCombo(n, "Direction", "dir", { "auto", "ltr", "rtl" });
+        Help("rtl mirrors the panel: rows run right to left, text lines up on the right, bars fill from the right, the "
+             "close button and scroll bars go left. auto follows the language (right to left for Arabic, Hebrew...) or "
+             "ui.direction; the preview's Direction menu tries either.");
+        PropBool(n, "Mirror its place", "mirror_position", true, "A mirrored panel's place is mirrored too (x -> 1 - x): a HUD on the left goes right");
         ImGui::SeparatorText("Motion");
         PropCombo(n, "Animation", "anim", { "none", "fade", "slide_up", "slide_down", "slide_left", "slide_right", "pop" });
         Help("Played when the panel appears, and backwards when Open turns false (it then fades out instead of vanishing)");

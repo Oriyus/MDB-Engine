@@ -588,6 +588,9 @@ namespace Engine {
         // began), so the app should leave Escape / Enter / shortcuts alone.
         void SetKeyboard(bool allowed);
         bool WantsKeyboard() const;
+        // Where the focused script text field's caret was drawn (0..1 of the view, h its height): the apps hand it to
+        // Input::SetImeCaret so the IME's candidate list opens there. False when no field has the focus.
+        bool ImeCaret(float& x, float& y, float& h) const;
         // A closable laid-out panel was up last frame (or a script asked ui.back()): Escape / pad B is the UI's Back,
         // so the apps don't also pause / stop Play on it
         bool WantsBack() const;

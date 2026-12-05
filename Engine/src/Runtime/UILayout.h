@@ -76,7 +76,14 @@ namespace Engine {
         std::string Anim;
         float AnimTime = 0.2f;
         std::string Ease;
+        // Right to left: "" / "auto" = the context's direction (UIContext::SetDirection: auto = the language's), "rtl"
+        // mirrors the panel (rows run right to left, text lines up on the right, bars fill from the right, the close
+        // button and scroll bars go left; text fields and their text stay as typed), "ltr" never. MirrorPlace: a
+        // mirrored panel's anchor is mirrored too (X -> 1 - X, pivot likewise), so a HUD on the left moves right.
+        std::string Dir;
+        bool MirrorPlace = true;
     };
+    bool UIDirKnown(const std::string& dir);     // "", "auto", "ltr", "rtl"
 
     // Easing curves for UI motion, t 0..1 -> 0..1 (back and elastic overshoot): linear, in, out, in_out (cubic),
     // smooth, back, elastic, bounce. False for an unknown name.
@@ -222,6 +229,18 @@ namespace Engine {
         // ---- typing. This frame's key presses and characters, in order (before BeginFrame). While a text field
         // has the focus, games should ignore the keyboard (ScriptEngine masks its keys and actions).
         void SetTextEvents(const std::vector<TextEvent>& events) { m_TextEvents = events; }
+        // IME composition (before BeginFrame): the text being composed and its cursor (code points), drawn underlined
+        // at the focused field's caret until the IME commits it (as characters) or drops it. "" = none.
+        void SetPreedit(const std::string& text, int cursor) { m_Preedit = text; m_PreeditCursor = cursor; }
+        const std::string& Preedit() const { return m_Preedit; }
+        // Where the focused field's caret was drawn (0..1 of the view; h = its height): the IME puts its candidate
+        // list there. False when no field has the focus.
+        bool ImeCaret(float& x, float& y, float& h) const;
+        // Right-to-left layouts: "auto" (the current language's direction, Localization), "ltr" or "rtl"
+        void SetDirection(const std::string& dir);
+        const std::string& Direction() const { return m_Dir; }
+        bool RightToLeft() const;                // what "auto" panels do now
+        bool Mirrored() const { return m_MirrorNow; }   // inside a mirrored panel
         bool KeyboardFocused() const { return !m_FocusId.empty(); }
         // A field has the focus now, or had it when this frame began (its Escape or Enter is the field's, not the game's)
         bool WantsKeyboard() const { return !m_FocusId.empty() || m_FocusAtBegin; }
@@ -243,6 +262,7 @@ namespace Engine {
             float X = 0, Y = 0, W = 0, H = 0;
             bool Contains(float px, float py) const { return px >= X && px <= X + W && py >= Y && py <= Y + H; }
         };
+        struct Rigid { size_t First = 0, End = 0; float X = 0, W = 0; };   // items moved as one when mirrored
         struct Box {
             enum class Kind { Panel, Row, Scroll, Column } K = Kind::Panel;
             std::string Id;
@@ -268,6 +288,10 @@ namespace Engine {
             size_t FirstItem = 0;
             bool Animated = false, Discard = false;
             float FxAlpha = 1.0f, FxDx = 0.0f, FxDy = 0.0f, FxScale = 1.0f;
+            // right to left (panels): mirrored, and what was in effect outside it
+            bool Mirror = false, OuterMirror = false;
+            float OuterAxis = 0.0f, OuterPX = 0.0f;
+            std::vector<Rigid> OuterRigid;
         };
         struct PanelAnim { float T = 0.0f; };
         std::unordered_map<std::string, PanelAnim> m_PanelAnims;
@@ -291,6 +315,33 @@ namespace Engine {
         ImFont* FontFor(bool bold);
         float Measure(const std::string& text, float size, bool bold);
         bool m_RawText = false;                  // a text field draws what was typed: no {@key} expansion (Localization)
+        // Right to left: panels lay out as usual with the pointer mirrored into them (m_PX), and EndPanel mirrors their
+        // items about the panel's middle; groups that must not be reflected (text fields) are moved as a whole
+        std::string m_Dir = "auto";
+        bool m_MirrorNow = false;                // inside a mirrored panel
+        float m_MirrorAxis = 0.0f;               // its left + right (units): x -> axis - x
+        float m_RawPX = 0.0f;                    // the pointer as it is on screen (m_PX is mirrored inside such panels)
+        std::vector<Rigid> m_Rigid;              // this panel's groups moved, not reflected
+        std::string m_Preedit;
+        int m_PreeditCursor = 0;
+        bool m_ImeWanted = false;
+        float m_ImeX = 0, m_ImeY = 0, m_ImeH = 0;
+        // One line of a text field as shown when it holds right-to-left text (or its paragraph is right to left):
+        // shaped and in display order, with each logical code point's leading / trailing edge (units from the line's
+        // left), for the caret, clicks and the selection
+        struct BidiLine {
+            bool Active = false, Rtl = false;
+            std::string Visual;
+            std::vector<float> Lead, Trail;      // per logical code point
+            std::vector<size_t> Bytes;           // per boundary 0..n: byte offset in the line
+            float Width = 0.0f;
+            float CaretX(size_t byteInLine) const;
+            size_t Nearest(float x) const;       // the byte offset of the boundary nearest x
+        };
+        BidiLine MapLine(const std::string& line, float size, bool paragraphRtl);
+        void MirrorItems(size_t first, float axis, const std::vector<Rigid>& rigid);
+        void PanelFx(const Box& b);
+        float Advance(uint32_t cp, float size, bool bold);
         glm::vec2 LayoutText(const std::string& text, float x, float y, float width, const UITextOptions& o, bool emit);
 
         ImFont* m_Bold = nullptr;
@@ -380,6 +431,7 @@ namespace Engine {
             std::string ScrollId;                // the innermost scroll region holding it
             float ContentY = 0.0f;               // its top inside that region's content (unscrolled)
             size_t OutIndex = 0;                 // the first item written for it (rows shift it)
+            bool Mirrored = false;               // in a mirrored panel (a slider's Left / Right swap)
         };
         // Registers the widget just placed; true if it has the navigation focus and the ring is showing
         bool NavItemHere(const std::string& id, const Rect& r, NavKind kind, bool isDefault, bool disabled = false);

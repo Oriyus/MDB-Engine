@@ -1,0 +1,43 @@
+{
+  "version": 1,
+  "preview": {
+    "hero_name": "ليلى",
+    "notes": "رحلة إلى المدينة القديمة",
+    "health": 0.7,
+    "volume": 0.6
+  },
+  "widgets": [
+    {
+      "type": "panel",
+      "name": "profile",
+      "dir": "rtl",
+      "x": 0.08,
+      "y": 0.12,
+      "anchor": "topleft",
+      "w": 420,
+      "title": "الملف الشخصي",
+      "close": true,
+      "children": [
+        { "type": "row", "spacing": 10, "children": [
+            { "type": "label", "text": "الاسم", "w": 80 },
+            { "type": "input", "name": "hero_name", "bind": "hero_name", "hint": "اكتب اسمك", "max": 20, "w": 280 }
+          ] },
+        { "type": "row", "spacing": 10, "children": [
+            { "type": "label", "text": "الصحة", "w": 80 },
+            { "type": "bar", "value": "health", "w": 280, "h": 16, "text": "{=math.floor(health * 100)}%" }
+          ] },
+        { "type": "row", "spacing": 10, "children": [
+            { "type": "label", "text": "الصوت", "w": 80 },
+            { "type": "slider", "name": "volume", "bind": "volume", "w": 280 }
+          ] },
+        { "type": "label", "muted": true, "size": 15, "text": "ملاحظات" },
+        { "type": "input", "name": "notes", "bind": "notes", "multiline": true, "lines": 3, "wrap": true, "hint": "اكتب ملاحظة" },
+        { "type": "row", "spacing": 8, "children": [
+            { "type": "button", "name": "save", "text": "حفظ", "w": 110, "event": "profile_saved" },
+            { "type": "button", "name": "cancel", "text": "إلغاء", "w": 110 },
+            { "type": "label", "muted": true, "size": 14, "text": "Level 12 · 350 XP" }
+          ] }
+      ]
+    }
+  ]
+}

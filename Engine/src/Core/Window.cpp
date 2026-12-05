@@ -2,14 +2,118 @@
 #include "Core/Log.h"
 #include "Core/Input.h"
 
+#include <algorithm>
+#include <cmath>
+#include <string>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <imm.h>
+#pragma comment(lib, "imm32")
+#endif
 #include <glad/glad.h>      // must come before GLFW
 #include <GLFW/glfw3.h>
+#ifdef _WIN32
+#define GLFW_EXPOSE_NATIVE_WIN32
+#include <GLFW/glfw3native.h>
+#endif
 #ifdef __EMSCRIPTEN__
 #include <GLFW/emscripten_glfw3.h>
 #include <emscripten/html5.h>
 #endif
 
 namespace Engine {
+
+#ifdef _WIN32
+    // IME composition for game text fields (Input::SetImeCaret): while one wants it, the composition is read here and
+    // handed to Input::SetPreedit (the field draws it), what is committed goes in as characters, and the system's
+    // own composition window stays hidden. Otherwise every message goes on as usual (ImGui's text boxes).
+    namespace {
+        WNDPROC g_PrevProc = nullptr;
+        std::u32string FromUtf16(const std::wstring& w) {
+            std::u32string out;
+            for (size_t i = 0; i < w.size(); i++) {
+                uint32_t c = w[i];
+                if (c >= 0xD800 && c < 0xDC00 && i + 1 < w.size()) { c = 0x10000 + ((c - 0xD800) << 10) + (w[i + 1] - 0xDC00); i++; }
+                out.push_back(c);
+            }
+            return out;
+        }
+        std::string ToUtf8(const std::u32string& cps) {
+            std::string s;
+            for (char32_t c : cps) {
+                if (c < 0x80) s += (char)c;
+                else if (c < 0x800) { s += (char)(0xC0 | (c >> 6)); s += (char)(0x80 | (c & 0x3F)); }
+                else if (c < 0x10000) { s += (char)(0xE0 | (c >> 12)); s += (char)(0x80 | ((c >> 6) & 0x3F)); s += (char)(0x80 | (c & 0x3F)); }
+                else { s += (char)(0xF0 | (c >> 18)); s += (char)(0x80 | ((c >> 12) & 0x3F)); s += (char)(0x80 | ((c >> 6) & 0x3F)); s += (char)(0x80 | (c & 0x3F)); }
+            }
+            return s;
+        }
+        std::wstring CompString(HIMC himc, DWORD which) {
+            const LONG bytes = ImmGetCompositionStringW(himc, which, nullptr, 0);
+            if (bytes <= 0) return {};
+            std::wstring w((size_t)bytes / sizeof(wchar_t), L'\0');
+            ImmGetCompositionStringW(himc, which, w.data(), (DWORD)bytes);
+            return w;
+        }
+        LRESULT CALLBACK ImeProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+            float x, y, h;
+            if (Input::ImeCaret(x, y, h)) {
+                switch (msg) {
+                case WM_IME_STARTCOMPOSITION: return 0;           // (no system composition window)
+                case WM_IME_COMPOSITION: {
+                    if (HIMC himc = ImmGetContext(hwnd)) {
+                        if (lp & GCS_RESULTSTR) {
+                            for (char32_t c : FromUtf16(CompString(himc, GCS_RESULTSTR)))
+                                if (c >= 32) Input::QueueTextEvent(TextEvent{ (uint32_t)c, 0, 0 });
+                            Input::SetPreedit("", 0);
+                        }
+                        if (lp & GCS_COMPSTR) {
+                            const std::wstring comp = CompString(himc, GCS_COMPSTR);
+                            const LONG cursor16 = (lp & GCS_CURSORPOS) ? ImmGetCompositionStringW(himc, GCS_CURSORPOS, nullptr, 0) : (LONG)comp.size();
+                            const std::u32string cps = FromUtf16(comp.substr(0, (size_t)std::clamp<LONG>(cursor16, 0, (LONG)comp.size())));
+                            Input::SetPreedit(ToUtf8(FromUtf16(comp)), (int)cps.size());
+                        }
+                        ImmReleaseContext(hwnd, himc);
+                    }
+                    return 0;
+                }
+                case WM_IME_ENDCOMPOSITION: Input::SetPreedit("", 0); return 0;
+                case WM_IME_CHAR: return 0;                       // (results are queued above)
+                default: break;
+                }
+            }
+            return CallWindowProcW(g_PrevProc, hwnd, msg, wp, lp);
+        }
+        // the candidate list (and a composition window, should the IME show one anyway) by the caret
+        void PlaceIme(GLFWwindow* window) {
+            static float lastX = -1e9f, lastY = -1e9f;
+            float x, y, h;
+            if (!Input::ImeCaret(x, y, h)) { lastX = lastY = -1e9f; return; }
+            if (std::abs(x - lastX) < 0.5f && std::abs(y - lastY) < 0.5f) return;
+            lastX = x; lastY = y;
+            HWND hwnd = glfwGetWin32Window(window);
+            if (HIMC himc = ImmGetContext(hwnd)) {
+                COMPOSITIONFORM cf = {};
+                cf.dwStyle = CFS_FORCE_POSITION;
+                cf.ptCurrentPos = POINT{ (LONG)x, (LONG)y };
+                ImmSetCompositionWindow(himc, &cf);
+                CANDIDATEFORM cand = {};
+                cand.dwStyle = CFS_EXCLUDE;
+                cand.ptCurrentPos = POINT{ (LONG)x, (LONG)(y + h) };
+                cand.rcArea = RECT{ (LONG)x, (LONG)y, (LONG)x + 1, (LONG)(y + h) };
+                ImmSetCandidateWindow(himc, &cand);
+                ImmReleaseContext(hwnd, himc);
+            }
+        }
+    }
+#endif
 
     static void GLFWErrorCallback(int error, const char* description) {
 #ifdef __EMSCRIPTEN__
@@ -78,6 +182,10 @@ namespace Engine {
         glfwSetKeyCallback(m_Window, [](GLFWwindow*, int key, int, int action, int mods) {
             if (action == GLFW_PRESS || action == GLFW_REPEAT) Input::QueueTextEvent(TextEvent{ 0, key, mods });
             });
+#ifdef _WIN32
+        // (before ImGui's backend, which hooks the window procedure too and calls this one)
+        g_PrevProc = (WNDPROC)SetWindowLongPtrW(glfwGetWin32Window(m_Window), GWLP_WNDPROC, (LONG_PTR)&ImeProc);
+#endif
 
         glEnable(GL_DEPTH_TEST);
         glEnable(GL_CULL_FACE);
@@ -152,6 +260,9 @@ namespace Engine {
     }
 
     void Window::OnUpdate() {
+#ifdef _WIN32
+        PlaceIme(m_Window);
+#endif
 #ifndef __EMSCRIPTEN__
         glfwSwapBuffers(m_Window);         // (a browser shows the canvas when the frame callback returns)
 #endif

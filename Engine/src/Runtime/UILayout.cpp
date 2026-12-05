@@ -1,5 +1,6 @@
 #include "Runtime/UILayout.h"
 #include "Core/Input.h"
+#include "Core/Log.h"
 #include "Runtime/Localization.h"
 #include "Runtime/TextShaping.h"
 
@@ -322,8 +323,12 @@ namespace Engine {
         m_VW = kUnitH * std::max(aspect, 0.1f);
         m_Dt = dt;
         m_Time += dt;
-        m_PX = p.X * m_VW;
+        m_PX = m_RawPX = p.X * m_VW;
         m_PY = p.Y * kUnitH;
+        m_MirrorNow = false;
+        m_MirrorAxis = 0.0f;
+        m_Rigid.clear();
+        m_ImeWanted = false;
         m_Inside = p.Inside;
         m_Wheel = p.Inside ? p.Wheel : 0.0f;
         m_Pressed = p.Down && !m_PrevDown && p.Inside;
@@ -437,6 +442,92 @@ namespace Engine {
         NavEnd();
         m_Out = nullptr;
         return open;
+    }
+
+    // ------------------------------------------------------------------ right to left
+    bool UIDirKnown(const std::string& d) { return d.empty() || d == "auto" || d == "ltr" || d == "rtl"; }
+
+    void UIContext::SetDirection(const std::string& d) {
+        if (!UIDirKnown(d)) throw std::runtime_error("unknown ui direction '" + d + "' (auto, ltr, rtl)");
+        m_Dir = d.empty() ? "auto" : d;
+    }
+
+    bool UIContext::RightToLeft() const {
+        if (m_Dir == "rtl") return true;
+        if (m_Dir == "ltr") return false;
+        return TextShaping::IsRtlLanguage(Localization::Get().Language());
+    }
+
+    bool UIContext::ImeCaret(float& x, float& y, float& h) const {
+        if (!m_ImeWanted) return false;
+        x = m_ImeX / m_VW; y = m_ImeY / kUnitH; h = m_ImeH / kUnitH;
+        return true;
+    }
+
+    float UIContext::Advance(uint32_t cp, float size, bool bold) {
+        ImFont* f = FontFor(bold);
+        if (!f || f->FontSize <= 0.0f) return 0.5f * size;
+        return f->GetCharAdvance((ImWchar)cp) * size / f->FontSize;   // (as CalcTextSizeA adds them up)
+    }
+
+    UIContext::BidiLine UIContext::MapLine(const std::string& line, float size, bool paragraphRtl) {
+        BidiLine m;
+        m.Rtl = paragraphRtl;
+        for (size_t i = 0; i < line.size(); i = NextCp(line, i)) m.Bytes.push_back(i);
+        m.Bytes.push_back(line.size());
+        const size_t n = m.Bytes.size() - 1;
+        if (!paragraphRtl && !TextShaping::HasRtl(line)) return m;
+        m.Active = true;
+        std::vector<int> src, order, level;
+        const std::string shaped = TextShaping::ShapeArabic(line, &src);
+        m.Visual = TextShaping::VisualLine(shaped, paragraphRtl ? TextShaping::Direction::RightToLeft
+                                                                : TextShaping::Direction::LeftToRight, &order, &level);
+        const std::u32string vis = TextShaping::Decode(m.Visual);
+        m.Lead.assign(n, 0.0f);
+        m.Trail.assign(n, 0.0f);
+        std::vector<char> has(n, 0), rtl(n, 0);
+        float x = 0.0f;
+        for (size_t v = 0; v < vis.size() && v < order.size(); v++) {
+            const int s = order[v];
+            const float a = Advance(vis[v], size, false);
+            if (s >= 0 && (size_t)s < src.size() && (size_t)src[(size_t)s] < n) {
+                const size_t li = (size_t)src[(size_t)s];
+                const bool r = (size_t)s < level.size() && (level[(size_t)s] & 1);
+                m.Lead[li] = r ? x + a : x;
+                m.Trail[li] = r ? x : x + a;
+                has[li] = 1;
+                rtl[li] = r;
+            }
+            x += a;
+        }
+        m.Width = x;
+        // a code point with no glyph of its own (the alef of a lam + alef ligature) shares the one before it: halves
+        for (size_t i = 1; i < n; i++) {
+            if (has[i] || !has[i - 1]) continue;
+            const float b0 = std::min(m.Lead[i - 1], m.Trail[i - 1]), b1 = std::max(m.Lead[i - 1], m.Trail[i - 1]), mid = (b0 + b1) * 0.5f;
+            if (rtl[i - 1]) { m.Lead[i - 1] = b1; m.Trail[i - 1] = mid; m.Lead[i] = mid; m.Trail[i] = b0; }
+            else { m.Lead[i - 1] = b0; m.Trail[i - 1] = mid; m.Lead[i] = mid; m.Trail[i] = b1; }
+            has[i] = 1;
+            rtl[i] = rtl[i - 1];
+        }
+        return m;
+    }
+
+    float UIContext::BidiLine::CaretX(size_t byteInLine) const {
+        const size_t n = Lead.size();
+        if (n == 0) return 0.0f;
+        const size_t k = (size_t)(std::lower_bound(Bytes.begin(), Bytes.end(), byteInLine) - Bytes.begin());
+        return k < n ? Lead[k] : Trail[n - 1];   // before a character: its leading edge; at the end: the last one's trailing
+    }
+
+    size_t UIContext::BidiLine::Nearest(float x) const {
+        size_t best = 0;
+        float bestD = FLT_MAX;
+        for (size_t k = 0; k < Bytes.size(); k++) {
+            const float d = std::abs(CaretX(Bytes[k]) - x);
+            if (d < bestD) { bestD = d; best = Bytes[k]; }
+        }
+        return best;
     }
 
     // ------------------------------------------------------------------ emitting
@@ -670,9 +761,16 @@ namespace Engine {
             const float boxW = width > 0.0f ? width : maxW;
             for (size_t l = 0; l < lines.size(); l++) {
                 const bool rtlLine = bidi && !lines[l].empty() && paraDir[lines[l][0]] == TextShaping::Direction::RightToLeft;
-                const int align = rtlLine && o.Align == 0 ? 2 : o.Align;     // the start of a right-to-left line is its right
+                // the start of a right-to-left line is its right (in a mirrored panel, mirroring does that)
+                const int align = rtlLine && o.Align == 0 && !m_MirrorNow ? 2 : o.Align;
                 float cx = x + (boxW - widths[l]) * 0.5f * (float)align;
                 const float cy = y + lineH * (float)l + (lineH - size) * 0.5f;
+                // in a mirrored panel a line moves as one (its runs keep their order)
+                if (m_MirrorNow && m_Out) m_Rigid.push_back(Rigid{ m_Out->size(), SIZE_MAX, cx, widths[l] });
+                struct LineEnd {
+                    UIContext& U; bool On;
+                    ~LineEnd() { if (On && U.m_Out) U.m_Rigid.back().End = U.m_Out->size(); }
+                } lineEnd{ *this, m_MirrorNow && m_Out != nullptr };
                 if (bidi) {
                     // the line's characters in display order, then runs of one style left to right
                     std::string logical;
@@ -743,7 +841,12 @@ namespace Engine {
         float h = o.H, w = o.W;
         if (autoH) { auto it = m_PanelHeight.find(id); h = it != m_PanelHeight.end() ? it->second : 0.0f; }
         if (autoW) { auto it = m_PanelWidth.find(id); w = it != m_PanelWidth.end() ? it->second : 0.0f; }
-        Rect r{ o.X * m_VW - w * o.Pivot.x, o.Y * kUnitH - h * o.Pivot.y, w, h };
+        // right to left: mirrored (its anchor too, unless MirrorPlace is off)
+        if (!UIDirKnown(o.Dir)) throw std::runtime_error("ui panel '" + id + "': unknown dir '" + o.Dir + "' (auto, ltr, rtl)");
+        const bool mirror = o.Dir == "rtl" || (o.Dir != "ltr" && RightToLeft());
+        const float ax = mirror && o.MirrorPlace ? 1.0f - o.X : o.X;
+        const float pvx = mirror && o.MirrorPlace ? 1.0f - o.Pivot.x : o.Pivot.x;
+        Rect r{ ax * m_VW - w * pvx, o.Y * kUnitH - h * o.Pivot.y, w, h };
 
         Box b;
         b.K = Box::Kind::Panel;
@@ -788,6 +891,15 @@ namespace Engine {
         const float alpha = o.Alpha >= 0.0f ? o.Alpha : (image.empty() ? Theme.PanelAlpha : 1.0f);   // framed: opaque
         EmitFrame(r, color, alpha, image, slice, Theme.Rounding);
         if (m_Out) for (size_t i = before; i < m_Out->size(); i++) b.Patch.push_back(i);
+        b.Mirror = mirror;
+        b.OuterMirror = m_MirrorNow;
+        b.OuterAxis = m_MirrorAxis;
+        b.OuterPX = m_PX;
+        b.OuterRigid = std::move(m_Rigid);
+        m_Rigid.clear();
+        m_MirrorNow = mirror;
+        m_MirrorAxis = mirror ? 2.0f * r.X + r.W : 0.0f;   // (an auto-width panel: last frame's width)
+        m_PX = mirror ? m_MirrorAxis - m_RawPX : m_RawPX;    // the pointer as the panel lays out (unmirrored)
         m_Stack.push_back(std::move(b));
         if (!m_Inert) m_Panels.emplace_back(id, r);   // a closing panel takes no hover (what is under it gets it)
 
@@ -847,13 +959,53 @@ namespace Engine {
         for (auto& [id, r] : m_Panels) if (id == b.Id) m_Last = r;   // ui.last_rect() after end_panel: the panel
         m_LastId.clear();
         m_Inert = false;
+        // right to left: back to what was in effect outside the panel
+        const float axis = 2.0f * b.Outer.X + (b.AutoW ? m_PanelWidth[b.Id] : b.Outer.W);
+        std::vector<Rigid> rigid = std::move(m_Rigid);
+        m_Rigid = std::move(b.OuterRigid);
+        m_MirrorNow = b.OuterMirror;
+        m_MirrorAxis = b.OuterAxis;
+        m_PX = b.OuterPX;
         if (!m_Out || b.FirstItem > m_Out->size()) return;
         if (b.Discard) { m_Out->resize(b.FirstItem); return; }   // closed: nothing drawn
-        if (!b.Animated) return;
+        if (b.Mirror) MirrorItems(b.FirstItem, axis, rigid);   // (first: the rigid groups are in layout units)
+        if (b.Animated) PanelFx(b);
+    }
+
+    void UIContext::MirrorItems(size_t first, float axis, const std::vector<Rigid>& rigid) {
+        // Every item reflected about the panel's middle (axis = its left + right), except the rigid groups (text
+        // lines, text fields), which move as a whole to where their box is reflected. Text items are anchored by
+        // their alignment, so left becomes right.
+        const float A = axis / m_VW;
+        std::vector<float> shift(m_Out->size() - first, std::nanf(""));
+        for (const Rigid& g : rigid)
+            for (size_t i = std::max(g.First, first); i < g.End && i < m_Out->size(); i++)
+                shift[i - first] = (axis - 2.0f * g.X - g.W) / m_VW;
+        for (size_t i = first; i < m_Out->size(); i++) {
+            ScriptUIItem& it = (*m_Out)[i];
+            const float dx = shift[i - first];
+            if (!std::isnan(dx)) { if (it.Kind != ScriptUIItem::Type::ClipPop) it.X += dx; continue; }
+            switch (it.Kind) {
+            case ScriptUIItem::Type::ClipPop: break;
+            case ScriptUIItem::Type::Text: it.X = A - it.X; it.Align = 2 - it.Align; break;
+            case ScriptUIItem::Type::Map:
+            case ScriptUIItem::Type::Shape: it.X = A - it.X; break;
+            default: it.X = A - it.X - it.W; break;
+            }
+        }
+        for (NavItem& n : m_NavItems)            // the focusable widgets: where they are on screen
+            if (n.OutIndex >= first) {
+                n.R.X = axis - n.R.X - n.R.W;
+                n.Mirrored = true;
+                if (n.Id == m_NavId) m_NavRect = n.R;
+            }
+    }
+
+    void UIContext::PanelFx(const Box& b) {
         // the transition: every item of the panel faded, moved and scaled about the panel's middle (0..1 of the view)
         const float w = b.AutoW ? m_PanelWidth[b.Id] : b.Outer.W, h = b.AutoH ? m_PanelHeight[b.Id] : b.Outer.H;
         const float cx = (b.Outer.X + w * 0.5f) / m_VW, cy = (b.Outer.Y + h * 0.5f) / kUnitH;
-        const float dx = b.FxDx / m_VW, dy = b.FxDy / kUnitH, s = b.FxScale;
+        const float dx = (b.Mirror ? -b.FxDx : b.FxDx) / m_VW, dy = b.FxDy / kUnitH, s = b.FxScale;
         for (size_t i = b.FirstItem; i < m_Out->size(); i++) {
             ScriptUIItem& it = (*m_Out)[i];
             it.Alpha *= b.FxAlpha;
@@ -1441,8 +1593,29 @@ namespace Engine {
             }
             return lines.empty() ? size_t(0) : lines.size() - 1;
         };
+        // Right-to-left text (TextShaping): a line's paragraph direction is its first strong letter's, else the
+        // panel's; such lines are shown shaped and in display order (BidiLine), right-aligned when right to left
+        auto paraRtl = [&](const std::string& t, size_t a) {
+            size_t ps = 0;
+            if (a > 0) { const size_t nl = t.rfind('\n', a - 1); if (nl != std::string::npos) ps = nl + 1; }
+            const size_t pe = t.find('\n', a);
+            const TextShaping::Direction d = TextShaping::FirstStrong(t.substr(ps, (pe == std::string::npos ? t.size() : pe) - ps));
+            return d == TextShaping::Direction::Neutral ? m_MirrorNow : d == TextShaping::Direction::RightToLeft;
+        };
+        auto mapOf = [&](const std::string& t, size_t a, size_t z) {
+            if (o.Password) return BidiLine{};
+            return MapLine(t.substr(a, z - a), size, paraRtl(t, a));
+        };
+        auto indent = [&](const BidiLine& m) { return m.Active && m.Rtl ? std::max(0.0f, inner.W - 2.0f - m.Width) : 0.0f; };
+        // The caret's x at byte c of the line [a, z), from the text's left edge (a right-to-left line's indent included)
+        auto xAt = [&](const std::string& t, size_t a, size_t z, size_t c) {
+            const BidiLine m = mapOf(t, a, z);
+            if (m.Active) return indent(m) + m.CaretX(c - a);
+            return o.Password ? Measure(std::string(CountCp(t.substr(0, c)), '*'), size, false) : Measure(t.substr(a, c - a), size, false);
+        };
         // The code point boundary of a line nearest to x (relative to the text's left edge)
         auto nearestIn = [&](const std::string& t, size_t from, size_t to, float x) {
+            if (const BidiLine m = mapOf(t, from, to); m.Active) return from + m.Nearest(x - indent(m));
             size_t best = from;
             float bestD = FLT_MAX;
             for (size_t i = from;; i = NextCp(t, i)) {
@@ -1473,13 +1646,16 @@ namespace Engine {
             }
             else if (hi < t.size()) hi = NextCp(t, hi);   // a space or a sign: just that one
         };
+        // the pointer over the field's own content: a mirrored panel moves the field without reflecting it
+        const float ipx = m_MirrorNow ? 2.0f * r.X + r.W - m_PX : m_PX;
+        const Rect physical{ m_MirrorNow ? m_MirrorAxis - r.X - r.W : r.X, r.Y, r.W, r.H };   // where it is on screen
         if (hovered && m_Pressed) {
             const bool again = focused && m_LastClickId == id && m_Time - m_LastClickTime < 0.4f
                 && std::abs(m_PX - m_LastClickX) < 5.0f && std::abs(m_PY - m_LastClickY) < 5.0f;
             if (!focused) { TakeFocus(id, text, false); focused = true; if (o.Keyboard == 1) OpenOsk(id, false); }
             m_PressOnFocus = true;
             m_ActiveId = id;
-            m_Caret = m_Anchor = caretAt(m_PX, m_PY);
+            m_Caret = m_Anchor = caretAt(ipx, m_PY);
             m_CaretPx = -1.0f;
             m_Blink = 0.0f;
             m_WordDrag = false;
@@ -1491,7 +1667,7 @@ namespace Engine {
             else { m_LastClickId = id; m_LastClickTime = m_Time; m_LastClickX = m_PX; m_LastClickY = m_PY; }
         }
         else if (focused && m_ActiveId == id && m_Down && !m_WordDrag) {   // dragging selects
-            m_Caret = caretAt(m_PX, m_PY);
+            m_Caret = caretAt(ipx, m_PY);
         }
 
         // The on-screen keyboard: where it goes (under the field, else above it), presses by pointer and by pad
@@ -1499,13 +1675,13 @@ namespace Engine {
         if (focused && m_OskId == id) {
             float y = r.Y + r.H + 8.0f;
             if (y + kOskH > kUnitH - 4.0f) y = std::max(4.0f, r.Y - kOskH - 8.0f);
-            const float x = std::clamp(r.X + r.W * 0.5f - kOskW * 0.5f, 4.0f, std::max(4.0f, m_VW - kOskW - 4.0f));
-            m_OskPanel = Rect{ x, y, kOskW, kOskH };
-            if (m_Pressed && m_Inside && m_OskPanel.Contains(m_PX, m_PY)) {
+            const float x = std::clamp(physical.X + r.W * 0.5f - kOskW * 0.5f, 4.0f, std::max(4.0f, m_VW - kOskW - 4.0f));
+            m_OskPanel = Rect{ x, y, kOskW, kOskH };   // (drawn by EndFrame, on screen: never mirrored)
+            if (m_Pressed && m_Inside && m_OskPanel.Contains(m_RawPX, m_PY)) {
                 m_PressOnFocus = true;            // a press on the keyboard keeps the field typing
                 m_OskNav = false;
                 for (int i = 0; i < (int)std::size(kOskKeys); i++)
-                    if (OskKeyRect(i).Contains(m_PX, m_PY)) { OskPress(i, multi, events); break; }
+                    if (OskKeyRect(i).Contains(m_RawPX, m_PY)) { OskPress(i, multi, events); break; }
             }
             if (m_OskConfirm) { m_OskNav = true; OskPress(OskKeyAt(m_OskRow, m_OskCol), multi, events); }
             m_OskConfirm = false;
@@ -1543,7 +1719,7 @@ namespace Engine {
             auto moveLine = [&](int dir, bool extend) {
                 const auto lines = layoutLines(s);
                 const size_t li = lineOf(lines, m_Caret);
-                if (m_CaretPx < 0.0f) m_CaretPx = Measure(s.substr(lines[li].first, m_Caret - lines[li].first), size, false);
+                if (m_CaretPx < 0.0f) m_CaretPx = xAt(s, lines[li].first, lines[li].second, m_Caret);
                 const float keep = m_CaretPx;
                 if (dir < 0 && li == 0) moveTo(0, extend);
                 else if (dir > 0 && li + 1 >= lines.size()) moveTo(s.size(), extend);
@@ -1556,13 +1732,16 @@ namespace Engine {
 
             for (const TextEvent& e : events) {
                 if (m_FocusId != id) break;           // Enter / Escape / Tab let go: the rest isn't ours
+                if (!m_Preedit.empty() && e.Char == 0) continue;   // keys the IME is using for its composition
                 m_Blink = 0.0f;
                 if (e.Char != 0) {
                     if (!(e.Mods & (Mod::Control | Mod::Super))) { insert(EncodeCp(e.Char)); m_CaretPx = -1.0f; }
                     continue;
                 }
                 const bool shift = (e.Mods & Mod::Shift) != 0, ctrl = (e.Mods & Mod::Control) != 0;
-                switch (e.Key) {
+                int key = e.Key;                      // in right-to-left text Left goes on (forwards) and Right back
+                if ((key == K::Left || key == K::Right) && !o.Password && paraRtl(s, m_Caret)) key = key == K::Left ? K::Right : K::Left;
+                switch (key) {
                 case K::Backspace:
                     if (!deleteSel() && m_Caret > 0) {
                         const size_t from = ctrl ? WordLeft(s, m_Caret) : PrevCp(s, m_Caret);
@@ -1634,6 +1813,7 @@ namespace Engine {
         if (focused) m_EditReturned = res.Text;
 
         // Drawing: box, then (clipped to the inside) the selection, the text or hint, the caret
+        const size_t firstItem = m_Out ? m_Out->size() : 0;   // (a mirrored panel moves all of it as one)
         const float alpha = o.Disabled ? 0.5f : 0.95f;
         ScriptUIItem& f = Emit(ScriptUIItem::Type::Rect, r.X, r.Y, r.W, r.H);
         f.Color = hovered && !focused ? glm::mix(Theme.SlotColor, glm::vec3(1.0f), 0.05f) : Theme.SlotColor;
@@ -1645,21 +1825,66 @@ namespace Engine {
         else if (hovered) { b.Color = glm::vec3(1.0f);   b.Alpha = 0.4f; b.Thickness = 1.5f; }
         else              { b.Color = Theme.BorderColor; b.Alpha = (Theme.BorderAlpha + 0.08f) * alpha; }
 
-        const std::string& shown = focused ? s : res.Text;
+        // What is shown: the text, with an IME composition at the caret (underlined; the caret at its cursor)
+        std::string shown = focused ? s : res.Text;
+        size_t dCaret = 0, dAnchor = 0, preA = 0, preZ = 0;
         if (focused) {
             m_Caret = std::min(m_Caret, s.size());
             m_Anchor = std::min(m_Anchor, s.size());
+            dCaret = m_Caret;
+            dAnchor = m_Anchor;
+            if (!m_Preedit.empty() && !o.Password) {
+                shown.insert(m_Caret, m_Preedit);
+                preA = m_Caret;
+                preZ = m_Caret + m_Preedit.size();
+                size_t c = preA;
+                for (int k = 0; k < m_PreeditCursor && c < preZ; k++) c = NextCp(shown, c);
+                dCaret = dAnchor = c;
+            }
         }
         const Rect clip = Clip();
         const float x0 = std::max(clip.X, inner.X), y0 = std::max(clip.Y, inner.Y);
         const float x1 = std::min(clip.X + clip.W, inner.X + inner.W), y1 = std::min(clip.Y + clip.H, inner.Y + inner.H);
         const Rect in{ x0, y0, std::max(0.0f, x1 - x0), std::max(0.0f, y1 - y0) };
         const bool blink = focused && std::fmod(m_Blink, 1.06f) < 0.53f;
+        const size_t lo = focused ? std::min(dCaret, dAnchor) : 0, hi = focused ? std::max(dCaret, dAnchor) : 0;
+        // The spans (x from, x to; from the text's left edge) of the bytes [from, to) of the line [a, z): one, or
+        // several where right-to-left and left-to-right runs meet
+        std::vector<std::pair<float, float>> spans;
+        auto spansOf = [&](size_t a, size_t z, size_t from, size_t to) {
+            spans.clear();
+            from = std::max(from, a);
+            to = std::min(to, z);
+            if (from >= to) return;
+            const BidiLine m = mapOf(shown, a, z);
+            if (!m.Active) { spans.push_back({ xAt(shown, a, z, from), xAt(shown, a, z, to) }); return; }
+            const float off = indent(m);
+            for (size_t k = 0; k + 1 < m.Bytes.size(); k++) {
+                const size_t at = a + m.Bytes[k];
+                if (at < from || at >= to) continue;
+                const float s0 = off + std::min(m.Lead[k], m.Trail[k]), s1 = off + std::max(m.Lead[k], m.Trail[k]);
+                bool merged = false;
+                for (auto& sp : spans) {
+                    if (std::abs(sp.second - s0) < 0.5f) { sp.second = s1; merged = true; break; }
+                    if (std::abs(sp.first - s1) < 0.5f) { sp.first = s0; merged = true; break; }
+                }
+                if (!merged) spans.push_back({ s0, s1 });
+            }
+        };
+        // a hint in a right-to-left language lines up on the right
+        auto drawHint = [&](float y) {
+            const std::string hint = TextShaping::HasRtl(o.Hint) ? TextShaping::Visual(o.Hint) : o.Hint;
+            const TextShaping::Direction d = TextShaping::FirstStrong(o.Hint);
+            const bool right = d == TextShaping::Direction::RightToLeft || (d == TextShaping::Direction::Neutral && m_MirrorNow);
+            const float hw = Measure(hint, size, false);
+            EmitText(hint, right ? inner.X + std::max(0.0f, inner.W - 2.0f - hw) : inner.X, y, size, Theme.MutedColor, 0.8f, false, false);
+        };
+        float caretPx = inner.X, caretPy = inner.Y;   // where the caret is (the IME's candidates go there)
 
         if (multi) {
             const auto lines = layoutLines(shown);
             const float contentH = lines.size() * lineH;
-            const size_t caretLine = focused ? lineOf(lines, m_Caret) : 0;
+            const size_t caretLine = focused ? lineOf(lines, dCaret) : 0;
             if (hovered && m_Wheel != 0.0f && contentH > inner.H) { scrollY -= m_Wheel * lineH * 3.0f; m_Wheel = 0.0f; }
             if (focused && (!events.empty() || m_Pressed || m_Down)) {   // keep the caret's line in view after typing / clicks
                 const float top = caretLine * lineH;
@@ -1669,29 +1894,44 @@ namespace Engine {
             scrollY = std::clamp(scrollY, 0.0f, std::max(0.0f, contentH - inner.H));
             Emit(ScriptUIItem::Type::ClipPush, in.X, in.Y, in.W, in.H);
             m_Clips.push_back(in);
-            const size_t lo = focused ? std::min(m_Caret, m_Anchor) : 0, hi = focused ? std::max(m_Caret, m_Anchor) : 0;
             for (size_t i = 0; i < lines.size(); i++) {
                 const float ly = inner.Y + i * lineH - scrollY;
                 if (ly + lineH < in.Y || ly > in.Y + in.H) continue;
                 const auto [a, z] = lines[i];
                 if (lo < hi && hi > a && lo <= z) {   // the selected part of this line (a newline inside it shows as a sliver)
-                    const size_t sa = std::max(lo, a), sz = std::min(hi, z);
-                    const float xa = Measure(shown.substr(a, sa - a), size, false);
-                    float xz = Measure(shown.substr(a, sz - a), size, false);
-                    if (hi > z && z < shown.size() && shown[z] == '\n') xz += size * 0.3f;
-                    ScriptUIItem& sel = Emit(ScriptUIItem::Type::Rect, inner.X + xa, ly, std::max(0.0f, xz - xa), lineH);
-                    sel.Color = Theme.AccentColor;
-                    sel.Alpha = 0.55f;
+                    spansOf(a, z, lo, hi);
+                    if (hi > z && z < shown.size() && shown[z] == '\n') {
+                        const float e = xAt(shown, a, z, z);
+                        spans.push_back({ e, e + size * 0.3f });
+                    }
+                    for (const auto& [s0, s1] : spans) {
+                        ScriptUIItem& sel = Emit(ScriptUIItem::Type::Rect, inner.X + s0, ly, std::max(0.0f, s1 - s0), lineH);
+                        sel.Color = Theme.AccentColor;
+                        sel.Alpha = 0.55f;
+                    }
                 }
-                if (z > a) EmitText(shown.substr(a, z - a), inner.X, ly + (lineH - size) * 0.5f, size, Theme.TextColor, o.Disabled ? 0.6f : 1.0f, false, false);
+                if (preA < preZ) {                    // the IME composition: underlined
+                    spansOf(a, z, preA, preZ);
+                    for (const auto& [s0, s1] : spans) {
+                        ScriptUIItem& u = Emit(ScriptUIItem::Type::Rect, inner.X + s0, ly + lineH - 3.0f, std::max(1.0f, s1 - s0), 1.5f);
+                        u.Color = Theme.TextColor;
+                    }
+                }
+                if (z > a) {
+                    const BidiLine m = mapOf(shown, a, z);
+                    EmitText(m.Active ? m.Visual : shown.substr(a, z - a), inner.X + indent(m), ly + (lineH - size) * 0.5f, size,
+                        Theme.TextColor, o.Disabled ? 0.6f : 1.0f, false, false);
+                }
             }
-            if (shown.empty() && !o.Hint.empty())
-                EmitText(o.Hint, inner.X, inner.Y + (lineH - size) * 0.5f, size, Theme.MutedColor, 0.8f, false, false);
-            if (blink) {
+            if (shown.empty() && !o.Hint.empty()) drawHint(inner.Y + (lineH - size) * 0.5f);
+            if (focused) {
                 const auto& L = lines[caretLine];
-                const float cx = Measure(s.substr(L.first, m_Caret - L.first), size, false);
-                ScriptUIItem& caret = Emit(ScriptUIItem::Type::Rect, inner.X + cx, inner.Y + caretLine * lineH - scrollY, 1.5f, lineH);
-                caret.Color = Theme.TextColor;
+                caretPx = inner.X + xAt(shown, L.first, L.second, dCaret);
+                caretPy = inner.Y + caretLine * lineH - scrollY;
+                if (blink) {
+                    ScriptUIItem& caret = Emit(ScriptUIItem::Type::Rect, caretPx, caretPy, 1.5f, lineH);
+                    caret.Color = Theme.TextColor;
+                }
             }
             // a scroll bar when the text is taller than the box
             if (contentH > inner.H + 0.5f) {
@@ -1706,12 +1946,13 @@ namespace Engine {
             m_Clips.pop_back();
         }
         else {
-            const std::string full = o.Password ? std::string(CountCp(shown), '*') : shown;
-            const float fullW = Measure(full, size, false);
+            const BidiLine m = mapOf(shown, 0, shown.size());
+            const std::string full = o.Password ? std::string(CountCp(shown), '*') : m.Active ? m.Visual : shown;
+            const float fullW = m.Active ? m.Width : Measure(full, size, false);
             float scroll = 0.0f;
             float caretX = 0.0f;
             if (focused) {                            // keep the caret in view
-                caretX = Measure(display(m_Caret), size, false);
+                caretX = xAt(shown, 0, shown.size(), dCaret);
                 if (caretX - m_ScrollX > inner.W - 2.0f) m_ScrollX = caretX - inner.W + 2.0f;
                 if (caretX - m_ScrollX < 0.0f) m_ScrollX = caretX;
                 m_ScrollX = std::clamp(m_ScrollX, 0.0f, std::max(0.0f, fullW - inner.W + 2.0f));
@@ -1720,23 +1961,40 @@ namespace Engine {
             Emit(ScriptUIItem::Type::ClipPush, in.X, in.Y, in.W, in.H);
             m_Clips.push_back(in);
             const float textY = r.Y + (h - size) * 0.5f;
-            if (focused && m_Caret != m_Anchor) {
-                const float a = Measure(display(std::min(m_Caret, m_Anchor)), size, false);
-                const float c = Measure(display(std::max(m_Caret, m_Anchor)), size, false);
-                ScriptUIItem& sel = Emit(ScriptUIItem::Type::Rect, inner.X - scroll + a, r.Y + (h - lineH) * 0.5f, c - a, lineH);
-                sel.Color = Theme.AccentColor;
-                sel.Alpha = 0.55f;
+            if (focused && lo < hi) {
+                spansOf(0, shown.size(), lo, hi);
+                for (const auto& [s0, s1] : spans) {
+                    ScriptUIItem& sel = Emit(ScriptUIItem::Type::Rect, inner.X - scroll + s0, r.Y + (h - lineH) * 0.5f, s1 - s0, lineH);
+                    sel.Color = Theme.AccentColor;
+                    sel.Alpha = 0.55f;
+                }
+            }
+            if (preA < preZ) {                        // the IME composition: underlined
+                spansOf(0, shown.size(), preA, preZ);
+                for (const auto& [s0, s1] : spans) {
+                    ScriptUIItem& u = Emit(ScriptUIItem::Type::Rect, inner.X - scroll + s0, r.Y + (h + lineH) * 0.5f - 3.0f, std::max(1.0f, s1 - s0), 1.5f);
+                    u.Color = Theme.TextColor;
+                }
             }
             if (!full.empty())
-                EmitText(full, inner.X - scroll, textY, size, Theme.TextColor, o.Disabled ? 0.6f : 1.0f, false, false);
+                EmitText(full, inner.X - scroll + indent(m), textY, size, Theme.TextColor, o.Disabled ? 0.6f : 1.0f, false, false);
             else if (!o.Hint.empty())
-                EmitText(o.Hint, inner.X, textY, size, Theme.MutedColor, 0.8f, false, false);
+                drawHint(textY);
+            caretPx = inner.X - scroll + caretX;
+            caretPy = r.Y + (h - lineH) * 0.5f;
             if (blink) {
-                ScriptUIItem& caret = Emit(ScriptUIItem::Type::Rect, inner.X - scroll + caretX, r.Y + (h - lineH) * 0.5f, 1.5f, lineH);
+                ScriptUIItem& caret = Emit(ScriptUIItem::Type::Rect, caretPx, caretPy, 1.5f, lineH);
                 caret.Color = Theme.TextColor;
             }
             Emit(ScriptUIItem::Type::ClipPop, 0, 0, 0, 0);
             m_Clips.pop_back();
+        }
+        if (m_MirrorNow && m_Out) m_Rigid.push_back(Rigid{ firstItem, m_Out->size(), r.X, r.W });
+        if (focused) {                                // the IME: its candidates by the caret, on screen
+            m_ImeWanted = true;
+            m_ImeX = caretPx + (physical.X - r.X);
+            m_ImeY = caretPy;
+            m_ImeH = lineH;
         }
         if (nav && !focused) NavRing(r);
 
@@ -2000,7 +2258,7 @@ namespace Engine {
             }
             else {
                 int dx = (press[3] ? 1 : 0) - (press[2] ? 1 : 0), dy = (press[1] ? 1 : 0) - (press[0] ? 1 : 0);
-                if (cur->Kind == NavKind::Slider && dx != 0) { m_NavAdjust = dx; dx = 0; }
+                if (cur->Kind == NavKind::Slider && dx != 0) { m_NavAdjust = cur->Mirrored ? -dx : dx; dx = 0; }   // (mirrored: its low end is right)
                 if (dx != 0 && dy != 0) dx = 0;  // one axis at a time
                 if (dx != 0 || dy != 0) {
                     const std::string to = NavMove(dx, dy);
@@ -2078,7 +2336,9 @@ namespace Engine {
 
     // ------------------------------------------------------------------ queries
     void UIContext::LastRect(float& x, float& y, float& w, float& h) const {
-        x = m_Last.X / m_VW; y = m_Last.Y / kUnitH; w = m_Last.W / m_VW; h = m_Last.H / kUnitH;
+        // (in a mirrored panel: where it will be drawn; an auto-width panel uses last frame's width)
+        x = (m_MirrorNow ? m_MirrorAxis - m_Last.X - m_Last.W : m_Last.X) / m_VW;
+        y = m_Last.Y / kUnitH; w = m_Last.W / m_VW; h = m_Last.H / kUnitH;
     }
 
     bool UIContext::WantsMouse() const {

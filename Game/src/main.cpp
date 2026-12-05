@@ -387,6 +387,7 @@ public:
         using namespace Engine;
         ImDrawList* dl = ImGui::GetBackgroundDrawList();
         const ImVec2 size = ImGui::GetIO().DisplaySize;
+        Input::SetImeCaret(false);         // (set below while a script text field has the focus)
 
         if (!m_Error.empty()) {
             std::vector<ScriptUIItem> lines(2);
@@ -404,6 +405,10 @@ public:
         // The rendered frame fills the window (GL textures are bottom-up, so flip V)
         dl->AddImage((ImTextureID)(intptr_t)m_Renderer->GetOutput(), ImVec2(0, 0), size, ImVec2(0, 1), ImVec2(1, 0));
         DrawScriptUI(dl, m_Fonts, m_Session->Scripts().UIItems(), ImVec2(0, 0), size, &m_UITextures);
+        {
+            float x, y, h;                 // the IME's candidates by the focused field's caret (window pixels)
+            if (!m_Paused && m_Session->Scripts().ImeCaret(x, y, h)) Input::SetImeCaret(true, x * size.x, y * size.y, h * size.y);
+        }
         if (m_LoadAlpha > 0.0f)       // a level change waiting for its files, or just entered (project.json "loadingScreen")
             DrawLoadingScreen(dl, m_Fonts, m_Session->GetLoadingScreen(), m_LoadAlpha, m_LoadProgress, ImVec2(0, 0), size, &m_UITextures);
 

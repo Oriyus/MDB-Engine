@@ -24,10 +24,14 @@ namespace Engine::TextShaping {
     // The first strong character's direction (Neutral when there is none: digits, punctuation)
     Direction FirstStrong(const std::string& utf8);
     // Arabic letters into their joined forms (logical order kept)
-    std::string ShapeArabic(const std::string& utf8);
+    // `source` (optional): for each code point of the result, the code point of the input it came from (a lam + alef
+    // ligature comes from the lam; the alef then has no glyph of its own)
+    std::string ShapeArabic(const std::string& utf8, std::vector<int>* source = nullptr);
     // Display order of one line (no '\n') in a paragraph of the given direction (Neutral: auto from the line itself).
     // `order` (optional): for each display position, the index of the logical code point shown there.
-    std::string VisualLine(const std::string& utf8, Direction paragraph = Direction::Neutral, std::vector<int>* order = nullptr);
+    // `levels` (optional): each logical code point's embedding level (odd = shown right to left)
+    std::string VisualLine(const std::string& utf8, Direction paragraph = Direction::Neutral, std::vector<int>* order = nullptr,
+        std::vector<int>* levels = nullptr);
     // Both, for every line of a text: what to draw
     std::string Visual(const std::string& utf8, Direction paragraph = Direction::Neutral);
 

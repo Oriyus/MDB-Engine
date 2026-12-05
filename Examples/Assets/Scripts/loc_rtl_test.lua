@@ -25,9 +25,9 @@ local shalomRev = "\u{5DD}\u{5D5}\u{5DC}\u{5E9}"
 local frame, stage = 0, 0
 local arItems, enItems, longItems
 
-local function panel(id, text, w)
+local function panel(id, text, w, dir)
     local n0 = ui.drawn_count()
-    ui.begin_panel(id, { x = 0.5, y = 0.5, w = w or 500, h = 300 })
+    ui.begin_panel(id, { x = 0.5, y = 0.5, w = w or 500, h = 300, dir = dir })
     ui.label(text)
     ui.end_panel()
     local out = {}
@@ -71,7 +71,7 @@ function on_update(self, dt)
     elseif stage == 1 then
         -- laid-out labels: right-to-left text starts at the right
         arItems = panel("rtl_ar", "{@menu.resume}")
-        enItems = panel("rtl_en", "Resume")
+        enItems = panel("rtl_en", "Resume", nil, "ltr")   -- (Arabic mirrors "auto" panels: this one stays left to right)
         longItems = panel("rtl_long", "{@test.long}", 260)
         if frame > 5 then stage = 2 end
     elseif stage == 2 then
