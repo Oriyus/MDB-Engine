@@ -898,7 +898,14 @@
     "align": "local",
     "minDistance": 0.04
    }
-  }
+  },
+  { "id": 7303000000000000020, "name": "Chimney Smoke", "transform": { "position": [1.5, 0.2, -7], "rotation": [0, 0, 0], "scale": [1, 1, 1] },
+   "particles": { "emitting": true, "rate": 120, "maxParticles": 2000, "lifetime": [6, 8], "speed": [0.5, 1.0], "direction": [0.15, 1, 0],
+    "spread": 18, "shape": 1, "shapeSize": [0.5, 0.5, 0.5], "drag": 0.25, "size": [0.6, 0.9], "endSize": 3.5, "spinSpeed": [-20, 20],
+    "startColor": [0.42, 0.42, 0.44, 0.75], "endColor": [0.7, 0.7, 0.72, 0], "emission": 1, "additive": false, "softness": 0.5, "fadeIn": 0.6,
+    "gpu": true, "turbulence": 0.8, "turbulenceScale": 2.5, "lit": 1 } },
+  { "id": 7303000000000000021, "name": "Smoke Lamp", "transform": { "position": [2.6, 1.0, -6.2], "rotation": [0, 0, 0], "scale": [1, 1, 1] },
+   "pointLight": { "color": [1.0, 0.45, 0.15], "intensity": 4.0, "castShadows": false, "range": 7.0 } }
  ],
  "settings": {
   "camera": {

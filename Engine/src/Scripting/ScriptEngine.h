@@ -65,6 +65,8 @@ namespace Engine {
         // What a client takes along when the host moves everyone to another level (net.follow_carry)
         virtual void SetNetFollowCarry(const std::vector<uint64_t>& ids) { (void)ids; }
         virtual bool ChangingLevel() const { return false; }   // inside a level change's Stop / Start (test peers stay)
+        // The last finished picture, scaled down (as save thumbnails: rows bottom first, RGBA8); false = none
+        virtual bool ScreenPixels(std::vector<uint8_t>& rgba, int& width, int& height) { (void)rgba; (void)width; (void)height; return false; }
     };
 
     // What video.* reaches: the Game app implements it (window and renderer; saved in the player's settings file).

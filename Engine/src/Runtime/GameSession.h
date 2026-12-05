@@ -111,6 +111,9 @@ namespace Engine {
         void SetNetSendRate(float hz) override;
         void SetNetFollowCarry(const std::vector<uint64_t>& ids) override { m_NetFollowCarry = ids; }
         bool ChangingLevel() const override { return m_LevelChanging; }
+        bool ScreenPixels(std::vector<uint8_t>& rgba, int& width, int& height) override {
+            return m_Thumbnail && m_Thumbnail(rgba, width, height) && width > 0 && height > 0;
+        }
 
         // Point `camera` at the scene's primary CameraComponent (or the first one), with the given
         // aspect ratio. False if the scene has no camera entity.

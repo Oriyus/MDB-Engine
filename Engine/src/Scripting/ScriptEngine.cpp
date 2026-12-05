@@ -1572,6 +1572,9 @@ namespace Engine {
                     pe.Stretch = std::max(0.0f, t.get<sol::optional<float>>("stretch").value_or(pe.Stretch));
                     pe.Collide = t.get<sol::optional<bool>>("collide").value_or(pe.Collide);
                     pe.Bounce = std::clamp(t.get<sol::optional<float>>("bounce").value_or(pe.Bounce), 0.0f, 1.0f);
+                    if (sol::object lit = t["lit"]; lit.valid())     // a number 0..1, or true / false
+                        pe.Lit = lit.is<bool>() ? (lit.as<bool>() ? 1.0f : 0.0f) : std::clamp(lit.as<float>(), 0.0f, 1.0f);
+                    pe.GpuSort = t.get<sol::optional<bool>>("sort").value_or(pe.GpuSort);
                     // ranges: { min, max } or one number
                     auto range = [&](const char* key, glm::vec2& out) {
                         sol::object o = t[key];
@@ -1995,7 +1998,7 @@ namespace Engine {
                 "atlas_largest", c.AtlasLargest, "atlas_used", c.AtlasUsed / 1000.0,
                 "sun_cascades", c.SunCascades, "sun_cascades_drawn", c.SunCascadesDrawn,
                 "probes", c.Probes, "probe_bakes", c.ProbeBakes, "probe_cache_loads", c.ProbeCacheLoads,
-                "light_volumes", c.LightVolumes, "light_volume_points", c.LightVolumePoints, "sky_bakes", c.SkyBakes, "gpu_particles", c.GpuParticles, "trails", c.Trails, "parallax_parts", c.ParallaxParts, "impostors", c.Impostors, "clouds", c.Clouds, "cloud_shadows", c.CloudShadows, "caustic_volumes", c.CausticVolumes,
+                "light_volumes", c.LightVolumes, "light_volume_points", c.LightVolumePoints, "sky_bakes", c.SkyBakes, "gpu_particles", c.GpuParticles, "trails", c.Trails, "parallax_parts", c.ParallaxParts, "impostors", c.Impostors, "sorted_emitters", c.SortedEmitters, "lit_particles", c.LitParticles, "clouds", c.Clouds, "cloud_shadows", c.CloudShadows, "caustic_volumes", c.CausticVolumes,
                 "occlusion_tested", c.OcclusionTested, "occlusion_culled", c.OcclusionCulled,
                 "occlusion_phase0", c.OcclusionPhase0, "occlusion_phase1", c.OcclusionPhase1,
                 "shadow_casters_tested", c.ShadowCastersTested, "shadow_casters_culled", c.ShadowCastersCulled,
@@ -2771,7 +2774,22 @@ namespace Engine {
             "bounce", sol::property(
                 [](const ParticlesRef& p) { return p.E.Get<ParticleEmitterComponent>().Bounce; },
                 [](const ParticlesRef& p, float v) { p.E.Get<ParticleEmitterComponent>().Bounce = std::clamp(v, 0.0f, 1.0f); }),
+            "lit", sol::property(
+                [](const ParticlesRef& p) { return p.E.Get<ParticleEmitterComponent>().Lit; },
+                [](const ParticlesRef& p, sol::object v) {
+                    p.E.Get<ParticleEmitterComponent>().Lit = v.is<bool>() ? (v.as<bool>() ? 1.0f : 0.0f) : std::clamp(v.as<float>(), 0.0f, 1.0f);
+                }),
+            "sort", sol::property(                           // GPU "over" emitters: back to front (CPU ones always are)
+                [](const ParticlesRef& p) { return p.E.Get<ParticleEmitterComponent>().GpuSort; },
+                [](const ParticlesRef& p, bool v) { p.E.Get<ParticleEmitterComponent>().GpuSort = v; }),
             "on_gpu", sol::readonly_property([](const ParticlesRef& p) { return p.E.Get<ParticleEmitterComponent>().Gpu && GpuParticlesAvailable(); }),
+            // tests: the last sorted GPU draw read back: { count, back_to_front, farthest, nearest } (nil: not sorted)
+            "gpu_order", [this](const ParticlesRef& p) -> sol::object {
+                GpuParticleOrder o;
+                if (!ReadGpuParticleOrder(p.E.Get<ParticleEmitterComponent>(), o)) return sol::make_object(*Lua, sol::lua_nil);
+                return sol::make_object(*Lua, Lua->create_table_with("count", o.Count, "back_to_front", o.BackToFront,
+                    "farthest", o.Farthest, "nearest", o.Nearest));
+            },
             "burst", [](const ParticlesRef& p, sol::optional<int> n) {
                 auto& pe = p.E.Get<ParticleEmitterComponent>();
                 pe.PendingBurst += std::max(0, n.value_or(pe.Burst > 0 ? pe.Burst : 20));
@@ -4257,6 +4275,24 @@ namespace Engine {
         // is in front of the camera and inside the view, and its depth (metres along the view direction).
         // Behind the camera x, y are nil. Health bars and floating text follow units with it.
         scene.set_function("view_aspect", [this]() { return ViewAspect; });   // width / height of the game view
+        // Tests: the mean colour (0..1, display values) of the last finished picture round (u, v) (0..1, top left),
+        // over a square size wide (share of the width, default 0.02); nil if the app gives no picture
+        scene.set_function("screen_color", [this](float u, float v, sol::optional<float> size) -> sol::optional<glm::vec3> {
+            std::vector<uint8_t> px;
+            int w = 0, h = 0;
+            if (!Host || !Host->ScreenPixels(px, w, h)) return sol::nullopt;
+            const int half = std::max(0, (int)(size.value_or(0.02f) * w * 0.5f));
+            const int cx = std::clamp((int)(u * w), 0, w - 1), cy = std::clamp((int)((1.0f - v) * h), 0, h - 1);
+            glm::dvec3 sum(0.0);
+            int n = 0;
+            for (int y = std::max(cy - half, 0); y <= std::min(cy + half, h - 1); y++)
+                for (int x = std::max(cx - half, 0); x <= std::min(cx + half, w - 1); x++) {
+                    const uint8_t* q = &px[((size_t)y * w + x) * 4];
+                    sum += glm::dvec3(q[0], q[1], q[2]);
+                    n++;
+                }
+            return glm::vec3(sum / (255.0 * std::max(n, 1)));
+        });
         scene.set_function("camera", [this]() -> sol::object {               // the camera the game is seen through (nil = none)
             entt::entity cam = entt::null;
             for (auto [e, c] : ActiveScene->Registry().view<CameraComponent>().each()) {

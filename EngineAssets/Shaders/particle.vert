@@ -26,6 +26,13 @@ layout(std430, binding = 2) readonly buffer Particles { Particle u_Particles[]; 
 Particle FetchParticle(int i) { return u_Particles[i]; }
 #endif
 
+// Lit emitters (u_Lit > 0): the light at the particle's middle (particle_light.glsl), mixed with its glow
+#define LIGHTS_NOISE_POS vec2(float(gl_InstanceID), 0.0)
+#include "lights.glsl"
+#include "cloud_shadow.glsl"
+#include "particle_light.glsl"
+uniform float u_Lit;           // 0: Color is final (emission in it); else Color = albedo, Extra.z = emission
+
 uniform mat4 u_ViewProjection;
 uniform vec3 u_CamRight;
 uniform vec3 u_CamUp;
@@ -64,6 +71,11 @@ void main() {
     float col = mod(p.Extra.y, sheet.x), row = sheet.y - 1.0 - floor(p.Extra.y / sheet.x);
     v_UV = (vec2(col, row) + c * 0.5 + 0.5) / sheet;
     v_Color = p.Color;
+    if (u_Lit > 0.0 && p.Color.a > 0.002) {
+        vec4 cc = u_ViewProjection * vec4(p.PositionSize.xyz, 1.0);
+        vec2 suv = cc.w > 0.0 ? cc.xy / cc.w * 0.5 + 0.5 : vec2(0.5);
+        v_Color.rgb = mix(p.Color.rgb * p.Extra.z, p.Color.rgb * ParticleLight(p.PositionSize.xyz, suv), u_Lit);
+    }
     gl_Position = u_ViewProjection * vec4(world, 1.0);
     // the same corner of the quad round where the particle was last frame (the camera's turn is in the view-projection)
     v_CurClip = u_CurViewProjection * vec4(world, 1.0);

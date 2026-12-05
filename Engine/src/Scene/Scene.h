@@ -244,6 +244,10 @@ namespace Engine {
         // The lighting uniforms of lit.frag (camera, lights, sun cascades, environment) on any shader that uses it
         void SetLightingUniforms(const Camera& camera, Shader& shader, const DrawList& list, const ShadowContext* shadows,
             const Environment* env);
+        // Only the texture units of the lighting samplers (as SetLightingUniforms gives them): for shaders that include
+        // the lighting code but light nothing this frame, whose samplers would otherwise all sit on unit 0 with
+        // different types (a GL error at draw time; WebGL reports it)
+        static void SetLightingSamplerUnits(Shader& shader);
     private:
         void DrawListBatches(Shader& shader, const DrawList& list, RenderPass pass);
         void SetWindUniforms(Shader& shader) const;      // u_SceneWind*: lit.vert and shadow.vert sway Wind > 0 parts

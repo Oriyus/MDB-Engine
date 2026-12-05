@@ -38,6 +38,7 @@ namespace Engine {
         bool Additive = false;
         float Softness = 0.0f;                     // metres: fade near the scene behind (0 = hard edges)
         glm::ivec2 Sheet{ 1, 1 };                  // the texture's frames: columns, rows
+        float Lit = 0.0f;                          // CPU instances lit in particle.vert (GPU ones are lit when simulated)
         float Distance = 0.0f;                     // emitter to camera, for ordering emitters
         bool Empty() const { return Instances.empty() && Ribbon.size() < 4 && !GpuIndirect; }
     };

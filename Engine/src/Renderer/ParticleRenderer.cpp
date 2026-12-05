@@ -66,6 +66,7 @@ namespace Engine {
             s.SetInt("u_UseTexture", d.Texture ? 1 : 0);
             s.SetFloat("u_Softness", depthTex ? d.Softness : 0.0f);
             s.SetVec2("u_Sheet", d.Texture ? glm::vec2(d.Sheet) : glm::vec2(1.0f));
+            if (&s == &shader) s.SetFloat("u_Lit", d.GpuIndirect ? 0.0f : d.Lit);
             if (d.Texture) d.Texture->Bind(0);
             if (!d.Ribbon.empty()) {                         // a trail: two vertices a point, 6 a segment
                 upload(d.Ribbon.data(), d.Ribbon.size() * sizeof(RibbonVertex));

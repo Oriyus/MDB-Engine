@@ -46,7 +46,15 @@ uniform vec3  u_CamPos;
 uniform vec2  u_DepthTexel;
 // looks
 uniform vec3  u_C0, u_C1;       // linear colour x emission, birth and death
+uniform vec3  u_Albedo0, u_Albedo1;   // linear colour (no emission): what light falling on it shows
+uniform float u_Lit;            // 0 = glows (u_C0..1), 1 = lit by the scene (albedo x light), in between mixes
 uniform float u_A0, u_A1, u_EndSize, u_FadeIn, u_Stretch;
+
+// lighting (Lit emitters; uniforms from Scene::SetLightingUniforms; no gl_FragCoord here)
+#define LIGHTS_NOISE_POS vec2(gl_GlobalInvocationID.xy)
+#include "lights.glsl"
+#include "cloud_shadow.glsl"
+#include "particle_light.glsl"
 
 uint Hash(uint v) { uint s = v * 747796405u + 2891336453u; uint w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u; return (w >> 22u) ^ w; }
 float Rnd(inout uint s) { s = Hash(s); return float(s) * (1.0 / 4294967296.0); }
@@ -173,7 +181,13 @@ void Update(uint slot) {
     }
     Instance o;
     o.PositionSize = vec4(wpos, p.Misc.x * mix(1.0, u_EndSize, t));
-    o.Color = vec4(mix(u_C0, u_C1, t), alpha);
+    vec3 rgb = mix(u_C0, u_C1, t);
+    if (u_Lit > 0.0 && alpha > 0.002) {                       // once a frame per particle: the light where it is now
+        vec4 clip = u_ViewProj * vec4(wpos, 1.0);
+        vec2 uv = clip.w > 0.0 ? clip.xy / clip.w * 0.5 + 0.5 : vec2(0.5);
+        rgb = mix(rgb, mix(u_Albedo0, u_Albedo1, t) * ParticleLight(wpos, uv), u_Lit);
+    }
+    o.Color = vec4(rgb, alpha);
     o.Extra = vec4(p.Misc.y, mod(floor(p.Misc.w + p.PosAge.w * p.Prev.w), max(u_Frames, 1.0)), 0.0, 0.0);
     o.Prev = vec4(fresh ? wpos : p.Prev.xyz, 0.0);
     o.Velocity = vec4(wvel, u_Stretch);

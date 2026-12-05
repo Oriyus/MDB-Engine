@@ -620,6 +620,10 @@ namespace Engine {
         float Stretch = 0.0f;             // seconds: quads stretch along their motion by speed x this (sparks, rain)
         bool  Collide = false;            // GPU only: bounce off what the camera sees (the depth buffer)
         float Bounce = 0.3f;              // 0..1 of the speed into a surface that comes back off it
+        bool  GpuSort = true;             // GPU, not Additive: drawn back to front (a bitonic sort on the GPU each frame)
+        // Lit by the scene (0..1): the colours become the particle's albedo under the sky, the sun (its shadows and the
+        // clouds') and the lamps, instead of glowing at Emission; in between mixes the two (smoke 1, embers 0)
+        float Lit = 0.0f;
 
         // Runtime state (not saved)
         std::vector<Particle> Particles;
@@ -632,6 +636,8 @@ namespace Engine {
         uint32_t GpuAlive = 0;            // live particles and the lowest one's height, read back a few frames late
         float GpuLowest = 0.0f;
         float GpuQuiet = 0.0f;            // seconds since it last emitted (DestroyWhenDone)
+        uint32_t GpuSortedBuffer = 0, GpuCountersBuffer = 0;   // last frame's sorted instances and counters (tests read them)
+        glm::vec3 GpuSortPos{ 0.0f }, GpuSortFwd{ 0.0f, 0.0f, -1.0f };   // the camera it was sorted for
     };
 
     // A ribbon left behind a moving entity: sword swipes, comet tails, tracer rounds (Scene/Particles.cpp; drawn with

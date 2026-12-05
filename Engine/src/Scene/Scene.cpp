@@ -3053,6 +3053,17 @@ namespace Engine {
         }
     }
 
+    void Scene::SetLightingSamplerUnits(Shader& shader) {
+        shader.SetInt("u_SunShadowMap", 2);
+        shader.SetInt("u_IrradianceMap", 6);
+        shader.SetInt("u_PrefilterMap", 7);
+        shader.SetInt("u_ContactDepth", 1);
+        shader.SetInt("u_ShadowAtlas", 18);
+        shader.SetInt("u_ShadowAtlasRaw", 19);
+        shader.SetInt("u_LightCookies", 20);
+        shader.SetInt("u_CloudShadowMap", 36);
+    }
+
     void Scene::AddRipple(const glm::vec3& pos, float strength) {
         // Rings older than any sensible life are let go; when full, the oldest gives way
         Ripples.erase(std::remove_if(Ripples.begin(), Ripples.end(), [&](const glm::vec4& r) { return WindTime - r.z > 10.0f; }), Ripples.end());

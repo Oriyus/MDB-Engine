@@ -1,0 +1,81 @@
+#version 450 core
+// Sorts a GPU emitter's live particles back to front (Renderer/GpuParticles; "over"-blended emitters with GpuSort):
+// a bitonic sort of (view depth, index) pairs over N = a power of two >= MaxParticles, slots past the live count
+// keyed to sort last; then the instances are gathered in that order into the buffer the draw reads. Passes:
+//   0 keys     N threads: key = -(view depth) of instance i (farthest first), or +max past the live count
+//   1 global   N threads: one compare-and-swap step of stage k at stride j (j >= 1024)
+//   2 local    N / 1024 groups of 512: every stride of stage k from u_J (<= 512) down to 1, in shared memory
+//   3 first    N / 1024 groups of 512: stages 2 .. 1024 whole, in shared memory
+//   4 gather   N threads: sorted[i] = out[index[i]] for i < the live count
+layout(local_size_x = 512) in;
+
+struct Instance { vec4 PositionSize; vec4 Color; vec4 Extra; vec4 Prev; vec4 Velocity; };   // = ParticleInstance
+
+layout(std430, binding = 13) readonly buffer Counters { int u_C[]; };     // [1] = live count
+layout(std430, binding = 14) readonly buffer Out { Instance u_Out[]; };
+layout(std430, binding = 15) buffer Keys { float u_Key[]; };
+layout(std430, binding = 16) buffer Index { uint u_Idx[]; };
+layout(std430, binding = 17) writeonly buffer Sorted { Instance u_Sorted[]; };
+
+uniform int  u_Pass;
+uniform int u_N_, u_K_, u_J_;      // (ints: values far below 2^31)
+#define u_N uint(u_N_)
+#define u_K uint(u_K_)
+#define u_J uint(u_J_)
+uniform vec3 u_CamPos, u_CamFwd;
+
+shared float s_Key[1024];
+shared uint  s_Idx[1024];
+
+void SwapShared(uint a, uint b, bool up) {
+    if ((s_Key[a] > s_Key[b]) == up) {
+        float k = s_Key[a]; s_Key[a] = s_Key[b]; s_Key[b] = k;
+        uint i = s_Idx[a]; s_Idx[a] = s_Idx[b]; s_Idx[b] = i;
+    }
+}
+
+void main() {
+    uint gid = gl_GlobalInvocationID.x;
+    if (u_Pass == 0) {
+        if (gid >= u_N) return;
+        u_Key[gid] = gid < uint(u_C[1]) ? -dot(u_Out[gid].PositionSize.xyz - u_CamPos, u_CamFwd) : 3.0e38;
+        u_Idx[gid] = gid;
+    }
+    else if (u_Pass == 1) {
+        if (gid >= u_N) return;
+        uint l = gid ^ u_J;
+        if (l <= gid) return;
+        bool up = (gid & u_K) == 0u;
+        float a = u_Key[gid], b = u_Key[l];
+        if ((a > b) == up) {
+            u_Key[gid] = b; u_Key[l] = a;
+            uint t = u_Idx[gid]; u_Idx[gid] = u_Idx[l]; u_Idx[l] = t;
+        }
+    }
+    else if (u_Pass == 2 || u_Pass == 3) {
+        uint base = gl_WorkGroupID.x * 1024u, t = gl_LocalInvocationID.x;
+        s_Key[t] = u_Key[base + t];             s_Idx[t] = u_Idx[base + t];
+        s_Key[t + 512u] = u_Key[base + t + 512u]; s_Idx[t + 512u] = u_Idx[base + t + 512u];
+        barrier();
+        if (u_Pass == 3) {
+            for (uint k = 2u; k <= 1024u; k <<= 1u)
+                for (uint j = k >> 1u; j > 0u; j >>= 1u) {
+                    uint i = 2u * j * (t / j) + (t % j);
+                    SwapShared(i, i + j, ((base + i) & k) == 0u);
+                    barrier();
+                }
+        } else {
+            for (uint j = u_J; j > 0u; j >>= 1u) {
+                uint i = 2u * j * (t / j) + (t % j);
+                SwapShared(i, i + j, ((base + i) & u_K) == 0u);
+                barrier();
+            }
+        }
+        u_Key[base + t] = s_Key[t];               u_Idx[base + t] = s_Idx[t];
+        u_Key[base + t + 512u] = s_Key[t + 512u]; u_Idx[base + t + 512u] = s_Idx[t + 512u];
+    }
+    else {
+        if (gid >= uint(u_C[1])) return;
+        u_Sorted[gid] = u_Out[u_Idx[gid]];
+    }
+}

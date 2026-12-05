@@ -2,6 +2,7 @@
 // (Scene::GatherParticles, drawn by ParticleRenderer) and presets.
 #include "Scene/Particles.h"
 #include "Scene/Scene.h"
+#include "Renderer/RenderStats.h"
 #include "Scene/Entity.h"
 #include "Scene/Components.h"
 #include "Renderer/Camera.h"
@@ -187,8 +188,12 @@ namespace Engine {
             d.Sheet = glm::max(pe.Sheet, glm::ivec2(1));
             d.Distance = glm::length(glm::vec3(world[3]) - camera.Position);
             d.Instances.reserve(pe.Particles.size());
+            // lit: the instances carry the albedo, the emission rides in Extra.z and particle.vert mixes the two
+            d.Lit = std::clamp(pe.Lit, 0.0f, 1.0f);
+            const float glow = d.Lit > 0.0f ? 1.0f : pe.Emission;
+            if (d.Lit > 0.0f) RenderStats::LitParticles += (uint32_t)pe.Particles.size();
 
-            const glm::vec3 c0 = Linear(pe.StartColor) * pe.Emission, c1 = Linear(pe.EndColor) * pe.Emission;
+            const glm::vec3 c0 = Linear(pe.StartColor) * glow, c1 = Linear(pe.EndColor) * glow;
             std::vector<float> depth;
             if (!pe.Additive) depth.reserve(pe.Particles.size());
             for (const Particle& p : pe.Particles) {
@@ -207,7 +212,7 @@ namespace Engine {
                 inst.Color = glm::vec4(glm::mix(c0, c1, t), alpha);
                 const int frames = std::max(1, pe.Sheet.x) * std::max(1, pe.Sheet.y);
                 const float frame = std::fmod(std::floor(p.Frame + p.Age * p.FrameRate), (float)frames);
-                inst.Extra = glm::vec4(p.Rotation, frame, 0.0f, 0.0f);
+                inst.Extra = glm::vec4(p.Rotation, frame, pe.Emission, 0.0f);
                 inst.Velocity = glm::vec4(pe.WorldSpace ? p.Velocity : glm::mat3(world) * p.Velocity, std::max(pe.Stretch, 0.0f));
                 d.Instances.push_back(inst);
             }
@@ -341,7 +346,7 @@ namespace Engine {
             p.Shape = EmitShape::Sphere; p.ShapeSize = glm::vec3(0.2f);
             p.Size = { 0.5f, 0.8f }; p.EndSize = 3.5f; p.Drag = 0.2f;
             p.StartColor = { 0.32f, 0.32f, 0.35f, 0.75f }; p.EndColor = { 0.55f, 0.55f, 0.58f, 0.0f };
-            p.Emission = 1.0f; p.Additive = false; p.SpinSpeed = { -20.0f, 20.0f };
+            p.Emission = 1.0f; p.Additive = false; p.SpinSpeed = { -20.0f, 20.0f }; p.Lit = 1.0f;
         }
         else if (name == "Sparks") {
             p.Emitting = false; p.Burst = 40; p.Rate = 0.0f; p.Lifetime = { 0.5f, 1.1f }; p.Speed = { 3.0f, 6.0f };
@@ -362,7 +367,7 @@ namespace Engine {
             p.Direction = { 0.0f, 1.0f, 0.0f }; p.Spread = 80.0f; p.GravityScale = 0.15f; p.Drag = 2.0f;
             p.Size = { 0.15f, 0.3f }; p.EndSize = 2.5f;
             p.StartColor = { 0.75f, 0.68f, 0.55f, 0.45f }; p.EndColor = { 0.8f, 0.75f, 0.65f, 0.0f };
-            p.Emission = 1.0f; p.Additive = false;
+            p.Emission = 1.0f; p.Additive = false; p.Lit = 1.0f;
         }
         else if (name == "Rain") {                 // a 20 x 20 m shower above the emitter: best on the GPU (thousands of drops)
             p.Rate = 4000.0f; p.MaxParticles = 12000; p.Lifetime = { 1.6f, 2.0f }; p.Speed = { 9.0f, 11.0f };
@@ -376,7 +381,7 @@ namespace Engine {
             p.Direction = { 0.0f, -1.0f, 0.0f }; p.Spread = 10.0f; p.Shape = EmitShape::Box; p.ShapeSize = glm::vec3(20.0f, 0.0f, 20.0f);
             p.Size = { 0.03f, 0.06f }; p.EndSize = 1.0f; p.Drag = 0.5f; p.Turbulence = 1.2f; p.TurbulenceScale = 3.0f;
             p.StartColor = { 1.0f, 1.0f, 1.0f, 0.9f }; p.EndColor = { 1.0f, 1.0f, 1.0f, 0.0f }; p.FadeIn = 0.5f;
-            p.Emission = 1.0f; p.Additive = false; p.Bounce = 0.0f;
+            p.Emission = 1.0f; p.Additive = false; p.Bounce = 0.0f; p.Lit = 1.0f;
         }
         else if (name == "Splash") {               // water thrown up where something falls in (WaterComponent splashes)
             p.Emitting = false; p.Burst = 40; p.Rate = 0.0f; p.Lifetime = { 0.6f, 1.1f }; p.Speed = { 2.0f, 4.0f };
@@ -384,7 +389,7 @@ namespace Engine {
             p.GravityScale = 1.0f; p.Drag = 0.4f;
             p.Size = { 0.05f, 0.12f }; p.EndSize = 0.6f; p.Stretch = 0.02f;
             p.StartColor = { 0.85f, 0.92f, 1.0f, 0.85f }; p.EndColor = { 0.9f, 0.95f, 1.0f, 0.0f };
-            p.Emission = 1.0f; p.Additive = false;
+            p.Emission = 1.0f; p.Additive = false; p.Lit = 1.0f;
         }
         else if (name == "Embers") {
             p.Rate = 8.0f; p.Lifetime = { 1.5f, 3.0f }; p.Speed = { 0.4f, 1.0f }; p.Spread = 20.0f;

@@ -530,6 +530,7 @@ namespace Engine {
         I.PointDepth = std::make_unique<Shader>(I.ShaderPath("shadow.vert"), I.ShaderPath("shadow.frag"));
         I.SunDepth = std::make_unique<Shader>(I.ShaderPath("shadow.vert"), I.ShaderPath("sun_shadow.frag"));
         I.ParticleShader = std::make_unique<Shader>(I.ShaderPath("particle.vert"), I.ShaderPath("particle.frag"));
+        I.ParticleShader->QuietMissing = true;   // given the lighting uniforms (lit emitters)
         I.Particles = std::make_unique<ParticleRenderer>();
         I.GpuSim = std::make_unique<GpuParticles>(I.EngineDir + "Shaders");
         I.RibbonShader = std::make_unique<Shader>(I.ShaderPath("ribbon.vert"), I.ShaderPath("particle.frag"));
@@ -1089,7 +1090,16 @@ namespace Engine {
             scene.GatherParticles(view, I.ParticleDraws);               // particles last: over glass and sky
             {   // GPU emitters: simulated here (collisions read this frame's depth), drawn with the rest
                 const uint32_t simDepth = GpuParticles::WantsDepth(scene) ? depth() : 0;
-                I.GpuSim->Update(scene, view, simDepth, I.HDR->GetWidth(), I.HDR->GetHeight(), I.ParticleDraws);
+                // lit emitters: the same lights as the scene (sky, sun cascades, clouds, lamps and their atlas)
+                auto lighting = [&](Shader& s) {
+                    s.QuietMissing = true;
+                    scene.SetLightingUniforms(view, s, *I.Draws, &I.Shadows, I.Env.get());
+                };
+                I.GpuSim->Update(scene, view, simDepth, I.HDR->GetWidth(), I.HDR->GetHeight(), I.ParticleDraws, lighting);
+                bool litCpu = false;
+                for (const ParticleDraw& d : I.ParticleDraws) litCpu = litCpu || (d.Lit > 0.0f && !d.GpuIndirect && !d.Empty());
+                if (litCpu) lighting(*I.ParticleShader);
+                else Scene::SetLightingSamplerUnits(*I.ParticleShader);
             }
             {   // soft particles read the opaque scene's depth (copied once a frame, shared with decals and fog)
                 bool soft = false;

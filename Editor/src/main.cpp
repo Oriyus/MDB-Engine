@@ -7113,10 +7113,16 @@ private:
             ImGui::SetItemTooltip("Stretch along their motion by speed x this (sparks, rain streaks). 0 = round, turned by Spin.");
             ImGui::ColorEdit4("Start color", &pe.StartColor.x);
             ImGui::ColorEdit4("End color", &pe.EndColor.x);
+            ImGui::SliderFloat("Lit by the scene", &pe.Lit, 0.0f, 1.0f);
+            ImGui::SetItemTooltip("1: the colours are what light falling on it shows (sky, sun and its shadows, lamps): smoke, dust, snow.\n0: they glow at Emission (fire, sparks). In between mixes the two.");
             ImGui::DragFloat("Emission", &pe.Emission, 0.05f, 0.0f, 50.0f);
             ImGui::SetItemTooltip("Brightness: above 1 glows with bloom");
             ImGui::Checkbox("Additive", &pe.Additive);
             ImGui::SetItemTooltip("Adds light (fire, sparks, magic). Off: covers what is behind (smoke, dust).");
+            if (pe.Gpu && !pe.Additive) {
+                ImGui::Checkbox("Sort back to front", &pe.GpuSort);
+                ImGui::SetItemTooltip("Draw far particles first, so near ones cover them (sorted on the GPU each frame).\nOff saves the sort where the order hardly shows (thin, soft mist).");
+            }
             if (ImGui::DragInt2("Sheet", &pe.Sheet.x, 0.05f, 1, 16)) pe.Sheet = glm::clamp(pe.Sheet, glm::ivec2(1), glm::ivec2(16));
             ImGui::SetItemTooltip("The texture as a sprite sheet: columns x rows of frames (left to right, top row first).\nEach particle starts on a random frame.");
             if (ImGui::DragFloat2("Sheet fps", &pe.SheetFps.x, 0.1f, 0.0f, 60.0f, "%.1f")) pe.SheetFps = glm::max(pe.SheetFps, glm::vec2(0.0f));

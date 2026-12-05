@@ -5,10 +5,12 @@
 #include "Renderer/Texture.h"
 #include "Scene/Scene.h"
 #include "Scene/Components.h"
+#include "Renderer/RenderStats.h"
 #include "Core/Log.h"
 
 #include <glad/glad.h>
 #include <glm/gtc/type_ptr.hpp>
+#include <glm/gtc/matrix_access.hpp>
 #include <algorithm>
 #include <climits>
 #include <cstring>
@@ -19,14 +21,37 @@ namespace Engine {
 
 #ifdef __EMSCRIPTEN__
     bool GpuParticlesAvailable() { return false; }
+    bool ReadGpuParticleOrder(const ParticleEmitterComponent&, GpuParticleOrder&) { return false; }
     struct GpuParticles::Impl {};
     GpuParticles::GpuParticles(const std::string&) {}
     GpuParticles::~GpuParticles() = default;
     bool GpuParticles::WantsDepth(const Scene&) { return false; }
-    void GpuParticles::Update(Scene&, const Camera&, uint32_t, int, int, std::vector<ParticleDraw>&) {}
+    void GpuParticles::Update(Scene&, const Camera&, uint32_t, int, int, std::vector<ParticleDraw>&, const std::function<void(Shader&)>&) {}
     void GpuParticles::Reload() {}
 #else
     bool GpuParticlesAvailable() { return true; }
+
+    bool ReadGpuParticleOrder(const ParticleEmitterComponent& pe, GpuParticleOrder& out) {
+        out = GpuParticleOrder{};
+        if (!pe.GpuSortedBuffer || !pe.GpuCountersBuffer) return false;
+        glFinish();
+        int count = 0;
+        glGetNamedBufferSubData(pe.GpuCountersBuffer, 4, 4, &count);
+        count = std::clamp(count, 0, std::max(pe.MaxParticles, 0));
+        std::vector<ParticleInstance> inst((size_t)count);
+        if (count) glGetNamedBufferSubData(pe.GpuSortedBuffer, 0, (GLsizeiptr)count * (GLsizeiptr)sizeof(ParticleInstance), inst.data());
+        out.Count = count;
+        out.BackToFront = true;
+        float prev = 3.0e38f;
+        for (int i = 0; i < count; i++) {
+            const float d = glm::dot(glm::vec3(inst[i].PositionSize) - pe.GpuSortPos, pe.GpuSortFwd);
+            if (i == 0) out.Farthest = d;
+            out.Nearest = d;
+            if (d > prev + 1e-3f) out.BackToFront = false;
+            prev = d;
+        }
+        return true;
+    }
 
     namespace {
         constexpr int kMaxSlots = 1 << 20;         // a million particles an emitter
@@ -40,12 +65,13 @@ namespace Engine {
     struct GpuParticles::Impl {
         struct Emitter {
             uint32_t Particles = 0, Dead = 0, Counters = 0, Out = 0;
-            int Max = 0;
+            uint32_t Keys = 0, Index = 0, Sorted = 0;   // made the first time it is sorted (N = SortN entries)
+            int Max = 0, SortN = 0;
             uint64_t Seen = 0;
         };
         std::string Dir;
-        std::unique_ptr<Shader> Program;
-        bool Failed = false;
+        std::unique_ptr<Shader> Program, SortProgram;
+        bool Failed = false, SortFailed = false;
         std::unordered_map<uint32_t, Emitter> Emitters;   // by entt integral (version included)
         uint64_t Frame = 0;
         uint32_t Seed = 0x9e3779b9u;
@@ -61,10 +87,59 @@ namespace Engine {
             }
             return Program.get();
         }
+        Shader* GetSort() {
+            if (!SortProgram && !SortFailed) {
+                SortProgram = Shader::CreateCompute(Dir + "/particle_sort.comp");
+                if (!SortProgram) { SortFailed = true; ENGINE_WARN("GPU particles: particle_sort.comp failed; GPU emitters draw unsorted"); }
+            }
+            return SortProgram.get();
+        }
+
+        // Back to front: keys, the bitonic stages (shared memory for strides under 1024), then the gather
+        void Sort(Emitter& em, const Camera& view) {
+            Shader* s = GetSort();
+            if (!s) return;
+            if (!em.Keys) {
+                int n = 1024;
+                while (n < em.Max) n <<= 1;
+                em.SortN = n;
+                uint32_t b[3];
+                glCreateBuffers(3, b);
+                em.Keys = b[0]; em.Index = b[1]; em.Sorted = b[2];
+                glNamedBufferData(em.Keys, (GLsizeiptr)n * 4, nullptr, GL_DYNAMIC_DRAW);
+                glNamedBufferData(em.Index, (GLsizeiptr)n * 4, nullptr, GL_DYNAMIC_DRAW);
+                glNamedBufferData(em.Sorted, (GLsizeiptr)em.Max * (GLsizeiptr)sizeof(ParticleInstance), nullptr, GL_DYNAMIC_DRAW);
+            }
+            const uint32_t n = (uint32_t)em.SortN;
+            s->Bind();
+            s->SetVec3("u_CamPos", view.Position);
+            s->SetVec3("u_CamFwd", -glm::vec3(glm::row(view.GetView(), 2)));
+            s->SetInt("u_N_", (int)n);
+            glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 13, em.Counters);
+            glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 14, em.Out);
+            glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 15, em.Keys);
+            glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 16, em.Index);
+            glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 17, em.Sorted);
+            auto run = [&](int p, uint32_t groups) {
+                s->SetInt("u_Pass", p);
+                glDispatchCompute(groups, 1, 1);
+                glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
+            };
+            run(0, n / 512);
+            run(3, n / 1024);                                    // stages 2 .. 1024 in shared memory
+            for (uint32_t k = 2048; k <= n; k <<= 1) {
+                s->SetInt("u_K_", (int)k);
+                for (uint32_t j = k >> 1; j >= 1024; j >>= 1) { s->SetInt("u_J_", (int)j); run(1, n / 512); }
+                s->SetInt("u_J_", 512);
+                run(2, n / 1024);
+            }
+            run(4, n / 512);
+            RenderStats::SortedEmitters++;
+        }
 
         void Free(Emitter& em) {
-            const uint32_t b[4] = { em.Particles, em.Dead, em.Counters, em.Out };
-            glDeleteBuffers(4, b);
+            const uint32_t b[7] = { em.Particles, em.Dead, em.Counters, em.Out, em.Keys, em.Index, em.Sorted };
+            glDeleteBuffers(7, b);
             em = Emitter{};
         }
 
@@ -123,7 +198,8 @@ namespace Engine {
         return false;
     }
 
-    void GpuParticles::Update(Scene& scene, const Camera& view, uint32_t depthTex, int width, int height, std::vector<ParticleDraw>& draws) {
+    void GpuParticles::Update(Scene& scene, const Camera& view, uint32_t depthTex, int width, int height, std::vector<ParticleDraw>& draws,
+                              const std::function<void(Shader&)>& lighting) {
         auto& reg = scene.Registry();
         auto emitters = reg.view<ParticleEmitterComponent>();
         bool any = false;
@@ -148,6 +224,10 @@ namespace Engine {
         }
 
         Shader* sh = any ? m->Get() : nullptr;
+        bool anyLit = false;
+        for (auto [e, pe] : emitters.each()) anyLit = anyLit || (pe.Gpu && pe.Lit > 0.0f);
+        if (sh && anyLit && lighting) lighting(*sh);                 // (binds its textures and light buffers too)
+        else if (sh) { sh->QuietMissing = true; Scene::SetLightingSamplerUnits(*sh); }
         if (sh) {
             sh->Bind();
             sh->SetMat4("u_ViewProj", view.GetViewProjection());
@@ -210,6 +290,11 @@ namespace Engine {
             sh->SetFloat("u_EndSize", pe.EndSize);
             sh->SetFloat("u_FadeIn", pe.FadeIn);
             sh->SetFloat("u_Stretch", std::max(pe.Stretch, 0.0f));
+            const float lit = lighting ? std::clamp(pe.Lit, 0.0f, 1.0f) : 0.0f;
+            sh->SetFloat("u_Lit", lit);
+            sh->SetVec3("u_Albedo0", Linear(pe.StartColor));
+            sh->SetVec3("u_Albedo1", Linear(pe.EndColor));
+            if (lit > 0.0f) RenderStats::LitParticles += pe.GpuAlive;
             if (spawn > 0) {
                 sh->SetInt("u_Pass", 0);
                 sh->SetInt("u_Count", spawn);
@@ -219,8 +304,20 @@ namespace Engine {
             sh->SetInt("u_Pass", 1);
             glDispatchCompute((GLuint)((max + 255) / 256), 1, 1);
 
+            pe.GpuSortedBuffer = 0;
             ParticleDraw d;
             d.GpuInstances = em.Out;
+            if (pe.GpuSort && !pe.Additive) {                       // back to front: "over" blending shows the order
+                glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
+                m->Sort(em, view);
+                d.GpuInstances = em.Sorted;
+                pe.GpuSortedBuffer = em.Sorted;
+                pe.GpuCountersBuffer = em.Counters;
+                pe.GpuSortPos = view.Position;
+                pe.GpuSortFwd = -glm::vec3(glm::row(view.GetView(), 2));
+                sh->Bind();                                          // (Sort used its own program)
+                glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 13, em.Counters);
+            }
             d.GpuIndirect = em.Counters;
             d.GpuCount = pe.GpuAlive;
             d.Texture = pe.Texture.get();

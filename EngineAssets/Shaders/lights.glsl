@@ -156,8 +156,12 @@ uniform float u_AtlasTexel;                // 1 / the atlas's size
 uniform float u_ShadowFrame;               // 0..63, turns the soft-shadow pattern each frame (TAA averages it)
 
 // Interleaved gradient noise (0..1), different each frame
+// (vertex and compute shaders, which have no gl_FragCoord, define LIGHTS_NOISE_POS before including this)
+#ifndef LIGHTS_NOISE_POS
+#define LIGHTS_NOISE_POS gl_FragCoord.xy
+#endif
 float ShadowNoise() {
-    vec2 q = gl_FragCoord.xy + 5.588238 * u_ShadowFrame;
+    vec2 q = LIGHTS_NOISE_POS + 5.588238 * u_ShadowFrame;
     return fract(52.9829189 * fract(dot(q, vec2(0.06711056, 0.00583715))));
 }
 // Point k of n spread evenly over the unit disc (a Vogel spiral)

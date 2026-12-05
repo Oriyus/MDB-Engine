@@ -21,6 +21,7 @@ local x0, moving, holdX = -6.0, true, nil
 local errPlain, errPred, samples = 0.0, 0.0, 0
 local stopX, overshoot = nil, 0.0
 local jumpAt, firstAfterJump, eased
+local easeT = 0
 
 local function truthX() return holdX or (x0 + SPEED * t) end
 local function send()
@@ -96,8 +97,9 @@ function on_update(self, dt)
         stage, frames = 7, 0
     elseif stage == 7 then
         local d = math.abs(pred.world_position.x - holdX)
-        if frames == 3 then firstAfterJump = d end
-        if frames == 60 then
+        if frames == 3 then firstAfterJump = d; easeT = 0 end
+        easeT = (easeT or 0) + dt
+        if frames > 3 and easeT >= 1.0 then              -- a second of time, not of frames (the frame rate varies)
             check("a small correction is eased in", firstAfterJump and firstAfterJump > 0.2, firstAfterJump and string.format("%.3f m", firstAfterJump))
             check("... and done in a second", d < 0.01, string.format("%.3f m", d))
             net.settings(pred, { predict = 0 })

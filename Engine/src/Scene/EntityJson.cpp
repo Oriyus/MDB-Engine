@@ -151,6 +151,8 @@ namespace Engine {
             if (p.Stretch > 0.0f) j["particles"]["stretch"] = p.Stretch;
             if (p.Collide) j["particles"]["collide"] = true;
             if (p.Bounce != dp.Bounce) j["particles"]["bounce"] = p.Bounce;
+            if (p.Lit > 0.0f) j["particles"]["lit"] = p.Lit;
+            if (!p.GpuSort) j["particles"]["gpuSort"] = false;
         }
         if (e.Has<TrailComponent>()) {
             const auto& t = e.Get<TrailComponent>();
@@ -721,6 +723,8 @@ namespace Engine {
             p.Stretch = std::max(jp.value("stretch", p.Stretch), 0.0f);
             p.Collide = jp.value("collide", p.Collide);
             p.Bounce = std::clamp(jp.value("bounce", p.Bounce), 0.0f, 1.0f);
+            p.Lit = std::clamp(jp.value("lit", 0.0f), 0.0f, 1.0f);
+            p.GpuSort = jp.value("gpuSort", true);
             e.Add<ParticleEmitterComponent>(p);
         }
         if (j.contains("foliage")) {
