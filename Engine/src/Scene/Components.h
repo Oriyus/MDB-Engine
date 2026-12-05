@@ -209,6 +209,11 @@ namespace Engine {
         std::vector<MeshLod> Lods;
         float CullDistance = 0.0f;
         uint8_t LodLevel = 0;                     // runtime: the level drawn last frame (0 = Geometry, Lods.size() + 1 = culled)
+        // Impostor (Renderer/Impostor): from this distance (scaled like the levels) the object is one camera-facing card
+        // showing the main geometry baked from the nearest of 8 x 8 directions, in every view; 0 = never. Not for
+        // skinned models nor while selected.
+        float ImpostorDistance = 0.0f;
+        bool  ImpostorShown = false;              // runtime: drawn as its impostor last frame
     };
 
     // Levels of detail nearest first (after edits and loading); equal distances keep their order

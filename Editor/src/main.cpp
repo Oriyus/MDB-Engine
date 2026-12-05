@@ -4659,7 +4659,7 @@ private:
     void DrawLodSettings(Engine::MeshRendererComponent& mr) {
         using namespace Engine;
         char label[64];
-        if (mr.Lods.empty() && mr.CullDistance <= 0.0f) std::snprintf(label, sizeof label, "Levels of detail###lods");
+        if (mr.Lods.empty() && mr.CullDistance <= 0.0f && mr.ImpostorDistance <= 0.0f) std::snprintf(label, sizeof label, "Levels of detail###lods");
         else std::snprintf(label, sizeof label, "Levels of detail (%zu%s)###lods", mr.Lods.size(), mr.CullDistance > 0.0f ? ", culled" : "");
         if (!ImGui::TreeNode(label)) return;
         ImGui::TextDisabled("Coarser geometry from a distance (camera to the object's middle,\n"
@@ -4759,7 +4759,14 @@ private:
         ImGui::SetItemTooltip("Beyond this distance nothing is drawn, not even its shadow (0 = never)");
         if (mr.CullDistance > 0.0f && mr.LodLevel == mr.Lods.size() + 1)
             ImGui::TextColored(ImVec4(0.4f, 1.0f, 0.4f, 1.0f), "Culled: beyond the cull distance");
-        if (mr.Static && (!mr.Lods.empty() || mr.CullDistance > 0.0f))
+        ImGui::SetNextItemWidth(std::max(ImGui::GetContentRegionAvail().x - 110.0f, 80.0f));
+        ImGui::DragFloat("Impostor from", &mr.ImpostorDistance, 0.5f, 0.0f, 10000.0f, mr.ImpostorDistance > 0.0f ? "%.1f m" : "never");
+        mr.ImpostorDistance = std::max(mr.ImpostorDistance, 0.0f);
+        ImGui::SetItemTooltip("Beyond this distance the object is one camera-facing card: its main geometry baked\n"
+            "from 8 x 8 directions over the upper half (a few ms the first time). Shadows use the card too.\n"
+            "0 = never. Not for skinned models; a selected object is always drawn whole.");
+        if (mr.ImpostorShown) ImGui::TextColored(ImVec4(0.4f, 0.8f, 1.0f, 1.0f), "Drawn as its impostor");
+        if (mr.Static && (!mr.Lods.empty() || mr.CullDistance > 0.0f || mr.ImpostorDistance > 0.0f))
             ImGui::TextDisabled("Static, but not merged at Play: levels are picked every frame");
         ImGui::TreePop();
     }

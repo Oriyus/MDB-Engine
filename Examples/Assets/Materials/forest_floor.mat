@@ -1,0 +1,5 @@
+{
+  "version": 1,
+  "parent": "Materials/Terrain/grass.mat",
+  "uvScale": [80, 80]
+}

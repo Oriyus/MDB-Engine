@@ -13,6 +13,7 @@
 #include "Renderer/Mesh.h"
 #include "Renderer/DrawList.h"
 #include "Renderer/GpuScene.h"
+#include "Renderer/Impostor.h"
 #include "Renderer/RenderStats.h"
 #include "Scene/Terrain.h"
 #include "Scene/Ragdoll.h"
@@ -1807,7 +1808,7 @@ namespace Engine {
         for (auto [e, mr] : m_Registry.view<MeshRendererComponent>().each()) {
             if (!mr.Static || !mr.Geometry || GetBonePalette(e, mr) || mr.Wind != 0.0f) continue;   // swaying parts stay apart
             if (m_Registry.any_of<ClothComponent, RoadComponent>(e)) continue;   // cloth moves; roads are remade when the ground changes
-            if (!mr.Lods.empty() || mr.CullDistance > 0.0f) continue;    // levels of detail are picked per frame, by distance
+            if (!mr.Lods.empty() || mr.CullDistance > 0.0f || mr.ImpostorDistance > 0.0f) continue;   // levels of detail / impostors are picked per frame, by distance
             if (uses[mr.Geometry.get()] > 1) continue;                   // repeated: instancing handles it better
             const uint32_t parts = PartCount(mr, mr.Geometry.get());
             const bool split = SplitParts(mr) && mr.Geometry->SubmeshCount() > 1;   // drawn submesh by submesh
@@ -2024,7 +2025,7 @@ namespace Engine {
         mix(o.Emissive ? 1 : 0); if (o.Emissive) mixBytes(&*o.Emissive, sizeof(glm::vec3));
         mix(o.Metallic ? 1 : 0); if (o.Metallic) mixBytes(&*o.Metallic, 4);
         mix(o.Roughness ? 1 : 0); if (o.Roughness) mixBytes(&*o.Roughness, 4);
-        const float f[] = { mr.Opacity, mr.AlphaCutoff, mr.Wind, mr.CullDistance };
+        const float f[] = { mr.Opacity, mr.AlphaCutoff, mr.Wind, mr.CullDistance, mr.ImpostorDistance };
         mixBytes(f, sizeof(f));
         mix(((uint64_t)mr.Alpha << 0) | ((uint64_t)mr.CastShadows << 8) | ((uint64_t)mr.DoubleSided << 9) | ((uint64_t)mr.Static << 10) |
             ((uint64_t)mr.UseModelMaterials << 11) | ((uint64_t)mr.Merged << 12) | ((uint64_t)mr.Hidden << 13) |
@@ -2086,6 +2087,7 @@ namespace Engine {
                 DrawList::Resident* res = index < list.Residents.size() ? &list.Residents[index] : nullptr;
                 if (!member && !(res && res->Key == key && res->Still >= GpuScene::StillBuilds && res->GpuWait <= list.BuildCount)) continue;
                 const bool eligible = mr.Geometry && mr.Static && !mr.Merged && !mr.Hidden && mr.Lods.empty() && mr.CullDistance <= 0.0f &&
+                    mr.ImpostorDistance <= 0.0f &&
                     mr.FlashTime <= 0.0f && !isHighlighted(entity) && !IsEditorHidden(entity) && !GetBonePalette(entity, mr) &&
                     !m_Registry.any_of<ClothComponent, RoadComponent>(entity);
                 auto refuse = [&]() { if (res && res->Key == key) res->GpuWait = list.BuildCount + 1000000; };   // never (until it changes)
@@ -2356,7 +2358,23 @@ namespace Engine {
                     }
                 }
             }
-            const bool lodChanged = level != mr.LodLevel;
+            // Impostor (Renderer/Impostor): beyond ImpostorDistance (scaled like the levels, 5% nearer to come back) one
+            // card in every view. Baked the first time it is wanted.
+            std::shared_ptr<const ImpostorAtlas> impostor;
+            if (mr.ImpostorDistance > 0.0f && !bones && !highlighted && !(level > 0 && level == culledLevel)) {
+                const glm::vec3 center = glm::vec3(world * glm::vec4((mn + mx) * 0.5f, 1.0f));
+                const float d = glm::length(center - camera.Position) * lodDistanceFactor;
+                if (d >= mr.ImpostorDistance * (mr.ImpostorShown ? 0.95f : 1.0f)) {
+                    static thread_local std::vector<const Material*> mats;
+                    mats.clear();
+                    const uint32_t n = PartCount(mr, mr.Geometry.get());
+                    for (uint32_t i = 0; i < n; i++) mats.push_back(PartMaterial(mr, mr.Geometry.get(), i));
+                    impostor = Impostors::Get(mr.Geometry, mats);
+                }
+            }
+            const bool impostorChanged = (impostor != nullptr) != mr.ImpostorShown;
+            mr.ImpostorShown = impostor != nullptr;
+            const bool lodChanged = level != mr.LodLevel || impostorChanged;
             mr.LodLevel = level;
             const bool lodCulled = level > 0 && level == culledLevel;
 
@@ -2411,7 +2429,7 @@ namespace Engine {
 
             // A Static part that stood still may move to the GPU scene (UpdateGpuScene lets it in, or finds it can't be)
             if (gs && mr.Static && !mr.Merged && !bones && res.Still >= GpuScene::StillBuilds && res.GpuWait <= list.BuildCount &&
-                mr.Lods.empty() && mr.CullDistance <= 0.0f && mr.FlashTime <= 0.0f && !highlighted)
+                mr.Lods.empty() && mr.CullDistance <= 0.0f && mr.ImpostorDistance <= 0.0f && mr.FlashTime <= 0.0f && !highlighted)
                 gs->JoinWanted = true;
 
             if (lodCulled) { list.LodCulled++; continue; }
@@ -2434,6 +2452,29 @@ namespace Engine {
             float distance = -1.0f;
 
             const glm::vec3 lodTint = TintLodLevels ? kLodTint[std::min<size_t>(level, std::size(kLodTint) - 1)] : glm::vec3(1.0f);
+
+            if (impostor) {                                  // one card: the atlas gives the surface
+                InstanceData inst = base;
+                inst.Color = glm::vec4(TintLodLevels ? glm::vec3(0.3f, 0.8f, 1.0f) : glm::vec3(1.0f), 1.0f);
+                inst.Surface = glm::vec4(0.0f, 0.8f, 0.0f, 0.0f);
+                inst.Emissive = glm::vec4(0.0f);
+                inst.Info.w = 0;
+                DrawList::Item item;
+                item.Instance = list.AddInstance(inst);
+                DrawBatch& b = item.State;
+                b.Geometry = Impostors::Quad().get();
+                b.Mode = AlphaMode::Cutout;
+                b.Cutoff = 0.5f;
+                b.DoubleSided = true;
+                b.Graph = impostor->Binding.get();
+                glm::vec3 boxCenter0(0.0f), boxExtent0(-1.0f);
+                if (anyShadow || list.WantBoxes) Frustum::WorldBox(world, mn, mx, boxCenter0, boxExtent0);
+                item.BoxCenter = boxCenter0;
+                item.BoxExtent = boxExtent0;
+                if (anyShadow) for (size_t v = 0; v < views.size(); v++) if (inView[v]) shadow[v].push_back(item);
+                if (visible) { opaque.push_back(item); RenderStats::Impostors++; }
+                continue;
+            }
 
             const uint32_t parts = PartCount(mr, geometry);
             bool boxKnown = false;                           // the world box for occlusion tests (opaque parts only)

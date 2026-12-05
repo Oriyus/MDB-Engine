@@ -742,6 +742,21 @@ ui.text(s.draw_calls .. " draws, " .. s.static_merged .. " merged", 0.02, 0.95)<
   <li>In scene files and scripts a generated level is named <code>model:&lt;file&gt;#simplify50</code> (the percentage kept). It is made the first time a scene or script asks for it (a few milliseconds: the 15,000-triangle helmet takes about 11 ms a level in a Debug editor) and kept in memory for the rest of the run; nothing is written to disk.</li>
 </ul>
 <div class="note">Generated levels don't help alpha-cut leaf cards much (each card is already two triangles; a tree loses mostly its trunk and branches). Levels switch instantly (no cross-fade).</div>
+
+<h3>Impostors</h3>
+<p>Far away, a tree of ten thousand triangles covers a few dozen pixels. An <b>impostor</b> draws it as <b>one card</b> facing the camera, showing the model as seen from that side. Set <b>Impostor from</b> (Inspector &gt; Mesh Renderer &gt; Levels of detail) to a distance; beyond it the object is its card in every view, shadows included (the card turns to face the sun or lamp). It comes back whole 5% nearer than that, so an object standing at the distance doesn't flicker.</p>
+<ul>
+  <li>The first time a model is wanted as a card, it is <b>baked</b>: drawn from 64 directions over its upper half (8 x 8 views of 160 pixels), keeping its colour, cut-out and the direction its surface faces in each view, so the card is lit like the model (sun, shadows, lamps). Every object using the same model and materials shares the bake. Drawing the views takes a few milliseconds; the rest is done on another thread, and meanwhile the object is drawn whole. One new bake starts a frame. Bakes are kept for the rest of the run, nothing is written to disk.</li>
+  <li>The card picks the view nearest the direction it is seen from, in the object's own space, so turned and scaled objects show the right side.</li>
+  <li>Animated (skinned) models are never cards, nor is a selected object (its outline needs the model). Objects with an impostor distance are not merged into static batches.</li>
+  <li>The Viewport's Debug &gt; LOD Levels shows cards in cyan; <i>Drawn as its impostor</i> shows in the Inspector.</li>
+</ul>
+<p>The example <code>Scenes/forest.json</code> (made by <code>Tools/generate_forest.ps1</code>) has 2,481 pines and oaks over 300 x 300 m, cards from 45 m; its camera circles over the trees. In a Release build on an RTX 2060 at 1600 x 900 a frame takes 5.8 ms with impostors and 8.7 ms without, and a picture with them is hard to tell from one without.</p>
+<pre><code class="lua">e:add_mesh{ geometry = "model:Models/Village/pine.gltf", impostor_distance = 45 }
+log(e.mesh.impostor)                      -- drawn as its card last frame?
+e.mesh.impostor_distance = 0              -- always whole
+log(scene.impostors().baked, scene.render_stats().impostors)</code></pre>
+<div class="note">A card switches to the next view as the camera moves round it (no blending between views), doesn't sway in the wind, and has no views from below. With impostors, far objects are handled on the CPU every frame (about 2 ms for 2,500 objects in a Release build) instead of staying on the GPU.</div>
 </section>
 
 <section class="doc" data-group="Engine" id="engine-animation">
@@ -1339,6 +1354,7 @@ function on_event(self, name, data) if name == "stream_loaded" then log(data.sce
 <tr><td><code>spline_road_test.lua</code></td><td>Splines, roads and rivers: length / samples / tangents / nearest point, the curve through its points, closed curves, world-space point editing, a road's strip, width and lift, a road lying on the terrain, carving a road and a river channel, a river floating a crate downstream, water.at's current, clone, remove, the errors (27; <code>MDB_SCENE=roads.json</code>)</td></tr>
 <tr><td><code>water_float_test.lua</code></td><td>Water: a dropped crate splashes (event with its speed, particles) and floats part above the surface, a stone sinks, a current carries a crate, waves make one bob, body.submerged / water, lifting out sends water_left, water.height / water.at inside and outside, add_water's unknown keys, caustics counted in view, remove (18; <code>MDB_SCENE=demo.json</code>)</td></tr>
 <tr><td><code>marker_test.lua</code></td><td>Map markers, quest markers and the minimap: add_map_marker and its settings, markers.list, projecting points in front of and behind the camera, objective markers (entity, x y z, kill targets), giver markers, baking a map, to_map, the library drawing (24; <code>MDB_SCENE=demo.json</code>)</td></tr>
+<tr><td><code>impostor_test.lua</code></td><td>Impostors: a far object drawn as its card, whole near it, the 5% margin, drawn whole while baking, one bake per model, 0 = never, skinned models never, a forest of cards against whole trees in triangles (14; <code>MDB_SCENE=demo.json</code>)</td></tr>
 <tr><td><code>lod_gen_test.lua</code></td><td>Generated levels of detail: triangles per level, names, a level shared by name, a model of two materials, a skinned model drawn posed at its coarsest level, errors (15; <code>MDB_SCENE=demo.json</code>)</td></tr>
 <tr><td><code>nav_test.lua</code></td><td>Navigation grid (22 checks)</td></tr>
 <tr><td><code>nav_link_test.lua</code></td><td>Nav links and unit avoidance: a gap crossed by a jump link, path links reported, both ways / one way, grid cost, the cheaper link, disabled / removed, kept across a re-bake, move_to jumping it; units steered round, blocked, self, explicit lists, characters (28; <code>MDB_SCENE=demo.json</code>)</td></tr>

@@ -7,6 +7,7 @@
 #include "Renderer/RenderStats.h"
 #include "Renderer/Renderable.h"
 #include "Renderer/ShaderGraph.h"
+#include "Renderer/Impostor.h"
 #include "Renderer/ParticleRenderer.h"
 #include "Renderer/GpuParticles.h"
 #include "Renderer/DecalRenderer.h"
@@ -563,6 +564,7 @@ namespace Engine {
         I.LitArea->Record = true;             // shader graphs replay its uniforms too (their programs have no area lights)
         I.LitArea->GraphVariant = 0;
         SGProgram::SetShaderDir(I.ShaderPath(""));
+        Impostors::SetShaderDir(I.ShaderPath(""));
         LightClusters::SetShaderDir(I.EngineDir + "Shaders");   // light_clusters.comp: point lights binned on the GPU
         I.FoliagePrepass->QuietMissing = true;
         I.Wire->QuietMissing = true;          // given the lit.frag lighting uniforms (Scene::Render)
@@ -595,6 +597,7 @@ namespace Engine {
     void SceneRenderer::Render(Scene& scene, const Camera& camera, uint32_t width, uint32_t height) {
         Impl& I = *m_Impl;
         I.Gpu.BeginFrame();
+        Impostors::NewFrame();                           // one new impostor bake a frame
         if (!scene.Sky.Physical) I.BakePendingEnvironment();   // (a physical sky leaves the panorama asked for until it is off)
         width = std::max(width, 1u);
         height = std::max(height, 1u);

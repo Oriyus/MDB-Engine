@@ -119,6 +119,26 @@ vec3 GraphOffset(vec3 worldPos, vec3 worldNormal, vec2 uv, float time) {
 
 void main() {
     Instance inst = FetchInstance(u_InstanceBase + gl_InstanceID);
+#ifdef MDB_IMPOSTOR
+    // An impostor (Renderer/Impostor): the card turned to the atlas frame nearest this view
+    {
+        vec4 iw; vec3 inrm; vec2 iuv;
+        ImpostorPlace(inst.Model, mat3(inst.Normal), a_Position.xy, u_ViewProjection, iw, inrm, iuv);
+        v_CurClip = u_CurViewProjection * iw;
+        v_PrevClip = u_PrevViewProjection * (inst.PrevModel * (inverse(inst.Model) * iw));
+        v_WorldPos = iw.xyz;
+        v_Normal = inrm;
+        v_TexCoord = iuv;
+        v_Color = inst.Color;
+        v_Parallax = 0.0;
+        v_Surface = vec4(inst.Surface.xy, 1.0 - float(inst.Info.z) / 1000.0, 1.0);
+        v_Emissive = inst.Emissive.rgb;
+        v_EntityID = inst.Info.x;
+        v_Unlit = inst.Info.y;
+        gl_Position = u_ViewProjection * iw;
+        return;
+    }
+#endif
 
     vec4 pos = vec4(a_Position, 1.0);
     vec3 nrm = a_Normal;

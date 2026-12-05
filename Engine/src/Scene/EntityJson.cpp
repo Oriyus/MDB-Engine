@@ -59,6 +59,7 @@ namespace Engine {
                 j["meshRenderer"]["lods"] = std::move(lods);
             }
             if (mr.CullDistance > 0.0f) j["meshRenderer"]["cullDistance"] = mr.CullDistance;
+            if (mr.ImpostorDistance > 0.0f) j["meshRenderer"]["impostorDistance"] = mr.ImpostorDistance;
             {                                             // material files per part, likewise only when any is set
                 size_t n = mr.Materials.size();
                 while (n > 0 && mr.Materials[n - 1].Path.empty()) n--;
@@ -572,6 +573,7 @@ namespace Engine {
                 SortLods(mr);
             }
             mr.CullDistance = std::max(jm.value("cullDistance", 0.0f), 0.0f);
+            mr.ImpostorDistance = std::max(jm.value("impostorDistance", 0.0f), 0.0f);
             if (auto it = jm.find("materials"); it != jm.end() && it->is_array())
                 for (const auto& jp : *it) {
                     MaterialSlot slot;

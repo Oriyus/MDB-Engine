@@ -103,6 +103,18 @@ vec3 GraphOffset(vec3 worldPos, vec3 worldNormal, vec2 uv, float time) {
 
 void main() {
     Instance inst = FetchInstance(u_InstanceBase + gl_InstanceID);
+#ifdef MDB_IMPOSTOR
+    // An impostor (Renderer/Impostor): the card turned to the frame nearest the light
+    {
+        vec4 iw; vec3 inrm; vec2 iuv;
+        ImpostorPlace(inst.Model, mat3(inst.Normal), a_Position.xy, u_LightVP, iw, inrm, iuv);
+        v_WorldPos = iw.xyz;
+        v_TexCoord = iuv;
+        v_Alpha = inst.Color.a;
+        gl_Position = u_LightVP * iw;
+        return;
+    }
+#endif
     vec4 pos = vec4(a_Position, 1.0);
     pos.y += a_Morph.x * TerrainMorph();      // terrain geomorphing, as lit.vert
     if (u_Skinned == 1) {

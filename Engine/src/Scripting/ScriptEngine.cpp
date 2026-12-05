@@ -15,6 +15,7 @@
 #include "Renderer/Model.h"
 #include "Scene/Ragdoll.h"
 #include "Renderer/RenderStats.h"
+#include "Renderer/Impostor.h"
 #include "Renderer/LightClusters.h"
 #include "Renderer/OcclusionCulling.h"
 #include "Renderer/GpuScene.h"
@@ -693,6 +694,11 @@ namespace Engine {
             "cull_distance", sol::property(      // metres; 0 = drawn at any distance
                 [](const MeshRef& m) { return m.E.Get<MeshRendererComponent>().CullDistance; },
                 [](const MeshRef& m, float v) { m.E.Get<MeshRendererComponent>().CullDistance = std::max(v, 0.0f); }),
+            "impostor_distance", sol::property(  // metres (scaled like the levels); 0 = never an impostor
+                [](const MeshRef& m) { return m.E.Get<MeshRendererComponent>().ImpostorDistance; },
+                [](const MeshRef& m, float v) { m.E.Get<MeshRendererComponent>().ImpostorDistance = std::max(v, 0.0f); }),
+            "impostor", sol::readonly_property(  // drawn as its impostor card last frame
+                [](const MeshRef& m) { return m.E.Get<MeshRendererComponent>().ImpostorShown; }),
             // Material files ("Materials/x.mat"): material = the first part's (setting it gives every part that one),
             // materials = one per part (a copy; assign a whole list, "" = the part's own values)
             "material", sol::property(
@@ -1735,6 +1741,7 @@ namespace Engine {
                     mr.Wind = std::max(opts->get<sol::optional<float>>("wind").value_or(mr.Wind), 0.0f);
                     if (const auto lods = opts->get<sol::optional<sol::table>>("lods")) mr.Lods = ParseLods(*lods);
                     mr.CullDistance = std::max(opts->get<sol::optional<float>>("cull_distance").value_or(0.0f), 0.0f);
+                    mr.ImpostorDistance = std::max(opts->get<sol::optional<float>>("impostor_distance").value_or(0.0f), 0.0f);
                     if (const auto mats = opts->get<sol::optional<sol::table>>("materials")) mr.Materials = ParseMaterialSlots(*mats);
                     else if (const auto mat = opts->get<sol::optional<std::string>>("material"); mat && !mat->empty())
                         mr.Materials.assign(std::max<size_t>(mr.Geometry->SubmeshCount(), 1), MaterialSlotFor(*mat));
@@ -1972,6 +1979,10 @@ namespace Engine {
             if (!ActiveScene) return;
             for (auto [e, p] : ActiveScene->Registry().view<ReflectionProbeComponent>().each()) p.BakeRequest++;
         });
+        // Impostor atlases kept and baked so far (Renderer/Impostor)
+        scene.set_function("impostors", [this]() {
+            return Lua->create_table_with("atlases", (int)Impostors::Count(), "baked", Impostors::Baked());
+        });
         scene.set_function("render_stats", [this]() {
             const auto& c = RenderStats::LastFrame;
             return Lua->create_table_with("draw_calls", c.DrawCalls, "triangles", c.Triangles,
@@ -1983,7 +1994,7 @@ namespace Engine {
                 "atlas_largest", c.AtlasLargest, "atlas_used", c.AtlasUsed / 1000.0,
                 "sun_cascades", c.SunCascades, "sun_cascades_drawn", c.SunCascadesDrawn,
                 "probes", c.Probes, "probe_bakes", c.ProbeBakes, "probe_cache_loads", c.ProbeCacheLoads,
-                "light_volumes", c.LightVolumes, "light_volume_points", c.LightVolumePoints, "sky_bakes", c.SkyBakes, "gpu_particles", c.GpuParticles, "trails", c.Trails, "parallax_parts", c.ParallaxParts, "clouds", c.Clouds, "cloud_shadows", c.CloudShadows, "caustic_volumes", c.CausticVolumes,
+                "light_volumes", c.LightVolumes, "light_volume_points", c.LightVolumePoints, "sky_bakes", c.SkyBakes, "gpu_particles", c.GpuParticles, "trails", c.Trails, "parallax_parts", c.ParallaxParts, "impostors", c.Impostors, "clouds", c.Clouds, "cloud_shadows", c.CloudShadows, "caustic_volumes", c.CausticVolumes,
                 "occlusion_tested", c.OcclusionTested, "occlusion_culled", c.OcclusionCulled,
                 "occlusion_phase0", c.OcclusionPhase0, "occlusion_phase1", c.OcclusionPhase1,
                 "shadow_casters_tested", c.ShadowCastersTested, "shadow_casters_culled", c.ShadowCastersCulled,
