@@ -75,6 +75,20 @@ namespace Engine {
         OnShutdown();
     }
 
+    bool Application::ModalFrame(const std::function<void()>& ui) {
+        if (m_Window->ShouldClose()) return false;
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glViewport(0, 0, (int)m_Window->GetWidth(), (int)m_Window->GetHeight());
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        Input::BeginTextFrame();
+        m_ImGui->Begin();
+        ui();
+        m_ImGui->End();
+        m_Window->OnUpdate();
+        if (!m_Window->IsVisible()) { m_Window->Show(); Splash::Close(); }   // a pause in the very first frame
+        return true;
+    }
+
     bool Application::Frame() {
         if (!m_Running) return false;
         if (m_Window->ShouldClose()) {

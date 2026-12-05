@@ -1,4 +1,5 @@
 #include "Scripting/ScriptEngine.h"
+#include "Scripting/ScriptDebugger.h"
 #include "Core/Profiler.h"
 #include "Scene/Scene.h"
 #include "Scene/Entity.h"
@@ -6873,7 +6874,9 @@ namespace Engine {
         m_Impl->Audio = audio;
     }
 
-    ScriptEngine::~ScriptEngine() = default;
+    ScriptEngine::~ScriptEngine() {
+        if (m_Impl && m_Impl->Lua) ScriptDebugger::Get().Detach(m_Impl->Lua->lua_state());
+    }
 
     void ScriptEngine::SetResources(const ResourceRegistry& resources) { m_Impl->Resources = resources; }
     void ScriptEngine::SetPrefabs(PrefabLibrary* prefabs) { m_Impl->Prefabs = prefabs; }
@@ -7181,6 +7184,10 @@ namespace Engine {
         Localization::Get().Ensure(m.AssetDir);   // string tables (re-read when changed; the language stays)
         m.Lua = std::make_unique<sol::state>();
         m.BindApi();
+        // the script debugger (breakpoints, stepping; Scripting/ScriptDebugger) and its error handler, which every
+        // protected call made from now on uses (it breaks on errors when asked, and passes the message on)
+        ScriptDebugger::Get().Attach(m.Lua->lua_state(), m.AssetDir, m.EngineDir);
+        sol::protected_function::set_default_handler((*m.Lua)["__mdb_error_handler"]);
         m.SimPad = false;
         m.SimKeys.fill(false);
         m.LoadInputMap();
@@ -7420,6 +7427,7 @@ namespace Engine {
     void ScriptEngine::Stop(Scene& scene) {
         Impl& m = *m_Impl;
         if (!m.Lua) return;
+        ScriptDebugger::Get().Detach(m.Lua->lua_state());
         m.ActiveScene = &scene;
         for (auto& p : m.TestPeers) p->S->Leave("stopped");
         m.TestPeers.clear();

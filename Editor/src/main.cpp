@@ -62,6 +62,8 @@
 #include "QuestEditor.h"
 #include "StringTableEditor.h"
 #include "ProfilerWindow.h"
+#include "ScriptDebuggerWindow.h"
+#include "Scripting/ScriptDebugger.h"
 #include "ReplayWindow.h"
 #include "NetworkWindow.h"
 #include "UIEditor.h"
@@ -390,6 +392,22 @@ public:
         m_Database.TextureId = [this](const std::string& p) -> uint32_t { auto t = m_Resources->LoadTexture(p); return t ? t->GetID() : 0; };
         m_Strings.OnSaved = [this]() { Engine::Localization::Get().Refresh(); };   // the game's tables follow at once
         if (EnvVar("MDB_OPEN_PROFILER") == "1") m_ShowProfiler = true;
+        // The script debugger: a script that hits a breakpoint waits in RunDebugBreak, which draws the editor's paused UI
+        m_DebuggerWin.AssetDir = Projects::Current().AssetDir();
+        m_DebuggerWin.EngineDir = Projects::EngineDir();
+        Engine::ScriptDebugger::Get().SetHandler([this](Engine::DebugBreak& b) { return RunDebugBreak(b); });
+        // test hooks: MDB_BREAKPOINT=Scripts/x.lua:12[;...], MDB_OPEN_DEBUGGER=1 | Scripts/x.lua, MDB_BREAK_ON_ERROR=1
+        std::stringstream bps(EnvVar("MDB_BREAKPOINT"));
+        for (std::string bp; std::getline(bps, bp, ';');) {
+            const size_t c = bp.rfind(':');
+            if (c != std::string::npos && c > 0) {
+                Engine::ScriptDebugger::Get().SetBreakpoint(bp.substr(0, c), std::atoi(bp.c_str() + c + 1), true);
+                m_DebuggerWin.OpenFile(bp.substr(0, c));
+                m_ShowDebugger = true;
+            }
+        }
+        if (auto od = EnvVar("MDB_OPEN_DEBUGGER"); !od.empty()) { m_ShowDebugger = true; if (od != "1") m_DebuggerWin.OpenFile(od); }
+        if (EnvVar("MDB_BREAK_ON_ERROR") == "1") Engine::ScriptDebugger::Get().SetBreakOnError(true);
         if (EnvVar("MDB_OPEN_NETWORK") == "1") m_ShowNetwork = true;    // test hook: Window > Network
         if (EnvVar("MDB_OPEN_REPLAYS") == "1") m_ShowReplays = true;   // test hook: Window > Replays   // test hook: the Profiler window (starts recording)
         if (auto os = EnvVar("MDB_OPEN_STRINGS"); !os.empty()) {   // test hook: the String Tables window ("1" or a key)
@@ -892,6 +910,7 @@ public:
             m_Profiler.Draw(&m_ShowProfiler);
         }
         if (!m_ShowProfiler) m_Profiler.Closed();
+        if (m_ShowDebugger) DrawScriptDebugger();
         if (m_ShowReplays) {                                    // docked with the Console the first time
             if (ImGuiWindow* con = ImGui::FindWindowByName("Console"); con && con->DockId)
                 ImGui::SetNextWindowDockID(con->DockId, ImGuiCond_FirstUseEver);
@@ -1711,6 +1730,70 @@ public:
                 mr.Overrides.Roughness = 0.05f + 0.95f * col / float(n - 1);
             }
         }
+    }
+
+    // ---- the script debugger
+    void DrawScriptDebugger() {
+        // the first time: a tab beside the Viewport (it wants room)
+        if (ImGuiWindow* vp = ImGui::FindWindowByName("Viewport"); vp && vp->DockId)
+            ImGui::SetNextWindowDockID(vp->DockId, ImGuiCond_FirstUseEver);
+        if (m_FocusDebugger) { ImGui::SetNextWindowFocus(); m_FocusDebugger = false; }
+        m_DebuggerWin.Mono = m_MonoFont;
+        m_DebuggerWin.Draw(&m_ShowDebugger, m_Break);
+    }
+
+    // A script stopped (breakpoint, step, pause, error): the game is frozen inside it. Until an answer, only UI frames
+    // run: the Script Debugger, the Console and the last Viewport picture. Stop Play / closing the window: no more
+    // breaks this Play, and Play stops next frame (closing: then the editor's usual quit).
+    Engine::DebugAction RunDebugBreak(Engine::DebugBreak& b) {
+        if (ImGuiContext* ctx = ImGui::GetCurrentContext(); ctx && ctx->WithinFrameScope) {
+            // called from a UI action that runs Lua (a Quests window command): no frame of our own can start here
+            if (!m_DebugWarnedNested) LOG_WARN("Script debugger: a break from inside the editor's UI is skipped");
+            m_DebugWarnedNested = true;
+            return Engine::DebugAction::Continue;
+        }
+        const Engine::DebugFrame* f = b.Frames.empty() ? nullptr : &b.Frames[0];
+        LOG_INFO("Script debugger: paused ({}) at {}:{}", b.Reason, f ? f->Source : std::string("?"), f ? f->Line : 0);
+        m_Break = &b;
+        m_ShowDebugger = true;
+        m_FocusDebugger = true;
+        m_DebuggerWin.OnBreak(b);
+        Engine::Input::SetCursorLocked(false);   // a script may have locked it
+        Engine::DebugAction a = Engine::DebugAction::Continue;
+        for (;;) {
+            if (!ModalFrame([this]() { DrawPausedUI(); })) { a = Engine::DebugAction::Stop; break; }
+            if (m_DebuggerWin.HasAction()) { a = m_DebuggerWin.TakeAction(); break; }
+        }
+        m_Break = nullptr;
+        if (a == Engine::DebugAction::Stop) m_PlayCmd = PlayCmd::Stop;
+        return a;
+    }
+
+    void DrawPausedUI() {
+        // the same strips as the usual frame (so the docked layout doesn't move), then only the panels that are safe
+        // while a script is half-way through: nothing here touches the scene
+        if (ImGui::BeginMainMenuBar()) {
+            ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.3f, 1.0f), "Paused in a script: Continue (F5), Step Over (F10), Step Into (F11), Step Out (Shift+F11)");
+            ImGui::EndMainMenuBar();
+        }
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8.0f, 5.0f));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+        ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.125f, 0.13f, 0.145f, 1.0f));
+        if (ImGui::BeginViewportSideBar("##Toolbar", ImGui::GetMainViewport(), ImGuiDir_Up, ImGui::GetFrameHeight() + 10.0f,
+            ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollWithMouse))
+            ImGui::TextDisabled("The game is paused inside a script");
+        ImGui::End();
+        ImGui::PopStyleColor();
+        ImGui::PopStyleVar(2);
+        ImGui::DockSpaceOverViewport(0, ImGui::GetMainViewport());
+        if (ImGui::Begin("Viewport")) {               // the last picture, as it was
+            const ImVec2 avail = ImGui::GetContentRegionAvail();
+            ImGui::Image((ImTextureID)(intptr_t)m_Renderer->GetOutput(), avail, ImVec2(0, 1), ImVec2(1, 0));
+        }
+        ImGui::End();
+        if (m_ShowConsole) DrawConsolePanel();
+        m_ShowDebugger = true;
+        DrawScriptDebugger();
     }
 
     void StartPlay() {
@@ -3436,6 +3519,7 @@ private:
             ImGui::MenuItem("Quests", nullptr, &m_ShowQuests);
             ImGui::MenuItem("String Tables", nullptr, &m_ShowStrings);
             ImGui::MenuItem("Profiler", nullptr, &m_ShowProfiler);
+            ImGui::MenuItem("Script Debugger", nullptr, &m_ShowDebugger);
             ImGui::MenuItem("Replays", nullptr, &m_ShowReplays);
             ImGui::MenuItem("Network", nullptr, &m_ShowNetwork);
             ImGui::MenuItem("UI Editor", nullptr, &m_ShowUIEditor);
@@ -8755,6 +8839,10 @@ private:
     StringTableEditor m_Strings{ Projects::Current().AssetDir() };   // the String Tables window (Assets/Localization)
     bool  m_ShowStrings = false, m_AskStringsQuit = false, m_StringsDiscarded = false;
     ProfilerWindow m_Profiler;                          // Window > Profiler: the PROFILE_SCOPE timings live
+    ScriptDebuggerWindow m_DebuggerWin;                 // Window > Script Debugger: breakpoints, the paused script
+    bool  m_ShowDebugger = false, m_FocusDebugger = false;
+    Engine::DebugBreak* m_Break = nullptr;              // the pause the editor is waiting in (RunDebugBreak), else null
+    bool  m_DebugWarnedNested = false;
     bool  m_ShowProfiler = false;
     ReplayWindow m_Replays;                             // Window > Replays: record and watch play (Runtime/Replay.h)
     bool  m_ShowReplays = false;

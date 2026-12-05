@@ -1,6 +1,7 @@
 #pragma once
 #include "Core/ImGuiLayer.h" 
 #include "Core/Window.h"
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -35,6 +36,10 @@ namespace Engine {
     protected:
         bool m_ShowFpsInTitle = true;   // "Title | 60 FPS" once a second
         void SetTitle(const std::string& title);   // the window title (the FPS counter is appended)
+        // A frame of UI only, from inside OnUpdate (no OnUpdate / OnImGui, no game): events, ui() between an ImGui
+        // frame's begin and end, swap. For the script debugger's pause, which waits inside a running script. False
+        // (nothing drawn) when the window is being closed.
+        bool ModalFrame(const std::function<void()>& ui);
 
     private:
         bool Frame();                   // one pass of the loop; false when the app is done
