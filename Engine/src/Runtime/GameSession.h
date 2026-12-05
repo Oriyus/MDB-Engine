@@ -1,5 +1,6 @@
 #pragma once
 #include "Scripting/ScriptEngine.h"      // ScriptHost
+#include "Network/NetSession.h"        // NetEvent (held back while a client follows the host to a level)
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -108,6 +109,8 @@ namespace Engine {
         bool NetSetOwner(entt::entity e, uint32_t owner) override;
         float NetSendRate() const override { return m_NetRate; }
         void SetNetSendRate(float hz) override;
+        void SetNetFollowCarry(const std::vector<uint64_t>& ids) override { m_NetFollowCarry = ids; }
+        bool ChangingLevel() const override { return m_LevelChanging; }
 
         // Point `camera` at the scene's primary CameraComponent (or the first one), with the given
         // aspect ratio. False if the scene has no camera entity.
@@ -151,6 +154,12 @@ namespace Engine {
         std::unique_ptr<NetSession> m_Net;
         float m_NetRate = 20.0f, m_NetAcc = 0.0f;
         bool m_LevelChanging = false;      // EnterLevel's Stop / Start keep the network session
+        // Levels for everyone: a client follows the host's "$level" (m_NetFollowing while it asks for it; its own
+        // level.change is ignored), holding back later network events until it has arrived (m_NetHold, m_NetDeferred)
+        bool m_NetFollowing = false, m_NetHold = false, m_NetWarnedChange = false;
+        std::vector<NetEvent> m_NetDeferred;
+        std::vector<uint64_t> m_NetFollowCarry;
+        bool LevelPending() const;
 
         Scene& m_Scene;
         std::unique_ptr<PhysicsWorld> m_Physics;

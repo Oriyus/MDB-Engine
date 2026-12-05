@@ -83,6 +83,7 @@ namespace Engine {
         // What a script sees as an entity. Just a handle: components are looked up on every
         // access, so it can never dangle.
         struct NetTestPeer {                // net.test_peer: a second network peer driven by a script
+            std::string Name;
             std::unique_ptr<NetSession> S;
             std::vector<NetEvent> Events;
         };
@@ -4942,7 +4943,7 @@ namespace Engine {
             sol::table out = Lua->create_table();
             int i = 1;
             for (const NetPeerInfo& p : n.Peers())
-                out[i++] = Lua->create_table_with("id", p.Id, "name", p.Name, "ping", p.Ping, "host", p.Host);
+                out[i++] = Lua->create_table_with("id", p.Id, "name", p.Name, "ping", p.Ping, "host", p.Host, "websocket", p.WebSocket);
             return out;
         };
         auto sendOpts = [this, checkKeys](NetSession& n, const std::string& name, const sol::object& data, sol::optional<sol::table> o, const char* fn) {
@@ -4958,18 +4959,28 @@ namespace Engine {
         };
 
         net.set_function("available", []() { return NetSession::Available(); });
+        net.set_function("can_host", []() { return NetSession::CanHost(); });   // false in a browser (it joins ws:// addresses)
+        // What this peer takes along when, as a client, the host moves everyone to another level (level.change's carry)
+        net.set_function("follow_carry", [this](sol::optional<sol::table> list) {
+            std::vector<uint64_t> ids;
+            if (list) for (const auto& [k, v] : *list)
+                if (v.is<ScriptEntity>() && v.as<ScriptEntity>().Valid()) ids.push_back(ActiveScene->GetID(v.as<ScriptEntity>().Handle));
+            if (Host) Host->SetNetFollowCarry(ids);
+        });
         net.set_function("host", [this, session, checkKeys](sol::optional<sol::table> o) -> std::tuple<bool, sol::object> {
             NetSession& n = session("host");
             int port = 0, maxPlayers = 8;
             std::string name;
+            bool websocket = true;
             if (o) {
-                checkKeys(*o, { "port", "max_players", "name" }, "net.host");
+                checkKeys(*o, { "port", "max_players", "name", "websocket" }, "net.host");
                 port = (*o).get<sol::optional<int>>("port").value_or(0);
                 maxPlayers = (*o).get<sol::optional<int>>("max_players").value_or(8);
                 name = (*o).get<sol::optional<std::string>>("name").value_or("");
+                websocket = (*o).get<sol::optional<bool>>("websocket").value_or(true);
             }
             std::string err;
-            if (!n.Host((uint16_t)std::clamp(port, 0, 65535), maxPlayers, name, err)) return { false, sol::make_object(*Lua, err) };
+            if (!n.Host((uint16_t)std::clamp(port, 0, 65535), maxPlayers, name, err, websocket)) return { false, sol::make_object(*Lua, err) };
             return { true, sol::make_object(*Lua, sol::lua_nil) };
         });
         net.set_function("join", [this, session, checkKeys](const std::string& address, sol::optional<sol::table> o) -> std::tuple<bool, sol::object> {
@@ -5026,6 +5037,23 @@ namespace Engine {
             auto* nc = se.Owner->Registry().try_get<NetworkComponent>(e);
             return !n.Online() || !nc || nc->Owner == n.Id();
         });
+        // An entity's Network settings (sync, delay, predict, smooth); a table changes them (adding the component)
+        net.set_function("settings", [this, entityOf, checkKeys](const ScriptEntity& se, sol::optional<sol::table> t) {
+            const entt::entity e = entityOf(se, "settings");
+            auto& reg = se.Owner->Registry();
+            if (t) {
+                checkKeys(*t, { "sync", "delay", "predict", "smooth" }, "net.settings");
+                auto& nc = reg.get_or_emplace<NetworkComponent>(e);
+                if (auto v = t->get<sol::optional<bool>>("sync")) nc.Sync = *v;
+                if (auto v = t->get<sol::optional<float>>("delay")) nc.Delay = std::clamp(*v, 0.0f, 2.0f);
+                if (auto v = t->get<sol::optional<float>>("predict")) nc.Predict = std::clamp(*v, 0.0f, 1.0f);
+                if (auto v = t->get<sol::optional<float>>("smooth")) nc.Smooth = std::clamp(*v, 0.0f, 2.0f);
+            }
+            const auto* nc = reg.try_get<NetworkComponent>(e);
+            if (!nc) return sol::make_object(*Lua, sol::lua_nil);
+            return sol::make_object(*Lua, Lua->create_table_with("sync", nc->Sync, "delay", nc->Delay, "predict", nc->Predict,
+                "smooth", nc->Smooth, "owner", nc->Owner, "spawned", !nc->Prefab.empty()));
+        });
         net.set_function("send_rate", [this](sol::optional<float> hz) {
             if (!Host) throw std::runtime_error("net.send_rate: networking needs a game session");
             if (hz) Host->SetNetSendRate(*hz);
@@ -5081,6 +5109,10 @@ namespace Engine {
             },
             "despawn", [uidOf](NetTestPeer& p, sol::object who) { return p.S->Send(NetSession::kAll, "$despawn", { { "u", uidOf(who, "peer:despawn") } }); },
             "leave", [](NetTestPeer& p, sol::optional<std::string> reason) { p.S->Leave(reason.value_or("left")); },
+            // a test peer hosting: send everyone to a level as GameSession's level.change does
+            "level", [](NetTestPeer& p, const std::string& scene, sol::optional<std::string> entry) {
+                return p.S->IsServer() && p.S->Send(NetSession::kAll, "$level", { { "s", scene }, { "e", entry.value_or("") } });
+            },
             "simulate_loss", [](NetTestPeer& p, float share) { p.S->SimulateLoss(share); },
             "stats", [this](NetTestPeer& p) {
                 const NetStats& s = p.S->Stats();
@@ -5090,17 +5122,25 @@ namespace Engine {
         net.set_function("test_peer", [this, checkKeys](sol::optional<std::string> name, sol::optional<sol::table> o) -> std::tuple<sol::object, sol::object> {
             std::string address = "127.0.0.1";
             int port = 0;
+            bool host = false;
             if (o) {
-                checkKeys(*o, { "address", "port" }, "net.test_peer");
+                checkKeys(*o, { "address", "port", "host" }, "net.test_peer");
                 address = (*o).get<sol::optional<std::string>>("address").value_or(address);
                 port = (*o).get<sol::optional<int>>("port").value_or(0);
+                host = (*o).get<sol::optional<bool>>("host").value_or(false);
             }
+            const std::string peerName = name.value_or("Test peer");
+            for (auto& q : TestPeers)                      // the same name: the one made before (after a level change)
+                if (q->Name == peerName && q->S->GetStatus() != NetSession::Status::Offline)
+                    return { sol::make_object(*Lua, q), sol::make_object(*Lua, sol::lua_nil) };
             if (!port && Host && Host->Network()) port = Host->Network()->Port();
             auto p = std::make_shared<NetTestPeer>();
+            p->Name = peerName;
             p->S = std::make_unique<NetSession>();
             std::string err;
-            if (!p->S->Join(address, (uint16_t)std::clamp(port, 0, 65535), name.value_or("Test peer"), err, 3.0f))
-                return { sol::make_object(*Lua, sol::lua_nil), sol::make_object(*Lua, err) };
+            const bool ok = host ? p->S->Host((uint16_t)std::clamp(port, 0, 65535), 8, peerName, err)
+                                 : p->S->Join(address, (uint16_t)std::clamp(port, 0, 65535), peerName, err, 3.0f);
+            if (!ok) return { sol::make_object(*Lua, sol::lua_nil), sol::make_object(*Lua, err) };
             TestPeers.push_back(p);
             return { sol::make_object(*Lua, p), sol::make_object(*Lua, sol::lua_nil) };
         });
@@ -7440,8 +7480,11 @@ namespace Engine {
         if (!m.Lua) return;
         ScriptDebugger::Get().Detach(m.Lua->lua_state());
         m.ActiveScene = &scene;
-        for (auto& p : m.TestPeers) p->S->Leave("stopped");
-        m.TestPeers.clear();
+        // (test peers stay through a level change, so a test can go on with them in the next level)
+        if (!(m.Host && m.Host->ChangingLevel())) {
+            for (auto& p : m.TestPeers) p->S->Leave("stopped");
+            m.TestPeers.clear();
+        }
         m.LaterRestore = nlohmann::json::object();
         m.MouseLockWanted = false;       // Stop always gives the cursor back
         Rumble::Stop();                  // and stills the pad

@@ -15,6 +15,7 @@ private:
     char m_Name[48] = "Editor";
     int m_Port = 27015;
     int m_MaxPlayers = 8;
+    bool m_WebSocket = true;              // Host: browsers (and ws:// addresses) can join too
     float m_Loss = 0.0f;
     std::string m_Status;
 };

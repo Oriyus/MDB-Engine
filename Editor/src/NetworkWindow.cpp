@@ -45,13 +45,18 @@ void NetworkWindow::Draw(bool* open, GameSession* session, Scene& sceneRef, bool
         m_Port = m_Port < 1 ? 1 : (m_Port > 65535 ? 65535 : m_Port);
         ImGui::SetNextItemWidth(160.0f);
         ImGui::SliderInt("Players", &m_MaxPlayers, 1, 32);
+        ImGui::Checkbox("Browsers can join", &m_WebSocket);
+        ImGui::SetItemTooltip("Also take WebSocket clients on the same port (TCP): web builds join ws://<this machine>:<port>");
+        ImGui::BeginDisabled(!NetSession::CanHost());
         if (ImGui::Button("Host")) {
             std::string err;
-            m_Status = net->Host((uint16_t)m_Port, m_MaxPlayers, m_Name, err) ? "" : err;
+            m_Status = net->Host((uint16_t)m_Port, m_MaxPlayers, m_Name, err, m_WebSocket) ? "" : err;
         }
+        ImGui::EndDisabled();
         ImGui::Separator();
         ImGui::SetNextItemWidth(160.0f);
         ImGui::InputText("Address", m_Address, sizeof(m_Address));
+        ImGui::SetItemTooltip("An IP or name (UDP), or ws://host:port (WebSocket)");
         ImGui::SameLine();
         if (ImGui::Button("Join")) {
             std::string err;
@@ -80,9 +85,10 @@ void NetworkWindow::Draw(bool* open, GameSession* session, Scene& sceneRef, bool
     if (ImGui::SliderInt("Simulated loss", &lossPct, 0, 90, "%d%%")) { m_Loss = lossPct / 100.0f; net->SimulateLoss(m_Loss); }
     ImGui::SetItemTooltip("Drop this share of the packets this peer sends (reliable messages still arrive, later)");
 
-    if (ImGui::BeginTable("##peers", 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV)) {
+    if (ImGui::BeginTable("##peers", 5, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV)) {
         ImGui::TableSetupColumn("Id", ImGuiTableColumnFlags_WidthFixed, 40.0f);
         ImGui::TableSetupColumn("Player");
+        ImGui::TableSetupColumn("Via", ImGuiTableColumnFlags_WidthFixed, 80.0f);
         ImGui::TableSetupColumn("Ping", ImGuiTableColumnFlags_WidthFixed, 70.0f);
         ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed, 60.0f);
         ImGui::TableHeadersRow();
@@ -90,6 +96,7 @@ void NetworkWindow::Draw(bool* open, GameSession* session, Scene& sceneRef, bool
             ImGui::TableNextRow();
             ImGui::TableNextColumn(); ImGui::Text("%u", p.Id);
             ImGui::TableNextColumn(); ImGui::TextUnformatted(p.Name.c_str());
+            ImGui::TableNextColumn(); ImGui::TextDisabled("%s", p.WebSocket ? "WebSocket" : "UDP");
             ImGui::TableNextColumn();
             if (p.Ping > 0.0f) ImGui::Text("%.0f ms", p.Ping * 1000.0f); else ImGui::TextDisabled("-");
             ImGui::TableNextColumn(); if (p.Host) ImGui::TextDisabled("host");
@@ -103,7 +110,8 @@ void NetworkWindow::Draw(bool* open, GameSession* session, Scene& sceneRef, bool
             for (auto [e, nc, tag] : scene->Registry().view<NetworkComponent, TagComponent>().each()) {
                 ImGui::Text("%s", tag.Tag.c_str());
                 ImGui::SameLine(220.0f);
-                ImGui::TextDisabled("owner %u%s%s", nc.Owner, nc.Owner == net->Id() ? " (this peer)" : "",
+                ImGui::TextDisabled("owner %u%s%s%s", nc.Owner, nc.Owner == net->Id() ? " (this peer)" : "",
+                    nc.Predict > 0.0f && nc.Owner != net->Id() ? ", predicted" : "",
                     nc.Prefab.empty() ? "" : ("  spawned: " + nc.Prefab).c_str());
                 if (++n >= 200) break;
             }

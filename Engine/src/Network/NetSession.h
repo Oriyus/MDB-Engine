@@ -18,6 +18,7 @@ namespace Engine {
         std::string Name;
         float Ping = 0.0f;                      // round trip, seconds (0 = not measured yet; peers relayed by the host: 0)
         bool Host = false;
+        bool WebSocket = false;                 // joined over a WebSocket (a browser): the host's view of its clients
     };
 
     // Something that happened, for the scripts (ScriptEngine turns them into on_event calls): "net_connected" { id },
@@ -49,7 +50,9 @@ namespace Engine {
     // then per kind: hello = name; welcome = u16 your id + msgpack [peers]; reject / bye = reason; data = u32 my time
     // (ms), u32 echo (the last time I got from you), u16 echo age (ms), u32 reliable ack (the last in-order sequence
     // I got), then messages: u8 flags (1 reliable), [u32 sequence], u16 length, msgpack { n, d, f (from), t (to) }.
-    // Desktop only: browsers have no UDP (Available() is false on the web).
+    // Clients may also join over a WebSocket (Network/WebSocket: "ws://host:port"): the host listens for them on the same
+    // port number over TCP, and the packets are the same, one per binary message (reliable ones are never sent again:
+    // TCP delivers them). Browsers have no UDP, so the web build joins ws:// addresses only and can't host (CanHost).
     class NetSession {
     public:
         static constexpr uint16_t kDefaultPort = 27015;
@@ -68,7 +71,8 @@ namespace Engine {
         // Host on a port (0 = kDefaultPort) for up to maxPeers clients; join a host (an address or name, IPv4). Both
         // leave any session first. False with an error if the socket can't be made (port taken, bad address); a join
         // then waits for the host's welcome ("net_connected", or "net_failed" after `timeout` seconds).
-        bool Host(uint16_t port, int maxPeers, const std::string& name, std::string& error);
+        bool Host(uint16_t port, int maxPeers, const std::string& name, std::string& error, bool websocket = true);
+        static bool CanHost();                          // false on the web
         bool Join(const std::string& address, uint16_t port, const std::string& name, std::string& error, float timeout = 5.0f);
         void Leave(const std::string& reason = "left");  // tells the others (once, unreliably); "net_disconnected"
 
@@ -97,6 +101,8 @@ namespace Engine {
         // then; the newest one past them, no guessing ahead). False if none came.
         bool RemoteState(uint64_t uid, float delay, NetSnapshot& out) const;
         bool LatestState(uint64_t uid, NetSnapshot& out) const;
+        // Where it is now: the newest state moved on by the speed between the newest two, at most maxAhead seconds
+        bool PredictState(uint64_t uid, float maxAhead, NetSnapshot& out, glm::vec3& velocity) const;
         void ForgetState(uint64_t uid);
         double Now() const;                             // this session's clock, seconds
         // A test hook: drop this share (0..1) of the packets this peer sends, at random (reliable messages get there

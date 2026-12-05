@@ -5,7 +5,8 @@
 -- message), Tab shows the players. A second copy (another editor, or the Game: Game.exe --scene network.json) on
 -- this or another machine joins the host's address. Window > Network shows the same in the editor.
 
-local address = "127.0.0.1"
+-- A browser can't host: it joins a desktop host's WebSocket (the same port, ws://).
+local address = scene.platform() == "web" and "ws://127.0.0.1:27015" or "127.0.0.1"
 local status = ""
 local started = false               -- a ball of our own was spawned
 local notes = {}                    -- { text, time } shown a few seconds
@@ -35,7 +36,7 @@ local function lobby()
     ui.begin_panel("lobby", { x = 0.5, y = 0.45, w = 420, title = "Network example" })
     ui.label("Roll a ball with friends: one hosts, the others join its address.", { muted = true, size = 15 })
     ui.space(6)
-    if ui.button("Host a game", { w = 380, default_focus = true }) then
+    if ui.button("Host a game", { w = 380, default_focus = net.can_host(), disabled = not net.can_host() }) then
         local ok, err = net.host{ name = "Host" }
         if ok then spawn_ball() else status = err end
     end
@@ -50,7 +51,7 @@ local function lobby()
     ui.space(4)
     if ui.button("Play alone", { w = 380, color = vec3(0.3, 0.3, 0.35) }) then spawn_ball() end
     if status ~= "" then ui.label("{#e0a040}" .. status .. "{/}", { size = 15 }) end
-    if not net.available() then ui.label("{#e06050}Networking isn't available here (browsers have no UDP).{/}", { size = 15 }) end
+    if not net.can_host() then ui.label("{#a0a0a8}In a browser: join a desktop host at ws://<its address>:27015.{/}", { size = 15 }) end
     ui.end_panel()
 end
 

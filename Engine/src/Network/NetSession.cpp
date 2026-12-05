@@ -1,4 +1,5 @@
 #include "Network/NetSession.h"
+#include "Network/WebSocket.h"
 #include "Core/Log.h"
 #include <algorithm>
 #include <chrono>
@@ -63,7 +64,8 @@ namespace Engine {
         struct Addr {
             uint32_t Ip = 0;      // network byte order
             uint16_t Port = 0;    // network byte order
-            bool operator==(const Addr& o) const { return Ip == o.Ip && Port == o.Port; }
+            uint32_t Ws = 0;      // a WebSocket link instead: the host's connection id (a client's host link: 1)
+            bool operator==(const Addr& o) const { return Ip == o.Ip && Port == o.Port && Ws == o.Ws; }
         };
 
 #ifdef MDB_SOCKETS
@@ -101,12 +103,15 @@ namespace Engine {
             bool NeedAck = false;
             uint32_t Echo = 0; double EchoAt = 0.0;       // their last clock reading, and when it arrived
             float Rtt = 0.0f;
+            std::string Gone;                             // a WebSocket that closed: why (the sweep below removes it)
         };
 
         std::chrono::steady_clock::time_point Start = std::chrono::steady_clock::now();
 #ifdef MDB_SOCKETS
         SocketHandle Sock = kNoSocket;
 #endif
+        std::unique_ptr<WsServer> WsHost;                 // the host's WebSocket listener (browsers), same port number over TCP
+        std::unique_ptr<WsClient> WsJoin;                 // a client that joined a ws:// address
         std::map<uint32_t, Link> Links;                   // host: the clients; client: the host (id 1)
         std::map<uint32_t, NetPeerInfo> Others;           // a client's view of the other clients (from the host)
         uint32_t NextClientId = 2;
@@ -123,7 +128,8 @@ namespace Engine {
     NetSession::NetSession() : m_Impl(std::make_unique<Impl>()) {}
     NetSession::~NetSession() { Leave("closed"); }
 
-    bool NetSession::Available() {
+    bool NetSession::Available() { return true; }         // the web: joining ws:// addresses only
+    bool NetSession::CanHost() {
 #ifdef MDB_SOCKETS
         return true;
 #else
@@ -165,13 +171,18 @@ namespace Engine {
     }
 
     // ------------------------------------------------------------------ hosting and joining
-    bool NetSession::Host(uint16_t port, int maxPeers, const std::string& name, std::string& error) {
+    bool NetSession::Host(uint16_t port, int maxPeers, const std::string& name, std::string& error, bool websocket) {
         Leave("left");
 #ifdef MDB_SOCKETS
         Impl& I = *m_Impl;
         if (port == 0) port = kDefaultPort;
         I.Sock = OpenSocket(port, error);
         if (I.Sock == kNoSocket) return false;
+        if (websocket) {                                  // browsers: the same port number, over TCP
+            I.WsHost = std::make_unique<WsServer>();
+            std::string wsError;
+            if (!I.WsHost->Listen(port, wsError)) { ENGINE_WARN("Network: no WebSocket clients: {}", wsError); I.WsHost.reset(); }
+        }
         I.MaxPeers = std::clamp(maxPeers, 1, 64);
         I.NextClientId = 2;
         m_Status = Status::Hosting;
@@ -179,17 +190,38 @@ namespace Engine {
         m_Port = port;
         m_Name = name.empty() ? "Host" : name;
         m_Stats = NetStats{};
-        ENGINE_INFO("Network: hosting on port {} (up to {} players)", port, I.MaxPeers);
+        ENGINE_INFO("Network: hosting on port {} (up to {} players{})", port, I.MaxPeers, I.WsHost ? ", WebSocket too" : "");
         return true;
 #else
-        (void)port; (void)maxPeers; (void)name;
-        error = "networking isn't available here (browsers have no UDP)";
+        (void)port; (void)maxPeers; (void)name; (void)websocket;
+        error = "a browser can't host (it can join a ws:// address)";
         return false;
 #endif
     }
 
     bool NetSession::Join(const std::string& address, uint16_t port, const std::string& name, std::string& error, float timeout) {
         Leave("left");
+        if (IsWsUrl(address)) {                           // over a WebSocket (browsers, or a desktop that asks)
+            Impl& I = *m_Impl;
+            I.WsJoin = std::make_unique<WsClient>();
+            if (!I.WsJoin->Connect(address, port ? port : kDefaultPort, error)) { I.WsJoin.reset(); return false; }
+            I.HostAddr = Addr{ 0, 0, 1 };
+            Impl::Link host;
+            host.Id = kHostId;
+            host.Address = I.HostAddr;
+            host.LastHeard = I.Now();
+            I.Links[kHostId] = host;
+            I.HelloAt = -1.0;
+            I.JoinStarted = I.Now();
+            I.JoinTimeout = std::max(timeout, 0.5f);
+            m_Status = Status::Connecting;
+            m_Id = 0;
+            m_Port = port ? port : kDefaultPort;
+            m_Name = name.empty() ? "Player" : name;
+            m_Stats = NetStats{};
+            ENGINE_INFO("Network: joining {} (WebSocket)", address);
+            return true;
+        }
 #ifdef MDB_SOCKETS
         Impl& I = *m_Impl;
         if (port == 0) port = kDefaultPort;
@@ -223,7 +255,7 @@ namespace Engine {
         return true;
 #else
         (void)address; (void)port; (void)name; (void)timeout;
-        error = "networking isn't available here (browsers have no UDP)";
+        error = "a browser joins ws:// addresses only (it has no UDP)";
         return false;
 #endif
     }
@@ -235,8 +267,15 @@ namespace Engine {
 
     struct NetSessionAccess {
         static void SendRaw(NetSession& s, const Addr& to, const std::vector<uint8_t>& bytes) {
-#ifdef MDB_SOCKETS
             NetSession::Impl& I = *s.m_Impl;
+            if (to.Ws) {                                   // a WebSocket link: TCP, never lost
+                bool ok = false;
+                if (I.WsJoin) ok = I.WsJoin->Send(bytes.data(), bytes.size());
+                else if (I.WsHost) ok = I.WsHost->Send(to.Ws, bytes.data(), bytes.size());
+                if (ok) { s.m_Stats.BytesSent += bytes.size(); s.m_Stats.PacketsSent++; }
+                return;
+            }
+#ifdef MDB_SOCKETS
             if (I.Sock == kNoSocket) return;
             if (s.m_Loss > 0.0f) {                         // the test hook: lose some (xorshift: the same each run)
                 uint32_t& x = s.m_LossRng;
@@ -249,8 +288,6 @@ namespace Engine {
             a.sin_port = to.Port;
             const int n = sendto(I.Sock, (const char*)bytes.data(), (int)bytes.size(), 0, (sockaddr*)&a, sizeof(a));
             if (n > 0) { s.m_Stats.BytesSent += (uint64_t)n; s.m_Stats.PacketsSent++; }
-#else
-            (void)s; (void)to; (void)bytes;
 #endif
         }
     };
@@ -269,6 +306,9 @@ namespace Engine {
         if (I.Sock != kNoSocket) CloseSocket(I.Sock);
         I.Sock = kNoSocket;
 #endif
+        if (I.WsJoin) { std::vector<WsMessage> rest; I.WsJoin->Poll(rest); I.WsJoin->Close(); }   // (sends the bye first)
+        I.WsJoin.reset();
+        I.WsHost.reset();
         I.Links.clear();
         I.Others.clear();
         I.States.clear();
@@ -283,9 +323,9 @@ namespace Engine {
         const Impl& I = *m_Impl;
         std::vector<NetPeerInfo> out;
         if (m_Status == Status::Hosting)
-            for (const auto& [id, l] : I.Links) out.push_back({ id, l.Name, l.Rtt, false });
+            for (const auto& [id, l] : I.Links) out.push_back({ id, l.Name, l.Rtt, false, l.Address.Ws != 0 });
         else if (m_Status == Status::Connected) {
-            if (auto it = I.Links.find(kHostId); it != I.Links.end()) out.push_back({ kHostId, it->second.Name, it->second.Rtt, true });
+            if (auto it = I.Links.find(kHostId); it != I.Links.end()) out.push_back({ kHostId, it->second.Name, it->second.Rtt, true, I.WsJoin != nullptr });
             for (const auto& [id, p] : I.Others) out.push_back(p);
         }
         std::sort(out.begin(), out.end(), [](const NetPeerInfo& a, const NetPeerInfo& b) { return a.Id < b.Id; });
@@ -359,6 +399,39 @@ namespace Engine {
         return true;
     }
 
+    bool NetSession::PredictState(uint64_t uid, float maxAhead, NetSnapshot& out, glm::vec3& velocity) const {
+        auto it = m_Impl->States.find(uid);
+        if (it == m_Impl->States.end() || it->second.empty()) return false;
+        const auto& q = it->second;
+        out = q.back();
+        velocity = glm::vec3(0.0f);
+        if (q.size() < 2) return true;
+        const NetSnapshot& a = q[q.size() - 2];
+        const NetSnapshot& b = q.back();
+        // (arrival stamps jitter: a pair closer than 5 ms says nothing about speed)
+        const double span = b.Arrived - a.Arrived;
+        if (span < 0.005) return true;
+        velocity = (b.Position - a.Position) / (float)span;
+        // a jump no mover makes (over 60 m/s^2 against the pair before, or 4 m at once) is a correction, not motion:
+        // it goes on at the speed it had, and the gap is eased (or snapped) where it is shown
+        if (glm::length(b.Position - a.Position) > 4.0f) velocity = glm::vec3(0.0f);
+        else if (q.size() >= 3) {
+            const NetSnapshot& z = q[q.size() - 3];
+            const double span0 = a.Arrived - z.Arrived;
+            const glm::vec3 v0 = span0 >= 0.005 ? (a.Position - z.Position) / (float)span0 : glm::vec3(0.0f);
+            if (glm::length(velocity - v0) / (float)std::max(span, 0.03) > 60.0f) velocity = v0;
+        }
+        const float ahead = (float)std::clamp(Now() - b.Arrived, 0.0, (double)std::max(maxAhead, 0.0f));
+        out.Position = b.Position + velocity * ahead;
+        // the turn too: the same rate on
+        const glm::quat step = b.Rotation * glm::inverse(a.Rotation);
+        const float f = ahead / (float)span;
+        if (f > 0.0f) out.Rotation = glm::normalize(glm::slerp(glm::quat(1.0f, 0.0f, 0.0f, 0.0f), step, std::min(f, 4.0f)) * b.Rotation);
+        out.Arrived = b.Arrived + ahead;
+        if (ahead >= maxAhead) velocity = glm::vec3(0.0f);   // past what it may guess: it waits there
+        return true;
+    }
+
     void NetSession::ForgetState(uint64_t uid) { m_Impl->States.erase(uid); }
 
     // ------------------------------------------------------------------ the frame
@@ -368,7 +441,8 @@ namespace Engine {
         const double now = I.Now();
         for (auto& [id, l] : I.Links) {
             if (m_Status == Status::Connecting) continue;
-            const double rto = std::clamp(l.Rtt > 0.0f ? 1.5 * l.Rtt + 0.03 : 0.2, 0.05, 0.6);
+            // (a WebSocket is TCP: what was sent arrives, so it is never sent again)
+            const double rto = l.Address.Ws ? 1e30 : std::clamp(l.Rtt > 0.0f ? 1.5 * l.Rtt + 0.03 : 0.2, 0.05, 0.6);
             std::vector<std::pair<uint32_t, Impl::Pending*>> due;
             for (auto& [seq, p] : l.Unacked) if (p.LastSent < 0.0 || now - p.LastSent >= rto) due.emplace_back(seq, &p);
             const bool idle = now - l.LastSent >= kKeepAlive;
@@ -403,9 +477,12 @@ namespace Engine {
 
     void NetSession::Update(float dt) {
         (void)dt;
-#ifdef MDB_SOCKETS
         Impl& I = *m_Impl;
-        if (m_Status == Status::Offline || I.Sock == kNoSocket) return;
+        bool anySocket = I.WsJoin || I.WsHost;
+#ifdef MDB_SOCKETS
+        anySocket = anySocket || I.Sock != kNoSocket;
+#endif
+        if (m_Status == Status::Offline || !anySocket) return;
         const double now = I.Now();
 
         // a client knocking: hello until the host answers
@@ -472,28 +549,52 @@ namespace Engine {
             I.Events.push_back({ "net_message", { { "name", name }, { "data", std::move(data) }, { "from", origin } } });
         };
 
-        std::vector<uint8_t> buf(65536);
-        for (;;) {
-            sockaddr_in a{};
+        // What came in: UDP datagrams and WebSocket messages, each one packet
+        struct Incoming { Addr From; std::vector<uint8_t> Bytes; };
+        std::vector<Incoming> incoming;
+#ifdef MDB_SOCKETS
+        if (I.Sock != kNoSocket) {
+            std::vector<uint8_t> buf(65536);
+            for (;;) {
+                sockaddr_in a{};
 #ifdef _WIN32
-            int alen = sizeof(a);
+                int alen = sizeof(a);
 #else
-            socklen_t alen = sizeof(a);
+                socklen_t alen = sizeof(a);
 #endif
-            const int n = recvfrom(I.Sock, (char*)buf.data(), (int)buf.size(), 0, (sockaddr*)&a, &alen);
-            if (n < 0) {
+                const int n = recvfrom(I.Sock, (char*)buf.data(), (int)buf.size(), 0, (sockaddr*)&a, &alen);
+                if (n < 0) {
 #ifdef _WIN32
-                if (WSAGetLastError() == WSAECONNRESET) continue;
+                    if (WSAGetLastError() == WSAECONNRESET) continue;
 #endif
-                break;
+                    break;
+                }
+                incoming.push_back({ Addr{ a.sin_addr.s_addr, a.sin_port, 0 }, std::vector<uint8_t>(buf.begin(), buf.begin() + n) });
             }
+        }
+#endif
+        if (I.WsHost) {
+            std::vector<WsMessage> msgs;
+            std::vector<uint32_t> closed;
+            I.WsHost->Poll(msgs, closed);
+            for (WsMessage& m : msgs) incoming.push_back({ Addr{ 0, 0, m.Conn }, std::move(m.Data) });
+            for (uint32_t c : closed) for (auto& [id, l] : I.Links) if (l.Address.Ws == c) l.Gone = "closed the connection";
+        }
+        if (I.WsJoin) {
+            std::vector<WsMessage> msgs;
+            I.WsJoin->Poll(msgs);
+            for (WsMessage& m : msgs) incoming.push_back({ I.HostAddr, std::move(m.Data) });
+        }
+
+        for (Incoming& pk : incoming) {
+            const size_t n = pk.Bytes.size();
             m_Stats.BytesReceived += (uint64_t)n;
             m_Stats.PacketsReceived++;
-            Reader r(buf.data(), (size_t)n);
+            Reader r(pk.Bytes.data(), n);
             if (r.U32() != kMagic || r.U8() != kVersion || !r.Ok) { m_Stats.Dropped++; continue; }
             const uint8_t kind = r.U8();
             const uint32_t sender = r.U16();
-            const Addr from{ a.sin_addr.s_addr, a.sin_port };
+            const Addr from = pk.From;
             Impl::Link* link = nullptr;
             for (auto& [id, l] : I.Links) if (l.Address == from) { link = &l; break; }
 
@@ -555,6 +656,7 @@ namespace Engine {
                 if (m_Status == Status::Hosting) {
                     const uint32_t id = link->Id;
                     const std::string name = link->Name;
+                    if (link->Address.Ws && I.WsHost) I.WsHost->Drop(link->Address.Ws);
                     I.Links.erase(id);
                     for (auto& [oid, o] : I.Links) {
                         Impl::Pending p; p.Bytes = Encode("$left", { { "id", id }, { "reason", why } }, m_Id, oid);
@@ -604,26 +706,36 @@ namespace Engine {
             if (m_Status == Status::Offline) return;
         }
 
-        // silent links are gone
+        // a WebSocket to the host that failed or closed
+        if (I.WsJoin) {
+            const WsClient::State st = I.WsJoin->GetState();
+            if (st == WsClient::State::Failed || st == WsClient::State::Closed) {
+                const std::string why = I.WsJoin->Error();
+                Leave(m_Status == Status::Connecting ? why : "the host left (" + why + ")");
+                return;
+            }
+        }
+
+        // silent links are gone (and WebSockets that closed)
         for (auto it = I.Links.begin(); it != I.Links.end();) {
-            if (m_Status != Status::Connecting && now - it->second.LastHeard > kTimeout) {
+            const bool gone = !it->second.Gone.empty();
+            if (m_Status != Status::Connecting && (gone || now - it->second.LastHeard > kTimeout)) {
                 if (m_Status == Status::Connected) { Leave("the host stopped answering"); return; }
                 const uint32_t id = it->first;
                 const std::string name = it->second.Name;
+                const std::string reason = gone ? it->second.Gone : "timed out";
+                if (it->second.Address.Ws && I.WsHost) I.WsHost->Drop(it->second.Address.Ws);
                 it = I.Links.erase(it);
                 for (auto& [oid, o] : I.Links) {
-                    Impl::Pending p; p.Bytes = Encode("$left", { { "id", id }, { "reason", "timed out" } }, m_Id, oid);
+                    Impl::Pending p; p.Bytes = Encode("$left", { { "id", id }, { "reason", reason } }, m_Id, oid);
                     o.Unacked.emplace(o.NextSeq++, std::move(p));
                 }
-                I.Events.push_back({ "net_peer_left", { { "id", id }, { "name", name }, { "reason", "timed out" } } });
-                ENGINE_INFO("Network: {} timed out", name);
+                I.Events.push_back({ "net_peer_left", { { "id", id }, { "name", name }, { "reason", reason } } });
+                ENGINE_INFO("Network: {} {}", name, gone ? "left (" + reason + ")" : std::string("timed out"));
             }
             else ++it;
         }
         Flush();
-#else
-        (void)dt;
-#endif
     }
 
 } // namespace Engine

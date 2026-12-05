@@ -3,7 +3,8 @@
 -- replication both ways (an entity the host spawns shows up on the peer and its transform reaches it; one the peer
 -- spawns appears here, follows the peer's transforms and its dynamic body is made kinematic), handing an entity on,
 -- despawning, a late joiner getting what was spawned before, a peer leaving taking its entities, the host leaving,
--- and the errors. In a browser (no UDP) it checks that networking says it is not available.
+-- and the errors. In a browser (no UDP) it checks that it can't host and joins ws:// addresses only (net_ws_test
+-- covers WebSockets).
 -- Run unattended: MDB_SCENE=demo.json MDB_AUTOPLAY=1 MDB_TEST_SCRIPT=Scripts/net_test.lua
 -- Prints "net_test: PASS ..." / "FAIL ..." lines and a summary.
 
@@ -197,11 +198,13 @@ add{ done = function() return peer:status() == "offline" end, frames = 600, run 
 end }
 
 function on_update(self, dt)
-    if scene.platform() == "web" then       -- browsers have no UDP: networking says so
+    if scene.platform() == "web" then       -- browsers have no UDP: they join ws:// addresses only, and can't host
         if step == 1 then
-            check("web: not available", not net.available() and net.status() == "offline")
+            check("web: can't host", net.available() and not net.can_host() and net.status() == "offline")
             local ok, err = net.host{ port = PORT }
-            check("web: host fails with a reason", not ok and err and err:find("UDP", 1, true) ~= nil, err)
+            local ok2, err2 = net.join("127.0.0.1", { port = PORT })
+            check("web: host and a UDP join fail with a reason", not ok and err and err:find("browser", 1, true) ~= nil
+                and not ok2 and err2 and err2:find("ws://", 1, true) ~= nil, tostring(err) .. " / " .. tostring(err2))
             log(string.format("net_test: %d passed, %d failed", passed, failed))
             step = 2
         end

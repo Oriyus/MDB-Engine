@@ -402,6 +402,15 @@ namespace Engine {
 
     void GameSession::RequestLevel(const std::string& scene, const std::string& entry, const std::vector<uint64_t>& carry) {
         Campaign& c = *m_Campaign;
+        // Levels for everyone: a connected client goes where the host goes ("$level"), not where its scripts ask;
+        // the host tells everyone where it goes
+        if (m_Net && m_Net->GetStatus() == NetSession::Status::Connected && !m_NetFollowing) {
+            if (!m_NetWarnedChange) ENGINE_WARN("level.change: a client follows the host's level ('{}' ignored)", scene);
+            m_NetWarnedChange = true;
+            return;
+        }
+        if (m_Net && m_Net->IsServer() && !m_Net->Peers().empty())
+            m_Net->Send(NetSession::kAll, "$level", { { "s", scene }, { "e", entry } });
         c.Pending = PendingKind::Level;
         c.PendingLevel = scene;
         c.PendingEntry = entry;
@@ -419,6 +428,8 @@ namespace Engine {
             AssetPrefetch::Start(file, AssetPrefetch::SourcesFrom(c.Resources));
         return true;
     }
+
+    bool GameSession::LevelPending() const { return m_Campaign->Pending == PendingKind::Level; }
 
     float GameSession::LevelLoading() const {
         const Campaign& c = *m_Campaign;

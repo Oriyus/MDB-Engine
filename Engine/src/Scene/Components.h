@@ -869,7 +869,14 @@ namespace Engine {
     struct NetworkComponent {
         bool Sync = true;                     // send / follow the transform
         float Delay = 0.1f;                   // seconds behind the owner (two to three updates at 20 a second)
+        // Prediction: > 0 = shown where it is now, extrapolated from its newest two states at most this many seconds
+        // ahead (Delay unused); corrections are eased over Smooth seconds (0 = snap; more than 4 m away always snaps)
+        float Predict = 0.0f;
+        float Smooth = 0.1f;
         // runtime (not in scene files)
+        glm::vec3 ShownPos{ 0.0f };           // where a predicted entity is shown (eased towards the prediction)
+        glm::quat ShownRot{ 1.0f, 0.0f, 0.0f, 0.0f };
+        bool HasShown = false;
         uint32_t Owner = 1;                   // the peer id that moves it (1 = the host)
         std::string Prefab;                   // spawned with net.spawn: the prefab (sent again to players who join later)
         bool MadeKinematic = false;           // its dynamic body was made kinematic while someone else owned it

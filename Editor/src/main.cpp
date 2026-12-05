@@ -7714,6 +7714,15 @@ private:
             ImGui::SetItemTooltip("In a networked game the owner sends where it is; the others show it there (Window > Network)");
             ImGui::DragFloat("Delay", &n.Delay, 0.005f, 0.0f, 2.0f, "%.3f s");
             ImGui::SetItemTooltip("How far behind the owner the others show it: smooth between updates (0.1 s = two updates at 20 a second)");
+            bool predict = n.Predict > 0.0f;
+            if (ImGui::Checkbox("Predict", &predict)) n.Predict = predict ? 0.25f : 0.0f;
+            ImGui::SetItemTooltip("Show it where it is now (carried on from its last two updates) instead of Delay behind: for fast things players aim at");
+            if (predict) {
+                ImGui::DragFloat("Guess ahead at most", &n.Predict, 0.005f, 0.01f, 1.0f, "%.3f s");
+                ImGui::SetItemTooltip("How long it may be carried on with no news before it waits");
+                ImGui::DragFloat("Ease corrections", &n.Smooth, 0.005f, 0.0f, 2.0f, "%.3f s");
+                ImGui::SetItemTooltip("A wrong guess is put right over about this long (0 = at once; over 4 m always at once)");
+            }
             if (m_PlayState != PlayState::Edit && m_Session && m_Session->Network() && m_Session->Network()->Online()) {
                 const uint32_t me = m_Session->Network()->Id();
                 ImGui::TextDisabled("Owner: %u%s%s", n.Owner, n.Owner == me ? " (this peer)" : "", n.Prefab.empty() ? "" : ", spawned");

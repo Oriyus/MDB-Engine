@@ -6,6 +6,7 @@
 //   "$spawn"   { p: prefab, u: uid, o: owner, x: [px, py, pz, qx, qy, qz, qw] }   a net.spawn entity
 //   "$despawn" { u }                                                               it is gone (owner or host only)
 //   "$owner"   { u, o }                                                            the host handed it to peer o
+//   "$level"   { s: scene file, e: entry, j: true for a joiner }                   the host's level: clients go there
 #include "Runtime/GameSession.h"
 #include "Network/NetSession.h"
 #include "Scene/Scene.h"
@@ -145,6 +146,16 @@ namespace Engine {
             if (e == entt::null || from != NetSession::kHostId || !reg.all_of<NetworkComponent>(e)) return;
             reg.get<NetworkComponent>(e).Owner = data.value("o", NetSession::kHostId);
         }
+        else if (name == "$level") {                          // the host went to a level (or a joiner learns it)
+            if (from != NetSession::kHostId || m_Net->IsServer()) return;
+            const std::string scene = data.value("s", std::string());
+            if (scene.empty() || (data.value("j", false) && scene == CurrentLevel())) return;
+            m_NetFollowing = true;
+            RequestLevel(scene, data.value("e", std::string()), m_NetFollowCarry);
+            m_NetFollowing = false;
+            m_NetHold = true;                                 // what comes after belongs to that level: held until there
+            ENGINE_INFO("Network: following the host to {}", scene);
+        }
     }
 
     // A player left: what it spawned goes with it, what it was handed goes back to the host
@@ -160,6 +171,7 @@ namespace Engine {
     // The host tells a newcomer about what isn't in the level file: spawned entities and owners handed on
     void GameSession::NetWelcome(uint32_t id) {
         auto& reg = m_Scene.Registry();
+        m_Net->Send(id, "$level", { { "s", CurrentLevel() }, { "e", "" }, { "j", true } });   // first: where everyone is
         for (auto [e, nc] : reg.view<NetworkComponent>().each()) {
             const uint64_t uid = m_Scene.GetID(e);
             if (!nc.Prefab.empty())
@@ -173,7 +185,14 @@ namespace Engine {
         NetSession& n = *m_Net;
         n.Update(dt);
         auto& reg = m_Scene.Registry();
-        for (NetEvent& ev : n.TakeEvents()) {
+        // Following the host to a level: what came after its "$level" waits until this peer is there
+        if (m_NetHold && !LevelPending()) m_NetHold = false;
+        std::vector<NetEvent> events;
+        events.swap(m_NetDeferred);
+        for (NetEvent& ev : n.TakeEvents()) events.push_back(std::move(ev));
+        for (size_t i = 0; i < events.size(); i++) {
+            if (m_NetHold) { m_NetDeferred.assign(std::make_move_iterator(events.begin() + i), std::make_move_iterator(events.end())); break; }
+            NetEvent& ev = events[i];
             if (ev.Name == "net_message") {
                 const std::string name = ev.Data.value("name", std::string());
                 if (!name.empty() && name[0] == '$') { NetSystem(name, ev.Data["data"], ev.Data.value("from", 0u)); continue; }
@@ -197,6 +216,7 @@ namespace Engine {
             auto* rb = reg.try_get<RigidBodyComponent>(e);
             const bool mine = !online || nc.Owner == me;
             if (mine) {
+                nc.HasShown = false;
                 if (nc.MadeKinematic) {
                     if (rb) { rb->Type = BodyType::Dynamic; m_Physics->Invalidate(e); }
                     nc.MadeKinematic = false;
@@ -206,6 +226,24 @@ namespace Engine {
             if (rb && rb->Type == BodyType::Dynamic) { rb->Type = BodyType::Kinematic; nc.MadeKinematic = true; m_Physics->Invalidate(e); }
             if (!nc.Sync) continue;
             NetSnapshot s;
+            if (nc.Predict > 0.0f) {
+                // shown now, not Delay behind: extrapolated, and a correction eased in rather than jumped to
+                glm::vec3 v;
+                if (!n.PredictState(id.ID, nc.Predict, s, v)) continue;
+                if (!nc.HasShown || nc.Smooth <= 0.0f || glm::length(s.Position - nc.ShownPos) > 4.0f) {
+                    nc.ShownPos = s.Position; nc.ShownRot = s.Rotation; nc.HasShown = true;
+                }
+                else {
+                    const float k = 1.0f - std::exp(-dt / nc.Smooth);
+                    nc.ShownPos += v * dt;                                    // carry on as predicted ...
+                    nc.ShownPos = glm::mix(nc.ShownPos, s.Position, k);       // ... and close the gap
+                    nc.ShownRot = glm::normalize(glm::slerp(nc.ShownRot, s.Rotation, std::max(k, 0.25f)));
+                }
+                m_Scene.SetWorldPosition(e, nc.ShownPos);
+                m_Scene.SetWorldRotation(e, nc.ShownRot);
+                continue;
+            }
+            nc.HasShown = false;
             if (!n.RemoteState(id.ID, nc.Delay, s)) continue;
             m_Scene.SetWorldPosition(e, s.Position);
             m_Scene.SetWorldRotation(e, s.Rotation);

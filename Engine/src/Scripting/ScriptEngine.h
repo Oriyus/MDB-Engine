@@ -62,6 +62,9 @@ namespace Engine {
         virtual bool NetSetOwner(entt::entity e, uint32_t owner) { (void)e; (void)owner; return false; }
         virtual float NetSendRate() const { return 20.0f; }
         virtual void SetNetSendRate(float hz) { (void)hz; }
+        // What a client takes along when the host moves everyone to another level (net.follow_carry)
+        virtual void SetNetFollowCarry(const std::vector<uint64_t>& ids) { (void)ids; }
+        virtual bool ChangingLevel() const { return false; }   // inside a level change's Stop / Start (test peers stay)
     };
 
     // What video.* reaches: the Game app implements it (window and renderer; saved in the player's settings file).
