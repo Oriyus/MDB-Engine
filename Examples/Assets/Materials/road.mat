@@ -1,0 +1,10 @@
+{
+  "albedoMap": "Textures/Parallax/cobble_color.png",
+  "color": [0.86, 0.82, 0.76],
+  "heightMap": "Textures/Parallax/cobble_height.png",
+  "normalMap": "Textures/Parallax/cobble_normal.png",
+  "parallax": 0.03,
+  "roughness": 0.9,
+  "uvScale": [2.0, 2.0],
+  "version": 1
+}

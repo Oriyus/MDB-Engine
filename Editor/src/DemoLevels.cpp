@@ -6,6 +6,7 @@
 #include "Scene/Prefab.h"
 #include "Scene/Particles.h"
 #include "Scene/Terrain.h"
+#include "Scene/Spline.h"
 #include "Renderer/Model.h"
 #include "Renderer/MaterialAsset.h"
 #include "Core/Log.h"
@@ -594,6 +595,27 @@ void BuildTacticsCellar(Scene& scene, const LevelAssets& a, PrefabLibrary&) {
     LOG_INFO("Tactics cellar built (the yard's stairs lead here: tactics_test.json).");
 }
 
+// The four layers of the terrain examples: textures + maps from Tools/terrain_textures.py, and the same look as a
+// material file (Assets/Materials/Terrain), which wins when it loads
+static void SetupTerrainLayers(TerrainComponent& t, const LevelAssets& a) {
+    for (int i = 0; i < 4; i++) {
+        if (!a.TerrainLayers[i]) continue;
+        t.Layers[i].Texture = a.TerrainLayers[i];
+        t.Layers[i].Color = glm::vec3(1.0f);     // the textures carry the colour
+        static const char* kNames[4] = { "grass", "earth", "rock", "sand" };
+        const std::string base = std::string("Textures/Terrain/") + kNames[i];
+        t.Layers[i].NormalMap = base + "_normal.png";
+        t.Layers[i].RoughnessMap = base + "_rough.png";
+        t.Layers[i].HeightMap = base + "_height.png";
+        t.Layers[i].Roughness = 1.0f;
+        if (a.TerrainSurface) t.Layers[i].Surface = a.TerrainSurface(t.Layers[i]);
+        t.Layers[i].LayerMaterial.Path = std::string("Materials/Terrain/") + kNames[i] + ".mat";
+        if (a.LoadMaterial) t.Layers[i].LayerMaterial.Asset = a.LoadMaterial(t.Layers[i].LayerMaterial.Path);
+    }
+    t.Layers[0].Tiling = 3.0f;
+    t.Layers[2].Tiling = 7.0f;
+}
+
 void BuildTerrainDemo(Scene& scene, const LevelAssets& a, PrefabLibrary&) {
     scene.Clear();
     AddSun(scene, 2.2f).Get<TransformComponent>().Rotation = glm::vec3(-0.75f, 0.9f, 0.0f);
@@ -627,24 +649,7 @@ void BuildTerrainDemo(Scene& scene, const LevelAssets& a, PrefabLibrary&) {
     rules.SteepLayer = 2;  rules.SteepDegrees = 34.0f;
     rules.LowLayer = 3;    rules.LowHeight = 2.2f;
     t.Data->AutoPaint(t.Size, rules);
-    for (int i = 0; i < 4; i++) {
-        if (!a.TerrainLayers[i]) continue;
-        t.Layers[i].Texture = a.TerrainLayers[i];
-        t.Layers[i].Color = glm::vec3(1.0f);     // the textures carry the colour
-        // and their maps (Tools/terrain_textures.py): the roughness map carries the roughness
-        static const char* kNames[4] = { "grass", "earth", "rock", "sand" };
-        const std::string base = std::string("Textures/Terrain/") + kNames[i];
-        t.Layers[i].NormalMap = base + "_normal.png";
-        t.Layers[i].RoughnessMap = base + "_rough.png";
-        t.Layers[i].HeightMap = base + "_height.png";
-        t.Layers[i].Roughness = 1.0f;
-        if (a.TerrainSurface) t.Layers[i].Surface = a.TerrainSurface(t.Layers[i]);
-        // The same look as a material file (Assets/Materials/Terrain), which wins when it loads
-        t.Layers[i].LayerMaterial.Path = std::string("Materials/Terrain/") + kNames[i] + ".mat";
-        if (a.LoadMaterial) t.Layers[i].LayerMaterial.Asset = a.LoadMaterial(t.Layers[i].LayerMaterial.Path);
-    }
-    t.Layers[0].Tiling = 3.0f;
-    t.Layers[2].Tiling = 7.0f;
+    SetupTerrainLayers(t, a);
     auto& rb = ground.Add<RigidBodyComponent>();
     rb.Type = BodyType::Static;
     rb.Shape = ColliderShape::Terrain;
@@ -715,4 +720,169 @@ void BuildTerrainDemo(Scene& scene, const LevelAssets& a, PrefabLibrary&) {
         cam.Add<CameraComponent>().FOV = 55.0f;
     }
     LOG_INFO("Terrain demo built: select the Terrain for its brushes (Inspector > Terrain).");
+}
+
+void BuildRoadsDemo(Scene& scene, const LevelAssets& a, PrefabLibrary&) {
+    scene.Clear();
+    AddSun(scene, 2.2f).Get<TransformComponent>().Rotation = glm::vec3(-0.7f, 2.2f, 0.0f);
+
+    // 160 x 160 m of hills
+    Entity ground = scene.CreateEntity("Terrain");
+    auto& t = ground.Add<TerrainComponent>();
+    t.Size = glm::vec2(160.0f, 160.0f);
+    t.DataPath = "Terrains/roads.terrain";
+    t.Data = std::make_shared<TerrainData>(257);
+    TerrainNoise hills;
+    hills.Height = 14.0f;
+    hills.FeatureSize = 60.0f;
+    hills.Octaves = 5;
+    hills.Roughness = 0.45f;
+    hills.Ridges = 0.25f;
+    hills.Seed = 11;
+    t.Data->Generate(hills, t.Size);
+    SetupTerrainLayers(t, a);
+    auto& rb = ground.Add<RigidBodyComponent>();
+    rb.Type = BodyType::Static;
+    rb.Shape = ColliderShape::Terrain;
+    rb.Friction = 0.8f;
+    rb.Restitution = 0.0f;
+
+    // A river from the north-west hills down to a lake in the south-east: its surface falls evenly along the way
+    const std::vector<glm::vec2> path = { { -62.0f, -58.0f }, { -46.0f, -38.0f }, { -38.0f, -14.0f }, { -20.0f, 2.0f },
+                                          { 0.0f, 9.0f }, { 18.0f, 24.0f }, { 32.0f, 42.0f }, { 42.0f, 55.0f } };
+    const float top = 9.0f, low = 1.6f;
+    std::vector<float> along(path.size(), 0.0f);
+    for (size_t i = 1; i < path.size(); i++) along[i] = along[i - 1] + glm::length(path[i] - path[i - 1]);
+    Entity river = scene.CreateEntity("River");
+    auto& rs = river.Add<SplineComponent>();
+    rs.Points.clear();
+    for (size_t i = 0; i < path.size(); i++)
+        rs.Points.push_back(glm::vec3(path[i].x, glm::mix(top, low, along[i] / along.back()), path[i].y));
+    auto& rr = river.Add<RoadComponent>();
+    rr.Kind = RoadKind::River;
+    rr.Width = 6.0f;
+    rr.Depth = 1.6f;
+    rr.Flow = 1.8f;
+    rr.Falloff = 5.0f;
+    rr.UVLength = 6.0f;
+    {
+        auto& mr = river.Add<MeshRendererComponent>();
+        mr.Materials = { MaterialSlot{ "Materials/water.mat", a.LoadMaterial ? a.LoadMaterial("Materials/water.mat") : nullptr } };
+        mr.Alpha = AlphaMode::Blend;
+        mr.CastShadows = false;
+        auto& w = river.Add<WaterComponent>();
+        w.Caustics = 0.0f;                                  // (it falls 7 m: see Scene/Spline)
+        w.SplashSound = "Sounds/splash.wav";
+        river.Add<ScriptComponent>().Path = "Scripts/river_crates.lua";
+    }
+    // A valley for it: the ground near its course eases towards a bank a metre over the water, and a basin for the lake
+    const SplineCurve riverCurve = SplineWorldCurve(scene, river.GetHandle());
+    const glm::vec2 lake(50.0f, 63.0f);
+    {
+        const int res = (int)t.Data->Resolution();
+        for (int z = 0; z < res; z++)
+            for (int x = 0; x < res; x++) {
+                const float wx = ((float)x / (res - 1) - 0.5f) * t.Size.x, wz = ((float)z / (res - 1) - 0.5f) * t.Size.y;
+                float h = t.Data->At(x, z);
+                SplineHit hit;
+                if (SplineClosest(riverCurve, glm::vec3(wx, h, wz), hit, true)) {
+                    const float k = std::exp(-(hit.Gap * hit.Gap) / (18.0f * 18.0f));
+                    h = glm::mix(h, hit.Point.y + 1.0f, k * 0.92f);
+                }
+                const float dl = glm::length(glm::vec2(wx, wz) - lake);
+                h = glm::mix(h, low - 2.6f, 1.0f - glm::smoothstep(10.0f, 24.0f, dl));
+                t.Data->Set(x, z, h);
+            }
+    }
+    CarveTerrain(scene, river.GetHandle());
+
+    // A road along the valley side, 15 m east of the river, its height eased along the ground
+    Entity road = scene.CreateEntity("Road");
+    {
+        auto& s = road.Add<SplineComponent>();
+        s.Points.clear();
+        for (size_t i = 0; i + 1 < path.size(); i++) {
+            const glm::vec2 d = glm::normalize((i + 1 < path.size() ? path[i + 1] : path[i]) - (i > 0 ? path[i - 1] : path[i]));
+            const glm::vec2 right(-d.y, d.x);                   // facing +Z, right is -X (Scene/Spline SplineRight)
+            const glm::vec2 p = path[i] + right * -15.0f;
+            float y = 0.0f;
+            TerrainSurfaceAt(scene, p.x, p.y, y);
+            s.Points.push_back(glm::vec3(p.x, y, p.y));
+        }
+        for (int pass = 0; pass < 2; pass++) {                  // a gentler climb
+            std::vector<glm::vec3> eased = s.Points;
+            for (size_t i = 1; i + 1 < s.Points.size(); i++) eased[i].y = (s.Points[i - 1].y + 2.0f * s.Points[i].y + s.Points[i + 1].y) * 0.25f;
+            s.Points = eased;
+        }
+        auto& r = road.Add<RoadComponent>();
+        r.Width = 4.5f;
+        r.Falloff = 5.0f;
+        r.UVLength = 4.5f;
+        road.Add<MeshRendererComponent>().Materials = { MaterialSlot{ "Materials/road.mat", a.LoadMaterial ? a.LoadMaterial("Materials/road.mat") : nullptr } };
+    }
+    CarveTerrain(scene, road.GetHandle());
+
+    // Paint: sand by the water, rock on steep cuts, earth under the road
+    TerrainData::AutoPaintRules rules;
+    rules.BaseLayer = 0;
+    rules.SteepLayer = 2;  rules.SteepDegrees = 34.0f;
+    rules.LowLayer = 3;    rules.LowHeight = 2.4f;
+    t.Data->AutoPaint(t.Size, rules);
+    {
+        TerrainBrush paint;
+        paint.Mode = TerrainBrushMode::Paint;
+        paint.Layer = 1;
+        paint.Radius = 3.6f;
+        paint.Falloff = 0.5f;
+        paint.Strength = 1.0f;
+        const SplineCurve rc = SplineWorldCurve(scene, road.GetHandle());
+        for (float d = 0.0f; d <= rc.Length; d += 1.0f) {
+            const glm::vec3 p = SplineAt(rc, d).Position;
+            for (int k = 0; k < 6; k++) t.Data->ApplyBrush(paint, t.Size, glm::vec2(p.x, p.z), 0.05f);
+        }
+        paint.Layer = 3;                                        // a sandy bed and banks
+        paint.Radius = 5.0f;
+        for (float d = 0.0f; d <= riverCurve.Length; d += 1.0f) {
+            const glm::vec3 p = SplineAt(riverCurve, d).Position;
+            for (int k = 0; k < 6; k++) t.Data->ApplyBrush(paint, t.Size, glm::vec2(p.x, p.z), 0.05f);
+        }
+    }
+
+    // The lake the river runs into
+    {
+        Entity w = scene.CreateEntity("Lake");
+        auto& tr = w.Get<TransformComponent>();
+        tr.Position = glm::vec3(lake.x, low, lake.y);
+        tr.Scale = glm::vec3(3.0f, 1.0f, 3.0f);            // the 12 m grid: 36 m
+        auto& mr = w.Add<MeshRendererComponent>();
+        mr.Geometry = a.Grid ? a.Grid : a.Plane;
+        mr.Materials = { MaterialSlot{ "Materials/water.mat", a.LoadMaterial ? a.LoadMaterial("Materials/water.mat") : nullptr } };
+        mr.Alpha = AlphaMode::Blend;
+        mr.CastShadows = false;
+        auto& wc = w.Add<WaterComponent>();
+        wc.Depth = 4.0f;
+        wc.SplashSound = "Sounds/splash.wav";
+    }
+
+    // Grass on the grass layer
+    {
+        Entity g = scene.CreateEntity("Meadow grass");
+        auto& f = g.Add<FoliageComponent>();
+        f.Size = glm::vec2(150.0f, 150.0f);
+        f.Density = 3.0f;
+        f.TerrainLayer = 0;
+        f.FollowTerrain = true;
+        f.DrawDistance = 50.0f;
+    }
+
+    // A camera that drives along the road (spline_ride.lua)
+    {
+        Entity cam = scene.CreateEntity("Main Camera");
+        auto& tr = cam.Get<TransformComponent>();
+        tr.Position = glm::vec3(-20.0f, 30.0f, 60.0f);
+        tr.Rotation = glm::vec3(-0.4f, -0.5f, 0.0f);
+        cam.Add<CameraComponent>().FOV = 60.0f;
+        cam.Add<ScriptComponent>().Path = "Scripts/spline_ride.lua";
+    }
+    LOG_INFO("Roads and rivers built: select the Road or the River for their splines (drag the points; Inspector > Carve the terrain).");
 }

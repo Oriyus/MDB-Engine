@@ -63,3 +63,8 @@ void BuildTacticsCellar(Engine::Scene& scene, const LevelAssets& assets, Engine:
 // rock on slopes, sand by the water), grass growing on the grass layer, water, and balls rolling down the slopes.
 // Select the Terrain for its sculpt and paint brushes.
 void BuildTerrainDemo(Engine::Scene& scene, const LevelAssets& assets, Engine::PrefabLibrary& prefabs);
+
+// Splines: 160 x 160 m of hills (Terrains/roads.terrain) with a river (a spline with Road kind river + Water: it
+// flows, carries crates from river_crates.lua into a lake) and a road along the valley side, both carved into the
+// terrain; the camera drives along the road (spline_ride.lua).
+void BuildRoadsDemo(Engine::Scene& scene, const LevelAssets& assets, Engine::PrefabLibrary& prefabs);

@@ -20,6 +20,7 @@
 #include "Scene/Entity.h"
 #include "Scene/Components.h"
 #include "Scene/Water.h"
+#include "Scene/Spline.h"
 #include "Scene/SceneSerializer.h"
 #include "Renderer/Shadowmap.h"
 #include "Renderer/PostProcess.h"
@@ -282,7 +283,7 @@ public:
         m_Camera->Position = glm::vec3(0.0f, 1.0f, 6.0f);
 
         // Test hooks, for running the app unattended:
-        //   MDB_DEMO=script|coinrush builds that example level, MDB_AUTOPLAY=1 presses Play, MDB_QUIT_AFTER=<s> closes
+        //   MDB_DEMO=script|coinrush|tactics|cellar|terrain|roads builds that example level, MDB_AUTOPLAY=1 presses Play, MDB_QUIT_AFTER=<s> closes
         //   MDB_TEST_SCRIPT=Scripts/x.lua adds an entity "Test" running that script
         //   MDB_SCENE=<file> loads Assets/Scenes/<file> first, MDB_SAVE_SCENE=<file> saves after the rest
         // Without test hooks the project's start scene opens (project.json "scene"); if it doesn't exist yet
@@ -297,7 +298,7 @@ public:
         const std::string startScene = Projects::Current().Scene;
         const std::string envScene = EnvVar("MDB_SCENE"), envDemo = EnvVar("MDB_DEMO");
         const bool demoLevel = envDemo == "1" || envDemo == "script" || envDemo == "coinrush" || envDemo == "tactics"
-            || envDemo == "cellar" || envDemo == "terrain";
+            || envDemo == "cellar" || envDemo == "terrain" || envDemo == "roads";
         bool loaded = false;
         if (envScene.empty() && envDemo.empty() && !startScene.empty()) {
             if (std::filesystem::exists(std::filesystem::u8path(ScenePath(startScene)))) loaded = loadFirstScene(startScene);
@@ -313,6 +314,7 @@ public:
         else if (demo == "tactics") BuildLevel(BuildTacticsTest);
         else if (demo == "cellar") BuildLevel(BuildTacticsCellar);
         else if (demo == "terrain") BuildLevel(BuildTerrainDemo);
+        else if (demo == "roads") BuildLevel(BuildRoadsDemo);
         if (auto ts = EnvVar("MDB_TEST_SCRIPT"); !ts.empty())
             m_Scene.CreateEntity("Test").Add<ScriptComponent>().Path = ts;
         // Test hooks: MDB_MOVE_ASSET=<from>|<to>[;<from>|<to>...] moves assets like the Assets panel (references
@@ -1935,8 +1937,13 @@ public:
             m_Camera->FocusDistance = 50.0f;
             m_Camera->SetOrientation(-90.0f, -24.0f);
         }
+        if (build == BuildRoadsDemo) {                     // over the valley, looking down the river
+            m_Camera->Position = glm::vec3(-70.0f, 40.0f, -70.0f);
+            m_Camera->FocusDistance = 80.0f;
+            m_Camera->SetOrientation(45.0f, -24.0f);
+        }
         m_History.Track(m_Scene, m_Selected, m_Resources->Registry(),
-            build == BuildCoinRush ? "Build Coin Rush" : build == BuildTacticsTest ? "Build tactics test" : build == BuildTacticsCellar ? "Build tactics cellar" : build == BuildTerrainDemo ? "Build terrain demo" : "Build script demo");   // undoable like any edit
+            build == BuildCoinRush ? "Build Coin Rush" : build == BuildTacticsTest ? "Build tactics test" : build == BuildTacticsCellar ? "Build tactics cellar" : build == BuildTerrainDemo ? "Build terrain demo" : build == BuildRoadsDemo ? "Build roads demo" : "Build script demo");   // undoable like any edit
     }
 
     // ------------------------------------------------------------ game camera
@@ -2636,6 +2643,144 @@ public:
         return over || m_LightDrag != LightDrag::None;
     }
 
+    // Splines: the curve of every spline (selected: bright, with its points; others faint, with Colliders shown or a
+    // road / river on them hidden), and on the one selected spline: drag a point (in the level plane at its height;
+    // Shift: up and down), right-click a point to delete it (two stay), and while Add points is on (Inspector) a click
+    // on the scene adds one there (between the two points it falls between, else at the nearer end). Returns true
+    // while it has the pointer (no selection, no gizmo).
+    int m_SplineDrag = -1;
+    float m_SplineDragY = 0.0f;
+    bool m_SplineAdd = false;
+    entt::entity m_SplineAddFor = entt::null;
+    void DrawSplines(const ImVec2& origin, const ImVec2& size) {
+        using namespace Engine;
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        for (auto [e, sc] : m_Scene.Registry().view<SplineComponent>().each()) {
+            if (m_Scene.IsEditorHidden(e)) continue;
+            const bool selected = IsSelected(e);
+            if (!selected && !m_ShowColliders && m_Scene.Registry().all_of<RoadComponent>(e)) continue;
+            const SplineCurve c = SplineWorldCurve(m_Scene, e);
+            const ImU32 col = selected ? IM_COL32(255, 170, 60, 255) : IM_COL32(255, 170, 60, 110);
+            ImVec2 prev;
+            bool hasPrev = false;
+            const size_t stride = std::max<size_t>(1, c.Samples.size() / 400);
+            for (size_t i = 0; i < c.Samples.size(); i += stride) {
+                ImVec2 p;
+                const bool ok = ProjectToViewport(c.Samples[i].Position, origin, size, p);
+                if (ok && hasPrev) dl->AddLine(prev, p, col, selected ? 2.0f : 1.0f);
+                prev = p; hasPrev = ok;
+                if (i + stride >= c.Samples.size() && i + 1 < c.Samples.size()) i = c.Samples.size() - 1 - stride;   // end on the last
+            }
+            if (const auto* road = m_Scene.Registry().try_get<RoadComponent>(e); road && selected) {
+                // the road's edges, faintly
+                for (int side = -1; side <= 1; side += 2) {
+                    hasPrev = false;
+                    for (size_t i = 0; i < c.Samples.size(); i += stride * 2) {
+                        const glm::vec3 w = c.Samples[i].Position + SplineRight(c.Samples[i].Tangent) * (side * road->Width * 0.5f);
+                        ImVec2 p;
+                        const bool ok = ProjectToViewport(w, origin, size, p);
+                        if (ok && hasPrev) dl->AddLine(prev, p, IM_COL32(255, 170, 60, 90), 1.0f);
+                        prev = p; hasPrev = ok;
+                    }
+                }
+            }
+        }
+    }
+    bool SplineHandles(const ImVec2& origin, const ImVec2& size, bool hovered) {
+        using namespace Engine;
+        if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) m_SplineDrag = -1;
+        if (m_Selected == entt::null || !m_Scene.Registry().valid(m_Selected) || m_Selection.size() != 1 ||
+            !m_Scene.Registry().all_of<SplineComponent>(m_Selected) || m_Scene.IsEditorHidden(m_Selected)) {
+            m_SplineDrag = -1;
+            m_SplineAdd = false;
+            return false;
+        }
+        if (m_SplineAddFor != m_Selected) { m_SplineAdd = false; m_SplineAddFor = m_Selected; }
+        SplineComponent& sc = m_Scene.Registry().get<SplineComponent>(m_Selected);
+        const glm::mat4 M = m_Scene.GetWorldMatrix(m_Selected), inv = glm::inverse(M);
+        if (m_SplineDrag >= (int)sc.Points.size()) m_SplineDrag = -1;
+        const Camera& cam = ViewCamera();
+        const ImVec2 mouse = ImGui::GetMousePos();
+        const glm::vec2 ndc((mouse.x - origin.x) / size.x * 2.0f - 1.0f, 1.0f - (mouse.y - origin.y) / size.y * 2.0f);
+        const glm::mat4 invVP = glm::inverse(cam.GetViewProjection());
+        const glm::vec4 a = invVP * glm::vec4(ndc, -1.0f, 1.0f), b = invVP * glm::vec4(ndc, 1.0f, 1.0f);
+        const glm::vec3 rayO = glm::vec3(a) / a.w, rayD = glm::normalize(glm::vec3(b) / b.w - rayO);
+
+        if (m_SplineDrag >= 0) {
+            glm::vec3 w = glm::vec3(M * glm::vec4(sc.Points[m_SplineDrag], 1.0f));
+            if (ImGui::GetIO().KeyShift) {
+                // the ray's closest point to the vertical line through the point
+                const glm::vec3 up(0.0f, 1.0f, 0.0f), d = rayO - w;
+                const float dd = glm::dot(up, rayD), den = 1.0f - dd * dd;
+                if (den > 1e-5f) { w.y += (glm::dot(up, d) - dd * glm::dot(rayD, d)) / den; m_SplineDragY = w.y; }
+            }
+            else if (std::abs(rayD.y) > 1e-4f) {
+                const float t = (m_SplineDragY - rayO.y) / rayD.y;
+                if (t > 0.0f) w = rayO + rayD * t;
+            }
+            sc.Points[m_SplineDrag] = glm::vec3(inv * glm::vec4(w, 1.0f));
+            m_MaybeChanged = true;
+        }
+
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        bool over = false;
+        int removeAt = -1;
+        for (int i = 0; i < (int)sc.Points.size(); i++) {
+            const glm::vec3 w = glm::vec3(M * glm::vec4(sc.Points[i], 1.0f));
+            ImVec2 s;
+            if (!ProjectToViewport(w, origin, size, s)) continue;
+            const float d = std::hypot(mouse.x - s.x, mouse.y - s.y);
+            const bool here = hovered && d < 9.0f && m_SplineDrag < 0 && !over;
+            const bool active = m_SplineDrag == i;
+            const float r = active || here ? 7.0f : 5.5f;
+            dl->AddCircleFilled(s, r, active || here ? IM_COL32(255, 220, 90, 255) : (i == 0 ? IM_COL32(120, 255, 140, 240) : IM_COL32(255, 255, 255, 230)));
+            dl->AddCircle(s, r, IM_COL32(20, 20, 25, 230), 0, 1.5f);
+            char num[8];
+            std::snprintf(num, sizeof(num), "%d", i + 1);
+            dl->AddText(ImVec2(s.x + 8.0f, s.y - 8.0f), IM_COL32(255, 230, 180, 220), num);
+            if (here) {
+                over = true;
+                ImGui::SetTooltip("Point %d: drag to move (Shift: up / down), right-click to delete", i + 1);
+                if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) { m_SplineDrag = i; m_SplineDragY = w.y; }
+                if (ImGui::IsMouseClicked(ImGuiMouseButton_Right) && sc.Points.size() > 2) removeAt = i;
+            }
+        }
+        if (removeAt >= 0) { sc.Points.erase(sc.Points.begin() + removeAt); m_MaybeChanged = true; }
+        if (m_SplineAdd && hovered && !over && m_SplineDrag < 0) {
+            over = true;
+            ImGui::SetTooltip("Click: add a point here (Add points is on)");
+            if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+                const glm::vec3 p = PointUnderMouse(origin, size);
+                const SplineCurve c = SplineWorldCurve(m_Scene, m_Selected);
+                size_t at = sc.Points.size();
+                SplineHit h;
+                if (sc.Points.size() >= 2 && SplineClosest(c, p, h, true)) {
+                    // the curve's distance at each point: insert after the last one before the hit, if the hit is
+                    // close to the curve and not past an end
+                    std::vector<float> dist;
+                    for (const glm::vec3& q : sc.Points) {
+                        SplineHit hq;
+                        SplineClosest(c, glm::vec3(M * glm::vec4(q, 1.0f)), hq);
+                        dist.push_back(hq.Distance);
+                    }
+                    const float nearCurve = 3.0f + (m_Scene.Registry().all_of<RoadComponent>(m_Selected) ? m_Scene.Registry().get<RoadComponent>(m_Selected).Width * 0.5f : 0.0f);
+                    if (h.Gap < nearCurve && h.Distance > dist.front() + 0.01f && h.Distance < (sc.Closed ? c.Length : dist.back()) - 0.01f) {
+                        at = 1;
+                        while (at < dist.size() && dist[at] <= h.Distance) at++;
+                    }
+                    else if (!sc.Closed) {
+                        const glm::vec3 first = glm::vec3(M * glm::vec4(sc.Points.front(), 1.0f)), last = glm::vec3(M * glm::vec4(sc.Points.back(), 1.0f));
+                        if (glm::length(p - first) < glm::length(p - last)) at = 0;
+                    }
+                }
+                sc.Points.insert(sc.Points.begin() + at, glm::vec3(inv * glm::vec4(p, 1.0f)));
+                m_MaybeChanged = true;
+            }
+        }
+        if (m_SplineAdd && ImGui::IsKeyPressed(ImGuiKey_Escape, false)) m_SplineAdd = false;
+        return over || m_SplineDrag >= 0;
+    }
+
     void DrawPointLightGizmos(const ImVec2& origin, const ImVec2& size) {
         using namespace Engine;
         ImDrawList* dl = ImGui::GetWindowDrawList();
@@ -3183,6 +3328,7 @@ private:
                     if (ImGui::MenuItem("Tactics Test (navigation)")) BuildLevel(BuildTacticsTest);
                     if (ImGui::MenuItem("Tactics Cellar (second level)")) BuildLevel(BuildTacticsCellar);
                     if (ImGui::MenuItem("Terrain (sculpt and paint)")) BuildLevel(BuildTerrainDemo);
+                    if (ImGui::MenuItem("Roads and Rivers (splines)")) BuildLevel(BuildRoadsDemo);
                     ImGui::EndMenu();
                 }
             }
@@ -3429,6 +3575,25 @@ private:
             e.Add<WaterComponent>();                            // 12 x 12 m: the grid's size
             place(e);
         }
+        auto roadEntity = [&](bool river) {                    // a strip along a spline (a river flows and floats things)
+            Entity e = m_Scene.CreateEntity(river ? "River" : "Road");
+            auto& s = e.Add<SplineComponent>();
+            s.Points = { { 0.0f, 0.0f, 0.0f }, { 0.0f, 0.0f, 8.0f }, { 4.0f, 0.0f, 16.0f }, { 4.0f, 0.0f, 24.0f } };
+            auto& road = e.Add<RoadComponent>();
+            auto& mr = e.Add<MeshRendererComponent>();
+            const char* mat = river ? "Materials/water.mat" : "Materials/road.mat";
+            mr.Materials = { MaterialSlot{ mat, m_Resources->LoadMaterial(mat) } };
+            if (river) {
+                road.Kind = RoadKind::River;
+                road.Width = 6.0f;
+                mr.Alpha = AlphaMode::Blend;
+                mr.CastShadows = false;
+                e.Add<WaterComponent>();
+            }
+            place(e);
+        };
+        if (ImGui::MenuItem("Road")) roadEntity(false);
+        if (ImGui::MenuItem("River")) roadEntity(true);
         if (ImGui::MenuItem("Reverb Zone")) {                   // room sound for the 3D sounds heard inside it
             Entity e = m_Scene.CreateEntity("Reverb Zone");
             e.Add<ReverbZoneComponent>();
@@ -6258,6 +6423,7 @@ private:
         if (!m_ViewingGame) DrawLevelStreams(origin, size);
         if (!m_ViewingGame) DrawReverbZones(origin, size);
         if (!m_ViewingGame) DrawWaters(origin, size);
+        if (!m_ViewingGame) DrawSplines(origin, size);
         if (!m_ViewingGame) DrawNavLinks(origin, size);
         if (!m_ViewingGame) DrawDecalBoxes(origin, size);
         if (!m_ViewingGame && m_ShowNavGrid && m_PlayState != PlayState::Edit) DrawNavGrid(origin, size);
@@ -6282,6 +6448,8 @@ private:
         // ---- Drag handles on a selected light's range and cone (before the gizmo, which they win over)
         const bool lightHandle = !m_ViewingGame && m_ShowLightGizmos && !terrainTool && !m_MouseLook &&
             LightHandles(origin, size, imageHovered && !navigating && !ImGuizmo::IsUsing());
+        const bool splineHandle = !m_ViewingGame && !terrainTool && !m_MouseLook && !lightHandle &&
+            SplineHandles(origin, size, imageHovered && !navigating && !ImGuizmo::IsUsing());
 
         // ---- Gizmo for the selected entity (not while looking through the game camera)
         bool gizmoBusy = false;
@@ -6301,7 +6469,7 @@ private:
             float snap = m_GizmoOp == ImGuizmo::ROTATE ? 15.0f : (m_GizmoOp == ImGuizmo::SCALE ? 0.1f : 0.5f);
             float snapValues[3] = { snap, snap, snap };
 
-            ImGuizmo::Enable(!navigating && !lightHandle);
+            ImGuizmo::Enable(!navigating && !lightHandle && !splineHandle);
             ImGuizmo::Manipulate(glm::value_ptr(view), glm::value_ptr(proj), m_GizmoOp,
                 m_GizmoLocal ? ImGuizmo::LOCAL : ImGuizmo::WORLD,
                 glm::value_ptr(model), nullptr, m_Snap ? snapValues : nullptr);
@@ -6319,7 +6487,7 @@ private:
         }
 
         // ---- The axis gizmo in the lower left corner (clicking an axis looks along it)
-        if (lightHandle) gizmoBusy = true;
+        if (lightHandle || splineHandle) gizmoBusy = true;
         const bool overAxisGizmo = !m_ViewingGame && m_ShowAxisGizmo && DrawAxisGizmo(origin, size, imageHovered && !navigating && !gizmoBusy && !m_MouseLook);
 
         // ---- Click to select, drag on the scene for a selection box (not while using the gizmo)
@@ -7557,6 +7725,100 @@ private:
             if (ImGui::Button("Remove##water")) e.Remove<WaterComponent>();
             ImGui::PopID();
         }
+        if (e.Has<SplineComponent>() && ImGui::CollapsingHeader("Spline", ImGuiTreeNodeFlags_DefaultOpen)) {
+            auto& s = e.Get<SplineComponent>();
+            ImGui::PushID("spline");
+            const glm::mat4 M = m_Scene.GetWorldMatrix(e.GetHandle());
+            ImGui::Checkbox("Closed", &s.Closed);
+            ImGui::SetItemTooltip("Join the last point back to the first (3 points or more)");
+            ImGui::SameLine();
+            ImGui::TextDisabled("%.1f m, %d points", SplineWorldCurve(m_Scene, e.GetHandle()).Length, (int)s.Points.size());
+            const bool adding = m_SplineAdd && m_SplineAddFor == e.GetHandle();
+            if (adding) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.75f, 0.45f, 0.1f, 1.0f));
+            if (ImGui::Button(adding ? "Adding points (click the scene)" : "Add points in the Viewport")) { m_SplineAdd = !adding; m_SplineAddFor = e.GetHandle(); }
+            if (adding) ImGui::PopStyleColor();
+            ImGui::SetItemTooltip("While on, a click on the scene adds a point there (between the points it falls between,\n"
+                "else at the nearer end). Drag points in the Viewport (Shift: up / down); right-click one to delete it.");
+            ImGui::SameLine();
+            if (ImGui::Button("Drop onto the ground")) {
+                const glm::mat4 inv = glm::inverse(M);
+                for (glm::vec3& p : s.Points) {
+                    glm::vec3 w = glm::vec3(M * glm::vec4(p, 1.0f));
+                    float y;
+                    if (TerrainSurfaceAt(m_Scene, w.x, w.z, y)) { w.y = y; p = glm::vec3(inv * glm::vec4(w, 1.0f)); }
+                }
+            }
+            ImGui::SetItemTooltip("Put every point on the terrain under it");
+            int removeAt = -1;
+            if (ImGui::BeginTable("points", 2, ImGuiTableFlags_SizingStretchProp)) {
+                for (int i = 0; i < (int)s.Points.size(); i++) {
+                    ImGui::PushID(i);
+                    ImGui::TableNextRow();
+                    ImGui::TableNextColumn();
+                    ImGui::SetNextItemWidth(-1.0f);
+                    char label[16];
+                    std::snprintf(label, sizeof(label), "##p%d", i);
+                    ImGui::DragFloat3(label, &s.Points[i].x, 0.05f, 0.0f, 0.0f, "%.2f");
+                    ImGui::SetItemTooltip("Point %d (the entity's space)", i + 1);
+                    ImGui::TableNextColumn();
+                    ImGui::BeginDisabled(s.Points.size() <= 2);
+                    if (ImGui::SmallButton("x")) removeAt = i;
+                    ImGui::EndDisabled();
+                    ImGui::PopID();
+                }
+                ImGui::EndTable();
+            }
+            if (removeAt >= 0) s.Points.erase(s.Points.begin() + removeAt);
+            if (ImGui::Button("+ Point")) {
+                // on along the last direction
+                const size_t n = s.Points.size();
+                const glm::vec3 d = n >= 2 ? s.Points[n - 1] - s.Points[n - 2] : glm::vec3(0.0f, 0.0f, 5.0f);
+                s.Points.push_back((n ? s.Points.back() : glm::vec3(0.0f)) + (glm::length(d) > 1e-3f ? glm::normalize(d) * 5.0f : glm::vec3(0.0f, 0.0f, 5.0f)));
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Remove##spline")) e.Remove<SplineComponent>();
+            ImGui::PopID();
+        }
+        if (e.Has<RoadComponent>() && ImGui::CollapsingHeader(e.Get<RoadComponent>().Kind == RoadKind::River ? "River" : "Road", ImGuiTreeNodeFlags_DefaultOpen)) {
+            auto& r = e.Get<RoadComponent>();
+            ImGui::PushID("road");
+            int kind = (int)r.Kind;
+            if (ImGui::Combo("Kind", &kind, "Road\0River\0")) r.Kind = (RoadKind)kind;
+            const bool river = r.Kind == RoadKind::River;
+            ImGui::DragFloat("Width", &r.Width, 0.05f, 0.01f, 1000.0f, "%.2f m");
+            if (!river) {
+                ImGui::Checkbox("Follow the ground", &r.Conform);
+                ImGui::SetItemTooltip("Lie on the terrain across and along (else at the spline's own height)");
+                ImGui::DragFloat("Lift", &r.Lift, 0.005f, -10.0f, 10.0f, "%.3f m");
+                ImGui::SetItemTooltip("Height over the ground / the spline (keeps it from flickering into the terrain)");
+            }
+            else {
+                ImGui::DragFloat("Depth", &r.Depth, 0.05f, 0.01f, 100.0f, "%.2f m");
+                ImGui::DragFloat("Flow", &r.Flow, 0.02f, -50.0f, 50.0f, "%.2f m/s");
+                ImGui::SetItemTooltip("How fast floating things drift along the spline (negative: against its direction)");
+            }
+            ImGui::DragFloat("Step", &r.Step, 0.05f, 0.25f, 10.0f, "%.2f m");
+            ImGui::SetItemTooltip("Metres between cross-sections along the spline");
+            ImGui::DragFloat("Texture length", &r.UVLength, 0.05f, 0.01f, 1000.0f, "%.2f m");
+            ImGui::SetItemTooltip("Metres along per texture repeat");
+            ImGui::DragFloat("Blend", &r.Falloff, 0.05f, 0.0f, 100.0f, "%.2f m");
+            ImGui::SetItemTooltip("Carving: how far beside it the ground blends back to what it was");
+            if (ImGui::Button("Carve the terrain")) {
+                const int n = CarveTerrain(m_Scene, e.GetHandle());
+                LOG_INFO("{}: carved {} terrain samples", e.Get<TagComponent>().Tag, n);
+                m_MaybeChanged = true;
+            }
+            ImGui::SetItemTooltip(river ? "Dig its channel into the terrain: Depth deep, banks a little over the water"
+                                        : "Shape the terrain under it to the spline's height (one undo step)");
+            ImGui::SameLine();
+            ImGui::TextDisabled("%u triangles", r.Triangles);
+            if (river && !e.Has<WaterComponent>()) {
+                if (ImGui::Button("Add Water (to float things)")) e.Add<WaterComponent>();
+            }
+            if (!e.Has<SplineComponent>()) ImGui::TextColored(ImVec4(1.0f, 0.6f, 0.3f, 1.0f), "Needs a Spline");
+            if (ImGui::Button("Remove##road")) e.Remove<RoadComponent>();
+            ImGui::PopID();
+        }
         if (e.Has<ReverbZoneComponent>() && ImGui::CollapsingHeader("Reverb Zone", ImGuiTreeNodeFlags_DefaultOpen)) {
             auto& z = e.Get<ReverbZoneComponent>();
             ImGui::PushID("reverbzone");
@@ -8200,6 +8462,13 @@ private:
             if (!e.Has<LevelStreamComponent>() && ImGui::MenuItem("Level Stream")) e.Add<LevelStreamComponent>();
             if (!e.Has<ReverbZoneComponent>() && ImGui::MenuItem("Reverb Zone")) e.Add<ReverbZoneComponent>();
             if (!e.Has<WaterComponent>() && ImGui::MenuItem("Water")) e.Add<WaterComponent>();
+            if (!e.Has<SplineComponent>() && ImGui::MenuItem("Spline")) e.Add<SplineComponent>();
+            if (!e.Has<RoadComponent>() && ImGui::MenuItem("Road")) {
+                e.Add<RoadComponent>();
+                if (!e.Has<SplineComponent>()) e.Add<SplineComponent>();
+                if (!e.Has<MeshRendererComponent>())
+                    e.Add<MeshRendererComponent>().Materials = { MaterialSlot{ "Materials/road.mat", m_Resources->LoadMaterial("Materials/road.mat") } };
+            }
             if (!e.Has<NavLinkComponent>() && ImGui::MenuItem("Nav Link")) e.Add<NavLinkComponent>();
             if (!e.Has<MapMarkerComponent>() && ImGui::MenuItem("Map Marker")) e.Add<MapMarkerComponent>();
             if (!e.Has<NetworkComponent>() && ImGui::MenuItem("Network")) e.Add<NetworkComponent>();

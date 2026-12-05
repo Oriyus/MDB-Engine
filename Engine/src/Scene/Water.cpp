@@ -1,6 +1,7 @@
 #include "Scene/Water.h"
 #include "Scene/Scene.h"
 #include "Scene/Components.h"
+#include "Scene/Spline.h"
 #include "Renderer/MaterialAsset.h"
 #include <glm/gtc/matrix_transform.hpp>
 #include <cmath>
@@ -34,6 +35,17 @@ namespace Engine {
         b.World = glm::translate(glm::mat4(1.0f), pos) * glm::mat4_cast(rot);
         b.Inverse = glm::inverse(b.World);
         b.Half = glm::vec3(w.Size.x * 0.5f * std::abs(scl.x), w.Depth, w.Size.y * 0.5f * std::abs(scl.z));
+        // a river: the box round its curve (top = its highest point), down to its depth under the lowest
+        if (const auto* road = scene.Registry().try_get<RoadComponent>(e); road && road->Kind == RoadKind::River) {
+            const SplineCurve c = SplineWorldCurve(scene, e);
+            if (c.Samples.size() >= 2) {
+                const float half = road->Width * 0.5f;
+                const glm::vec3 lo = c.Min - glm::vec3(half, 0.0f, half), hi = c.Max + glm::vec3(half, 0.0f, half);
+                b.World = glm::translate(glm::mat4(1.0f), glm::vec3((lo.x + hi.x) * 0.5f, hi.y, (lo.z + hi.z) * 0.5f));
+                b.Inverse = glm::inverse(b.World);
+                b.Half = glm::vec3((hi.x - lo.x) * 0.5f, road->Depth + (hi.y - lo.y), (hi.z - lo.z) * 0.5f);
+            }
+        }
         return b;
     }
 
@@ -41,6 +53,24 @@ namespace Engine {
         bool found = false;
         float best = 1e30f;
         for (auto [e, w] : scene.Registry().view<WaterComponent>().each()) {
+            if (const auto* road = scene.Registry().try_get<RoadComponent>(e); road && road->Kind == RoadKind::River) {
+                float top, bottom, area;
+                glm::vec3 flow;
+                if (!RiverAt(scene, e, p, 1e30f, true, top, bottom, flow, area)) continue;
+                const glm::vec3 waves = WaterWaves(w, glm::vec2(p.x, p.z), scene.WindTime);
+                top += waves.x;
+                if (!anyHeight && (p.y > top + above || p.y < bottom)) continue;
+                if (found && area >= best) continue;
+                best = area;
+                found = true;
+                out.Water = e;
+                out.SurfaceY = top;
+                out.Depth = top - p.y;
+                out.Normal = glm::normalize(glm::vec3(-waves.y, 1.0f, -waves.z));
+                out.Surface = glm::vec3(p.x, top, p.z);
+                out.Current = w.Current + flow;
+                continue;
+            }
             const WaterBox b = WaterBoxOf(scene, e);
             const glm::vec3 lp = glm::vec3(b.Inverse * glm::vec4(p, 1.0f));
             if (std::abs(lp.x) > b.Half.x || std::abs(lp.z) > b.Half.z) continue;
@@ -56,6 +86,7 @@ namespace Engine {
             out.Depth = top - p.y;
             out.Normal = glm::normalize(glm::vec3(-waves.y, 1.0f, -waves.z));
             out.Surface = glm::vec3(p.x, top, p.z);
+            out.Current = w.Current;
         }
         return found;
     }

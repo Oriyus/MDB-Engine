@@ -17,6 +17,7 @@
 #include "Scene/Terrain.h"
 #include "Scene/Ragdoll.h"
 #include "Scene/Water.h"
+#include "Scene/Spline.h"
 #include "Animation/AnimGraph.h"
 #include "Core/Log.h"
 #include <glad/glad.h>
@@ -799,6 +800,8 @@ namespace Engine {
         if (auto* c = m_Registry.try_get<LevelStreamComponent>(handle))      s.LevelStream = *c;
         if (auto* c = m_Registry.try_get<ReverbZoneComponent>(handle))       s.ReverbZone = *c;
         if (auto* c = m_Registry.try_get<WaterComponent>(handle))            s.Water = *c;
+        if (auto* c = m_Registry.try_get<SplineComponent>(handle))           s.Spline = *c;
+        if (auto* c = m_Registry.try_get<RoadComponent>(handle))             s.Road = *c;
         if (auto* c = m_Registry.try_get<NavLinkComponent>(handle))          s.NavLink = *c;
         if (auto* c = m_Registry.try_get<MapMarkerComponent>(handle))        s.MapMarker = *c;
         if (auto* c = m_Registry.try_get<NetworkComponent>(handle))          s.Network = *c;
@@ -846,6 +849,8 @@ namespace Engine {
         if (s.LevelStream)      m_Registry.emplace<LevelStreamComponent>(e, *s.LevelStream);
         if (s.ReverbZone)       m_Registry.emplace<ReverbZoneComponent>(e, *s.ReverbZone);
         if (s.Water)            m_Registry.emplace<WaterComponent>(e, *s.Water);
+        if (s.Spline)           m_Registry.emplace<SplineComponent>(e, *s.Spline);
+        if (s.Road)             m_Registry.emplace<RoadComponent>(e, *s.Road);
         if (s.NavLink)          m_Registry.emplace<NavLinkComponent>(e, *s.NavLink);
         if (s.MapMarker)        m_Registry.emplace<MapMarkerComponent>(e, *s.MapMarker);
         if (s.Network)          m_Registry.emplace<NetworkComponent>(e, *s.Network);
@@ -1801,7 +1806,7 @@ namespace Engine {
 
         for (auto [e, mr] : m_Registry.view<MeshRendererComponent>().each()) {
             if (!mr.Static || !mr.Geometry || GetBonePalette(e, mr) || mr.Wind != 0.0f) continue;   // swaying parts stay apart
-            if (m_Registry.all_of<ClothComponent>(e)) continue;          // cloth moves
+            if (m_Registry.any_of<ClothComponent, RoadComponent>(e)) continue;   // cloth moves; roads are remade when the ground changes
             if (!mr.Lods.empty() || mr.CullDistance > 0.0f) continue;    // levels of detail are picked per frame, by distance
             if (uses[mr.Geometry.get()] > 1) continue;                   // repeated: instancing handles it better
             const uint32_t parts = PartCount(mr, mr.Geometry.get());
@@ -2082,7 +2087,7 @@ namespace Engine {
                 if (!member && !(res && res->Key == key && res->Still >= GpuScene::StillBuilds && res->GpuWait <= list.BuildCount)) continue;
                 const bool eligible = mr.Geometry && mr.Static && !mr.Merged && !mr.Hidden && mr.Lods.empty() && mr.CullDistance <= 0.0f &&
                     mr.FlashTime <= 0.0f && !isHighlighted(entity) && !IsEditorHidden(entity) && !GetBonePalette(entity, mr) &&
-                    !m_Registry.all_of<ClothComponent>(entity);
+                    !m_Registry.any_of<ClothComponent, RoadComponent>(entity);
                 auto refuse = [&]() { if (res && res->Key == key) res->GpuWait = list.BuildCount + 1000000; };   // never (until it changes)
                 if (!eligible) { if (!member) refuse(); continue; }
 
@@ -2147,6 +2152,7 @@ namespace Engine {
 
     void Scene::BuildDrawList(DrawList& list, const Camera& camera, const ShadowContext* shadows) {
         UpdateCloths();
+        UpdateRoads();
         const ShadowSettings* shadowSettings = (shadows && shadows->Settings.Enabled) ? &shadows->Settings : nullptr;
         const uint32_t sunSize = (shadows && shadows->Sun) ? shadows->Sun->GetSize() : 2048u;
         list.Clear();
@@ -2168,6 +2174,8 @@ namespace Engine {
             for (auto [e, w] : m_Registry.view<WaterComponent>().each()) {
                 if (w.Caustics <= 0.0f) continue;
                 const WaterBox b = WaterBoxOf(*this, e);
+                // a river's box spans its whole fall: caustics only on a nearly level one (else dry banks downstream would get them)
+                if (const auto* road = m_Registry.try_get<RoadComponent>(e); road && road->Kind == RoadKind::River && b.Half.y - road->Depth > 0.5f) continue;
                 const glm::vec3 c = glm::vec3(b.World * glm::vec4(0.0f, -b.Half.y * 0.5f, 0.0f, 1.0f));
                 const glm::vec3 ext = glm::vec3(glm::max(b.Half.x, b.Half.z), b.Half.y * 0.5f + 1.0f, glm::max(b.Half.x, b.Half.z));
                 if (!frustum.Visible(c, ext)) continue;

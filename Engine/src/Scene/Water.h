@@ -27,8 +27,10 @@ namespace Engine {
         float Depth = 0.0f;            // how far the point is below it (negative: above)
         glm::vec3 Normal{ 0.0f, 1.0f, 0.0f };   // the surface's (waves)
         glm::vec3 Surface{ 0.0f };     // the surface point over it
+        glm::vec3 Current{ 0.0f };     // how the water moves there (world m/s): the water's Current, plus a river's flow
     };
-    // The water whose column holds the world point: inside its width and length, above its bottom and at most `above`
+    // The water whose column holds the world point: inside its width and length (a river: its width along its
+    // spline, Scene/Spline RiverAt), above its bottom and at most `above`
     // metres over its surface. The smallest such water if several overlap. False if none.
     // anyHeight: the column only (a point at any height over or under it)
     bool WaterAt(Scene& scene, const glm::vec3& p, WaterSample& out, float above = 0.0f, bool anyHeight = false);

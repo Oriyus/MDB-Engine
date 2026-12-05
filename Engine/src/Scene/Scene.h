@@ -55,6 +55,8 @@ namespace Engine {
         std::optional<LevelStreamComponent>         LevelStream;
         std::optional<ReverbZoneComponent>          ReverbZone;
         std::optional<WaterComponent>               Water;
+        std::optional<SplineComponent>              Spline;
+        std::optional<RoadComponent>                Road;
         std::optional<NavLinkComponent>             NavLink;
         std::optional<MapMarkerComponent>           MapMarker;
         std::optional<NetworkComponent>             Network;
@@ -119,6 +121,7 @@ namespace Engine {
         // (Stop) drop them. A merged entity being destroyed rebuilds them. Moving or recolouring one does not.
         void BuildStaticBatches();
         void UpdateCloths();         // cloths outside the simulation draw their rest shape (Scene/Cloth.cpp; BuildDrawList calls it)
+        void UpdateRoads();          // roads and rivers make their strips from their splines (Scene/Spline.cpp; BuildDrawList calls it)
         void ClearStaticBatches();
         uint32_t StaticBatchCount() const { return (uint32_t)m_StaticBatches.size(); }
         uint32_t StaticMergedCount() const { return m_StaticMerged; }   // entities drawn by the batches

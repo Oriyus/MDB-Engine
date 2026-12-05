@@ -565,7 +565,7 @@ namespace Engine {
                     // pull towards the water's own motion, stronger the more of it is under
                     if (frac > 0.0f) {
                         const glm::vec3 nv = ToGlm(bi.GetLinearVelocity(b.Id));
-                        bi.SetLinearVelocity(b.Id, ToJolt(nv + (w.Current - nv) * std::min(1.0f, 3.0f * w.Drag * frac * dt)));
+                        bi.SetLinearVelocity(b.Id, ToJolt(nv + (ws.Current - nv) * std::min(1.0f, 3.0f * w.Drag * frac * dt)));
                     }
                     if (frac > 0.0f) t.Water = ws.Water;
                     if (!t.In && frac > 0.02f) {
@@ -587,7 +587,7 @@ namespace Engine {
                 t.Submerged = frac;
             }
             for (auto it = WaterTracks.begin(); it != WaterTracks.end();) {
-                if (Bindings.count(it->first)) { ++it; continue; }
+                if (Bindings.count(it->first) || Characters.count(it->first) || Ragdolls.count(it->first)) { ++it; continue; }
                 if (it->second.In) QueuedWater.push_back({ it->first, it->second.Water, false, 0.0f, glm::vec3(0.0f), 0.0f });
                 it = WaterTracks.erase(it);
             }

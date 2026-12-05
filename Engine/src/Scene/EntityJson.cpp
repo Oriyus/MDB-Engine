@@ -5,6 +5,7 @@
 #include "Scene/Terrain.h"
 #include "Scene/Ragdoll.h"
 #include "Scene/Cloth.h"
+#include "Scene/Spline.h"
 #include "Renderer/MaterialAsset.h"
 #include "Core/Log.h"
 
@@ -29,7 +30,7 @@ namespace Engine {
         if (e.Has<MeshRendererComponent>()) {
             auto& mr = e.Get<MeshRendererComponent>();
             j["meshRenderer"] = {
-                { "geometry", res.GeometryName && !e.Has<ClothComponent>() ? res.GeometryName(mr.Geometry) : std::string() },   // (a cloth's is its own)
+                { "geometry", res.GeometryName && !e.Has<ClothComponent>() && !e.Has<RoadComponent>() ? res.GeometryName(mr.Geometry) : std::string() },   // (a cloth or road makes its own)
                 { "localOffset", mr.LocalOffset },
                 { "useModelMaterials", mr.UseModelMaterials },
                 { "alphaMode", AlphaModeName(mr.Alpha) },
@@ -320,6 +321,22 @@ namespace Engine {
             opt("splashSpeed", w.SplashSpeed, d.SplashSpeed);
             if (!w.SplashSound.empty()) jw["splashSound"] = w.SplashSound;
             j["water"] = jw;
+        }
+        if (e.Has<SplineComponent>()) {
+            const auto& s = e.Get<SplineComponent>();
+            json js = { { "points", s.Points } };
+            if (s.Closed) js["closed"] = true;
+            j["spline"] = js;
+        }
+        if (e.Has<RoadComponent>()) {
+            const auto& r = e.Get<RoadComponent>();
+            const RoadComponent d;
+            json jr = { { "kind", RoadKindName(r.Kind) }, { "width", r.Width } };
+            auto opt = [&](const char* key, float v, float dv) { if (v != dv) jr[key] = v; };
+            opt("lift", r.Lift, d.Lift); opt("step", r.Step, d.Step); opt("uvLength", r.UVLength, d.UVLength);
+            opt("falloff", r.Falloff, d.Falloff); opt("depth", r.Depth, d.Depth); opt("flow", r.Flow, d.Flow);
+            if (!r.Conform) jr["conform"] = false;
+            j["road"] = jr;
         }
         if (e.Has<NavLinkComponent>()) {
             auto& n = e.Get<NavLinkComponent>();
@@ -961,6 +978,30 @@ namespace Engine {
             w.SplashSound = jw.value("splashSound", std::string());
             e.Add<WaterComponent>(w);
         }
+        if (j.contains("spline") && j["spline"].is_object()) {
+            const auto& js = j["spline"];
+            SplineComponent s;
+            if (js.contains("points") && js["points"].is_array()) {
+                s.Points.clear();
+                for (const auto& p : js["points"]) if (p.is_array() && p.size() == 3) s.Points.push_back(p.get<glm::vec3>());
+            }
+            s.Closed = js.value("closed", false);
+            e.Add<SplineComponent>(s);
+        }
+        if (j.contains("road") && j["road"].is_object()) {
+            const auto& jr = j["road"];
+            RoadComponent r;
+            if (!RoadKindFromName(jr.value("kind", std::string("road")), r.Kind)) ENGINE_WARN("Road: unknown kind '{}'", jr.value("kind", std::string()));
+            r.Width = std::max(jr.value("width", r.Width), 0.01f);
+            r.Lift = jr.value("lift", r.Lift);
+            r.Conform = jr.value("conform", true);
+            r.Step = std::clamp(jr.value("step", r.Step), 0.25f, 10.0f);
+            r.UVLength = std::max(jr.value("uvLength", r.UVLength), 0.01f);
+            r.Falloff = std::max(jr.value("falloff", r.Falloff), 0.0f);
+            r.Depth = std::max(jr.value("depth", r.Depth), 0.01f);
+            r.Flow = jr.value("flow", r.Flow);
+            e.Add<RoadComponent>(r);
+        }
         if (j.contains("reverbZone") && j["reverbZone"].is_object()) {
             const auto& jr = j["reverbZone"];
             ReverbZoneComponent r;
@@ -1165,6 +1206,8 @@ namespace Engine {
         if (e.Has<LevelStreamComponent>())      e.Remove<LevelStreamComponent>();
         if (e.Has<ReverbZoneComponent>())       e.Remove<ReverbZoneComponent>();
         if (e.Has<WaterComponent>())            e.Remove<WaterComponent>();
+        if (e.Has<SplineComponent>())           e.Remove<SplineComponent>();
+        if (e.Has<RoadComponent>())             e.Remove<RoadComponent>();
         if (e.Has<NavLinkComponent>())          e.Remove<NavLinkComponent>();
         if (e.Has<MapMarkerComponent>())        e.Remove<MapMarkerComponent>();
         if (e.Has<NetworkComponent>())          e.Remove<NetworkComponent>();

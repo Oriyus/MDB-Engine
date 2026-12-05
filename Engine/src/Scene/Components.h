@@ -781,6 +781,40 @@ namespace Engine {
         std::string SplashSound;          // Assets path ("" = none)
     };
 
+    // A curve through points (Scene/Spline): a centripetal Catmull-Rom spline through every point, in the entity's
+    // space (it moves, turns and scales with it). Roads and rivers are built along it; scripts sample it (paths, rails).
+    // JSON "spline" { points, closed only when true }.
+    struct SplineCurve;
+    struct SplineComponent {
+        std::vector<glm::vec3> Points{ { 0.0f, 0.0f, 0.0f }, { 0.0f, 0.0f, 10.0f } };
+        bool Closed = false;
+        // runtime: the sampled curve (rebuilt when the points change; shared by copies, never changed in place)
+        std::shared_ptr<const SplineCurve> Curve;
+        uint64_t CurveHash = 0;
+    };
+
+    // A road or a river along the entity's spline (Scene/Spline): its Mesh Renderer draws a strip Width wide made
+    // from the curve (Scene::UpdateRoads, every frame it changes). A road lies Lift above the curve, or on the ground
+    // under it (Conform: a terrain's surface across its width); a river is a flat water surface at the curve's height,
+    // Depth deep, flowing along it at Flow m/s (with a WaterComponent on the entity it floats things: Scene/Water).
+    // CarveTerrain shapes the ground to it. JSON "road" { kind, width, the rest only when not default }.
+    enum class RoadKind : uint8_t { Road, River };
+    struct RoadComponent {
+        RoadKind Kind = RoadKind::Road;
+        float Width = 4.0f;               // metres across
+        float Lift = 0.06f;               // a road's height over the curve / the ground
+        bool Conform = true;              // a road follows the terrain across and along (else the curve's own height)
+        float Step = 1.0f;                // metres between cross-sections along the curve (0.25..10)
+        float UVLength = 4.0f;            // metres of road per texture repeat along it (across: 0..1)
+        float Falloff = 3.0f;             // carving: metres beside it over which the ground blends back
+        float Depth = 1.5f;               // a river's depth (its channel when carved; the water's bottom)
+        float Flow = 1.5f;                // a river's current along the curve, m/s (negative: against its direction)
+        // runtime
+        std::shared_ptr<Renderable> Built;   // the strip (the Mesh Renderer's geometry)
+        uint64_t BuiltHash = 0;
+        uint32_t Triangles = 0;
+    };
+
     struct ReverbZoneComponent {
         glm::vec3 Size{ 10.0f, 5.0f, 10.0f };
         float BlendDistance = 2.0f;

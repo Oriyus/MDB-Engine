@@ -59,6 +59,8 @@
 #include "Network/NetSession.h"
 #include "Renderer/LightProbeVolumes.h"
 #include "Scene/Water.h"
+#include "Scene/Spline.h"
+#include "Renderer/Mesh.h"
 #include "Runtime/TextShaping.h"
 #include <typeinfo>
 #include <unordered_map>
@@ -119,6 +121,8 @@ namespace Engine {
         struct LightVolumeRef { ScriptEntity E; };
         struct ReverbZoneRef { ScriptEntity E; };
         struct WaterRef { ScriptEntity E; };
+        struct SplineRef { ScriptEntity E; };
+        struct RoadRef { ScriptEntity E; };
         struct NavLinkRef { ScriptEntity E; };
         struct MapMarkerRef { ScriptEntity E; };
         struct DecalRef { ScriptEntity E; };
@@ -1274,6 +1278,72 @@ namespace Engine {
                 e.Owner->Registry().emplace_or_replace<WaterComponent>(e.Handle, w);
                 return WaterRef{ e };
             },
+            "spline", sol::readonly_property([](const ScriptEntity& e) -> sol::optional<SplineRef> {
+                if (e.Has<SplineComponent>()) return SplineRef{ e };
+                return sol::nullopt;
+            }),
+            // e:add_spline{ points = { vec3, ... } (the entity's space), closed } (unknown keys are errors)
+            "add_spline", [](const ScriptEntity& e, sol::optional<sol::table> opts) {
+                if (!e.Valid()) throw std::runtime_error("entity no longer exists");
+                SplineComponent s;
+                if (opts) {
+                    for (auto& [k, v] : *opts) {
+                        const std::string key = k.is<std::string>() ? k.as<std::string>() : std::string("?");
+                        if (key != "points" && key != "closed") throw std::runtime_error("add_spline: unknown key '" + key + "'");
+                    }
+                    if (auto pts = opts->get<sol::optional<sol::table>>("points")) {
+                        s.Points.clear();
+                        for (size_t i = 1; i <= pts->size(); i++) {
+                            auto p = pts->get<sol::optional<glm::vec3>>(i);
+                            if (!p) throw std::runtime_error("add_spline: point " + std::to_string(i) + " is not a vec3");
+                            s.Points.push_back(*p);
+                        }
+                    }
+                    s.Closed = opts->get<sol::optional<bool>>("closed").value_or(false);
+                }
+                e.Owner->Registry().emplace_or_replace<SplineComponent>(e.Handle, s);
+                return SplineRef{ e };
+            },
+            "road", sol::readonly_property([](const ScriptEntity& e) -> sol::optional<RoadRef> {
+                if (e.Has<RoadComponent>()) return RoadRef{ e };
+                return sol::nullopt;
+            }),
+            // e:add_road{ kind = "road" | "river", width, lift, conform, step, uv_length, falloff, depth, flow, material }:
+            // also a spline if it has none, a Mesh Renderer (material: the given one, else Materials/road.mat or, for a
+            // river, Materials/water.mat) and, for a river, Water (so it floats things). Unknown keys / kinds are errors.
+            "add_road", [this](const ScriptEntity& e, sol::optional<sol::table> opts) {
+                if (!e.Valid()) throw std::runtime_error("entity no longer exists");
+                RoadComponent r;
+                std::string material;
+                if (opts) {
+                    static const std::set<std::string> known = { "kind", "width", "lift", "conform", "step", "uv_length",
+                        "falloff", "depth", "flow", "material" };
+                    for (auto& [k, v] : *opts)
+                        if (!k.is<std::string>() || !known.count(k.as<std::string>()))
+                            throw std::runtime_error("add_road: unknown key '" + (k.is<std::string>() ? k.as<std::string>() : std::string("?")) + "'");
+                    if (auto kind = opts->get<sol::optional<std::string>>("kind"))
+                        if (!RoadKindFromName(*kind, r.Kind)) throw std::runtime_error("add_road: unknown kind '" + *kind + "' (road, river)");
+                    r.Width = std::max(opts->get<sol::optional<float>>("width").value_or(r.Width), 0.01f);
+                    r.Lift = opts->get<sol::optional<float>>("lift").value_or(r.Lift);
+                    r.Conform = opts->get<sol::optional<bool>>("conform").value_or(r.Conform);
+                    r.Step = std::clamp(opts->get<sol::optional<float>>("step").value_or(r.Step), 0.25f, 10.0f);
+                    r.UVLength = std::max(opts->get<sol::optional<float>>("uv_length").value_or(r.UVLength), 0.01f);
+                    r.Falloff = std::max(opts->get<sol::optional<float>>("falloff").value_or(r.Falloff), 0.0f);
+                    r.Depth = std::max(opts->get<sol::optional<float>>("depth").value_or(r.Depth), 0.01f);
+                    r.Flow = opts->get<sol::optional<float>>("flow").value_or(r.Flow);
+                    material = opts->get<sol::optional<std::string>>("material").value_or("");
+                }
+                auto& reg = e.Owner->Registry();
+                if (!reg.all_of<SplineComponent>(e.Handle)) reg.emplace<SplineComponent>(e.Handle);
+                const bool river = r.Kind == RoadKind::River;
+                if (material.empty() && !reg.all_of<MeshRendererComponent>(e.Handle)) material = river ? "Materials/water.mat" : "Materials/road.mat";
+                auto& mr = reg.get_or_emplace<MeshRendererComponent>(e.Handle);
+                if (!material.empty()) mr.Materials = { MaterialSlotFor(material) };
+                if (river) { mr.Alpha = AlphaMode::Blend; mr.CastShadows = false; }   // see-through water
+                if (river && !reg.all_of<WaterComponent>(e.Handle)) reg.emplace<WaterComponent>(e.Handle);
+                reg.emplace_or_replace<RoadComponent>(e.Handle, r);
+                return RoadRef{ e };
+            },
             "reverb_zone", sol::readonly_property([](const ScriptEntity& e) -> sol::optional<ReverbZoneRef> {
                 if (e.Has<ReverbZoneComponent>()) return ReverbZoneRef{ e };
                 return sol::nullopt;
@@ -1570,6 +1640,8 @@ namespace Engine {
                 if (kind == "light_volume") return e.Has<LightProbeVolumeComponent>();
                 if (kind == "reverb_zone") return e.Has<ReverbZoneComponent>();
                 if (kind == "water") return e.Has<WaterComponent>();
+                if (kind == "spline") return e.Has<SplineComponent>();
+                if (kind == "road") return e.Has<RoadComponent>();
                 if (kind == "nav_link") return e.Has<NavLinkComponent>();
                 if (kind == "map_marker") return e.Has<MapMarkerComponent>();
                 if (kind == "decal") return e.Has<DecalComponent>();
@@ -1601,6 +1673,8 @@ namespace Engine {
                 else if (kind == "light_volume") reg.remove<LightProbeVolumeComponent>(e.Handle);
                 else if (kind == "reverb_zone") reg.remove<ReverbZoneComponent>(e.Handle);
                 else if (kind == "water") reg.remove<WaterComponent>(e.Handle);
+                else if (kind == "spline") reg.remove<SplineComponent>(e.Handle);
+                else if (kind == "road") reg.remove<RoadComponent>(e.Handle);
                 else if (kind == "nav_link") reg.remove<NavLinkComponent>(e.Handle);
                 else if (kind == "map_marker") reg.remove<MapMarkerComponent>(e.Handle);
                 else if (kind == "decal") reg.remove<DecalComponent>(e.Handle);
@@ -3608,6 +3682,120 @@ namespace Engine {
             "splash_sound", sol::property([](const WaterRef& w) { return w.E.Get<WaterComponent>().SplashSound; },
                                           [](const WaterRef& w, const std::string& v) { w.E.Get<WaterComponent>().SplashSound = v; }));
 #undef MDB_WATER_FLOAT
+        // e.spline: points (the entity's space; a list), closed, count, length (metres, in the world), point(i) /
+        // set_point(i, pos) / add_point(pos [, before]) / remove_point(i) (world positions, 1-based; a bad index is an
+        // error), local_point(i), sample(d) / tangent(d) (d metres along), closest(pos) = { distance, point, tangent,
+        // gap, offset (+ = to the right) }
+        auto splineOf = [](const SplineRef& s) -> SplineComponent& {
+            if (!s.E.Valid() || !s.E.Has<SplineComponent>()) throw std::runtime_error("spline: the entity has no spline");
+            return s.E.Get<SplineComponent>();
+        };
+        auto splineIndex = [](const SplineComponent& sc, int i, bool end) {
+            const int n = (int)sc.Points.size() + (end ? 1 : 0);
+            if (i < 1 || i > n) throw std::runtime_error("spline: point " + std::to_string(i) + " out of 1.." + std::to_string(n));
+            return (size_t)(i - 1);
+        };
+        lua.new_usertype<SplineRef>("Spline", sol::no_constructor,
+            "points", sol::property(
+                [this, splineOf](const SplineRef& s) {
+                    sol::table t = Lua->create_table();
+                    for (const glm::vec3& p : splineOf(s).Points) t.add(p);
+                    return t;
+                },
+                [splineOf](const SplineRef& s, sol::table t) {
+                    std::vector<glm::vec3> pts;
+                    for (size_t i = 1; i <= t.size(); i++) {
+                        auto p = t.get<sol::optional<glm::vec3>>(i);
+                        if (!p) throw std::runtime_error("spline.points: entry " + std::to_string(i) + " is not a vec3");
+                        pts.push_back(*p);
+                    }
+                    splineOf(s).Points = std::move(pts);
+                }),
+            "closed", sol::property([splineOf](const SplineRef& s) { return splineOf(s).Closed; },
+                                    [splineOf](const SplineRef& s, bool v) { splineOf(s).Closed = v; }),
+            "count", sol::readonly_property([splineOf](const SplineRef& s) { return (int)splineOf(s).Points.size(); }),
+            "length", sol::readonly_property([splineOf](const SplineRef& s) {
+                splineOf(s);
+                return SplineWorldCurve(*s.E.Owner, s.E.Handle).Length;
+            }),
+            "point", [splineOf, splineIndex](const SplineRef& s, int i) {
+                const SplineComponent& sc = splineOf(s);
+                return glm::vec3(s.E.Owner->GetWorldMatrix(s.E.Handle) * glm::vec4(sc.Points[splineIndex(sc, i, false)], 1.0f));
+            },
+            "local_point", [splineOf, splineIndex](const SplineRef& s, int i) {
+                const SplineComponent& sc = splineOf(s);
+                return sc.Points[splineIndex(sc, i, false)];
+            },
+            "set_point", [splineOf, splineIndex](const SplineRef& s, int i, const glm::vec3& p) {
+                SplineComponent& sc = splineOf(s);
+                sc.Points[splineIndex(sc, i, false)] = glm::vec3(glm::inverse(s.E.Owner->GetWorldMatrix(s.E.Handle)) * glm::vec4(p, 1.0f));
+            },
+            "add_point", [splineOf, splineIndex](const SplineRef& s, const glm::vec3& p, sol::optional<int> before) {
+                SplineComponent& sc = splineOf(s);
+                const size_t at = before ? splineIndex(sc, *before, true) : sc.Points.size();
+                sc.Points.insert(sc.Points.begin() + at, glm::vec3(glm::inverse(s.E.Owner->GetWorldMatrix(s.E.Handle)) * glm::vec4(p, 1.0f)));
+                return (int)at + 1;
+            },
+            "remove_point", [splineOf, splineIndex](const SplineRef& s, int i) {
+                SplineComponent& sc = splineOf(s);
+                sc.Points.erase(sc.Points.begin() + splineIndex(sc, i, false));
+            },
+            "sample", [splineOf](const SplineRef& s, float d) {
+                splineOf(s);
+                return SplineAt(SplineWorldCurve(*s.E.Owner, s.E.Handle), d).Position;
+            },
+            "tangent", [splineOf](const SplineRef& s, float d) {
+                splineOf(s);
+                return SplineAt(SplineWorldCurve(*s.E.Owner, s.E.Handle), d).Tangent;
+            },
+            "closest", [this, splineOf](const SplineRef& s, const glm::vec3& p) -> sol::object {
+                splineOf(s);
+                SplineHit h;
+                if (!SplineClosest(SplineWorldCurve(*s.E.Owner, s.E.Handle), p, h)) return sol::make_object(*Lua, sol::lua_nil);
+                return sol::make_object(*Lua, Lua->create_table_with("distance", h.Distance, "point", h.Point, "tangent", h.Tangent,
+                    "gap", h.Gap, "offset", h.Offset));
+            });
+        // e.road: kind ("road" / "river"), width, lift, conform, step, uv_length, falloff, depth, flow; read-only
+        // triangles, vertex_count; vertex(i) (world, 1-based); carve([terrain]) -> height samples changed
+        auto roadOf = [](const RoadRef& r) -> RoadComponent& {
+            if (!r.E.Valid() || !r.E.Has<RoadComponent>()) throw std::runtime_error("road: the entity has no road");
+            return r.E.Get<RoadComponent>();
+        };
+        auto builtRoad = [roadOf](const RoadRef& r) -> const Mesh* {
+            roadOf(r);
+            r.E.Owner->UpdateRoads();
+            return dynamic_cast<const Mesh*>(roadOf(r).Built.get());
+        };
+#define MDB_ROAD_FLOAT(name, field, lo, hi) \
+            name, sol::property([roadOf](const RoadRef& r) { return roadOf(r).field; }, \
+                                [roadOf](const RoadRef& r, float x) { roadOf(r).field = std::clamp(x, lo, hi); })
+        lua.new_usertype<RoadRef>("Road", sol::no_constructor,
+            "kind", sol::property([roadOf](const RoadRef& r) { return std::string(RoadKindName(roadOf(r).Kind)); },
+                [roadOf](const RoadRef& r, const std::string& v) {
+                    if (!RoadKindFromName(v, roadOf(r).Kind)) throw std::runtime_error("road.kind: unknown kind '" + v + "' (road, river)");
+                }),
+            MDB_ROAD_FLOAT("width", Width, 0.01f, 1e4f),
+            MDB_ROAD_FLOAT("lift", Lift, -100.0f, 100.0f),
+            "conform", sol::property([roadOf](const RoadRef& r) { return roadOf(r).Conform; },
+                                     [roadOf](const RoadRef& r, bool v) { roadOf(r).Conform = v; }),
+            MDB_ROAD_FLOAT("step", Step, 0.25f, 10.0f),
+            MDB_ROAD_FLOAT("uv_length", UVLength, 0.01f, 1e4f),
+            MDB_ROAD_FLOAT("falloff", Falloff, 0.0f, 1e3f),
+            MDB_ROAD_FLOAT("depth", Depth, 0.01f, 1e3f),
+            MDB_ROAD_FLOAT("flow", Flow, -1e3f, 1e3f),
+            "triangles", sol::readonly_property([builtRoad](const RoadRef& r) { const Mesh* m = builtRoad(r); return m ? (int)m->TriangleCount() : 0; }),
+            "vertex_count", sol::readonly_property([builtRoad](const RoadRef& r) { const Mesh* m = builtRoad(r); return m ? (int)m->Vertices().size() : 0; }),
+            "vertex", [builtRoad](const RoadRef& r, int i) {
+                const Mesh* m = builtRoad(r);
+                const int n = m ? (int)m->Vertices().size() : 0;
+                if (i < 1 || i > n) throw std::runtime_error("road.vertex: " + std::to_string(i) + " out of 1.." + std::to_string(n));
+                return glm::vec3(r.E.Owner->GetWorldMatrix(r.E.Handle) * glm::vec4(m->Vertices()[i - 1].Position, 1.0f));
+            },
+            "carve", [roadOf](const RoadRef& r, sol::optional<ScriptEntity> terrain) {
+                roadOf(r);
+                return CarveTerrain(*r.E.Owner, r.E.Handle, terrain ? terrain->Handle : entt::null);
+            });
+#undef MDB_ROAD_FLOAT
         // water.at(pos [, above]) = { water, surface, depth, normal } for the water whose column holds pos (up to `above`
         // metres over its surface), else nil; water.height(pos) = the surface height over pos (waves included) or nil
         sol::table waterT = lua.create_named_table("water");
@@ -3619,6 +3807,7 @@ namespace Engine {
             t["surface"] = s.SurfaceY;
             t["depth"] = s.Depth;
             t["normal"] = s.Normal;
+            t["current"] = s.Current;
             return t;
         });
         waterT.set_function("height", [this](const glm::vec3& p) -> sol::optional<float> {
