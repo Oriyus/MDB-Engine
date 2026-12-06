@@ -1119,7 +1119,7 @@ namespace Engine {
             d.Color = l.Color * l.Intensity;
             d.Range = l.Range > 0.0f ? l.Range : AutoPointLightRange(d.Color);
             d.Radius = std::max(l.Radius, 0.0f);
-            d.Contact = l.ContactShadows;
+            d.Contact = l.ContactShadows && l.CastShadows;   // only with shadow maps: alone, the short rays shaded just the first 0.25 m of a shadow (a cut-off crescent)
             const bool cookie = l.Cookie && l.Cookie->GetID(), profile = l.Profile && l.Profile->GetID();
             if (l.IsSpot() || cookie || profile) {     // shines along local -Z, like the sun (points: the cookie's aim; area lights below)
                 const glm::vec3 fwd = -glm::vec3(world[2]);

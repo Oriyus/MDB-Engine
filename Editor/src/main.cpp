@@ -6851,7 +6851,7 @@ private:
             ImGui::Checkbox("Contact shadows", &l.ContactShadows);
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("A short ray through the screen's depth towards the light darkens what shadow maps miss:\n"
-                                  "small things, the gap under an object, and lights without shadows of their own.\n"
+                                  "small things and the gap under an object. Only for lights that cast shadows.\n"
                                   "Length: Scene Settings > Shadows > Contact shadows.");
             // Area lights: a tube along local X, or a rect (local X by Y) shining along -Z
             {

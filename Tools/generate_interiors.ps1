@@ -64,7 +64,7 @@ for ($i = 0; $i -lt $N; $i++) {
             Add-Mesh $p.n $p.g (V $x $y $z) ($rng.NextDouble() * 6.283) (V $p.s $p.s $p.s) $extra
         }
         $ents.Add("{ `"name`": `"Lamp`", `"transform`": { `"position`": $(V $cx 2.6 $cz), `"rotation`": [0, 0, 0], `"scale`": [1, 1, 1] }, " +
-            "`"pointLight`": { `"color`": [1, 0.82, 0.6], `"intensity`": 2.5, `"range`": 7, `"castShadows`": false } }")
+            "`"pointLight`": { `"color`": [1, 0.82, 0.6], `"intensity`": 2.5, `"range`": 7, `"castShadows`": true } }")
     }
 }
 $ents.Add("{ `"name`": `"Tour`", `"transform`": { `"position`": $(V (-$half + 1.5) 1.7 (-$half + 3.5 * $R + 1)), `"rotation`": [0, -1.5708, 0], `"scale`": [1, 1, 1] }, " +

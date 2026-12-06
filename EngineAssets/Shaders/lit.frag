@@ -930,7 +930,7 @@ void main() {
     uint lightsHere = 0u;
     // Contact shadows: at most 2 rays a pixel (the sun takes one when it has them; then the direct lights first), none
     // past 40 m (too small to see)
-    int contactRays = (u_ContactLength > 0.0 && length(u_ViewPos - v_WorldPos) < 40.0) ? (u_SunContact == 1 && u_HasSun == 1 ? 1 : 2) : 0;
+    int contactRays = (u_ContactLength > 0.0 && length(u_ViewPos - v_WorldPos) < 40.0) ? (u_SunContact == 1 && u_HasSun == 1 && u_SunShadow == 1 ? 1 : 2) : 0;
     for (int i = 0; i < u_PointCount; i++) {
 #ifdef MDB_AREA_LIGHTS
         if (u_PointExtra[i].z > 0.5) continue;                 // an area light: shaded below (without the variant: as a point)
@@ -1025,7 +1025,7 @@ void main() {
     if (u_HasSun == 1) {
         vec3 L = normalize(-u_SunDir);
         float shadow = (u_SunShadow == 1 && dot(Ng, L) > 0.0) ? SunShadow(Ng, L) : 0.0;
-        if (u_SunContact == 1 && u_ContactLength > 0.0 && shadow < 1.0 && dot(Ng, L) > 0.0 && length(u_ViewPos - v_WorldPos) < 40.0)
+        if (u_SunShadow == 1 && u_SunContact == 1 && u_ContactLength > 0.0 && shadow < 1.0 && dot(Ng, L) > 0.0 && length(u_ViewPos - v_WorldPos) < 40.0)
             shadow = max(shadow, 1.0 - ContactLit(v_WorldPos, Ng, L, 1e4));   // the small things the cascades miss
         shadow = 1.0 - (1.0 - shadow) * (1.0 - grassShade) * CloudShadow(v_WorldPos, L);   // and clouds overhead
         vec3 sunColor = u_SunColor;
