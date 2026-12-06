@@ -2,6 +2,7 @@
 #include <glm/glm.hpp>
 #include <glm/gtc/quaternion.hpp>
 #include <nlohmann/json.hpp>
+#include "Network/WebSocket.h"
 #include <cstdint>
 #include <deque>
 #include <map>
@@ -19,6 +20,7 @@ namespace Engine {
         float Ping = 0.0f;                      // round trip, seconds (0 = not measured yet; peers relayed by the host: 0)
         bool Host = false;
         bool WebSocket = false;                 // joined over a WebSocket (a browser): the host's view of its clients
+        bool Secure = false;                    // ... over wss:// (TLS)
     };
 
     // Something that happened, for the scripts (ScriptEngine turns them into on_event calls): "net_connected" { id },
@@ -71,9 +73,14 @@ namespace Engine {
         // Host on a port (0 = kDefaultPort) for up to maxPeers clients; join a host (an address or name, IPv4). Both
         // leave any session first. False with an error if the socket can't be made (port taken, bad address); a join
         // then waits for the host's welcome ("net_connected", or "net_failed" after `timeout` seconds).
-        bool Host(uint16_t port, int maxPeers, const std::string& name, std::string& error, bool websocket = true);
+        // tls: a certificate for wss:// clients on the WebSocket port (WsTls: "self-signed" or a .pfx); false if it can't be had
+        bool Host(uint16_t port, int maxPeers, const std::string& name, std::string& error, bool websocket = true,
+                  const WsTls* tls = nullptr);
         static bool CanHost();                          // false on the web
-        bool Join(const std::string& address, uint16_t port, const std::string& name, std::string& error, float timeout = 5.0f);
+        // verifyTls: a wss:// address's certificate must be trusted (off: self-signed test servers)
+        bool Join(const std::string& address, uint16_t port, const std::string& name, std::string& error, float timeout = 5.0f,
+                  bool verifyTls = true);
+        bool SecureHost() const;                        // hosting with a certificate (wss:// joins)
         void Leave(const std::string& reason = "left");  // tells the others (once, unreliably); "net_disconnected"
 
         Status GetStatus() const { return m_Status; }

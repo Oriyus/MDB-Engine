@@ -56,13 +56,19 @@ namespace Engine {
         const std::string host = env("MDB_NET_HOST"), join = env("MDB_NET_JOIN"), name = env("MDB_NET_NAME");
         std::string err;
         if (!host.empty()) {
-            if (!m_Net->Host((uint16_t)std::atoi(host.c_str()), 8, name.empty() ? "Host" : name, err)) ENGINE_WARN("MDB_NET_HOST: {}", err);
+            WsTls tls;                                    // MDB_NET_TLS=self-signed | <.pfx> (+ MDB_NET_TLS_PASSWORD): wss:// too
+            tls.Certificate = env("MDB_NET_TLS");
+            tls.Password = env("MDB_NET_TLS_PASSWORD");
+            if (!m_Net->Host((uint16_t)std::atoi(host.c_str()), 8, name.empty() ? "Host" : name, err, true, &tls)) ENGINE_WARN("MDB_NET_HOST: {}", err);
         }
         else if (!join.empty()) {
             const size_t c = join.rfind(':');
             const std::string addr = c == std::string::npos ? join : join.substr(0, c);
             const int port = c == std::string::npos ? 0 : std::atoi(join.c_str() + c + 1);
-            if (!m_Net->Join(addr, (uint16_t)port, name.empty() ? "Player" : name, err, 15.0f)) ENGINE_WARN("MDB_NET_JOIN: {}", err);
+            // (a ws:// / wss:// address keeps its port inside; MDB_NET_VERIFY=0 takes a self-signed certificate)
+            const bool ws = IsWsUrl(join);
+            if (!m_Net->Join(ws ? join : addr, ws ? 0 : (uint16_t)port, name.empty() ? "Player" : name, err, 15.0f, env("MDB_NET_VERIFY") != "0"))
+                ENGINE_WARN("MDB_NET_JOIN: {}", err);
         }
     }
 

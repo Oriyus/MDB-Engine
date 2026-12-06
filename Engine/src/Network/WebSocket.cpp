@@ -14,7 +14,15 @@
 #   endif
 #   include <winsock2.h>
 #   include <ws2tcpip.h>
+#   define SECURITY_WIN32
+#   include <wincrypt.h>
+#   include <security.h>
+#   include <schannel.h>
+#   include <ncrypt.h>
+#   include <fstream>
+#   include <sstream>
 #   define MDB_WS_SOCKETS 1
+#   define MDB_WS_TLS 1
 using WsSocket = SOCKET;
 static const WsSocket kNoWs = INVALID_SOCKET;
 static int WsLastError() { return WSAGetLastError(); }
@@ -49,10 +57,30 @@ namespace Engine {
     // ------------------------------------------------------------------ helpers
     bool IsWsUrl(const std::string& a) { return a.rfind("ws://", 0) == 0 || a.rfind("wss://", 0) == 0; }
 
-    bool ParseWsUrl(const std::string& url, std::string& host, uint16_t& port, std::string& path, uint16_t defaultPort) {
+    bool WsTlsAvailable() {
+#if defined(MDB_WS_TLS) || defined(__EMSCRIPTEN__)
+        return true;
+#else
+        return false;
+#endif
+    }
+
+#ifdef __EMSCRIPTEN__
+    EM_JS(int, mdbws_page_secure, (), { return (typeof location !== "undefined" && location.protocol === "https:") ? 1 : 0; });
+#endif
+    bool WsPageSecure() {
+#ifdef __EMSCRIPTEN__
+        return mdbws_page_secure() != 0;
+#else
+        return false;
+#endif
+    }
+
+    bool ParseWsUrl(const std::string& url, std::string& host, uint16_t& port, std::string& path, uint16_t defaultPort, bool* secure) {
         std::string s = url;
+        if (secure) *secure = false;
         if (s.rfind("ws://", 0) == 0) s = s.substr(5);
-        else if (s.rfind("wss://", 0) == 0) return false;          // no TLS here
+        else if (s.rfind("wss://", 0) == 0) { s = s.substr(6); if (secure) *secure = true; }
         const size_t slash = s.find('/');
         path = slash == std::string::npos ? "/" : s.substr(slash);
         if (slash != std::string::npos) s = s.substr(0, slash);
@@ -129,6 +157,235 @@ namespace Engine {
         return Base64(d, 20);
     }
 
+    // ------------------------------------------------------------------ TLS (Windows: Schannel)
+#ifdef MDB_WS_TLS
+    namespace {
+        std::string SecError(SECURITY_STATUS s) {
+            switch (s) {
+            case SEC_E_UNTRUSTED_ROOT: return "the server's certificate isn't trusted (self-signed? join with verify = false to test)";
+            case SEC_E_CERT_EXPIRED: return "the server's certificate has expired";
+            case SEC_E_WRONG_PRINCIPAL: return "the server's certificate is for another name";
+            case SEC_E_CERT_UNKNOWN: return "the server's certificate can't be checked";
+            case SEC_E_ILLEGAL_MESSAGE: return "the other side refused the TLS handshake";
+            case SEC_E_ALGORITHM_MISMATCH: return "no TLS version or cipher in common";
+            case SEC_E_NO_CREDENTIALS: return "no usable certificate";
+            default: { char b[64]; std::snprintf(b, sizeof(b), "TLS error 0x%08lx", (unsigned long)s); return b; }
+            }
+        }
+
+        // A server certificate: a .pfx file, or a self-signed one made now (CN=localhost, key kept in the user's
+        // "MDB Engine WebSocket" key container, made the first time). nullptr + error if it can't be had.
+        PCCERT_CONTEXT LoadServerCertificate(const WsTls& tls, std::string& error) {
+            if (tls.Certificate == "self-signed") {
+                HCRYPTPROV prov = 0;
+                const wchar_t* container = L"MDB Engine WebSocket";
+                if (!CryptAcquireContextW(&prov, container, MS_ENH_RSA_AES_PROV_W, PROV_RSA_AES, 0) &&
+                    !CryptAcquireContextW(&prov, container, MS_ENH_RSA_AES_PROV_W, PROV_RSA_AES, CRYPT_NEWKEYSET)) {
+                    error = "can't open a key container for the self-signed certificate";
+                    return nullptr;
+                }
+                HCRYPTKEY key = 0;
+                if (!CryptGetUserKey(prov, AT_KEYEXCHANGE, &key) && !CryptGenKey(prov, AT_KEYEXCHANGE, (2048u << 16) | CRYPT_EXPORTABLE, &key)) {
+                    CryptReleaseContext(prov, 0);
+                    error = "can't make a key for the self-signed certificate";
+                    return nullptr;
+                }
+                CryptDestroyKey(key);
+                BYTE nameBuf[256];
+                DWORD nameSize = sizeof(nameBuf);
+                if (!CertStrToNameA(X509_ASN_ENCODING, "CN=localhost", CERT_X500_NAME_STR, nullptr, nameBuf, &nameSize, nullptr)) {
+                    CryptReleaseContext(prov, 0);
+                    error = "can't name the self-signed certificate";
+                    return nullptr;
+                }
+                CERT_NAME_BLOB subject{ nameSize, nameBuf };
+                CRYPT_KEY_PROV_INFO kpi{};
+                kpi.pwszContainerName = const_cast<wchar_t*>(container);
+                kpi.pwszProvName = const_cast<wchar_t*>(MS_ENH_RSA_AES_PROV_W);
+                kpi.dwProvType = PROV_RSA_AES;
+                kpi.dwKeySpec = AT_KEYEXCHANGE;
+                CRYPT_ALGORITHM_IDENTIFIER alg{};
+                alg.pszObjId = const_cast<char*>(szOID_RSA_SHA256RSA);
+                SYSTEMTIME start, end;
+                GetSystemTime(&start);
+                FILETIME ft;
+                SystemTimeToFileTime(&start, &ft);
+                ULARGE_INTEGER u{ { ft.dwLowDateTime, ft.dwHighDateTime } };
+                u.QuadPart -= 86400ull * 10000000ull;                 // from yesterday (clocks differ)
+                ft = { u.LowPart, u.HighPart };
+                FileTimeToSystemTime(&ft, &start);
+                u.QuadPart += 366ull * 86400ull * 10000000ull;        // for a year
+                ft = { u.LowPart, u.HighPart };
+                FileTimeToSystemTime(&ft, &end);
+                PCCERT_CONTEXT cert = CertCreateSelfSignCertificate(prov, &subject, 0, &kpi, &alg, &start, &end, nullptr);
+                CryptReleaseContext(prov, 0);
+                if (!cert) error = "can't make a self-signed certificate";
+                return cert;
+            }
+            std::ifstream f(tls.Certificate, std::ios::binary);
+            if (!f) { error = "can't read the certificate " + tls.Certificate; return nullptr; }
+            std::stringstream ss;
+            ss << f.rdbuf();
+            const std::string bytes = ss.str();
+            CRYPT_DATA_BLOB blob{ (DWORD)bytes.size(), (BYTE*)bytes.data() };
+            std::wstring pw(tls.Password.begin(), tls.Password.end());
+            // (Schannel works in another process, so the key is stored in the user's key store; DropImportedKey removes it
+            // again when the server closes)
+            HCERTSTORE store = PFXImportCertStore(&blob, pw.c_str(), CRYPT_USER_KEYSET);
+            if (!store) { error = "can't open " + tls.Certificate + " (not a .pfx file, or the wrong password)"; return nullptr; }
+            PCCERT_CONTEXT found = nullptr;
+            for (PCCERT_CONTEXT c = CertEnumCertificatesInStore(store, nullptr); c; c = CertEnumCertificatesInStore(store, c)) {
+                HCRYPTPROV_OR_NCRYPT_KEY_HANDLE key = 0;       // (cached on the certificate: nothing to free)
+                DWORD spec = 0;
+                BOOL mustFree = FALSE;
+                if (CryptAcquireCertificatePrivateKey(c, CRYPT_ACQUIRE_CACHE_FLAG | CRYPT_ACQUIRE_ALLOW_NCRYPT_KEY_FLAG | CRYPT_ACQUIRE_SILENT_FLAG,
+                                                      nullptr, &key, &spec, &mustFree)) {
+                    found = CertDuplicateCertificateContext(c);
+                    break;
+                }
+            }
+            CertCloseStore(store, 0);
+            if (!found) error = tls.Certificate + " has no certificate with its private key";
+            return found;
+        }
+
+        // Removes the key a .pfx import stored (CSP or CNG) from the user's key store
+        void DropImportedKey(PCCERT_CONTEXT cert) {
+            DWORD size = 0;
+            if (!CertGetCertificateContextProperty(cert, CERT_KEY_PROV_INFO_PROP_ID, nullptr, &size)) return;
+            std::vector<uint8_t> buf(size);
+            auto* info = (CRYPT_KEY_PROV_INFO*)buf.data();
+            if (!CertGetCertificateContextProperty(cert, CERT_KEY_PROV_INFO_PROP_ID, info, &size)) return;
+            if (info->dwProvType == 0) {                                  // a CNG key storage provider
+                NCRYPT_PROV_HANDLE prov = 0;
+                NCRYPT_KEY_HANDLE key = 0;
+                if (NCryptOpenStorageProvider(&prov, info->pwszProvName, 0) == ERROR_SUCCESS) {
+                    if (NCryptOpenKey(prov, &key, info->pwszContainerName, info->dwKeySpec, NCRYPT_SILENT_FLAG) == ERROR_SUCCESS)
+                        NCryptDeleteKey(key, NCRYPT_SILENT_FLAG);
+                    NCryptFreeObject(prov);
+                }
+            }
+            else {
+                HCRYPTPROV p = 0;
+                CryptAcquireContextW(&p, info->pwszContainerName, info->pwszProvName, info->dwProvType,
+                    CRYPT_DELETEKEYSET | (info->dwFlags & CRYPT_MACHINE_KEYSET));
+            }
+        }
+
+        // One side of a TLS connection over a socket's bytes: Handshake until Done, then Decrypt / Encrypt
+        struct Tls {
+            CredHandle* Cred = nullptr;              // the server's (shared) or OwnCred (a client's)
+            CredHandle OwnCred{};
+            bool OwnsCred = false;
+            CtxtHandle Ctx{};
+            bool HasCtx = false, Server = false, Started = false, Done = false, Failed = false;
+            std::string Host, Error;
+            SecPkgContext_StreamSizes Sizes{};
+            std::vector<uint8_t> RawIn;              // encrypted bytes not used yet
+
+            ~Tls() {
+                if (HasCtx) DeleteSecurityContext(&Ctx);
+                if (OwnsCred) FreeCredentialsHandle(&OwnCred);
+            }
+            bool MakeClient(const std::string& host, bool verify, std::string& error) {
+                SCHANNEL_CRED sc{};
+                sc.dwVersion = SCHANNEL_CRED_VERSION;
+                sc.dwFlags = SCH_CRED_NO_DEFAULT_CREDS | SCH_USE_STRONG_CRYPTO |
+                    (verify ? SCH_CRED_AUTO_CRED_VALIDATION : SCH_CRED_MANUAL_CRED_VALIDATION | SCH_CRED_NO_SERVERNAME_CHECK);
+                const SECURITY_STATUS s = AcquireCredentialsHandleA(nullptr, const_cast<char*>(UNISP_NAME_A), SECPKG_CRED_OUTBOUND,
+                    nullptr, &sc, nullptr, nullptr, &OwnCred, nullptr);
+                if (s != SEC_E_OK) { error = "can't start TLS: " + SecError(s); return false; }
+                OwnsCred = true;
+                Cred = &OwnCred;
+                Host = host;
+                return true;
+            }
+            // Moves the handshake on with what came in; what to send goes to out. False once it failed.
+            bool Handshake(std::vector<uint8_t>& out) {
+                while (!Done && !Failed) {
+                    if (Started && RawIn.empty()) return true;
+                    SecBuffer inB[2] = { { (ULONG)RawIn.size(), SECBUFFER_TOKEN, RawIn.data() }, { 0, SECBUFFER_EMPTY, nullptr } };
+                    SecBufferDesc inD{ SECBUFFER_VERSION, 2, inB };
+                    SecBuffer outB[1] = { { 0, SECBUFFER_TOKEN, nullptr } };
+                    SecBufferDesc outD{ SECBUFFER_VERSION, 1, outB };
+                    ULONG attrs = 0;
+                    SECURITY_STATUS s;
+                    if (Server)
+                        s = AcceptSecurityContext(Cred, HasCtx ? &Ctx : nullptr, &inD,
+                            ASC_REQ_SEQUENCE_DETECT | ASC_REQ_REPLAY_DETECT | ASC_REQ_CONFIDENTIALITY | ASC_REQ_ALLOCATE_MEMORY | ASC_REQ_STREAM,
+                            0, &Ctx, &outD, &attrs, nullptr);
+                    else
+                        s = InitializeSecurityContextA(Cred, HasCtx ? &Ctx : nullptr, const_cast<char*>(Host.c_str()),
+                            ISC_REQ_SEQUENCE_DETECT | ISC_REQ_REPLAY_DETECT | ISC_REQ_CONFIDENTIALITY | ISC_REQ_ALLOCATE_MEMORY | ISC_REQ_STREAM,
+                            0, 0, Started ? &inD : nullptr, 0, &Ctx, &outD, &attrs, nullptr);
+                    Started = true;
+                    // (an incomplete first record makes no context yet: a browser's hello with a post-quantum key share
+                    // comes in two TCP pieces)
+                    if (s == SEC_E_OK || s == SEC_I_CONTINUE_NEEDED || s == SEC_I_INCOMPLETE_CREDENTIALS) HasCtx = true;
+                    if (outB[0].cbBuffer && outB[0].pvBuffer) {
+                        const uint8_t* p = (const uint8_t*)outB[0].pvBuffer;
+                        out.insert(out.end(), p, p + outB[0].cbBuffer);
+                        FreeContextBuffer(outB[0].pvBuffer);
+                    }
+                    if (s == SEC_E_INCOMPLETE_MESSAGE) return true;          // wait for more (nothing used)
+                    // what was used: everything but an "extra" tail (the next record)
+                    const size_t extra = inB[1].BufferType == SECBUFFER_EXTRA ? inB[1].cbBuffer : 0;
+                    RawIn.erase(RawIn.begin(), RawIn.end() - std::min(extra, RawIn.size()));
+                    if (s == SEC_E_OK) {
+                        Done = true;
+                        QueryContextAttributes(&Ctx, SECPKG_ATTR_STREAM_SIZES, &Sizes);
+                        return true;
+                    }
+                    if (s == SEC_I_CONTINUE_NEEDED || s == SEC_I_INCOMPLETE_CREDENTIALS) continue;
+                    Failed = true;
+                    Error = SecError(s);
+                    return false;
+                }
+                return !Failed;
+            }
+            // The plain bytes of every whole record in RawIn (to plain). False: the other side closed or it failed.
+            bool Decrypt(std::vector<uint8_t>& plain, std::vector<uint8_t>& out) {
+                while (Done && !RawIn.empty()) {
+                    SecBuffer b[4] = { { (ULONG)RawIn.size(), SECBUFFER_DATA, RawIn.data() }, { 0, SECBUFFER_EMPTY, nullptr },
+                                       { 0, SECBUFFER_EMPTY, nullptr }, { 0, SECBUFFER_EMPTY, nullptr } };
+                    SecBufferDesc d{ SECBUFFER_VERSION, 4, b };
+                    const SECURITY_STATUS s = DecryptMessage(&Ctx, &d, 0, nullptr);
+                    if (s == SEC_E_INCOMPLETE_MESSAGE) return true;
+                    if (s == SEC_I_CONTEXT_EXPIRED) return false;          // a close_notify
+                    if (s != SEC_E_OK && s != SEC_I_RENEGOTIATE) { Failed = true; Error = SecError(s); return false; }
+                    std::vector<uint8_t> rest;
+                    for (const SecBuffer& x : b) {
+                        if (x.BufferType == SECBUFFER_DATA && x.cbBuffer) plain.insert(plain.end(), (uint8_t*)x.pvBuffer, (uint8_t*)x.pvBuffer + x.cbBuffer);
+                        if (x.BufferType == SECBUFFER_EXTRA && x.cbBuffer) rest.assign((uint8_t*)x.pvBuffer, (uint8_t*)x.pvBuffer + x.cbBuffer);
+                    }
+                    RawIn = std::move(rest);
+                    if (s == SEC_I_RENEGOTIATE) {                           // post-handshake messages: the handshake goes on
+                        Done = false;
+                        if (!Handshake(out)) return false;
+                    }
+                }
+                return true;
+            }
+            void Encrypt(const uint8_t* p, size_t n, std::vector<uint8_t>& out) {
+                while (n > 0) {
+                    const size_t m = std::min<size_t>(n, Sizes.cbMaximumMessage ? Sizes.cbMaximumMessage : 16384);
+                    const size_t base = out.size();
+                    out.resize(base + Sizes.cbHeader + m + Sizes.cbTrailer);
+                    uint8_t* buf = out.data() + base;
+                    std::memcpy(buf + Sizes.cbHeader, p, m);
+                    SecBuffer b[4] = { { Sizes.cbHeader, SECBUFFER_STREAM_HEADER, buf }, { (ULONG)m, SECBUFFER_DATA, buf + Sizes.cbHeader },
+                                       { Sizes.cbTrailer, SECBUFFER_STREAM_TRAILER, buf + Sizes.cbHeader + m }, { 0, SECBUFFER_EMPTY, nullptr } };
+                    SecBufferDesc d{ SECBUFFER_VERSION, 4, b };
+                    if (EncryptMessage(&Ctx, 0, &d, 0) != SEC_E_OK) { out.resize(base); Failed = true; Error = "TLS: can't encrypt"; return; }
+                    out.resize(base + b[0].cbBuffer + b[1].cbBuffer + b[2].cbBuffer);
+                    p += m;
+                    n -= m;
+                }
+            }
+        };
+    }
+#endif
+
     // ------------------------------------------------------------------ one connection (desktop): frames both ways
 #ifdef MDB_WS_SOCKETS
     namespace {
@@ -137,8 +394,18 @@ namespace Engine {
             bool Client = false;                    // a client masks what it sends
             bool Open = false;                      // the upgrade is done
             bool Closing = false, Dead = false;
+            bool Sniffed = false;                   // (server) the first byte seen: TLS or not
             std::vector<uint8_t> In, Out, Frag;
             int FragOp = 0;
+#ifdef MDB_WS_TLS
+            std::unique_ptr<Tls> T;                 // wss://: Out is encrypted into Wire, what comes in is decrypted into In
+            std::vector<uint8_t> Wire;
+            // Handshake / decrypt what came in
+            void Pump() {
+                if (!T->Done && !T->Handshake(Wire)) { Dead = true; return; }
+                if (T->Done && !T->Decrypt(In, Wire)) Dead = true;
+            }
+#endif
 
             void Queue(uint8_t opcode, const uint8_t* p, size_t n) {
                 Out.push_back((uint8_t)(0x80 | opcode));
@@ -156,23 +423,39 @@ namespace Engine {
                 else Out.insert(Out.end(), p, p + n);
             }
             void FlushOut() {
-                while (!Out.empty() && !Dead) {
-                    const int n = send(S, (const char*)Out.data(), (int)std::min<size_t>(Out.size(), 1 << 20), 0);
-                    if (n > 0) { Out.erase(Out.begin(), Out.begin() + n); continue; }
+                std::vector<uint8_t>* wire = &Out;
+#ifdef MDB_WS_TLS
+                if (T) {                                    // plain bytes wait for the handshake, then go encrypted
+                    if (T->Done && !Out.empty()) { T->Encrypt(Out.data(), Out.size(), Wire); Out.clear(); }
+                    wire = &Wire;
+                }
+#endif
+                while (!wire->empty() && !Dead) {
+                    const int n = send(S, (const char*)wire->data(), (int)std::min<size_t>(wire->size(), 1 << 20), 0);
+                    if (n > 0) { wire->erase(wire->begin(), wire->begin() + n); continue; }
                     if (n < 0 && WsWouldBlock(WsLastError())) break;
                     Dead = true;
                 }
             }
-            // read what came in (false: the other side closed)
+            // read what came in (Dead: the other side closed)
             void Read() {
                 uint8_t buf[16384];
                 for (;;) {
                     const int n = recv(S, (char*)buf, sizeof(buf), 0);
-                    if (n > 0) { In.insert(In.end(), buf, buf + n); continue; }
+                    if (n > 0) {
+#ifdef MDB_WS_TLS
+                        if (T) { T->RawIn.insert(T->RawIn.end(), buf, buf + n); continue; }
+#endif
+                        In.insert(In.end(), buf, buf + n);
+                        continue;
+                    }
                     if (n == 0) { Dead = true; break; }
                     if (!WsWouldBlock(WsLastError())) Dead = true;
                     break;
                 }
+#ifdef MDB_WS_TLS
+                if (T && !Dead) Pump();
+#endif
             }
             // complete frames out of In: data messages to out
             void Frames(uint32_t id, std::vector<WsMessage>& out) {
@@ -222,15 +505,49 @@ namespace Engine {
         std::map<uint32_t, Conn> Conns;
         uint32_t NextId = 1;
 #endif
+#ifdef MDB_WS_TLS
+        PCCERT_CONTEXT Cert = nullptr;
+        CredHandle Cred{};
+        bool HasCred = false, Imported = false;            // Imported: from a .pfx (its stored key is removed at the end)
+        void FreeTls() {
+            if (HasCred) FreeCredentialsHandle(&Cred);
+            HasCred = false;
+            if (Cert) {
+                if (Imported) DropImportedKey(Cert);
+                CertFreeCertificateContext(Cert);
+            }
+            Cert = nullptr;
+            Imported = false;
+        }
+#endif
     };
 
     WsServer::WsServer() : m_Impl(std::make_unique<Impl>()) {}
     WsServer::~WsServer() { Close(); }
 
-    bool WsServer::Listen(uint16_t port, std::string& error) {
+    bool WsServer::Listen(uint16_t port, std::string& error, const WsTls* tls) {
         Close();
 #ifdef MDB_WS_SOCKETS
         Impl& I = *m_Impl;
+        if (tls && !tls->Certificate.empty()) {
+#ifdef MDB_WS_TLS
+            I.Cert = LoadServerCertificate(*tls, error);
+            if (!I.Cert) return false;
+            I.Imported = tls->Certificate != "self-signed";
+            SCHANNEL_CRED sc{};
+            sc.dwVersion = SCHANNEL_CRED_VERSION;
+            sc.cCreds = 1;
+            sc.paCred = &I.Cert;
+            sc.dwFlags = SCH_USE_STRONG_CRYPTO;
+            const SECURITY_STATUS s = AcquireCredentialsHandleA(nullptr, const_cast<char*>(UNISP_NAME_A), SECPKG_CRED_INBOUND,
+                nullptr, &sc, nullptr, nullptr, &I.Cred, nullptr);
+            if (s != SEC_E_OK) { error = "can't use the certificate: " + SecError(s); I.FreeTls(); return false; }
+            I.HasCred = true;
+#else
+            error = "wss:// can't be served here (no TLS on this platform yet)";
+            return false;
+#endif
+        }
         WsSocket s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
         if (s == kNoWs) { error = "can't make a TCP socket"; return false; }
 #ifndef _WIN32
@@ -267,6 +584,27 @@ namespace Engine {
         if (I.Listen != kNoWs) WsCloseSocket(I.Listen);
         I.Listen = kNoWs;
 #endif
+#ifdef MDB_WS_TLS
+        m_Impl->FreeTls();
+#endif
+    }
+
+    bool WsServer::Secure() const {
+#ifdef MDB_WS_TLS
+        return m_Impl->HasCred;
+#else
+        return false;
+#endif
+    }
+
+    bool WsServer::Secure(uint32_t conn) const {
+#ifdef MDB_WS_TLS
+        auto it = m_Impl->Conns.find(conn);
+        return it != m_Impl->Conns.end() && it->second.T != nullptr;
+#else
+        (void)conn;
+        return false;
+#endif
     }
 
     bool WsServer::Listening() const {
@@ -302,7 +640,25 @@ namespace Engine {
         for (auto it = I.Conns.begin(); it != I.Conns.end();) {
             Conn& c = it->second;
             c.Read();
-            if (!c.Open && !c.Dead) {                      // the HTTP upgrade
+            if (!c.Sniffed && !c.In.empty() && !c.Dead) {  // the first byte: a TLS handshake record (0x16), or plain HTTP
+                c.Sniffed = true;
+                if (c.In[0] == 0x16) {
+#ifdef MDB_WS_TLS
+                    if (I.HasCred) {
+                        c.T = std::make_unique<Tls>();
+                        c.T->Server = true;
+                        c.T->Cred = &I.Cred;
+                        c.T->RawIn = std::move(c.In);
+                        c.In.clear();
+                        c.Pump();
+                    }
+                    else c.Dead = true;                    // wss:// to a server without a certificate
+#else
+                    c.Dead = true;
+#endif
+                }
+            }
+            if (!c.Open && !c.Dead && c.Sniffed) {         // the HTTP upgrade
                 const std::string text(c.In.begin(), c.In.end());
                 const size_t end = text.find("\r\n\r\n");
                 if (end != std::string::npos) {
@@ -417,6 +773,7 @@ namespace Engine {
         State St = State::Closed;
         std::string Error, Host, Path;
         uint16_t Port = 0;
+        bool Secure = false, Verify = true;
         std::vector<std::vector<uint8_t>> Waiting;         // sent before it opened
 #ifdef MDB_WS_SOCKETS
         Conn C;
@@ -433,13 +790,16 @@ namespace Engine {
     WsClient::State WsClient::GetState() const { return m_Impl->St; }
     const std::string& WsClient::Error() const { return m_Impl->Error; }
 
-    bool WsClient::Connect(const std::string& url, uint16_t defaultPort, std::string& error) {
+    bool WsClient::Secure() const { return m_Impl->Secure && m_Impl->St != State::Closed; }
+
+    bool WsClient::Connect(const std::string& url, uint16_t defaultPort, std::string& error, bool verify) {
         Close();
         Impl& I = *m_Impl;
-        if (url.rfind("wss://", 0) == 0) { error = "wss:// (TLS) isn't supported"; return false; }
-        if (!ParseWsUrl(url, I.Host, I.Port, I.Path, defaultPort)) { error = "not a ws:// address: " + url; return false; }
+        if (!ParseWsUrl(url, I.Host, I.Port, I.Path, defaultPort, &I.Secure)) { error = "not a ws:// or wss:// address: " + url; return false; }
+        I.Verify = verify;
 #ifdef __EMSCRIPTEN__
-        const std::string full = "ws://" + I.Host + ":" + std::to_string(I.Port) + I.Path;
+        // (the browser checks the certificate of a wss:// server itself; verify can't turn that off)
+        const std::string full = std::string(I.Secure ? "wss://" : "ws://") + I.Host + ":" + std::to_string(I.Port) + I.Path;
         I.Id = mdbws_open(full.c_str());
         I.St = State::Connecting;
         return true;
@@ -464,6 +824,18 @@ namespace Engine {
         I.C = Conn{};
         I.C.S = s;
         I.C.Client = true;
+        I.C.Sniffed = true;
+        if (I.Secure) {
+#ifdef MDB_WS_TLS
+            I.C.T = std::make_unique<Tls>();
+            if (!I.C.T->MakeClient(I.Host, verify, error)) { WsCloseSocket(s); I.C = Conn{}; return false; }
+#else
+            WsCloseSocket(s);
+            I.C = Conn{};
+            error = "wss:// can't be joined from here (no TLS on this platform yet)";
+            return false;
+#endif
+        }
         I.Upgrading = false;
         I.St = State::Connecting;
         return true;
@@ -524,6 +896,9 @@ namespace Engine {
 #endif
                 getsockopt(c.S, SOL_SOCKET, SO_ERROR, (char*)&err, &len);
                 if (FD_ISSET(c.S, &e) || err != 0) { I.St = State::Failed; I.Error = "can't connect to " + I.Host + ":" + std::to_string(I.Port); return; }
+#ifdef MDB_WS_TLS
+                if (c.T) c.Pump();                        // the TLS hello first; the upgrade waits for the handshake
+#endif
                 static std::mt19937 rng(std::random_device{}());
                 uint8_t k[16];
                 for (uint8_t& b : k) b = (uint8_t)rng();
@@ -556,6 +931,9 @@ namespace Engine {
         if (c.Dead) {
             I.St = I.St == State::Open ? State::Closed : State::Failed;
             I.Error = I.St == State::Closed ? "the connection closed" : "can't connect to " + I.Host;
+#ifdef MDB_WS_TLS
+            if (c.T && c.T->Failed) I.Error = "TLS: " + c.T->Error;
+#endif
             WsCloseSocket(c.S);
             c.S = kNoWs;
         }

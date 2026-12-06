@@ -946,6 +946,7 @@ public:
         if (m_ShowNetwork) {                                    // docked with the Console the first time
             if (ImGuiWindow* con = ImGui::FindWindowByName("Console"); con && con->DockId)
                 ImGui::SetNextWindowDockID(con->DockId, ImGuiCond_FirstUseEver);
+            m_Network.SetAssetDir(Projects::Current().AssetDir());
             m_Network.Draw(&m_ShowNetwork, m_Session.get(), m_Scene, m_PlayState != PlayState::Edit);
         }
         if (m_ShowUIEditor) {

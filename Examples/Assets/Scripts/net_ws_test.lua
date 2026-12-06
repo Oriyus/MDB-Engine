@@ -116,8 +116,7 @@ add{ done = function() return got.net_peer_left ~= nil end, frames = 60, run = f
     local p, err = net.test_peer("Nobody", { address = "ws://127.0.0.1:" .. (PORT + 7) })
     check("a ws:// address nobody listens on: a peer that fails", p ~= nil, err)
     ws = p
-    local _, e2 = net.test_peer("TLS", { address = "wss://127.0.0.1:" .. PORT })
-    check("wss:// is refused", e2 and e2:find("wss", 1, true) ~= nil, e2)
+    check("wss:// can be joined here (net_wss_test checks it)", net.can_wss())
 end }
 add{ done = function() return ws:status() == "offline" end, frames = 400, run = function()
     drain(ws, "bad")

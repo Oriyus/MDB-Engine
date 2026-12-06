@@ -9,6 +9,7 @@ namespace Engine { class GameSession; class Scene; }
 class NetworkWindow {
 public:
     void Draw(bool* open, Engine::GameSession* session, Engine::Scene& scene, bool playing);
+    void SetAssetDir(const std::string& dir) { m_AssetDir = dir; }   // (ends with /: a relative .pfx path is under it)
 
 private:
     char m_Address[128] = "127.0.0.1";
@@ -16,6 +17,10 @@ private:
     int m_Port = 27015;
     int m_MaxPlayers = 8;
     bool m_WebSocket = true;              // Host: browsers (and ws:// addresses) can join too
+    std::string m_AssetDir;
+    char m_Certificate[260] = "";         // Host: wss:// too with this ("self-signed" or a .pfx; empty = ws:// only)
+    char m_CertPassword[64] = "";
+    bool m_Verify = true;                 // Join: a wss:// address's certificate must be trusted
     float m_Loss = 0.0f;
     std::string m_Status;
 };

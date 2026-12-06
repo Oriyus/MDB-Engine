@@ -71,5 +71,5 @@ if(NOT EMSCRIPTEN)                                 # baking lightmaps (Renderer/
     target_link_libraries(Engine PRIVATE lmtrace xatlas)   # the tracer, lightmap UVs
 endif()
 if(WIN32)
-    target_link_libraries(Engine PUBLIC ws2_32)    # Network/NetSession.cpp (UDP sockets)
+    target_link_libraries(Engine PUBLIC ws2_32 secur32 crypt32 ncrypt)    # Network/NetSession.cpp (UDP sockets), WebSocket.cpp (wss://: Schannel)
 endif()

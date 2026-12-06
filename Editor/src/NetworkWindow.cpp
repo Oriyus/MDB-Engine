@@ -6,6 +6,7 @@
 #include "Scripting/ScriptEngine.h"
 #include <imgui.h>
 #include <cstdio>
+#include <filesystem>
 
 using namespace Engine;
 
@@ -47,21 +48,38 @@ void NetworkWindow::Draw(bool* open, GameSession* session, Scene& sceneRef, bool
         ImGui::SliderInt("Players", &m_MaxPlayers, 1, 32);
         ImGui::Checkbox("Browsers can join", &m_WebSocket);
         ImGui::SetItemTooltip("Also take WebSocket clients on the same port (TCP): web builds join ws://<this machine>:<port>");
+        ImGui::BeginDisabled(!m_WebSocket || !WsTlsAvailable());
+        ImGui::SetNextItemWidth(260.0f);
+        ImGui::InputTextWithHint("Certificate", "none: ws:// only", m_Certificate, sizeof(m_Certificate));
+        ImGui::SetItemTooltip("wss:// too (a browser page served over https may only open those): \"self-signed\" (for testing:\n"
+                              "browsers refuse it) or the path of a .pfx file, absolute or under Assets");
+        if (m_Certificate[0] && std::string(m_Certificate) != "self-signed") {
+            ImGui::SetNextItemWidth(160.0f);
+            ImGui::InputText("Password", m_CertPassword, sizeof(m_CertPassword), ImGuiInputTextFlags_Password);
+        }
+        ImGui::EndDisabled();
         ImGui::BeginDisabled(!NetSession::CanHost());
         if (ImGui::Button("Host")) {
             std::string err;
-            m_Status = net->Host((uint16_t)m_Port, m_MaxPlayers, m_Name, err, m_WebSocket) ? "" : err;
+            WsTls tls;
+            tls.Certificate = m_Certificate;
+            tls.Password = m_CertPassword;
+            if (!tls.Certificate.empty() && tls.Certificate != "self-signed" && !std::filesystem::u8path(tls.Certificate).is_absolute())
+                tls.Certificate = m_AssetDir + tls.Certificate;
+            m_Status = net->Host((uint16_t)m_Port, m_MaxPlayers, m_Name, err, m_WebSocket, &tls) ? "" : err;
         }
         ImGui::EndDisabled();
         ImGui::Separator();
         ImGui::SetNextItemWidth(160.0f);
         ImGui::InputText("Address", m_Address, sizeof(m_Address));
-        ImGui::SetItemTooltip("An IP or name (UDP), or ws://host:port (WebSocket)");
+        ImGui::SetItemTooltip("An IP or name (UDP), or ws://host:port / wss://host:port (WebSocket, secure)");
         ImGui::SameLine();
         if (ImGui::Button("Join")) {
             std::string err;
-            m_Status = net->Join(m_Address, (uint16_t)m_Port, m_Name, err) ? "" : err;
+            m_Status = net->Join(m_Address, (uint16_t)m_Port, m_Name, err, 5.0f, m_Verify) ? "" : err;
         }
+        ImGui::Checkbox("Check the certificate", &m_Verify);
+        ImGui::SetItemTooltip("wss:// only: refuse a server whose certificate isn't trusted (off: self-signed test servers)");
         if (!m_Status.empty()) ImGui::TextColored(ImVec4(1.0f, 0.5f, 0.4f, 1.0f), "%s", m_Status.c_str());
         ImGui::End();
         return;
@@ -96,7 +114,7 @@ void NetworkWindow::Draw(bool* open, GameSession* session, Scene& sceneRef, bool
             ImGui::TableNextRow();
             ImGui::TableNextColumn(); ImGui::Text("%u", p.Id);
             ImGui::TableNextColumn(); ImGui::TextUnformatted(p.Name.c_str());
-            ImGui::TableNextColumn(); ImGui::TextDisabled("%s", p.WebSocket ? "WebSocket" : "UDP");
+            ImGui::TableNextColumn(); ImGui::TextDisabled("%s", p.Secure ? "wss" : p.WebSocket ? "WebSocket" : "UDP");
             ImGui::TableNextColumn();
             if (p.Ping > 0.0f) ImGui::Text("%.0f ms", p.Ping * 1000.0f); else ImGui::TextDisabled("-");
             ImGui::TableNextColumn(); if (p.Host) ImGui::TextDisabled("host");

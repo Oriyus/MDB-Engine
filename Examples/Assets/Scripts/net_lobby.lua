@@ -5,8 +5,9 @@
 -- message), Tab shows the players. A second copy (another editor, or the Game: Game.exe --scene network.json) on
 -- this or another machine joins the host's address. Window > Network shows the same in the editor.
 
--- A browser can't host: it joins a desktop host's WebSocket (the same port, ws://).
-local address = scene.platform() == "web" and "ws://127.0.0.1:27015" or "127.0.0.1"
+-- A browser can't host: it joins a desktop host's WebSocket (the same port, ws://; wss:// from a page served over https,
+-- which may only open secure ones: the host then needs a certificate, net.host{ tls = "<file>.pfx" }).
+local address = scene.platform() ~= "web" and "127.0.0.1" or (net.secure_page() and "wss://127.0.0.1:27015" or "ws://127.0.0.1:27015")
 local status = ""
 local started = false               -- a ball of our own was spawned
 local notes = {}                    -- { text, time } shown a few seconds
@@ -51,7 +52,7 @@ local function lobby()
     ui.space(4)
     if ui.button("Play alone", { w = 380, color = vec3(0.3, 0.3, 0.35) }) then spawn_ball() end
     if status ~= "" then ui.label("{#e0a040}" .. status .. "{/}", { size = 15 }) end
-    if not net.can_host() then ui.label("{#a0a0a8}In a browser: join a desktop host at ws://<its address>:27015.{/}", { size = 15 }) end
+    if not net.can_host() then ui.label("{#a0a0a8}In a browser: join a desktop host at " .. (net.secure_page() and "wss" or "ws") .. "://<its address>:27015.{/}", { size = 15 }) end
     ui.end_panel()
 end
 

@@ -171,17 +171,28 @@ namespace Engine {
     }
 
     // ------------------------------------------------------------------ hosting and joining
-    bool NetSession::Host(uint16_t port, int maxPeers, const std::string& name, std::string& error, bool websocket) {
+    bool NetSession::Host(uint16_t port, int maxPeers, const std::string& name, std::string& error, bool websocket, const WsTls* tls) {
         Leave("left");
 #ifdef MDB_SOCKETS
         Impl& I = *m_Impl;
         if (port == 0) port = kDefaultPort;
+        const bool secure = tls && !tls->Certificate.empty();
+        if (secure && !websocket) { error = "a certificate is for WebSocket clients (websocket = false)"; return false; }
         I.Sock = OpenSocket(port, error);
         if (I.Sock == kNoSocket) return false;
-        if (websocket) {                                  // browsers: the same port number, over TCP
+        if (websocket) {                                  // browsers: the same port number, over TCP (wss:// too with a certificate)
             I.WsHost = std::make_unique<WsServer>();
             std::string wsError;
-            if (!I.WsHost->Listen(port, wsError)) { ENGINE_WARN("Network: no WebSocket clients: {}", wsError); I.WsHost.reset(); }
+            if (!I.WsHost->Listen(port, wsError, tls)) {
+                I.WsHost.reset();
+                if (secure) {                             // asked for wss:// and can't: no session
+                    CloseSocket(I.Sock);
+                    I.Sock = kNoSocket;
+                    error = wsError;
+                    return false;
+                }
+                ENGINE_WARN("Network: no WebSocket clients: {}", wsError);
+            }
         }
         I.MaxPeers = std::clamp(maxPeers, 1, 64);
         I.NextClientId = 2;
@@ -190,7 +201,8 @@ namespace Engine {
         m_Port = port;
         m_Name = name.empty() ? "Host" : name;
         m_Stats = NetStats{};
-        ENGINE_INFO("Network: hosting on port {} (up to {} players{})", port, I.MaxPeers, I.WsHost ? ", WebSocket too" : "");
+        ENGINE_INFO("Network: hosting on port {} (up to {} players{})", port, I.MaxPeers,
+            I.WsHost ? (I.WsHost->Secure() ? ", WebSocket too (ws:// and wss://)" : ", WebSocket too") : "");
         return true;
 #else
         (void)port; (void)maxPeers; (void)name; (void)websocket;
@@ -199,12 +211,14 @@ namespace Engine {
 #endif
     }
 
-    bool NetSession::Join(const std::string& address, uint16_t port, const std::string& name, std::string& error, float timeout) {
+    bool NetSession::SecureHost() const { return m_Status == Status::Hosting && m_Impl->WsHost && m_Impl->WsHost->Secure(); }
+
+    bool NetSession::Join(const std::string& address, uint16_t port, const std::string& name, std::string& error, float timeout, bool verifyTls) {
         Leave("left");
         if (IsWsUrl(address)) {                           // over a WebSocket (browsers, or a desktop that asks)
             Impl& I = *m_Impl;
             I.WsJoin = std::make_unique<WsClient>();
-            if (!I.WsJoin->Connect(address, port ? port : kDefaultPort, error)) { I.WsJoin.reset(); return false; }
+            if (!I.WsJoin->Connect(address, port ? port : kDefaultPort, error, verifyTls)) { I.WsJoin.reset(); return false; }
             I.HostAddr = Addr{ 0, 0, 1 };
             Impl::Link host;
             host.Id = kHostId;
@@ -323,9 +337,11 @@ namespace Engine {
         const Impl& I = *m_Impl;
         std::vector<NetPeerInfo> out;
         if (m_Status == Status::Hosting)
-            for (const auto& [id, l] : I.Links) out.push_back({ id, l.Name, l.Rtt, false, l.Address.Ws != 0 });
+            for (const auto& [id, l] : I.Links)
+                out.push_back({ id, l.Name, l.Rtt, false, l.Address.Ws != 0, l.Address.Ws != 0 && I.WsHost && I.WsHost->Secure(l.Address.Ws) });
         else if (m_Status == Status::Connected) {
-            if (auto it = I.Links.find(kHostId); it != I.Links.end()) out.push_back({ kHostId, it->second.Name, it->second.Rtt, true, I.WsJoin != nullptr });
+            if (auto it = I.Links.find(kHostId); it != I.Links.end())
+                out.push_back({ kHostId, it->second.Name, it->second.Rtt, true, I.WsJoin != nullptr, I.WsJoin && I.WsJoin->Secure() });
             for (const auto& [id, p] : I.Others) out.push_back(p);
         }
         std::sort(out.begin(), out.end(), [](const NetPeerInfo& a, const NetPeerInfo& b) { return a.Id < b.Id; });
