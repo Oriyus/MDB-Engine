@@ -35,7 +35,7 @@ namespace Engine {
                 { "bloom", { { "enabled", p.BloomEnabled },{ "intensity", p.BloomIntensity },
                              { "threshold", s.BloomThreshold },{ "knee", s.BloomKnee },
                              { "radius", s.BloomRadius },{ "maxBrightness", s.BloomMaxBrightness } } },
-                { "shadows", { { "enabled", sh.Enabled },{ "pointBias", sh.PointBias },{ "pointFar", sh.PointFar },{ "pointInterval", sh.PointUpdateInterval },{ "atlasLights", sh.AtlasLights },{ "atlasSize", sh.AtlasSize },{ "contactLength", sh.ContactLength },{ "sunContact", sh.SunContact },{ "sunCacheFrom", sh.SunCacheFrom },{ "sunCacheInterval", sh.SunCacheInterval },
+                { "shadows", { { "enabled", sh.Enabled },{ "pointBias", sh.PointBias },{ "pointFar", sh.PointFar },{ "pointInterval", sh.PointUpdateInterval },{ "pointStaticInterval", sh.PointStaticInterval },{ "atlasLights", sh.AtlasLights },{ "atlasSize", sh.AtlasSize },{ "contactLength", sh.ContactLength },{ "sunContact", sh.SunContact },{ "sunCacheFrom", sh.SunCacheFrom },{ "sunCacheInterval", sh.SunCacheInterval },
                                { "sunBias", sh.SunBias },{ "sunExtent", sh.SunExtent },{ "sunDistance", sh.SunDistance },
                                { "sunCascades", sh.SunCascades },{ "cascadeCount", sh.CascadeCount },
                                { "shadowDistance", sh.ShadowDistance },{ "cascadeSplit", sh.CascadeSplit } } },
@@ -103,6 +103,7 @@ namespace Engine {
                 sh.PointBias = e->value("pointBias", sh.PointBias);
                 sh.PointFar = e->value("pointFar", sh.PointFar);
                 sh.PointUpdateInterval = std::clamp(e->value("pointInterval", sh.PointUpdateInterval), 1, 8);
+                sh.PointStaticInterval = std::clamp(e->value("pointStaticInterval", sh.PointStaticInterval), 0, 100000);
                 // (older files: extraPointShadows, the far tier's count; the atlas holds spot lights too, hence + 8)
                 if (e->contains("extraPointShadows") && !e->contains("atlasLights")) sh.AtlasLights = e->value("extraPointShadows", 8) + 8;
                 sh.AtlasLights = std::clamp(e->value("atlasLights", sh.AtlasLights), 0, ShadowSettings::MaxAtlasLights);

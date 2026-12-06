@@ -147,6 +147,9 @@ namespace Engine {
             uint32_t Key = ~0u;
             uint64_t Seen = 0;
             bool Moving = false, NormalOk = false;
+            bool Caster = false;                    // cast shadows at the last build (CasterCenter / Radius = its world sphere then)
+            glm::vec3 CasterCenter{ 0.0f };
+            float CasterRadius = 0.0f;
             uint32_t Still = 0;                     // builds in a row with the same world matrix (GPU scene: who may join)
             uint64_t GpuWait = 0;                   // GPU scene: not before this build (it changed, or can't be in it)
             glm::mat4 World{ 1.0f }, Normal{ 1.0f };

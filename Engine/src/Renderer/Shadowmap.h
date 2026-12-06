@@ -83,12 +83,16 @@ namespace Engine {
         // has a moving object or an animated model in reach, is re-rendered at once; swaying (wind) does not count, so
         // tree shadows from lamps update at the lower rate. 1 = every frame. Saved as shadows.pointInterval.
         int   PointUpdateInterval = 2;
+        // Still lights with nothing swaying in reach: their squares are drawn only when something in reach moves, appears,
+        // disappears or stops casting (or the light changes), plus once every PointStaticInterval frames to catch what isn't
+        // tracked (a material edited in place); 0 = only on a change. Saved as shadows.pointStaticInterval.
+        int   PointStaticInterval = 240;
         // Shadowed lights beyond the 4 direct ones: the next AtlasLights most useful (points and spots) get
         // squares of the shadow atlas, sized by how much of the view their reach covers, and are shaded through the
         // clusters (0..MaxAtlasLights; the 4 direct lights have squares too, the biggest). The atlas is AtlasSize texels
         // square (1024..8192; 16-bit: 128 MB at 8192, 32 MB at 4096).
         // Saved as shadows.atlasLights / atlasSize (older files: extraPointShadows).
-        static constexpr int MaxAtlasLights = 64;
+        static constexpr int MaxAtlasLights = 256;
         int   AtlasLights = 24;
         int   AtlasSize = 8192;
         // Contact shadows: a short ray from each lit pixel towards each point / spot light through the depth of the
@@ -125,8 +129,10 @@ namespace Engine {
         // Shadow cache (runtime, kept across frames by the renderer): what a light's atlas squares hold
         // Cone: a spot light's direction + cos outer (which faces it draws; for a spot map, where it points); Range: its far plane
         // Culled / CullView: last drawn with casters left out for the camera (shadow caster culling), from this view
+        // Sway: a swaying (wind) caster was in reach in the last build (the light keeps PointUpdateInterval then); SwayNow: this build
         struct PointCache { glm::vec3 Pos{ 0.0f }; glm::vec4 Cone{ 0.0f }; float Range = 0.0f; bool Valid = false; bool MovedNear = false;
-                            bool Culled = false; glm::mat4 CullView{ 1.0f }; };
+                            bool Culled = false; glm::mat4 CullView{ 1.0f }; bool Sway = true, SwayNow = false; };
+        mutable uint32_t AtlasStillSkipped = 0;     // stats: still atlas lights not redrawn this frame because nothing changed in reach
         mutable uint32_t Frame = 0;
         mutable uint32_t PointLightsDrawn = 0;      // lights re-rendered last frame (stats; spot maps included)
         // Which light holds each direct slot (LightClusters::MaxDirect = 4; entt integral, ~0u = none): kept while it

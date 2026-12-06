@@ -3924,8 +3924,12 @@ private:
             ImGui::SliderInt("Update every", &s.PointUpdateInterval, 1, 8, s.PointUpdateInterval == 1 ? "frame" : "%d frames");
             ImGui::SetItemTooltip("How often a still light re-renders its shadows (the lights take turns).\n"
                 "A light that moves, or has something moving or animated in reach, updates at once;\n"
-                "swaying trees don't count, so their lamp shadows update at this rate.\n"
+                "only lights with something swaying in reach (wind, shader-graph vertex motion) redraw at this rate.\n"
                 "Each shadowed point light costs about 0.5 ms a frame on an RTX 2060 when it updates.");
+            ImGui::SliderInt("Still lights refresh", &s.PointStaticInterval, 0, 1200, s.PointStaticInterval == 0 ? "only on a change" : "every %d frames");
+            ImGui::SetItemTooltip("A still light with nothing swaying in reach redraws its shadows only when something in reach moves,\n"
+                "appears, disappears or stops casting, plus this safety refresh for changes that aren't tracked\n"
+                "(a material edited in place). 0 = only on a change.");
             ImGui::SliderInt("Atlas lights", &s.AtlasLights, 0, Engine::ShadowSettings::MaxAtlasLights);
             ImGui::SetItemTooltip("Beyond the 4 most useful shadowed lights (shaded directly, the biggest squares), this many more\n"
                 "shadowed lights (points and spots) get shadows in the shadow atlas, sized by how much of\n"
@@ -5297,7 +5301,7 @@ private:
 
     void BuildStatsLines(float fps, double now) {
         using namespace Engine;
-        char lines[24][96];
+        char lines[28][96];
         int n = 0;
         std::snprintf(lines[n++], 96, "%.0f FPS  (%.2f ms)", fps, 1000.0f / std::max(fps, 1.0f));
         std::snprintf(lines[n++], 96, "Draw calls  %u", RenderStats::DrawCalls);
@@ -5325,6 +5329,8 @@ private:
         if (RenderStats::AtlasLights > 0)
             std::snprintf(lines[n++], 96, "Shadow atlas %u lights, %u-%u px, %u%% used", RenderStats::AtlasLights, RenderStats::AtlasSmallest,
                 RenderStats::AtlasLargest, RenderStats::AtlasUsed / 10);
+        if (RenderStats::AtlasLightsStill > 0 || RenderStats::AtlasLightsHidden > 0)
+            std::snprintf(lines[n++], 96, "  kept: %u still, %u behind walls", RenderStats::AtlasLightsStill, RenderStats::AtlasLightsHidden);
         std::snprintf(lines[n++], 96, "Entities    %zu", m_Scene.Registry().view<TagComponent>().size());
         std::snprintf(lines[n++], 96, "Camera      %.1f, %.1f, %.1f", m_Camera->Position.x, m_Camera->Position.y, m_Camera->Position.z);
 

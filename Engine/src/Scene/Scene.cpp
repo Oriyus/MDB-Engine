@@ -1673,6 +1673,7 @@ namespace Engine {
         const uint32_t frame = ctx.Frame++;
         ctx.PointLightsDrawn = 0;
         ctx.AtlasLightsHidden = 0;
+        ctx.AtlasStillSkipped = 0;
         // The atlas lights: a spot's one square, a cube's squares (faces it needs), cached the same way (new squares,
         // the light moving, turning, changing its cone or far plane, or something moving near it redraws at once).
         // Still cubes not shaded directly redraw at half the rate (there are more of them, and they are further away)
@@ -1694,7 +1695,17 @@ namespace Engine {
                 const bool changing = c.Valid && (c.Pos != lights[i].Pos || c.Cone != cone || c.Range != e.Far || c.MovedNear);
                 const bool forced = !c.Valid || changing || (c.Culled && c.CullView != camera.GetView());
                 const uint32_t every = (e.Cube && !lights[i].Shadows) ? interval * 2 : interval;
-                if (!forced && (frame % every) != ((uint32_t)(k + 1) % every)) continue;
+                if (!forced) {
+                    // Something swaying (wind) in reach: every `every` frames. Otherwise nothing changed: only the slow
+                    // safety refresh (PointStaticInterval, staggered by the entry's place)
+                    const uint32_t still = (uint32_t)std::max(s.PointStaticInterval, 0);
+                    const bool due = c.Sway ? (frame % every) == ((uint32_t)(k + 1) % every)
+                                            : still > 0 && (frame % still) == ((uint32_t)(k * 37 + 1) % still);
+                    if (!due) {
+                        if (!c.Sway) ctx.AtlasStillSkipped++;
+                        continue;
+                    }
+                }
                 c.Valid = true;
                 c.Pos = lights[i].Pos;
                 c.Cone = cone;
@@ -2290,13 +2301,25 @@ namespace Engine {
                 if (!shadows->SunCache[c].MovedNear && fr.Visible(center, glm::vec3(radius))) shadows->SunCache[c].MovedNear = true;
         };
         bool casterMoving = false;                     // the caster classifyShadows is given (set before each call)
-        auto markMovedNear = [&](const glm::vec3& center, float radius) {
+        // The atlas lights (position, reach, entry), gathered once: what moved, appeared, vanished or sways near them
+        struct AtlasReach { glm::vec3 Pos; float Far; size_t Entry; };
+        static thread_local std::vector<AtlasReach> atlasReach;
+        atlasReach.clear();
+        if (shadows)
             for (size_t j = 0; j < lights.size(); j++) {
-                const float gap = glm::length(center - lights[j].Pos) - radius;
                 const int k = lights[j].AtlasEntry;
-                if (k >= 0 && k < (int)shadows->AtlasEntries.size() && gap < shadows->AtlasEntries[(size_t)k].Far)
-                    shadows->AtlasEntries[(size_t)k].Cache.MovedNear = true;
+                if (k >= 0 && k < (int)shadows->AtlasEntries.size()) {
+                    atlasReach.push_back({ lights[j].Pos, shadows->AtlasEntries[(size_t)k].Far, (size_t)k });
+                    shadows->AtlasEntries[(size_t)k].Cache.SwayNow = false;
+                }
             }
+        auto markMovedNear = [&](const glm::vec3& center, float radius) {
+            for (const AtlasReach& a : atlasReach)
+                if (glm::length(center - a.Pos) - radius < a.Far) shadows->AtlasEntries[a.Entry].Cache.MovedNear = true;
+        };
+        auto markSway = [&](const glm::vec3& center, float radius) {
+            for (const AtlasReach& a : atlasReach)
+                if (glm::length(center - a.Pos) - radius < a.Far) shadows->AtlasEntries[a.Entry].Cache.SwayNow = true;
         };
 
         // Which shadow views a caster (a box under a transform) can show up in: fills inView
@@ -2472,16 +2495,29 @@ namespace Engine {
             // the static layer only takes it in when redrawn next frame (markSunStill), and until then it would be in
             // neither pass, and its shadow would blink out for a frame (a caster that jitters still/moving flickers)
             casterMoving = moving || wasMoving || isNew;
-            if (shadowSettings && mr.CastShadows) {
-                if (moving) res.Moving = true;
-                if (moving || moving != wasMoving || isNew) {
-                    glm::vec3 center, extent;
-                    Frustum::WorldBox(world, mn, mx, center, extent);
-                    const float radius = glm::length(extent);
-                    if (moving) markMovedNear(center, radius);
+            if (shadowSettings) {
+                const bool caster = mr.CastShadows;
+                glm::vec3 center(0.0f), extent(0.0f);
+                if (caster || res.Caster) Frustum::WorldBox(world, mn, mx, center, extent);
+                const float radius = glm::length(extent);
+                if (caster) {
+                    if (moving) res.Moving = true;
+                    // Moved, or new here (spawned, shown again): the lights in reach redraw
+                    if (moving || isNew || !res.Caster) markMovedNear(center, radius);   // (or casting again)
                     // It started or stopped moving, or is new: the cached cascades' still casters changed
-                    if (moving != wasMoving || isNew) markSunStill(center, radius);
+                    if (moving != wasMoving || isNew || !res.Caster) markSunStill(center, radius);
+                    // Swaying in the wind, or a shader graph moving its vertices: the lights in reach keep their update interval
+                    bool sways = mr.Wind > 0.0f;
+                    for (uint32_t i = 0, n = sways ? 0 : PartCount(mr, mr.Geometry.get()); i < n && !sways; i++) {
+                        const Material* pm = PartMaterial(mr, mr.Geometry.get(), i);
+                        sways = pm && pm->Graph && pm->Graph->HasVertexOffset;
+                    }
+                    if (sways) markSway(center, radius);
                 }
+                else if (res.Caster && !isNew) { markMovedNear(res.CasterCenter, res.CasterRadius); markSunStill(res.CasterCenter, res.CasterRadius); }
+                res.Caster = caster;
+                res.CasterCenter = center;
+                res.CasterRadius = radius;
             }
 
             // A Static part that stood still may move to the GPU scene (UpdateGpuScene lets it in, or finds it can't be)
@@ -2581,6 +2617,20 @@ namespace Engine {
                     opaque.push_back(item);
                 }
             }
+        }
+
+        // Casters seen in the last build and not in this one (destroyed, hidden, removed, merged, gone to the GPU scene): the
+        // lights and cached sun cascades that had them in reach are drawn again
+        if (shadowSettings && shadows)
+            for (DrawList::Resident& r : list.Residents)
+                if (r.Caster && r.Seen + 1 == list.BuildCount) {
+                    markMovedNear(r.CasterCenter, r.CasterRadius);
+                    markSunStill(r.CasterCenter, r.CasterRadius);
+                    r.Caster = false;
+                }
+        for (const AtlasReach& a : atlasReach) {
+            auto& c = shadows->AtlasEntries[a.Entry].Cache;
+            c.Sway = c.SwayNow;
         }
 
         // Terrains: every chunk is a part of its own (one draw each, culled on its own) sharing one instance and the
@@ -2734,6 +2784,8 @@ namespace Engine {
                 RenderStats::ShadowedLights = atlas;
                 RenderStats::AtlasLights = atlas;
                 RenderStats::AtlasLightsHidden = shadows ? shadows->AtlasLightsHidden : 0;
+                RenderStats::AtlasLightsStill = shadows ? shadows->AtlasStillSkipped : 0;
+                RenderStats::AtlasLightsDrawn = shadows ? shadows->PointLightsDrawn : 0;
                 RenderStats::AtlasSmallest = smallest;
                 RenderStats::AtlasLargest = largest;
                 if (shadows && shadows->Atlas)
