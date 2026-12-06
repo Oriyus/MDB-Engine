@@ -37,7 +37,7 @@ namespace Engine {
         b.Half = glm::vec3(w.Size.x * 0.5f * std::abs(scl.x), w.Depth, w.Size.y * 0.5f * std::abs(scl.z));
         // a river: the box round its curve (top = its highest point), down to its depth under the lowest
         if (const auto* road = scene.Registry().try_get<RoadComponent>(e); road && road->Kind == RoadKind::River) {
-            const SplineCurve c = SplineWorldCurve(scene, e);
+            const SplineCurve& c = SplineWorldCurve(scene, e);
             if (c.Samples.size() >= 2) {
                 const float half = road->Width * 0.5f;
                 const glm::vec3 lo = c.Min - glm::vec3(half, 0.0f, half), hi = c.Max + glm::vec3(half, 0.0f, half);

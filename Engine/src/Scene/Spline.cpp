@@ -110,10 +110,24 @@ namespace Engine {
         return c;
     }
 
-    SplineCurve SplineWorldCurve(Scene& scene, entt::entity e) {
+    const SplineCurve& SplineWorldCurve(Scene& scene, entt::entity e) {
+        static const SplineCurve kEmpty;
         auto* sc = scene.Registry().try_get<SplineComponent>(e);
-        if (!sc) return {};
-        return SplineInWorld(SplineCurveOf(*sc), scene.GetWorldMatrix(e));
+        if (!sc) return kEmpty;
+        const SplineCurve& local = SplineCurveOf(*sc);
+        const glm::mat4 M = scene.GetWorldMatrix(e);
+        uint64_t h = sc->CurveHash ^ 0x9e3779b97f4a7c15ull;
+        const float* f = &M[0][0];
+        for (int i = 0; i < 16; i++) {
+            uint32_t bits;
+            std::memcpy(&bits, f + i, 4);
+            h = (h ^ bits) * 1099511628211ull;
+        }
+        if (!sc->WorldCurve || sc->WorldHash != h) {
+            sc->WorldCurve = std::make_shared<const SplineCurve>(SplineInWorld(local, M));
+            sc->WorldHash = h;
+        }
+        return *sc->WorldCurve;
     }
 
     SplineSample SplineAt(const SplineCurve& c, float d) {
@@ -188,10 +202,8 @@ namespace Engine {
         const auto* road = reg.try_get<RoadComponent>(e);
         auto* sc = reg.try_get<SplineComponent>(e);
         if (!road || road->Kind != RoadKind::River || !sc) return false;
-        const glm::mat4 M = scene.GetWorldMatrix(e);
-        const SplineCurve& local = SplineCurveOf(*sc);
-        if (local.Samples.size() < 2) return false;
-        const SplineCurve c = SplineInWorld(local, M);
+        const SplineCurve& c = SplineWorldCurve(scene, e);
+        if (c.Samples.size() < 2) return false;
         const float half = road->Width * 0.5f;
         if (p.x < c.Min.x - half || p.x > c.Max.x + half || p.z < c.Min.z - half || p.z > c.Max.z + half) return false;
         SplineHit h;
@@ -210,7 +222,7 @@ namespace Engine {
         auto& reg = scene.Registry();
         const auto* road = reg.try_get<RoadComponent>(roadE);
         if (!road || !reg.all_of<SplineComponent>(roadE)) return 0;
-        const SplineCurve c = SplineWorldCurve(scene, roadE);
+        const SplineCurve& c = SplineWorldCurve(scene, roadE);
         if (c.Samples.size() < 2) return 0;
         const bool river = road->Kind == RoadKind::River;
         const float half = road->Width * 0.5f;

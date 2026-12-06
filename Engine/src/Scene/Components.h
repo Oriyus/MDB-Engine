@@ -831,6 +831,11 @@ namespace Engine {
         // runtime: the sampled curve (rebuilt when the points change; shared by copies, never changed in place)
         std::shared_ptr<const SplineCurve> Curve;
         uint64_t CurveHash = 0;
+        // runtime: the curve in world space (SplineWorldCurve), kept while the curve and the world matrix stay the same
+        // (water queries ask for it per point, per physics step: rebuilding it each time cost a floating cloth 400 ms
+        // a frame in Debug)
+        std::shared_ptr<const SplineCurve> WorldCurve;
+        uint64_t WorldHash = 0;
     };
 
     // A road or a river along the entity's spline (Scene/Spline): its Mesh Renderer draws a strip Width wide made

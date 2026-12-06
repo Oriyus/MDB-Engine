@@ -33,7 +33,7 @@ namespace Engine {
     const SplineCurve& SplineCurveOf(SplineComponent& s);
     // The same curve placed in the world (distances measured there, so scale counts)
     SplineCurve SplineInWorld(const SplineCurve& local, const glm::mat4& world);
-    SplineCurve SplineWorldCurve(Scene& scene, entt::entity e);   // empty without a SplineComponent
+    const SplineCurve& SplineWorldCurve(Scene& scene, entt::entity e);   // cached in the component; empty without one
 
     // The point `distance` metres along (clamped to the ends; a closed curve wraps), interpolated between samples
     SplineSample SplineAt(const SplineCurve& c, float distance);
