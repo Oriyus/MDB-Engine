@@ -1469,6 +1469,12 @@ namespace Engine {
             shadows = d.CastShadows && glm::max(color.r, glm::max(color.g, color.b)) > 0.0f;
             return true;
         }
+        if (scene.StudioLight.On) {      // none: the studio light, if asked for
+            dir = glm::normalize(scene.StudioLight.Direction);
+            color = scene.StudioLight.Color * scene.StudioLight.Intensity;
+            shadows = scene.StudioLight.Shadows;
+            return true;
+        }
         return false;
     }
 

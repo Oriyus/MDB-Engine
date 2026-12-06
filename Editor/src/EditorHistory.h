@@ -25,6 +25,9 @@ public:
         int Selected = -1;          // index of the selected entity in Snapshot (-1: none)
         std::string Key;            // the scene as text, for comparing
         std::string Label;          // what produced this state ("Move Coin", "Delete Lava", ...)
+        // WriteFile's text of every entity (id, EntityState), made once per state
+        mutable std::shared_ptr<const std::vector<std::pair<uint64_t, std::string>>> Texts;
+        mutable uint64_t SelectedId = 0;
     };
 
     // Forget everything; `scene` becomes the only state. Counts as saved.
@@ -41,8 +44,8 @@ public:
     const std::string& RedoLabel() const;
 
     // Move to the previous / next state and put it in the scene. Returns the entity to select.
-    entt::entity Undo(Engine::Scene& scene);
-    entt::entity Redo(Engine::Scene& scene);
+    entt::entity Undo(Engine::Scene& scene, const Engine::ResourceRegistry* res = nullptr);
+    entt::entity Redo(Engine::Scene& scene, const Engine::ResourceRegistry* res = nullptr);
 
     void MarkSaved() { m_Saved = (long)m_Index; }
     bool IsDirty() const { return m_Saved != (long)m_Index; }
@@ -52,6 +55,18 @@ public:
     // rewriteKey a state's text the same way, so the scene (patched by the caller too) still matches its state.
     void RewritePaths(const std::function<void(Engine::EntitySnapshot&)>& patch,
         const std::function<std::string(const std::string&)>& rewriteKey);
+
+    // Undo across restarts. WriteFile stores every state (the first whole, each next one as the entities that changed
+    // and the ids removed, as LevelState's EntityState JSON) with the scene file's hash at the time; ReadFile rebuilds them
+    // if `fileHash` still matches (the scene as loaded = the saved state; the steps after it are redo) and returns false
+    // otherwise (why says it). Format: { version, scene, fileHash, index, saved, states: [{ label, selected (id),
+    // entities: [...], removed: [...] }] } (index / saved < 0: the file was never saved from this history).
+    bool WriteFile(const std::string& path, const std::string& sceneName, const std::string& fileHash,
+        const Engine::ResourceRegistry& res, std::string* why = nullptr) const;
+    bool ReadFile(const std::string& path, const std::string& fileHash, Engine::Scene& scene, entt::entity selected,
+        const Engine::ResourceRegistry& res, std::string* why = nullptr);
+    long SavedIndex() const { return m_Saved; }
+    size_t Index() const { return m_Index; }
 
     // The scene as text (exposed for tests)
     static std::string MakeKey(Engine::Scene& scene, const Engine::ResourceRegistry& res);

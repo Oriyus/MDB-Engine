@@ -1,0 +1,6 @@
+-- Checks editor conveniences: the Sequencer's Curves (values sampled as they play, rotations unwrapped past 180 degrees,
+-- dragging a key's value), prefab mode's studio light (Scene::StudioLight) and the Assets panel's thumbnails of models,
+-- materials and prefabs (AssetThumbnails: drawn one a frame, kept in Library/Thumbnails, read back next time). All of it is
+-- the editor's own self-test (editor_qol_test: lines, over a few frames in Edit mode); this script never runs (no Play).
+-- Run unattended: MDB_SCENE=demo.json MDB_EDITOR_QOL_TEST=1 MDB_TEST_SCRIPT=Scripts/editor_qol_test.lua (no Play)
+-- Prints "editor_qol_test: PASS ..." / "FAIL ..." lines and a summary.

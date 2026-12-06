@@ -1,4 +1,5 @@
 #include "SequenceEditor.h"
+#include <imgui_internal.h>
 
 #include "Scene/Scene.h"
 #include "Scene/Components.h"
@@ -496,7 +497,8 @@ bool SequenceEditor::EntityCombo(const char* label, std::string& name, const Con
 }
 
 void SequenceEditor::Draw(bool* open, const Context& ctx, float dt) {
-    ImGui::SetNextWindowSize(ImVec2(900, 380), ImGuiCond_FirstUseEver);
+    if (!(ImGui::GetCurrentContext()->NextWindowData.Flags & ImGuiNextWindowDataFlags_HasSize))   // (unless the editor set one)
+        ImGui::SetNextWindowSize(ImVec2(900, 380), ImGuiCond_FirstUseEver);
     const std::string title = "Sequencer" + std::string(m_Path.empty() ? "" : " - " + fs::path(m_Path).stem().string()) +
                               (IsDirty() ? " *" : "") + "###Sequencer";
     const bool visible = ImGui::Begin(title.c_str(), open, ImGuiWindowFlags_MenuBar);
@@ -528,11 +530,23 @@ void SequenceEditor::Draw(bool* open, const Context& ctx, float dt) {
 
     DrawMenuBar(ctx);
     DrawToolbar(ctx, dt);
-    const float propsH = 150.0f;
-    ImGui::BeginChild("##timeline", ImVec2(0, std::max(ImGui::GetContentRegionAvail().y - propsH, 80.0f)), ImGuiChildFlags_Border,
+    const bool curves = m_CurveView && m_SelTrack >= 0 && m_SelTrack < (int)m_Seq.Tracks.size()
+        && m_Seq.Tracks[m_SelTrack].Kind == SeqTrackKind::Transform;
+    const float total = ImGui::GetContentRegionAvail().y;
+    // With the curves the properties give up room first (a short dock still shows timeline + curves)
+    const float propsH = curves ? std::clamp(total * 0.25f, 60.0f, 150.0f) : 150.0f;
+    const float area = std::max(total - propsH, 80.0f);
+    const float timelineH = curves ? std::min(std::max(area * 0.35f, 60.0f), std::max(kRulerH + 8.0f + (float)m_Seq.Tracks.size() * kRowH, 60.0f)) : area;
+    const float curvesH = curves ? std::max(area - timelineH - ImGui::GetStyle().ItemSpacing.y, 80.0f) : 0.0f;
+    ImGui::BeginChild("##timeline", ImVec2(0, timelineH), ImGuiChildFlags_Border,
                       ImGuiWindowFlags_NoScrollWithMouse);
     DrawTimeline(ctx);
     ImGui::EndChild();
+    if (curves) {
+        ImGui::BeginChild("##curves", ImVec2(0, curvesH), ImGuiChildFlags_Border, ImGuiWindowFlags_NoScrollWithMouse);
+        DrawCurves(ctx);
+        ImGui::EndChild();
+    }
     ImGui::BeginChild("##props", ImVec2(0, 0), ImGuiChildFlags_Border);
     DrawProperties(ctx);
     ImGui::EndChild();
@@ -626,6 +640,11 @@ void SequenceEditor::DrawToolbar(const Context& ctx, float dt) {
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Look through the sequence's camera in the Viewport while previewing");
         ImGui::EndDisabled();
     }
+    ImGui::SameLine();
+    ImGui::Checkbox("Curves", &m_CurveView);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("The selected transform track's position, rotation, scale and field of view over time,\n"
+                          "as they play (eases, the curved path). Drag a key's point up or down to change that value.");
     if (m_PreviewPlaying) {
         m_Time += dt;
         if (m_Time >= m_Seq.Length) { m_Time = m_Seq.Length; m_PreviewPlaying = false; }
@@ -1031,4 +1050,206 @@ void SequenceEditor::DrawPopups() {
         if (ImGui::Button("Cancel", ImVec2(100, 0))) ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
     }
+}
+
+// ---------------------------------------------------------------- curves
+namespace {
+    const char* kChannelNames[SequenceEditor::kCurveChannels] = {
+        "Position X", "Position Y", "Position Z", "Rotation X", "Rotation Y", "Rotation Z", "Scale X", "Scale Y", "Scale Z", "Field of view" };
+    ImU32 ChannelColor(int c, int alpha = 255) {
+        const int axis = c < 9 ? c % 3 : 3, group = c / 3;
+        static const int rgb[4][3] = { { 235, 85, 80 }, { 110, 210, 90 }, { 90, 150, 245 }, { 230, 200, 90 } };
+        const float k = group == 0 ? 1.0f : group == 1 ? 0.75f : 0.55f;
+        auto ch = [&](int v) { return (int)(v * k + 255 * (1.0f - k) * 0.25f); };
+        return IM_COL32(ch(rgb[axis][0]), ch(rgb[axis][1]), ch(rgb[axis][2]), alpha);
+    }
+}
+
+float& SequenceEditor::KeyChannel(SeqKey& k, int c) {
+    if (c < 3) return k.Position[c];
+    if (c < 6) return k.Rotation[c - 3];
+    if (c < 9) return k.Scale[c - 6];
+    return k.Fov;
+}
+
+float SequenceEditor::CurveValue(const SeqTrack& tr, float t, int c, float nearValue) {
+    SeqPose p;
+    if (!SampleTransformTrack(tr, t, p)) return 0.0f;
+    if (c < 3) return p.Position[c];
+    if (c < 9 && c >= 6) return p.Scale[c - 6];
+    if (c == 9) return p.Fov;
+    glm::vec3 nearE = tr.Keys.front().Rotation;
+    nearE[c - 3] = nearValue;
+    return CurveRotation(tr, t, nearE)[c - 3];
+}
+
+glm::vec3 SequenceEditor::CurveRotation(const SeqTrack& tr, float t, const glm::vec3& nearE) {
+    SeqPose p;
+    if (!SampleTransformTrack(tr, t, p)) return glm::vec3(0.0f);
+    // A turn has two Euler triples (x, y, z) and (x + 180, 180 - y, z + 180), each also +- whole turns: the one nearest the
+    // last sample, so the lines don't jump at +-180 or when y passes 90
+    const glm::vec3 a = glm::degrees(Scene::EulerFromQuat(p.Rotation));
+    const glm::vec3 b(a.x + 180.0f, 180.0f - a.y, a.z + 180.0f);
+    auto unwrap = [&](glm::vec3 e) {
+        for (int i = 0; i < 3; i++) e[i] += 360.0f * std::round((nearE[i] - e[i]) / 360.0f);
+        return e;
+    };
+    const glm::vec3 ua = unwrap(a), ub = unwrap(b);
+    auto dist = [&](const glm::vec3& e) { return std::fabs(e.x - nearE.x) + std::fabs(e.y - nearE.y) + std::fabs(e.z - nearE.z); };
+    return dist(ua) <= dist(ub) ? ua : ub;
+}
+
+bool SequenceEditor::SetKeyChannel(int track, int key, int channel, float value) {
+    if (track < 0 || track >= (int)m_Seq.Tracks.size() || channel < 0 || channel >= kCurveChannels) return false;
+    SeqTrack& tr = m_Seq.Tracks[track];
+    if (tr.Kind != SeqTrackKind::Transform || key < 0 || key >= (int)tr.Keys.size()) return false;
+    KeyChannel(tr.Keys[key], channel) = value;
+    m_Revision++;
+    Commit();
+    return true;
+}
+
+void SequenceEditor::DrawCurves(const Context& ctx) {
+    (void)ctx;
+    SeqTrack& tr = m_Seq.Tracks[m_SelTrack];
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImVec2 origin = ImGui::GetCursorScreenPos();
+    const ImVec2 avail = ImGui::GetContentRegionAvail();
+    const float tlX = origin.x + kHeaderW, tlW = std::max(avail.x - kHeaderW, 50.0f);
+    const float top = origin.y + 6.0f, bottom = origin.y + avail.y - 6.0f, h = std::max(bottom - top, 20.0f);
+    auto toX = [&](float t) { return tlX + (t - m_ViewStart) * m_PxPerSec; };
+    auto toT = [&](float x) { return m_ViewStart + (x - tlX) / m_PxPerSec; };
+    const ImVec2 mouse = ImGui::GetIO().MousePos;
+    const bool hovered = ImGui::IsWindowHovered();
+
+    // Channel switches on the left (colour = the line's)
+    ImGui::SetCursorScreenPos(ImVec2(origin.x + 6, origin.y + 4));
+    ImGui::BeginGroup();
+    ImGui::TextDisabled("%s", tr.Label().c_str());
+    static const char* kGroups[] = { "Position", "Rotation", "Scale" };
+    for (int c = 0; c < kCurveChannels; c++) {
+        ImGui::PushID(c);
+        if (c < 9 && c % 3 == 0) { ImGui::AlignTextToFramePadding(); ImGui::TextUnformatted(kGroups[c / 3]); ImGui::SameLine(80.0f); }
+        ImGui::PushStyleColor(ImGuiCol_CheckMark, ChannelColor(c));
+        ImGui::Checkbox(c < 9 ? (c % 3 == 0 ? "X" : c % 3 == 1 ? "Y" : "Z") : "Field of view", &m_CurveOn[c]);
+        ImGui::PopStyleColor();
+        ImGui::PopID();
+        if (c < 9 && c % 3 != 2) ImGui::SameLine();
+    }
+    if (ImGui::SmallButton("Position")) for (int c = 0; c < kCurveChannels; c++) m_CurveOn[c] = c < 3;
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Rotation")) for (int c = 0; c < kCurveChannels; c++) m_CurveOn[c] = c >= 3 && c < 6;
+    ImGui::SameLine();
+    if (ImGui::SmallButton("All")) for (bool& on : m_CurveOn) on = true;
+    ImGui::EndGroup();
+
+    // Zoom and pan in time, as the timeline above (they share the view)
+    if (hovered && mouse.x > tlX) {
+        const float wheel = ImGui::GetIO().MouseWheel;
+        if (wheel != 0.0f) {
+            const float t = toT(mouse.x);
+            m_PxPerSec = std::clamp(m_PxPerSec * std::pow(1.15f, wheel), 5.0f, 2000.0f);
+            m_ViewStart = t - (mouse.x - tlX) / m_PxPerSec;
+        }
+        if (ImGui::IsMouseDragging(ImGuiMouseButton_Middle) || ImGui::IsMouseDragging(ImGuiMouseButton_Right))
+            m_ViewStart -= ImGui::GetIO().MouseDelta.x / m_PxPerSec;
+    }
+
+    // Sample every visible channel (2 px apart); fit the value range unless a key is being dragged
+    const int n = std::max(2, (int)(tlW / 2.0f));
+    std::vector<float> samples[kCurveChannels];
+    float lo = 1e30f, hi = -1e30f;
+    for (int c = 0; c < kCurveChannels; c++) {
+        if (!m_CurveOn[c] || tr.Keys.empty()) continue;
+        if (c == 9 && std::none_of(tr.Keys.begin(), tr.Keys.end(), [](const SeqKey& k) { return k.Fov > 0.0f; })) continue;
+        samples[c].resize(n + 1);
+        glm::vec3 prevE = tr.Keys.front().Rotation;     // rotations: the triple, unwrapped as a whole
+        for (int i = 0; i <= n; i++) {
+            const float t = toT(tlX + tlW * i / n);
+            float v;
+            if (c >= 3 && c < 6) { prevE = CurveRotation(tr, t, prevE); v = prevE[c - 3]; }
+            else v = CurveValue(tr, t, c, 0.0f);
+            samples[c][i] = v;
+            lo = std::min(lo, v); hi = std::max(hi, v);
+        }
+        for (const SeqKey& k : tr.Keys) {
+            const float v = KeyChannel(const_cast<SeqKey&>(k), c);
+            lo = std::min(lo, v); hi = std::max(hi, v);
+        }
+    }
+    if (m_CurveDragKey < 0 && lo <= hi) {
+        const float pad = std::max((hi - lo) * 0.1f, 0.05f);
+        m_CurveMin = lo - pad;
+        m_CurveMax = hi + pad;
+    }
+    const float span = std::max(m_CurveMax - m_CurveMin, 1e-4f);
+    auto toY = [&](float v) { return bottom - (v - m_CurveMin) / span * h; };
+    auto toV = [&](float y) { return m_CurveMin + (bottom - y) / h * span; };
+
+    dl->AddRectFilled(ImVec2(tlX, origin.y), ImVec2(tlX + tlW, origin.y + avail.y), IM_COL32(26, 28, 32, 255));
+    dl->PushClipRect(ImVec2(tlX, origin.y), ImVec2(tlX + tlW, origin.y + avail.y), true);
+    // Value grid lines about 40 px apart, with their values
+    {
+        const float raw = span * 40.0f / h, mag = std::pow(10.0f, std::floor(std::log10(raw)));
+        const float step = raw / mag < 2 ? 2 * mag : raw / mag < 5 ? 5 * mag : 10 * mag;
+        for (float v = std::ceil(m_CurveMin / step) * step; v <= m_CurveMax; v += step) {
+            const float y = toY(v);
+            dl->AddLine(ImVec2(tlX, y), ImVec2(tlX + tlW, y), std::fabs(v) < step * 0.01f ? IM_COL32(255, 255, 255, 50) : IM_COL32(255, 255, 255, 14));
+            char s[24];
+            std::snprintf(s, sizeof(s), "%g", std::fabs(v) < step * 0.01f ? 0.0f : v);
+            dl->AddText(ImVec2(tlX + 3, y - 14), IM_COL32(150, 150, 150, 200), s);
+        }
+    }
+    // The sequence's span, the playhead
+    dl->AddLine(ImVec2(toX(0.0f), origin.y), ImVec2(toX(0.0f), origin.y + avail.y), IM_COL32(255, 255, 255, 40));
+    dl->AddLine(ImVec2(toX(m_Seq.Length), origin.y), ImVec2(toX(m_Seq.Length), origin.y + avail.y), IM_COL32(255, 255, 255, 40));
+    // Lines, then the keys' points on them
+    int hitKey = -1, hitChannel = -1;
+    float best = 7.0f;
+    for (int c = 0; c < kCurveChannels; c++) {
+        if (samples[c].empty()) continue;
+        std::vector<ImVec2> pts(samples[c].size());
+        for (int i = 0; i <= n; i++) pts[i] = ImVec2(tlX + tlW * i / n, toY(samples[c][i]));
+        dl->AddPolyline(pts.data(), (int)pts.size(), ChannelColor(c, 220), 0, c < 3 ? 2.0f : 1.5f);
+        for (int ki = 0; ki < (int)tr.Keys.size(); ki++) {
+            const ImVec2 p(toX(tr.Keys[ki].Time), toY(KeyChannel(tr.Keys[ki], c)));
+            const bool sel = ki == m_SelKey;
+            dl->AddCircleFilled(p, sel ? 5.5f : 4.5f, sel ? IM_COL32(255, 255, 255, 255) : ChannelColor(c));
+            dl->AddCircle(p, sel ? 5.5f : 4.5f, IM_COL32(0, 0, 0, 220));
+            const float d = std::hypot(mouse.x - p.x, mouse.y - p.y);
+            if (hovered && d < best) { best = d; hitKey = ki; hitChannel = c; }
+        }
+    }
+    const float px = toX(m_Time);
+    dl->AddLine(ImVec2(px, origin.y), ImVec2(px, origin.y + avail.y), IM_COL32(255, 80, 70, 200), 1.5f);
+    dl->PopClipRect();
+    if (lo > hi) {
+        dl->AddText(ImVec2(tlX + 10, origin.y + 10), IM_COL32(160, 160, 160, 255),
+            tr.Keys.empty() ? "No keys yet: K keys the target at the playhead" : "Switch a channel on, on the left");
+    }
+
+    // Dragging a key's point: its value (Ctrl: 0.1 steps, 1 degree for rotation)
+    if (hitKey >= 0 && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && mouse.x > tlX) {
+        m_SelKey = hitKey;
+        m_CurveDragKey = hitKey;
+        m_CurveDragChannel = hitChannel;
+    }
+    if (m_CurveDragKey >= 0) {
+        if (!ImGui::IsMouseDown(ImGuiMouseButton_Left) || m_CurveDragKey >= (int)tr.Keys.size()) { m_CurveDragKey = -1; }
+        else if (ImGui::IsMouseDragging(ImGuiMouseButton_Left, 1.0f)) {
+            float v = toV(mouse.y);
+            if (ImGui::GetIO().KeyCtrl) { const float q = m_CurveDragChannel >= 3 && m_CurveDragChannel < 6 ? 1.0f : 0.1f; v = std::round(v / q) * q; }
+            if (m_CurveDragChannel >= 6 && m_CurveDragChannel < 9) v = std::max(v, 0.001f);
+            if (m_CurveDragChannel == 9) v = std::clamp(v, 1.0f, 170.0f);
+            float& kv = KeyChannel(tr.Keys[m_CurveDragKey], m_CurveDragChannel);
+            if (kv != v) { kv = v; m_Revision++; m_WantCommit = true; }
+            ImGui::SetTooltip("%s  %.3f", kChannelNames[m_CurveDragChannel], kv);
+        }
+    }
+    else if (hitKey >= 0)
+        ImGui::SetTooltip("%s  %.3f at %.2f s (drag up or down)", kChannelNames[hitChannel], KeyChannel(tr.Keys[hitKey], hitChannel), tr.Keys[hitKey].Time);
+    else if (hovered && mouse.x > tlX && mouse.x < tlX + tlW && mouse.y > top && mouse.y < bottom)
+        ImGui::SetTooltip("%.2f s  %.3f", toT(mouse.x), toV(mouse.y));
+    ImGui::SetCursorScreenPos(ImVec2(origin.x, origin.y + avail.y));
+    ImGui::Dummy(ImVec2(1, 1));
 }

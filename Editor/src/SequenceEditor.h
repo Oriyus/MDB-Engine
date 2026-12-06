@@ -140,6 +140,26 @@ private:
     void KeepTargets(Engine::Scene& scene);                // what the preview will change (sub-sequences' targets too)
     bool BezierEditor(glm::vec4& h);                       // the curve of a "bezier" ease, its two handles dragged
 
+    // Curves: the selected transform track's values over time (as it plays: eases, the curved path), keys as points to drag
+    // up and down. Channels: position x y z, rotation x y z (degrees), scale x y z, field of view.
+public:
+    static constexpr int kCurveChannels = 10;
+    // A channel's value of the sampled track at t (rotation unwrapped near `near`, degrees)
+    static float CurveValue(const Engine::SeqTrack& tr, float t, int channel, float nearValue);
+    static glm::vec3 CurveRotation(const Engine::SeqTrack& tr, float t, const glm::vec3& nearDegrees);   // x y z, unwrapped
+    static float& KeyChannel(Engine::SeqKey& k, int channel);
+    bool CurveView() const { return m_CurveView; }
+    void SetCurveView(bool on) { m_CurveView = on; }
+    void SetSelection(int track, int key) { m_SelTrack = track; m_SelKey = key; }
+    // Test hook: drag a key's channel to a value as the panel does (one undo step); false if not a transform key
+    bool SetKeyChannel(int track, int key, int channel, float value);
+private:
+    void DrawCurves(const Context& ctx);
+    bool m_CurveView = false;
+    bool m_CurveOn[kCurveChannels] = { true, true, true, false, false, false, false, false, false, false };
+    int m_CurveDragKey = -1, m_CurveDragChannel = -1;
+    float m_CurveMin = 0.0f, m_CurveMax = 1.0f;            // the value range shown (fitted, frozen while dragging)
+
     // dialogs
     std::string m_PendingOpen;
     bool m_PendingNew = false, m_AskUnsaved = false, m_AskSaveAs = false;

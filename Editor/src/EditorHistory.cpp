@@ -5,6 +5,7 @@
 #include "Scene/SceneSerializer.h"
 
 #include <algorithm>
+#include <unordered_map>
 
 using namespace Engine;
 
@@ -121,6 +122,10 @@ bool EditorHistory::Track(Scene& scene, entt::entity selected, const ResourceReg
 
     const auto now = ::Describe(scene, res);
     std::string key = Join(now);
+    if (m_States[m_Index].Key.empty()) {           // undone into without its key (shouldn't happen): this is it
+        m_States[m_Index].Key = std::move(key);
+        return false;
+    }
     if (key == m_States[m_Index].Key) {
         m_States[m_Index].Selected = IndexOf(scene, selected);   // keep the latest selection for this state
         return false;
@@ -157,22 +162,178 @@ bool EditorHistory::Track(Scene& scene, entt::entity selected, const ResourceReg
 const std::string& EditorHistory::UndoLabel() const { return CanUndo() ? m_States[m_Index].Label : kNothing; }
 const std::string& EditorHistory::RedoLabel() const { return CanRedo() ? m_States[m_Index + 1].Label : kNothing; }
 
-entt::entity EditorHistory::Undo(Scene& scene) {
+entt::entity EditorHistory::Undo(Scene& scene, const ResourceRegistry* res) {
     if (!CanUndo()) return entt::null;
     m_Index--;
-    return scene.Restore(m_States[m_Index].Snapshot, m_States[m_Index].Selected);   // its selection, as it was
+    const entt::entity e = scene.Restore(m_States[m_Index].Snapshot, m_States[m_Index].Selected);   // its selection, as it was
+    if (m_States[m_Index].Key.empty() && res) m_States[m_Index].Key = MakeKey(scene, *res);   // a state read from a file
+    return e;
 }
 
-entt::entity EditorHistory::Redo(Scene& scene) {
+entt::entity EditorHistory::Redo(Scene& scene, const ResourceRegistry* res) {
     if (!CanRedo()) return entt::null;
     m_Index++;
-    return scene.Restore(m_States[m_Index].Snapshot, m_States[m_Index].Selected);
+    const entt::entity e = scene.Restore(m_States[m_Index].Snapshot, m_States[m_Index].Selected);
+    if (m_States[m_Index].Key.empty() && res) m_States[m_Index].Key = MakeKey(scene, *res);
+    return e;
 }
 
 void EditorHistory::RewritePaths(const std::function<void(Engine::EntitySnapshot&)>& patch,
     const std::function<std::string(const std::string&)>& rewriteKey) {
     for (State& s : m_States) {
+        s.Texts.reset();
         for (Engine::EntitySnapshot& e : s.Snapshot) patch(e);
         s.Key = rewriteKey(s.Key);
     }
+}
+
+// ------------------------------------------------------------------ undo across restarts
+#include "Runtime/LevelState.h"
+#include <filesystem>
+#include <fstream>
+#include <map>
+#include <sstream>
+
+namespace {
+    constexpr int kHistoryVersion = 1;
+
+    // Every entity of a snapshot as id -> EntityState text, in the scene's order; the selected one's id
+    const std::vector<std::pair<uint64_t, std::string>>& StateEntities(const EditorHistory::State& s, const ResourceRegistry& res,
+        uint64_t& selectedId) {
+        if (!s.Texts) {
+            Scene scratch;
+            const entt::entity sel = scratch.Restore(s.Snapshot, s.Selected);
+            s.SelectedId = sel != entt::null ? scratch.GetID(sel) : 0;
+            auto out = std::make_shared<std::vector<std::pair<uint64_t, std::string>>>();
+            for (auto h : scratch.Registry().view<TagComponent>())
+                out->emplace_back(scratch.GetID(h), EntityState(scratch, h, res).dump());
+            s.Texts = std::move(out);
+        }
+        selectedId = s.SelectedId;
+        return *s.Texts;
+    }
+}
+
+bool EditorHistory::WriteFile(const std::string& path, const std::string& sceneName, const std::string& fileHash,
+    const ResourceRegistry& res, std::string* why) const {
+    if (m_States.empty()) { if (why) *why = "no history"; return false; }
+    nlohmann::json j;
+    j["version"] = kHistoryVersion;
+    j["scene"] = sceneName;
+    j["fileHash"] = fileHash;
+    j["index"] = (int64_t)m_Index;
+    j["saved"] = (int64_t)m_Saved;
+    nlohmann::json states = nlohmann::json::array();
+    std::map<uint64_t, std::string> prev;
+    for (size_t i = 0; i < m_States.size(); i++) {
+        uint64_t sel = 0;
+        const auto& now = StateEntities(m_States[i], res, sel);
+        nlohmann::json s;
+        s["label"] = m_States[i].Label;
+        if (sel) s["selected"] = std::to_string(sel);
+        nlohmann::json ents = nlohmann::json::array(), removed = nlohmann::json::array();
+        std::map<uint64_t, std::string> cur;
+        for (const auto& [id, text] : now) {
+            auto it = prev.find(id);
+            if (it == prev.end() || it->second != text) ents.push_back(nlohmann::json::parse(text));
+            cur.emplace(id, text);
+        }
+        for (const auto& [id, text] : prev) if (!cur.count(id)) removed.push_back(std::to_string(id));
+        // the order the scene lists them in (so a rebuilt state reads the same)
+        nlohmann::json order = nlohmann::json::array();
+        for (const auto& [id, text] : now) order.push_back(std::to_string(id));
+        s["entities"] = std::move(ents);
+        if (!removed.empty()) s["removed"] = std::move(removed);
+        s["order"] = std::move(order);
+        states.push_back(std::move(s));
+        prev = std::move(cur);
+    }
+    j["states"] = std::move(states);
+
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path p = fs::u8path(path);
+    fs::create_directories(p.parent_path(), ec);
+    const fs::path tmp = fs::u8path(path + ".tmp");
+    {
+        std::ofstream f(tmp, std::ios::binary);
+        if (!f) { if (why) *why = "can't write " + path; return false; }
+        f << j.dump();
+        if (!f) { if (why) *why = "can't write " + path; return false; }
+    }
+    fs::rename(tmp, p, ec);
+    if (ec) { fs::remove(tmp, ec); if (why) *why = "can't write " + path; return false; }
+    return true;
+}
+
+bool EditorHistory::ReadFile(const std::string& path, const std::string& fileHash, Scene& scene, entt::entity selected,
+    const ResourceRegistry& res, std::string* why) {
+    auto fail = [&](const std::string& w) { if (why) *why = w; return false; };
+    std::ifstream f(std::filesystem::u8path(path), std::ios::binary);
+    if (!f) return fail("no history file");
+    std::stringstream ss;
+    ss << f.rdbuf();
+    nlohmann::json j = nlohmann::json::parse(ss.str(), nullptr, false);
+    if (j.is_discarded() || !j.is_object()) return fail("the history file doesn't parse");
+    if (j.value("version", 0) != kHistoryVersion) return fail("another history format");
+    if (j.value("fileHash", std::string()) != fileHash) return fail("the scene file changed since");
+    const long saved = (long)j.value("saved", (int64_t)-1);
+    const auto& states = j["states"];
+    if (!states.is_array() || saved < 0 || saved >= (long)states.size()) return fail("the scene was never saved from it");
+
+    std::vector<State> out;
+    try {
+        Scene built;
+        for (size_t i = 0; i < states.size(); i++) {
+            const auto& s = states[i];
+            for (const auto& e : s.at("entities")) ApplyEntityState(built, e, res);
+            if (auto r = s.find("removed"); r != s.end())
+                for (const auto& id : *r) {
+                    const entt::entity h = built.FindByID(std::stoull(id.get<std::string>()));
+                    if (h != entt::null && built.Registry().valid(h)) built.DestroyEntity(Entity(h, &built));
+                }
+            // The snapshot in the listed order, so the state lists its entities as the scene did (a snapshot restores in
+            // its own order). Its key is worked out when it is first undone / redone into (Undo / Redo with res).
+            std::unordered_map<uint64_t, size_t> place;
+            auto texts = std::make_shared<std::vector<std::pair<uint64_t, std::string>>>();
+            for (const auto& idText : s.at("order")) {
+                const uint64_t id = std::stoull(idText.get<std::string>());
+                const entt::entity h = built.FindByID(id);
+                if (h == entt::null) throw std::runtime_error("an entity the order names is missing");
+                place[id] = place.size();
+                texts->emplace_back(id, EntityState(built, h, res).dump());
+            }
+            State st;
+            int unused = -1;
+            const uint64_t selId = s.contains("selected") ? std::stoull(s["selected"].get<std::string>()) : 0;
+            st.Snapshot = built.Capture(entt::null, unused);
+            if (st.Snapshot.size() != place.size()) throw std::runtime_error("the state has more entities than it lists");
+            std::sort(st.Snapshot.begin(), st.Snapshot.end(), [&](const EntitySnapshot& a, const EntitySnapshot& b) {
+                return place.at(a.ID) < place.at(b.ID);
+            });
+            st.Selected = -1;
+            if (selId) for (size_t k = 0; k < st.Snapshot.size(); k++) if (st.Snapshot[k].ID == selId) st.Selected = (int)k;
+            st.Label = s.value("label", std::string());
+            st.Texts = std::move(texts);           // the next WriteFile needn't work them out again
+            st.SelectedId = selId;
+            out.push_back(std::move(st));
+        }
+    }
+    catch (const std::exception& e) { return fail(std::string("the history doesn't rebuild: ") + e.what()); }
+
+    // The loaded scene is the saved state (the file is unchanged): use it as it is
+    int unused = -1;
+    out[saved].Snapshot = scene.Capture(entt::null, unused);
+    out[saved].Key = MakeKey(scene, res);
+    out[saved].Selected = IndexOf(scene, selected);
+    m_States = std::move(out);
+    m_Index = (size_t)saved;
+    m_Saved = saved;
+    while (m_States.size() > m_Limit) {            // a smaller limit than when written: forget the oldest
+        if (m_Index == 0) break;
+        m_States.erase(m_States.begin());
+        m_Index--;
+        m_Saved--;
+    }
+    return true;
 }

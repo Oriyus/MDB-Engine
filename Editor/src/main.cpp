@@ -23,6 +23,7 @@
 #include "Scene/Water.h"
 #include "Scene/Spline.h"
 #include "Scene/SceneSerializer.h"
+#include "Scene/EntityJson.h"
 #include "Renderer/Shadowmap.h"
 #include "Renderer/PostProcess.h"
 #include "Renderer/Material.h"
@@ -74,6 +75,7 @@
 #include "Renderer/ShaderGraph.h"
 #include "Renderer/MaterialAsset.h"
 #include "ModelPreview.h"
+#include "AssetThumbnails.h"
 #include "Runtime/Characters.h"
 #include "Animation/AnimGraph.h"
 
@@ -457,7 +459,17 @@ public:
             m_Sequencer.Open(sq);
             if (EnvVar("MDB_SAVE_SEQUENCE") == "1") m_Sequencer.SaveIfNamed();   // re-save it through the editor
             if (auto t = EnvVar("MDB_SEQUENCE_PREVIEW"); !t.empty()) m_SeqPreviewHook = std::stof(t);   // preview at that time (once the scene is in)
+            if (EnvVar("MDB_SEQUENCE_FLOAT") == "1") m_FloatSequencer = 30;
+            if (auto c = EnvVar("MDB_SEQUENCE_CURVES"); !c.empty()) {   // the Curves panel on track <n> (1-based)
+                m_Sequencer.SetCurveView(true);
+                m_Sequencer.SetSelection(std::max(std::atoi(c.c_str()) - 1, 0), 0);
+            }
             m_ShowSequencer = true;
+        }
+        if (auto af = EnvVar("MDB_ASSETS_FOLDER"); !af.empty()) {   // test hook: the Assets panel on that folder, in front
+            m_Assets.SetFolder(af == "." ? "" : af);
+            m_ShowAssets = true;
+            m_FocusAssetsLater = 3;
         }
         if (auto ul = EnvVar("MDB_OPEN_UI"); !ul.empty()) {   // test hook: "UI/x.json[#widget name]"
             const size_t hash = ul.find('#');
@@ -537,7 +549,15 @@ public:
         if (auto q = EnvVar("MDB_QUIT_AFTER"); !q.empty()) m_QuitAfter = std::strtof(q.c_str(), nullptr);
         if (EnvVar("MDB_NO_VSYNC") == "1") GetWindow().SetVSync(false);   // test hook: uncapped frame rate, for timing
 
-        m_History.Reset(m_Scene, m_Selected, m_Resources->Registry());   // the starting point for undo
+        // The starting point for undo, unless the scene came straight from its file (LoadScene then read the history
+        // kept from the last session, if any)
+        if (!(loaded && !demoLevel && EnvVar("MDB_TEST_SCRIPT").empty())) {
+            m_History.Reset(m_Scene, m_Selected, m_Resources->Registry());
+            m_HistoryFor.clear();
+        }
+        if (EnvVar("MDB_HISTORY_TEST") == "1") RunHistorySelfTest();   // (Scripts/history_test.lua)
+        if (EnvVar("MDB_MULTI_EDIT_TEST") == "1") RunMultiEditSelfTest();   // (Scripts/multi_edit_test.lua)
+        if (EnvVar("MDB_EDITOR_QOL_TEST") == "1") StartQolTest();          // (Scripts/editor_qol_test.lua), over frames
 
         glClearColor(0.05f, 0.05f, 0.08f, 1.0f);
         LOG_INFO("Editor ready. Help > Controls lists the shortcuts (Alt+mouse moves the camera, W/E/R the gizmo, Ctrl+P plays).");
@@ -547,6 +567,8 @@ public:
         using namespace Engine;
 
         if (m_PendingNewScene) { m_PendingNewScene = false; NewScene(); }
+        m_Scene.StudioLight.On = !m_Stages.empty() && m_StageStudioLight;   // prefab mode: a sun of its own
+        if (m_PlayState == PlayState::Edit) StepQolTest();
         if (m_ToggleFullscreen) { m_ToggleFullscreen = false; GetWindow().SetFullscreen(!GetWindow().IsFullscreen()); }
         if (!m_PendingSceneLoad.empty()) {   // a requested environment bakes in this frame's Render
             LoadScene(m_PendingSceneLoad);
@@ -832,6 +854,7 @@ public:
         UpdateEditorHidden();
         { PROFILE_SCOPE("Render"); m_Renderer->Render(m_Scene, view, vw, vh); }
         { PROFILE_SCOPE("Asset preview"); m_Preview.Render(dt, *m_Resources); }
+        if (m_PlayState == PlayState::Edit) { PROFILE_SCOPE("Asset thumbnails"); m_Thumbs.Update(*m_Resources, m_Session->Prefabs()); }
         { PROFILE_SCOPE("Material preview"); m_MaterialEditor.Render(dt); }
         { PROFILE_SCOPE("Shader graph preview"); m_ShaderGraph.Render(dt); }
         // Material files edited outside the editor (or by git) are read again, about once a second
@@ -864,7 +887,9 @@ public:
                 if (ImGuiWindow* console = ImGui::FindWindowByName("Console"); console && console->DockId)
                     ImGui::SetNextWindowDockID(console->DockId, ImGuiCond_FirstUseEver);
                 PROFILE_SCOPE("Assets");
+                if (m_FocusAssetsLater > 0 && --m_FocusAssetsLater == 0) ImGui::SetNextWindowFocus();
                 HandleAssetActions(m_Assets.Draw(&m_ShowAssets, [this](const std::string& p) -> uint32_t {
+                    if (AssetThumbnails::Supports(p)) return m_Thumbs.Get(p);   // models, materials, prefabs: a picture
                     auto t = m_Resources->LoadTexture(p);
                     return t ? t->GetID() : 0;
                 }));
@@ -942,6 +967,13 @@ public:
                 const auto* m = mr ? dynamic_cast<const Engine::Model*>(mr->Geometry.get()) : nullptr;
                 return m ? m->AnimationNames() : std::vector<std::string>{};
             };
+            if (m_FloatSequencer > 0) {        // test hook MDB_SEQUENCE_FLOAT: a big floating window (screen captures)
+                m_FloatSequencer--;
+                ImGui::SetNextWindowDockID(0, ImGuiCond_Always);
+                ImGui::SetNextWindowPos(ImVec2(260, 380), ImGuiCond_Always);
+                ImGui::SetNextWindowSize(ImVec2(1250, 620), ImGuiCond_Always);
+                ImGui::SetNextWindowFocus();
+            }
             m_Sequencer.Draw(&m_ShowSequencer, sc, ImGui::GetIO().DeltaTime);
         }
         else m_Sequencer.EndPreview(m_Scene);
@@ -982,7 +1014,8 @@ public:
         m_Sequencer.EndPreview(m_Scene);
         LOG_INFO("Undo: {}", m_History.UndoLabel());
         m_Selection.clear();        // the old handles are gone; the history gives back the active one
-        m_Selected = m_History.Undo(m_Scene);
+        const auto reg = m_Resources->Registry();
+        m_Selected = m_History.Undo(m_Scene, &reg);
         m_Spawned.clear();          // those handles died with the restore
         m_MaybeChanged = false;
     }
@@ -992,7 +1025,8 @@ public:
         m_Sequencer.EndPreview(m_Scene);
         LOG_INFO("Redo: {}", m_History.RedoLabel());
         m_Selection.clear();
-        m_Selected = m_History.Redo(m_Scene);
+        const auto reg = m_Resources->Registry();
+        m_Selected = m_History.Redo(m_Scene, &reg);
         m_Spawned.clear();
         m_MaybeChanged = false;
     }
@@ -1074,6 +1108,7 @@ public:
     }
 
     void OnShutdown() override {
+        PersistHistory();      // unsaved edits come back as redo steps next time
         const Engine::AudioMix mix = m_PlayState == PlayState::Edit ? m_Session->Audio().GetMix() : m_PlayMix;
         if (mix != m_SavedMix && Engine::SaveAudioMix(EditorAudioFile(), mix)) m_SavedMix = mix;
         if (!m_SwitchProject.empty() && !Platform::LaunchSelf({ "--project", m_SwitchProject }))
@@ -1974,7 +2009,60 @@ public:
         m_History.Track(m_Scene, m_Selected, m_Resources->Registry());   // an edit not recorded yet is part of what was saved
         m_History.MarkSaved();
         m_SceneFile = file;
+        m_HistoryFor = file;
+        PersistHistory();
         return true;
+    }
+
+    // ------------------------------------------------------------------ undo across restarts
+    // <project>/Library/History/<scene file, '/' as '_'>.json: written on Save and when the editor closes, read when the
+    // scene opens if the file is still the one saved (EditorHistory::WriteFile / ReadFile). MDB_KEEP_HISTORY=0 turns it off.
+    std::string HistoryPath(const std::string& sceneFile) const {
+        std::string name = sceneFile;
+        for (char& c : name) if (c == '/' || c == '\\' || c == ':') c = '_';
+        return Projects::Current().Root + "Library/History/" + name;
+    }
+    std::string SceneFileHash(const std::string& sceneFile) const {
+        std::ifstream f(std::filesystem::u8path(ScenePath(sceneFile)), std::ios::binary);
+        if (!f) return {};
+        std::stringstream ss;
+        ss << f.rdbuf();
+        const std::string bytes = ss.str();
+        uint64_t h = 1469598103934665603ull;
+        for (unsigned char c : bytes) { h ^= c; h *= 1099511628211ull; }
+        char hex[17];
+        std::snprintf(hex, sizeof(hex), "%016llx", (unsigned long long)h);
+        return hex;
+    }
+    bool KeepHistory() const { return EnvVar("MDB_KEEP_HISTORY") != "0"; }
+    void PersistHistory() {
+        if (!KeepHistory() || !m_Stages.empty() || m_HistoryFor.empty() || m_HistoryFor != m_SceneFile) return;
+        if (m_History.SavedIndex() < 0) return;      // the file on disk isn't any state of this history
+        if (m_History.Size() <= 1) {                 // nothing to undo or redo: no file (and none left from before)
+            std::error_code ec;
+            std::filesystem::remove(std::filesystem::u8path(HistoryPath(m_SceneFile)), ec);
+            return;
+        }
+        const std::string hash = SceneFileHash(m_SceneFile);
+        if (hash.empty()) return;
+        const auto t0 = std::chrono::steady_clock::now();
+        std::string why;
+        if (!m_History.WriteFile(HistoryPath(m_SceneFile), m_SceneFile, hash, m_Resources->Registry(), &why))
+            LOG_WARN("Undo history not kept: {}", why);
+        else LOG_INFO("Undo history of {} kept ({} steps, {:.0f} ms)", m_SceneFile, m_History.Size() - 1,
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+    }
+    void RestoreHistory() {
+        if (!KeepHistory() || m_SceneFile.empty() || m_HistoryFor != m_SceneFile) return;
+        const std::string path = HistoryPath(m_SceneFile);
+        if (!std::filesystem::exists(std::filesystem::u8path(path))) return;
+        const auto t0 = std::chrono::steady_clock::now();
+        std::string why;
+        if (m_History.ReadFile(path, SceneFileHash(m_SceneFile), m_Scene, m_Selected, m_Resources->Registry(), &why))
+            LOG_INFO("Undo history of {} restored: {} step(s) to undo, {} to redo ({:.0f} ms)", m_SceneFile,
+                m_History.Index(), m_History.Size() - 1 - m_History.Index(),
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+        else LOG_INFO("Undo history of {} not restored: {}", m_SceneFile, why);
     }
 
     bool LoadScene(const std::string& file) {
@@ -1986,7 +2074,9 @@ public:
         m_Spawned.clear();
         ApplySettings(s);
         m_SceneFile = file;
+        m_HistoryFor = file;
         m_History.Reset(m_Scene, m_Selected, m_Resources->Registry());   // a fresh history, counts as saved
+        RestoreHistory();                                                 // or the one kept when it was last saved
         m_MaybeChanged = false;
         return true;
     }
@@ -5022,7 +5112,7 @@ private:
         m_History.RewritePaths([&](Engine::EntitySnapshot& e) { Engine::ForEachAssetPath(e, patch); },
             [&](const std::string& key) { return AssetRefs::RewriteJsonText(key, moves); });
         if (plan.MoveFiles) {
-            if (auto to = AssetRefs::MovedPath("Scenes/" + m_SceneFile, moves); to && to->rfind("Scenes/", 0) == 0) m_SceneFile = to->substr(7);
+            if (auto to = AssetRefs::MovedPath("Scenes/" + m_SceneFile, moves); to && to->rfind("Scenes/", 0) == 0) { if (m_HistoryFor == m_SceneFile) m_HistoryFor = to->substr(7); m_SceneFile = to->substr(7); }
             const std::string sky = m_Renderer->CurrentEnvironment();
             if (!sky.empty())
                 if (auto to = AssetRefs::MovedPath("Environments/" + sky, moves); to && to->rfind("Environments/", 0) == 0)
@@ -6031,7 +6121,12 @@ private:
             ImGui::PopID();
         }
         const float saveW = ImGui::CalcTextSize("Save prefab").x + ImGui::GetStyle().FramePadding.x * 2.0f;
-        ImGui::SameLine(std::max(ImGui::GetCursorPosX() + 12.0f, ImGui::GetWindowContentRegionMax().x - saveW));
+        const float lightW = ImGui::CalcTextSize("Studio light").x + ImGui::GetFrameHeight() + ImGui::GetStyle().ItemInnerSpacing.x;
+        ImGui::SameLine(std::max(ImGui::GetCursorPosX() + 12.0f, ImGui::GetWindowContentRegionMax().x - saveW - lightW - 16.0f));
+        ImGui::Checkbox("Studio light", &m_StageStudioLight);
+        ImGui::SetItemTooltip("Light the prefab with a sun of its own when it has no Directional Light\n"
+            "(the scene's lights stay behind in the scene; its sky and settings are kept)");
+        ImGui::SameLine();
         if (ImGui::Button("Save prefab")) SavePrefabStage();
         ImGui::SetItemTooltip("Write %s (Ctrl+S); instances follow when you go back", m_Stages.back().Path.c_str());
         ImGui::EndChild();
@@ -6053,6 +6148,261 @@ private:
     // MDB_REFACTOR_TEST=1 (Scripts/refactor_test.lua): AssetRefs' own checks on a scratch project, then the editor's:
     // a move of a file the open scene uses, undone and redone (the scene's path follows), and an id rename across
     // the open scene, its undo states and a prefab file, undone. Works in Assets/_refactor_test (git-ignored).
+    // Test hook MDB_HISTORY_TEST=1 (Scripts/history_test.lua): undo history written and read back (EditorHistory::WriteFile /
+    // ReadFile) without touching the scene file: a few steps, one marked saved, written, the scene put back to that state,
+    // read again (steps, labels, every state's text, undo / redo), a changed file hash refused, then the editor as before.
+    void RunHistorySelfTest() {
+        using namespace Engine;
+        auto check = [](const std::string& name, bool ok, const std::string& detail = "") {
+            LOG_INFO("history_test: {} {}{}", ok ? "PASS" : "FAIL", name, detail.empty() ? "" : "  (" + detail + ")");
+        };
+        const auto& res = m_Resources->Registry();
+        const std::string path = Projects::Current().Root + "Library/History/_history_self_test.json";
+        EditorHistory h;
+        h.Reset(m_Scene, entt::null, res);
+        Entity a = m_Scene.CreateEntity("History Box");
+        a.Add<MeshRendererComponent>().Geometry = m_Cube;
+        h.Track(m_Scene, a.GetHandle(), res);                                  // 1 Add
+        a.Get<TransformComponent>().Position = glm::vec3(2.0f, 1.0f, -3.0f);
+        h.Track(m_Scene, a.GetHandle(), res);                                  // 2 Move
+        a.Add<PointLightComponent>().Intensity = 3.0f;
+        h.Track(m_Scene, a.GetHandle(), res);                                  // 3 Edit
+        h.MarkSaved();                                                         // "saved" here
+        a.Get<TagComponent>().Tag = "History Lamp";
+        h.Track(m_Scene, a.GetHandle(), res);                                  // 4 Rename (unsaved)
+        Entity b = m_Scene.CreateEntity("History Child");
+        m_Scene.SetParent(b.GetHandle(), a.GetHandle(), false);
+        h.Track(m_Scene, b.GetHandle(), res);                                  // 5 Add child
+        m_Scene.DestroyEntity(b);
+        h.Track(m_Scene, a.GetHandle(), res);                                  // 6 Delete child
+        const uint64_t boxId = m_Scene.GetID(a.GetHandle());
+        std::vector<std::string> labels, keys;
+        for (size_t i = 0; i < h.Size(); i++) { h.Undo(m_Scene); }
+        for (size_t i = 0; i + 1 < h.Size() + 1; i++) {      // states 0..n-1, walking forward
+            keys.push_back(EditorHistory::MakeKey(m_Scene, res));
+            labels.push_back(h.Index() > 0 ? h.UndoLabel() : "");
+            if (h.CanRedo()) h.Redo(m_Scene); else break;
+        }
+        check("six steps recorded", h.Size() == 7 && keys.size() == 7, std::to_string(h.Size()));
+        auto t0 = std::chrono::steady_clock::now();
+        std::string why;
+        const bool wrote = h.WriteFile(path, "_history_self_test.json", "aaaa", res, &why);
+        const double writeMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        check("written", wrote, why);
+        // As the editor finds things next time: the scene as saved (state 3), a fresh history
+        while (h.Index() > 3) h.Undo(m_Scene);
+        EditorHistory r;
+        r.Reset(m_Scene, entt::null, res);
+        check("a changed scene file is refused", !r.ReadFile(path, "bbbb", m_Scene, entt::null, res, &why) && why.find("changed") != std::string::npos, why);
+        t0 = std::chrono::steady_clock::now();
+        const bool read = r.ReadFile(path, "aaaa", m_Scene, m_Scene.FindByID(boxId), res, &why);
+        const double readMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        check("read back", read, why);
+        check("at the saved step, three to undo and three to redo", r.Index() == 3 && r.SavedIndex() == 3 && r.Size() == 7 && !r.IsDirty(),
+            std::to_string(r.Index()) + " / " + std::to_string(r.Size()));
+        bool same = read, labelsOk = read;
+        if (read) {
+            while (r.CanUndo()) r.Undo(m_Scene, &res);
+            for (size_t i = 0; i < keys.size(); i++) {
+                if (EditorHistory::MakeKey(m_Scene, res) != keys[i]) { same = false; LOG_WARN("history_test: state {} differs", i); }
+                if (i > 0 && r.UndoLabel() != labels[i]) { labelsOk = false; LOG_WARN("history_test: label {} '{}' vs '{}'", i, r.UndoLabel(), labels[i]); }
+                if (r.CanRedo()) r.Redo(m_Scene, &res);
+            }
+        }
+        check("every state the same as before (undo all, redo all)", same);
+        check("labels kept", labelsOk, labels.size() > 4 ? labels[4] : "");
+        if (read) {   // after redoing everything: the child was added and deleted, the box renamed
+            const entt::entity box = m_Scene.FindByID(boxId);
+            check("the last state: the renamed lamp, no child", box != entt::null && m_Scene.Registry().get<TagComponent>(box).Tag == "History Lamp"
+                && m_Scene.GetChildren(box).empty() && m_Scene.Registry().all_of<PointLightComponent>(box));
+            r.Undo(m_Scene, &res);
+            const entt::entity box2 = m_Scene.FindByID(boxId);
+            check("one undo brings the child back", box2 != entt::null && m_Scene.GetChildren(box2).size() == 1);
+            check("a new edit after undo drops the redo steps", [&] {
+                m_Scene.Registry().get<TransformComponent>(box2).Position.y = 7.0f;
+                r.Track(m_Scene, box2, res);
+                return !r.CanRedo();
+            }());
+        }
+        LOG_INFO("history_test: written in {:.0f} ms, read in {:.0f} ms", writeMs, readMs);
+        std::error_code ec;
+        std::filesystem::remove(std::filesystem::u8path(path), ec);
+        // The editor as it was: the box gone, its own history fresh
+        if (entt::entity e = m_Scene.FindByID(boxId); e != entt::null) m_Scene.DestroyEntity(Entity(e, &m_Scene));
+        m_Selected = entt::null;
+        m_Selection.clear();
+        m_History.Reset(m_Scene, m_Selected, res);
+    }
+
+    // Test hook MDB_MULTI_EDIT_TEST=1 (Scripts/multi_edit_test.lua): what the Inspector copies to the other selected objects
+    // (InspectorValues / JsonDelta / ApplyInspectorDelta, as DrawInspectorPanel uses them) on three lamps, one without a mesh
+    void RunMultiEditSelfTest() {
+        using namespace Engine;
+        auto check = [](const std::string& name, bool ok, const std::string& detail = "") {
+            LOG_INFO("multi_edit_test: {} {}{}", ok ? "PASS" : "FAIL", name, detail.empty() ? "" : "  (" + detail + ")");
+        };
+        auto make = [&](const char* name, glm::vec3 pos, bool mesh) {
+            Entity x = m_Scene.CreateEntity(name);
+            x.Get<TransformComponent>().Position = pos;
+            if (mesh) x.Add<MeshRendererComponent>().Geometry = m_Cube;
+            x.Add<PointLightComponent>().Intensity = 1.0f + pos.x;
+            return x;
+        };
+        Entity a = make("Multi A", glm::vec3(1, 0, 5), true), b = make("Multi B", glm::vec3(2, 0.5f, 6), true), c = make("Multi C", glm::vec3(3, 1, 7), false);
+        auto edit = [&](const std::function<void()>& change) {      // the Inspector's step: a = active
+            const nlohmann::json before = InspectorValues(a);
+            change();
+            const nlohmann::json delta = JsonDelta(before, InspectorValues(a));
+            int n = 0;
+            for (Entity o : { b, c }) n += ApplyInspectorDelta(o, delta) ? 1 : 0;
+            return n;
+        };
+        auto pos = [](Entity x) { return x.Get<TransformComponent>().Position; };
+        int n = edit([&] { a.Get<TransformComponent>().Position.y = 4.0f; });
+        check("Y moved on all, X and Z each their own", n == 2 && pos(b) == glm::vec3(2, 4, 6) && pos(c) == glm::vec3(3, 4, 7));
+        n = edit([&] { a.Get<PointLightComponent>().Intensity = 9.0f; });
+        check("a component value on all", n == 2 && b.Get<PointLightComponent>().Intensity == 9.0f && c.Get<PointLightComponent>().Intensity == 9.0f);
+        b.Get<PointLightComponent>().Color = glm::vec3(1, 0, 0);
+        n = edit([&] { a.Get<PointLightComponent>().Range = 6.0f; });
+        check("only the changed field (b keeps its colour)", b.Get<PointLightComponent>().Range == 6.0f && b.Get<PointLightComponent>().Color == glm::vec3(1, 0, 0));
+        n = edit([&] { a.Get<MeshRendererComponent>().CastShadows = false; });
+        check("a component one of them lacks: left alone there", n == 1 && !b.Get<MeshRendererComponent>().CastShadows && !c.Has<MeshRendererComponent>());
+        n = edit([&] { a.Add<SpinComponent>().Speed = glm::vec3(0, 2.5f, 0); });
+        check("a component added on all", n == 2 && b.Has<SpinComponent>() && c.Has<SpinComponent>() && c.Get<SpinComponent>().Speed.y == 2.5f);
+        c.Get<SpinComponent>().Speed = glm::vec3(7.0f);
+        n = edit([&] { a.Get<SpinComponent>().Speed.y = 3.0f; });
+        check("then edited on all (only Y: c keeps its X and Z)", b.Get<SpinComponent>().Speed == glm::vec3(0, 3, 0) && c.Get<SpinComponent>().Speed == glm::vec3(7, 3, 7));
+        n = edit([&] { a.Remove<SpinComponent>(); });
+        check("a component removed from all, the others kept", n == 2 && !b.Has<SpinComponent>() && !c.Has<SpinComponent>()
+            && b.Has<MeshRendererComponent>() && c.Has<PointLightComponent>() && c.Get<PointLightComponent>().Intensity == 9.0f);
+        n = edit([&] { a.Get<TagComponent>().Tag = "Lamp"; });
+        check("a name for all", b.Get<TagComponent>().Tag == "Lamp" && c.Get<TagComponent>().Tag == "Lamp");
+        n = edit([] {});
+        check("no change, nothing copied", n == 0);
+        m_Selection = { b.GetHandle(), c.GetHandle(), a.GetHandle() };
+        m_MixedAge = 0;
+        UpdateMixedFields();
+        auto has = [](const std::vector<std::string>& v, const char* s) { return std::find(v.begin(), v.end(), s) != v.end(); };
+        check("different values listed", has(m_MixedFields, "transform.position") && has(m_MixedFields, "pointLight.color")
+            && !has(m_MixedFields, "pointLight.intensity"), [&] { std::string s; for (auto& f : m_MixedFields) s += f + " "; return s; }());
+        check("components not on all listed", has(m_PartlyShared, "meshRenderer"));
+        for (Entity x : { a, b, c }) m_Scene.DestroyEntity(x);
+        m_Selection.clear();
+        m_Selected = entt::null;
+        m_History.Reset(m_Scene, m_Selected, m_Resources->Registry());
+    }
+
+    // Test hook MDB_EDITOR_QOL_TEST=1 (Scripts/editor_qol_test.lua): the Sequencer's curves, prefab mode's studio light and the
+    // Assets panel's thumbnails. Runs over frames (thumbnails are drawn one a frame): Start now, Step every Edit frame.
+    int m_QolFrame = -1;
+    int m_QolPassed = 0, m_QolFailed = 0;
+    const std::vector<std::string> kQolThumbs = { "Models/Fox.glb", "Materials/gold.mat", "Prefabs/coin.json" };
+    void QolCheck(const std::string& name, bool ok, const std::string& detail = "") {
+        (ok ? m_QolPassed : m_QolFailed)++;
+        LOG_INFO("editor_qol_test: {} {}{}", ok ? "PASS" : "FAIL", name, detail.empty() ? "" : "  (" + detail + ")");
+    }
+    void StartQolTest() {
+        using namespace Engine;
+        // Curves: a track with three keys, Y up then down, a turn past 180 degrees
+        Sequence& seq = m_Sequencer.Seq();
+        m_Sequencer.Discard();
+        SeqTrack tr;
+        tr.Kind = SeqTrackKind::Transform;
+        tr.Target = "Floor";
+        tr.Spline = false;
+        for (int i = 0; i < 3; i++) {
+            SeqKey k;
+            k.Time = i * 1.0f;
+            k.Ease = SeqEase::Linear;
+            k.Position = glm::vec3(i, i == 1 ? 2.0f : 0.0f, 0);
+            k.Rotation = glm::vec3(0, 150.0f + 30.0f * i, 0);   // 150, 180, 210
+            tr.Keys.push_back(k);
+        }
+        seq.Tracks.push_back(tr);
+        seq.Length = 2.0f;
+        const SeqTrack& t0 = seq.Tracks[0];
+        QolCheck("curves: a value between keys (linear)", std::fabs(SequenceEditor::CurveValue(t0, 0.5f, 1, 0.0f) - 1.0f) < 1e-3f,
+            std::to_string(SequenceEditor::CurveValue(t0, 0.5f, 1, 0.0f)));
+        glm::vec3 prevE(0.0f, 150.0f, 0.0f);
+        float worst = 0.0f, last = 0.0f;
+        for (int i = 0; i <= 40; i++) {
+            const glm::vec3 e = SequenceEditor::CurveRotation(t0, 2.0f * i / 40, prevE);
+            worst = std::max({ worst, std::fabs(e.y - prevE.y), std::fabs(e.x - prevE.x), std::fabs(e.z - prevE.z) });
+            prevE = e;
+            last = e.y;
+        }
+        QolCheck("curves: a turn past 180 degrees has no jump", worst < 5.0f && std::fabs(last - 210.0f) < 0.5f,
+            "largest step " + std::to_string(worst) + ", ends at " + std::to_string(last));
+        m_Sequencer.SetCurveView(true);
+        m_Sequencer.SetSelection(0, 1);
+        const bool set = m_Sequencer.SetKeyChannel(0, 1, 1, 3.5f);
+        QolCheck("curves: dragging a key's value changes the key", set && seq.Tracks[0].Keys[1].Position.y == 3.5f
+            && std::fabs(SequenceEditor::CurveValue(seq.Tracks[0], 1.0f, 1, 0.0f) - 3.5f) < 1e-3f);
+        QolCheck("curves: not on a key that isn't there", !m_Sequencer.SetKeyChannel(0, 9, 1, 1.0f) && !m_Sequencer.SetKeyChannel(0, 1, 12, 1.0f));
+        m_Sequencer.Discard();
+        m_Sequencer.SetCurveView(false);
+
+        // Studio light: a scene with no Directional Light gets one only when asked
+        {
+            Scene s;
+            glm::vec3 dir, color;
+            const bool none = !s.SunLight(dir, color);
+            s.StudioLight.On = true;
+            const bool lit = s.SunLight(dir, color) && color.r > 1.0f && dir.y < -0.5f;
+            Entity sun = s.CreateEntity("Sun");
+            sun.Add<DirectionalLightComponent>().Intensity = 0.5f;
+            glm::vec3 c2;
+            s.SunLight(dir, c2);
+            QolCheck("studio light: none unless asked, on when asked, a real sun wins", none && lit && c2.r <= 0.51f);
+        }
+        // Thumbnails: forget the cached pictures of the test assets, then ask for them
+        for (const auto& p : kQolThumbs) {
+            std::error_code ec;
+            std::filesystem::remove(std::filesystem::u8path(m_Thumbs.CacheFile(p)), ec);
+            m_Thumbs.Get(p);
+        }
+        QolCheck("thumbnails: a scene file and a script get none", !AssetThumbnails::Supports("Scenes/demo.json") && !AssetThumbnails::Supports("Scripts/wander.lua")
+            && AssetThumbnails::Supports("Prefabs/coin.json") && AssetThumbnails::Supports("Materials/gold.mat"));
+        m_QolFrame = 0;
+    }
+    void StepQolTest() {
+        if (m_QolFrame < 0) return;
+        m_QolFrame++;
+        int have = 0;
+        for (const auto& p : kQolThumbs) have += m_Thumbs.Get(p) ? 1 : 0;
+        if (m_QolFrame == 1) return;
+        static int made = 0;
+        if (have == (int)kQolThumbs.size() && made == 0) {
+            made = m_QolFrame;
+            QolCheck("thumbnails: all three drawn, one a frame", m_Thumbs.Made() >= 3, std::to_string(m_Thumbs.Made()) + " drawn in " + std::to_string(m_QolFrame) + " frames");
+            float gold[3] = {}, fox[3] = {};
+            const bool g = m_Thumbs.Mean("Materials/gold.mat", gold), f = m_Thumbs.Mean("Models/Fox.glb", fox);
+            QolCheck("thumbnails: the gold material looks golden (red over blue)", g && gold[0] > gold[2] * 1.15f,
+                std::to_string(gold[0]) + " " + std::to_string(gold[1]) + " " + std::to_string(gold[2]));
+            QolCheck("thumbnails: pictures differ", f && std::fabs(fox[0] - gold[0]) + std::fabs(fox[2] - gold[2]) > 0.01f);
+            bool files = true;
+            for (const auto& p : kQolThumbs) files = files && std::filesystem::exists(std::filesystem::u8path(m_Thumbs.CacheFile(p)));
+            QolCheck("thumbnails: kept in Library/Thumbnails", files);
+            m_Thumbs.Clear();                       // as the next start: read back, not drawn
+            for (const auto& p : kQolThumbs) m_Thumbs.Get(p);
+            return;
+        }
+        if (made > 0 && have == (int)kQolThumbs.size()) {
+            QolCheck("thumbnails: read back from the cache, none drawn again", m_Thumbs.Loaded() >= 3 && m_Thumbs.Made() == 3,
+                std::to_string(m_Thumbs.Loaded()) + " read, " + std::to_string(m_Thumbs.Made()) + " drawn");
+            float gold[3] = {};
+            QolCheck("thumbnails: the cached picture is the same", m_Thumbs.Mean("Materials/gold.mat", gold) && gold[0] > gold[2] * 1.15f);
+            m_QolFrame = -1;
+            LOG_INFO("editor_qol_test: {} passed, {} failed", m_QolPassed, m_QolFailed);
+            return;
+        }
+        if (m_QolFrame > 600) {
+            QolCheck("thumbnails made in time", false, std::to_string(have) + " of 3, pending " + std::to_string(m_Thumbs.Pending()));
+            m_QolFrame = -1;
+            LOG_INFO("editor_qol_test: {} passed, {} failed", m_QolPassed, m_QolFailed);
+        }
+    }
+
     void RunRefactorSelfTest() {
         int pass = 0, fail = 0;
         auto check = [&](bool ok, const std::string& name) {
@@ -6783,6 +7133,132 @@ private:
         m_FocusInspector = true;           // the Inspector tab in front of Scene Settings
     }
 
+    // ------------------------------------------------------------ editing several objects in the Inspector
+    // The Inspector draws the active entity. With more than one selected, its values before and after drawing are compared
+    // (as JSON: name, transform, components) and what changed is copied to every other selected entity: only the fields
+    // that changed (a vector's single changed number: moving one in Y moves all in Y, each keeping its X and Z), a component
+    // added is added where it is missing, one removed is removed. Others without the component are left alone.
+    nlohmann::json InspectorValues(Engine::Entity e) {
+        nlohmann::json j = Engine::ComponentsToJson(e, m_Resources->Registry());
+        j["$name"] = e.Get<Engine::TagComponent>().Tag;
+        j["$transform"] = Engine::TransformToJson(e.Get<Engine::TransformComponent>());
+        return j;
+    }
+    // What changed from a to b: { "$set": v } / { "$idx": { "i": v } } (a number in an array of numbers) /
+    // { "$sub": { key: delta, ... } } with { "$add": v } / { "$remove": true } for keys; null if nothing
+    static nlohmann::json JsonDelta(const nlohmann::json& a, const nlohmann::json& b) {
+        using json = nlohmann::json;
+        if (a == b) return nullptr;
+        if (a.is_object() && b.is_object()) {
+            json sub = json::object();
+            for (auto it = b.begin(); it != b.end(); ++it) {
+                if (!a.contains(it.key())) sub[it.key()] = json{ { "$add", it.value() } };
+                else if (json d = JsonDelta(a[it.key()], it.value()); !d.is_null()) sub[it.key()] = std::move(d);
+            }
+            for (auto it = a.begin(); it != a.end(); ++it)
+                if (!b.contains(it.key())) sub[it.key()] = json{ { "$remove", true } };
+            return json{ { "$sub", std::move(sub) } };
+        }
+        if (a.is_array() && b.is_array() && a.size() == b.size() &&
+            std::all_of(a.begin(), a.end(), [](const json& v) { return v.is_number(); }) &&
+            std::all_of(b.begin(), b.end(), [](const json& v) { return v.is_number(); })) {
+            json idx = json::object();
+            for (size_t i = 0; i < a.size(); i++) if (a[i] != b[i]) idx[std::to_string(i)] = b[i];
+            return json{ { "$idx", std::move(idx) } };
+        }
+        return json{ { "$set", b } };
+    }
+    static void ApplyJsonDelta(nlohmann::json& target, const nlohmann::json& d) {
+        if (auto s = d.find("$set"); s != d.end()) { target = *s; return; }
+        if (auto ix = d.find("$idx"); ix != d.end()) {
+            if (!target.is_array()) return;
+            for (auto it = ix->begin(); it != ix->end(); ++it) {
+                const size_t i = (size_t)std::stoul(it.key());
+                if (i < target.size()) target[i] = it.value();
+            }
+            return;
+        }
+        if (auto sub = d.find("$sub"); sub != d.end() && target.is_object()) {
+            for (auto it = sub->begin(); it != sub->end(); ++it) {
+                const auto& kd = it.value();
+                if (auto add = kd.find("$add"); add != kd.end()) { if (!target.contains(it.key())) target[it.key()] = *add; }
+                else if (kd.contains("$remove")) target.erase(it.key());
+                else if (target.contains(it.key())) ApplyJsonDelta(target[it.key()], kd);
+            }
+        }
+    }
+    // Copy the change `delta` (from the active entity) to `other`; returns true if it changed anything
+    bool ApplyInspectorDelta(Engine::Entity other, const nlohmann::json& delta) {
+        using namespace Engine;
+        const nlohmann::json was = InspectorValues(other);
+        nlohmann::json now = was;
+        ApplyJsonDelta(now, delta);
+        if (now == was) return false;
+        const auto reg = m_Resources->Registry();
+        if (now.value("$name", std::string()) != was.value("$name", std::string())) other.Get<TagComponent>().Tag = now["$name"];
+        if (now["$transform"] != was["$transform"]) TransformFromJson(now["$transform"], other.Get<TransformComponent>());
+        nlohmann::json comps = now;
+        comps.erase("$name");
+        comps.erase("$transform");
+        bool removed = false;
+        for (auto it = was.begin(); it != was.end(); ++it)
+            if (it.key()[0] != '$' && !comps.contains(it.key())) removed = true;
+        if (removed) {
+            // A component went: there is no removal by name, so the entity's components are made again from the rest.
+            // Not on a terrain (its unsaved sculpting would be read back from the file).
+            if (other.Has<TerrainComponent>() && comps.contains("terrain")) {
+                LOG_WARN("{}: not removed there (a terrain keeps its components while several are edited)", other.Get<TagComponent>().Tag);
+                return false;
+            }
+            ClearComponents(other);
+            ComponentsFromJson(comps, other, reg);
+            return true;
+        }
+        for (auto it = comps.begin(); it != comps.end(); ++it) {
+            auto w = was.find(it.key());
+            if (w != was.end() && *w == it.value()) continue;
+            if (it.key() == "terrain" && other.Has<TerrainComponent>()) continue;   // its data stays its own
+            ComponentsFromJson(nlohmann::json{ { it.key(), it.value() } }, other, reg);   // that component, made again
+        }
+        return true;
+    }
+    // Fields whose values differ between the selected entities ("transform.position", "pointLight.intensity"), and
+    // components only some of them have; worked out every 15 frames for the first 64 selected
+    std::vector<std::string> m_MixedFields, m_PartlyShared;
+    int m_MixedAge = 0;
+    void UpdateMixedFields() {
+        using namespace Engine;
+        if (m_MixedAge-- > 0) return;
+        m_MixedAge = 15;
+        m_MixedFields.clear();
+        m_PartlyShared.clear();
+        std::vector<nlohmann::json> vals;
+        for (entt::entity h : m_Selection) {
+            if (!m_Scene.Registry().valid(h)) continue;
+            vals.push_back(InspectorValues(Entity(h, &m_Scene)));
+            if (vals.size() >= 64) break;
+        }
+        if (vals.size() < 2) return;
+        std::set<std::string> keys;
+        for (const auto& v : vals) for (auto it = v.begin(); it != v.end(); ++it) keys.insert(it.key());
+        for (const std::string& k : keys) {
+            size_t have = 0;
+            for (const auto& v : vals) have += v.contains(k);
+            if (k == "$name") { bool same = true; for (const auto& v : vals) same = same && v[k] == vals[0][k]; if (!same) m_MixedFields.push_back("name"); continue; }
+            if (have < vals.size()) { m_PartlyShared.push_back(k); continue; }
+            const nlohmann::json& first = vals[0][k];
+            if (!first.is_object()) { for (const auto& v : vals) if (v[k] != first) { m_MixedFields.push_back(k); break; } continue; }
+            std::set<std::string> fields;
+            for (const auto& v : vals) for (auto it = v[k].begin(); it != v[k].end(); ++it) fields.insert(it.key());
+            for (const std::string& f : fields)
+                for (const auto& v : vals)
+                    if (!v[k].contains(f) || !first.contains(f) || v[k][f] != first[f]) {
+                        m_MixedFields.push_back((k == "$transform" ? std::string("transform") : k) + "." + f);
+                        break;
+                    }
+        }
+    }
+
     void DrawInspectorPanel() {
         using namespace Engine;
         ImGui::SetNextWindowPos(ImVec2(940, 10), ImGuiCond_FirstUseEver);
@@ -6817,12 +7293,26 @@ private:
         Entity e(m_Selected, &m_Scene);
         bool deleteRequested = false;
 
-        if (m_Selection.size() > 1) {    // the Inspector edits one entity: the active one (last picked)
-            ImGui::TextColored(ImVec4(1.0f, 0.65f, 0.3f, 1.0f), "%zu objects selected", m_Selection.size());
+        // Several selected: the fields show the active one (last picked); a change is copied to the others
+        nlohmann::json multiBefore;
+        if (m_Selection.size() > 1) {
+            multiBefore = InspectorValues(e);
+            UpdateMixedFields();
+            ImGui::TextColored(ImVec4(1.0f, 0.65f, 0.3f, 1.0f), "Editing %zu objects", m_Selection.size());
             ImGui::SameLine();
-            ImGui::TextDisabled("(showing the active one)");
-            ImGui::SetItemTooltip("Move, rotate, scale, delete, duplicate, group and re-parent act on all of them.\n"
-                                  "The fields below edit only this one. Ctrl+click it to deselect it.");
+            ImGui::TextDisabled("(values shown: %s)", e.Get<TagComponent>().Tag.c_str());
+            ImGui::SetItemTooltip("A field you change here changes on every selected object that has it\n"
+                                  "(only that field: moving them in Y keeps each one's X and Z).\n"
+                                  "Components added or removed here are added to / removed from all of them.\n"
+                                  "Ctrl+click an object to deselect it.");
+            auto list = [](const std::vector<std::string>& v) {
+                std::string s;
+                for (size_t i = 0; i < v.size() && i < 8; i++) s += (i ? ", " : "") + v[i];
+                if (v.size() > 8) s += ", ...";
+                return s;
+            };
+            if (!m_MixedFields.empty()) ImGui::TextDisabled("Different values: %s", list(m_MixedFields).c_str());
+            if (!m_PartlyShared.empty()) ImGui::TextDisabled("Not on all of them: %s", list(m_PartlyShared).c_str());
         }
 
         // Name
@@ -8819,6 +9309,17 @@ private:
 
         endInspector();
 
+        if (!multiBefore.is_null() && !deleteRequested && m_Scene.Registry().valid(e.GetHandle())) {
+            const nlohmann::json after = InspectorValues(e);
+            if (after != multiBefore) {
+                const nlohmann::json delta = JsonDelta(multiBefore, after);
+                int changed = 0;
+                for (entt::entity h : m_Selection)
+                    if (h != e.GetHandle() && m_Scene.Registry().valid(h) && ApplyInspectorDelta(Entity(h, &m_Scene), delta)) changed++;
+                if (changed) m_MixedAge = 0;
+            }
+        }
+
         // Delete after the UI is built so we never destroy something mid-draw
         if (deleteRequested) {
             m_Scene.DestroyEntity(e);
@@ -8964,6 +9465,10 @@ private:
     std::vector<entt::entity> m_Selection;             // every selected entity, m_Selected last (see SyncSelection)
     std::mt19937 m_Rng{ std::random_device{}() };
     std::string m_SceneFile = "scene.json";      // in Assets/Scenes
+    std::string m_HistoryFor;                    // the scene file the undo history belongs to ("" = none: built, new)
+    bool m_StageStudioLight = true;              // prefab mode: Scene::StudioLight on (the prefab bar's checkbox)
+    int m_FocusAssetsLater = 0;                  // MDB_ASSETS_FOLDER: bring the Assets tab to the front a few frames in
+    int m_FloatSequencer = 0;                    // MDB_SEQUENCE_FLOAT: frames left holding the Sequencer as a big floating window
     std::string m_PendingSceneLoad;              // queued Load: applied at the start of OnUpdate
     char m_SaveAsName[64] = {};
 
@@ -9018,6 +9523,7 @@ private:
     bool  m_ShowGrassBlockers = true;     // Viewport > View > Grass Blockers: their outlines
     AssetBrowser m_Assets{ Projects::Current().AssetDir() };   // the Assets panel
     ModelPreview m_Preview{ Projects::EngineDir(), Projects::Current().AssetDir() };   // Inspector: the model file selected in Assets
+    AssetThumbnails m_Thumbs{ Projects::EngineDir(), Projects::Current().AssetDir(), Projects::Current().Root + "Library/Thumbnails/" };
     std::string m_PreviewSource;          // the Assets selection the preview last followed
     bool  m_ShowAssets = true;
     DialogueEditor m_Dialogue{ Projects::Current().AssetDir() };   // the Dialogue Editor window (Window menu, or a dialogue in Assets)

@@ -135,6 +135,15 @@ namespace Engine {
         enum class RenderPass { Opaque, Transparent, Selected, TransparentDepth };
         // The first sun's direction (the way its light travels) and colour x intensity; false = none
         bool SunLight(glm::vec3& dir, glm::vec3& color);
+        // A sun for a scene with no Directional Light (the editor's prefab mode turns it on, so a prefab isn't lit only by
+        // the sky); runtime, never saved. Direction = the way the light travels.
+        struct StudioLightSettings {
+            bool On = false;
+            glm::vec3 Direction{ -0.45f, -0.75f, -0.5f };
+            glm::vec3 Color{ 1.0f, 0.96f, 0.9f };
+            float Intensity = 3.0f;
+            bool Shadows = true;
+        } StudioLight;
         void Render(const Camera& camera, Shader& shader, const DrawList& list, const ShadowContext* shadows = nullptr,
             const Environment* env = nullptr, RenderPass pass = RenderPass::Opaque);
 

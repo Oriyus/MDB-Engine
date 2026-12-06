@@ -377,6 +377,23 @@ void AssetBrowser::DrawIcon(ImDrawList* dl, const ImVec2& mn, const ImVec2& mx, 
             return;
         }
     }
+    if (e.Type == Kind::Model || e.Type == Kind::Material || e.Type == Kind::Prefab) {
+        // A picture of it (AssetThumbnails), square in the middle, with its type badge in a corner
+        if (const uint32_t tex = thumbnail ? thumbnail(e.Path) : 0) {
+            const float s = std::min(w, h);
+            const ImVec2 a(mn.x + (w - s) * 0.5f, mn.y + (h - s) * 0.5f), b(a.x + s, a.y + s);
+            dl->AddImageRounded((ImTextureID)(intptr_t)tex, a, b, ImVec2(0, 1), ImVec2(1, 0), IM_COL32_WHITE, 4.0f);
+            dl->AddRect(a, b, IM_COL32(0, 0, 0, 120), 4.0f);
+            const KindStyle st = StyleOf(e.Type, e.Name);
+            const ImVec2 ts = ImGui::CalcTextSize(st.Label);
+            const ImVec2 bmn(b.x - ts.x - 8.0f, b.y - ts.y - 4.0f);
+            if (ts.x + 8.0f < s * 0.8f) {
+                dl->AddRectFilled(bmn, ImVec2(b.x - 2.0f, b.y - 2.0f), st.Color, 3.0f);
+                dl->AddText(ImVec2(bmn.x + 3.0f, bmn.y + 1.0f), IM_COL32(255, 255, 255, 240), st.Label);
+            }
+            return;
+        }
+    }
     // A document with a folded corner and a coloured type badge
     const KindStyle st = StyleOf(e.Type, e.Name);
     const float fold = w * 0.22f;
