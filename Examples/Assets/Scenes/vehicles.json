@@ -31,7 +31,7 @@
         { "position": [-0.8, -0.3, 1.4], "radius": 0.36, "width": 0.26, "suspension": [0.1, 0.4], "steer": true, "drive": false, "visual": 7601000000000000102 },
         { "position": [0.8, -0.3, -1.4], "radius": 0.36, "width": 0.26, "suspension": [0.1, 0.4], "handbrake": true, "visual": 7601000000000000103 },
         { "position": [-0.8, -0.3, -1.4], "radius": 0.36, "width": 0.26, "suspension": [0.1, 0.4], "handbrake": true, "visual": 7601000000000000104 } ],
-        "engineTorque": 650, "maxSteer": 35 } },
+        "engineTorque": 650, "maxSteer": 35, "engineSound": "Sounds/engine_loop.wav", "skidSound": "Sounds/tyre_skid.wav" } },
     { "id": 7601000000000000101, "name": "Wheel 1", "parent": 7601000000000000100, "transform": { "position": [0.8, -0.55, 1.4], "rotation": [0, 0, 1.5708], "scale": [0.72, 0.26, 0.72] }, "meshRenderer": { "localOffset": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1], "geometry": "cylinder", "overrides": { "color": [0.08, 0.08, 0.09] } } },
     { "id": 7601000000000000102, "name": "Wheel 2", "parent": 7601000000000000100, "transform": { "position": [-0.8, -0.55, 1.4], "rotation": [0, 0, 1.5708], "scale": [0.72, 0.26, 0.72] }, "meshRenderer": { "localOffset": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1], "geometry": "cylinder", "overrides": { "color": [0.08, 0.08, 0.09] } } },
     { "id": 7601000000000000103, "name": "Wheel 3", "parent": 7601000000000000100, "transform": { "position": [0.8, -0.55, -1.4], "rotation": [0, 0, 1.5708], "scale": [0.72, 0.26, 0.72] }, "meshRenderer": { "localOffset": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1], "geometry": "cylinder", "overrides": { "color": [0.08, 0.08, 0.09] } } },

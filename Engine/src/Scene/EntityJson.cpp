@@ -284,6 +284,12 @@ namespace Engine {
             opt("grip", v.Grip, dv.Grip);
             opt("antiRoll", v.AntiRoll, dv.AntiRoll);
             opt("maxTilt", v.MaxTilt, dv.MaxTilt);
+            if (!v.EngineSound.empty()) jv["engineSound"] = v.EngineSound;
+            if (!v.SkidSound.empty()) jv["skidSound"] = v.SkidSound;
+            opt("engineVolume", v.EngineVolume, dv.EngineVolume);
+            opt("idlePitch", v.IdlePitch, dv.IdlePitch);
+            opt("maxPitch", v.MaxPitch, dv.MaxPitch);
+            opt("skidVolume", v.SkidVolume, dv.SkidVolume);
             j["vehicle"] = jv;
         }
         if (e.Has<ClothComponent>()) {
@@ -501,6 +507,7 @@ namespace Engine {
             if (a.Bus != AudioBus::SFX) j["audio"]["bus"] = AudioBusName(a.Bus);   // only when set (no new prefab overrides)
             if (a.Occlusion != 1.0f) j["audio"]["occlusion"] = a.Occlusion;
             if (a.Reverb != 1.0f) j["audio"]["reverb"] = a.Reverb;
+            if (!a.Around) j["audio"]["around"] = false;
         }
         return j;
     }
@@ -898,6 +905,12 @@ namespace Engine {
             v.Grip = jv.value("grip", v.Grip);
             v.AntiRoll = jv.value("antiRoll", v.AntiRoll);
             v.MaxTilt = jv.value("maxTilt", v.MaxTilt);
+            v.EngineSound = jv.value("engineSound", std::string());
+            v.SkidSound = jv.value("skidSound", std::string());
+            v.EngineVolume = jv.value("engineVolume", v.EngineVolume);
+            v.IdlePitch = jv.value("idlePitch", v.IdlePitch);
+            v.MaxPitch = jv.value("maxPitch", v.MaxPitch);
+            v.SkidVolume = jv.value("skidVolume", v.SkidVolume);
             e.Add<VehicleComponent>(v);
         }
         if (j.contains("trail") && j["trail"].is_object()) {
@@ -1214,6 +1227,7 @@ namespace Engine {
             s.MaxDistance = ja.value("maxDistance", 25.0f);
             s.Occlusion = std::clamp(ja.value("occlusion", 1.0f), 0.0f, 1.0f);
             s.Reverb = std::clamp(ja.value("reverb", 1.0f), 0.0f, 1.0f);
+            s.Around = ja.value("around", true);
             if (const std::string bus = ja.value("bus", std::string()); !bus.empty() && !AudioBusFromName(bus, s.Bus))
                 ENGINE_WARN("Unknown audio bus '{}' (sfx, music, voice, ui, ambience)", bus);
             e.Add<AudioSourceComponent>(s);

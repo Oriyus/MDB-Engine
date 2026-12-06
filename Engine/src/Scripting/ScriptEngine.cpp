@@ -308,6 +308,7 @@ namespace Engine {
         struct QueuedEvent { std::string Name; sol::object Data; };
         std::vector<QueuedEvent> Events;                  // events.emit, delivered after this frame's on_update
         void DispatchEvents();
+        void BindMusic(sol::state& lua);
         void LoadLibraries();
         // ---- cinematic sequences (Runtime/Sequence, Lua sequence.*)
         SequencePlayer Sequences;
@@ -1198,7 +1199,8 @@ namespace Engine {
                 VehicleComponent v;
                 if (opts) {
                     static const std::set<std::string> known = { "wheels", "max_steer", "engine_torque", "max_rpm", "brake_torque",
-                                                                 "handbrake_torque", "grip", "anti_roll", "max_tilt" };
+                                                                 "handbrake_torque", "grip", "anti_roll", "max_tilt",
+                                                                 "engine_sound", "skid_sound", "engine_volume", "idle_pitch", "max_pitch", "skid_volume" };
                     for (auto& [k, val] : *opts)
                         if (!k.is<std::string>() || !known.count(k.as<std::string>()))
                             throw std::runtime_error("add_vehicle: unknown key '" + (k.is<std::string>() ? k.as<std::string>() : std::string("?")) + "'");
@@ -1212,6 +1214,12 @@ namespace Engine {
                     v.Grip = std::max(opts->get<sol::optional<float>>("grip").value_or(v.Grip), 0.0f);
                     v.AntiRoll = std::max(opts->get<sol::optional<float>>("anti_roll").value_or(v.AntiRoll), 0.0f);
                     v.MaxTilt = std::clamp(opts->get<sol::optional<float>>("max_tilt").value_or(v.MaxTilt), 1.0f, 180.0f);
+                    v.EngineSound = opts->get<sol::optional<std::string>>("engine_sound").value_or("");
+                    v.SkidSound = opts->get<sol::optional<std::string>>("skid_sound").value_or("");
+                    v.EngineVolume = std::max(opts->get<sol::optional<float>>("engine_volume").value_or(v.EngineVolume), 0.0f);
+                    v.IdlePitch = std::clamp(opts->get<sol::optional<float>>("idle_pitch").value_or(v.IdlePitch), 0.05f, 8.0f);
+                    v.MaxPitch = std::clamp(opts->get<sol::optional<float>>("max_pitch").value_or(v.MaxPitch), 0.05f, 8.0f);
+                    v.SkidVolume = std::max(opts->get<sol::optional<float>>("skid_volume").value_or(v.SkidVolume), 0.0f);
                 }
                 e.Owner->Registry().emplace_or_replace<VehicleComponent>(e.Handle, v);
                 return VehicleRef{ e };
@@ -1750,6 +1758,7 @@ namespace Engine {
                     if (auto bus = opts->get<sol::optional<std::string>>("bus")) a.Bus = LuaAudioBus(*bus);
                     a.Occlusion = std::clamp(opts->get<sol::optional<float>>("occlusion").value_or(a.Occlusion), 0.0f, 1.0f);
                     a.Reverb = std::clamp(opts->get<sol::optional<float>>("reverb").value_or(a.Reverb), 0.0f, 1.0f);
+                    a.Around = opts->get<sol::optional<bool>>("around").value_or(a.Around);
                 }
                 e.Owner->Registry().emplace_or_replace<AudioSourceComponent>(e.Handle, a);
                 if (Audio && a.PlayOnStart) Audio->PlaySource(e.Handle);   // also restarts a replaced source
@@ -2900,6 +2909,38 @@ namespace Engine {
             return t;
         });
         audio.set_function("reverb_level", [this]() { return Audio ? Audio->ReverbLevel() : 0.0f; });
+        // The reverbs heard now, one per zone: { { zone (entity or nil), weight, wet, room, damping, echo_wet, echo_delay,
+        // echo_decay, level } }, largest weight first
+        audio.set_function("reverbs", [this](sol::this_state ts) {
+            sol::state_view L(ts);
+            sol::table list = L.create_table();
+            if (!Audio) return list;
+            auto slots = Audio->ReverbSlots();
+            std::stable_sort(slots.begin(), slots.end(), [](const AudioReverbSlot& a, const AudioReverbSlot& b) { return a.Weight > b.Weight; });
+            int n = 1;
+            for (const AudioReverbSlot& s : slots) {
+                sol::table t = L.create_table();
+                if (s.Zone != entt::null && ActiveScene && ActiveScene->Registry().valid(s.Zone)) t["zone"] = Wrap(s.Zone);
+                t["weight"] = s.Weight; t["wet"] = s.Wet; t["room"] = s.Room; t["damping"] = s.Damping;
+                t["echo_wet"] = s.EchoWet; t["echo_delay"] = s.EchoDelay; t["echo_decay"] = s.EchoDecay; t["level"] = s.Level;
+                list[n++] = t;
+            }
+            return list;
+        });
+        // How a source is heard: { around (round a corner), corner (vec3 or nil), length (path, m), direct (share of the
+        // straight rays blocked), bend (degrees), heard (where the voice is placed), occlusion }
+        audio.set_function("path", [this](const ScriptEntity& e, sol::this_state ts) {
+            sol::state_view L(ts);
+            sol::table t = L.create_table();
+            if (!Audio || !e.Valid()) return t;
+            const AudioSourcePath p = Audio->SourcePath(e.Handle);
+            t["around"] = p.Around;
+            if (p.Around) t["corner"] = p.Corner;
+            t["length"] = p.Length; t["direct"] = p.Direct; t["bend"] = p.Bend; t["heard"] = p.Heard;
+            t["occlusion"] = Audio->SourceOcclusion(e.Handle);
+            return t;
+        });
+        BindMusic(lua);
         auto soundOpts = [](const sol::optional<sol::table>& o, float& volume, float& pitch, AudioBus& bus) {
             volume = o ? o->get<sol::optional<float>>("volume").value_or(1.0f) : 1.0f;
             pitch = o ? o->get<sol::optional<float>>("pitch").value_or(1.0f) : 1.0f;
@@ -3444,6 +3485,9 @@ namespace Engine {
             "reverb", sol::property(
                 [](const AudioRef& a) { return a.E.Get<AudioSourceComponent>().Reverb; },
                 [](const AudioRef& a, float v) { a.E.Get<AudioSourceComponent>().Reverb = std::clamp(v, 0.0f, 1.0f); }),
+            "around", sol::property(
+                [](const AudioRef& a) { return a.E.Get<AudioSourceComponent>().Around; },
+                [](const AudioRef& a, bool v) { a.E.Get<AudioSourceComponent>().Around = v; }),
             "occluded", sol::readonly_property([this](const AudioRef& a) {   // how muffled it is now, 0..1
                 a.E.Get<AudioSourceComponent>();
                 return Audio ? Audio->SourceOcclusion(a.E.Handle) : 0.0f;
@@ -3657,6 +3701,24 @@ namespace Engine {
             MDB_VEH_FLOAT("grip", Grip, 0.0f, 100.0f),
             MDB_VEH_FLOAT("anti_roll", AntiRoll, 0.0f, 1e7f),
             MDB_VEH_FLOAT("max_tilt", MaxTilt, 1.0f, 180.0f),
+            MDB_VEH_FLOAT("engine_volume", EngineVolume, 0.0f, 10.0f),
+            MDB_VEH_FLOAT("idle_pitch", IdlePitch, 0.05f, 8.0f),
+            MDB_VEH_FLOAT("max_pitch", MaxPitch, 0.05f, 8.0f),
+            MDB_VEH_FLOAT("skid_volume", SkidVolume, 0.0f, 10.0f),
+            "engine_sound", sol::property([](const VehicleRef& v) { return v.E.Get<VehicleComponent>().EngineSound; },
+                                          [](const VehicleRef& v, const std::string& s) { v.E.Get<VehicleComponent>().EngineSound = s; }),
+            "skid_sound", sol::property([](const VehicleRef& v) { return v.E.Get<VehicleComponent>().SkidSound; },
+                                        [](const VehicleRef& v, const std::string& s) { v.E.Get<VehicleComponent>().SkidSound = s; }),
+            // what its sounds play at now: engine pitch and volume, the tyres' volume (0 without sounds / not driving)
+            "engine_pitch", sol::readonly_property([this](const VehicleRef& v) {
+                float p = 0, vol = 0, s = 0; v.E.Get<VehicleComponent>();
+                return Audio && Audio->VehicleSound(v.E.Handle, p, vol, s) ? p : 0.0f; }),
+            "engine_level", sol::readonly_property([this](const VehicleRef& v) {
+                float p = 0, vol = 0, s = 0; v.E.Get<VehicleComponent>();
+                return Audio && Audio->VehicleSound(v.E.Handle, p, vol, s) ? vol : 0.0f; }),
+            "skid_level", sol::readonly_property([this](const VehicleRef& v) {
+                float p = 0, vol = 0, s = 0; v.E.Get<VehicleComponent>();
+                return Audio && Audio->VehicleSound(v.E.Handle, p, vol, s) ? s : 0.0f; }),
             // a copy of the wheels ({ position, radius, ... }); assign a list to replace them
             "wheels", sol::property(
                 [this](const VehicleRef& v) {
@@ -7407,6 +7469,102 @@ namespace Engine {
     }
 
     // ---------------------------------------------------------------- ScriptEngine
+    // music.* (AudioEngine's music player). A bare name is Music/<name>.json.
+    void ScriptEngine::Impl::BindMusic(sol::state& lua) {
+        sol::table music = lua.create_named_table("music");
+        auto trackPath = [](const std::string& name) {
+            if (name.find('/') == std::string::npos && name.find('.') == std::string::npos) return "Music/" + name + ".json";
+            return name;
+        };
+        auto syncOf = [](const std::string& s) {
+            if (s == "now") return MusicSync::Now;
+            if (s == "beat") return MusicSync::Beat;
+            if (s == "bar") return MusicSync::Bar;
+            if (s == "end") return MusicSync::End;
+            throw std::runtime_error("music: unknown sync '" + s + "' (now, beat, bar, end)");
+        };
+        auto checkKeys = [](const sol::table& t, std::initializer_list<const char*> keys, const char* fn) {
+            for (auto& [k, v] : t) {
+                bool ok = false;
+                if (k.is<std::string>()) for (const char* n : keys) if (k.as<std::string>() == n) ok = true;
+                if (!ok) throw std::runtime_error(std::string(fn) + ": unknown key '" + (k.is<std::string>() ? k.as<std::string>() : std::string("?")) + "'");
+            }
+        };
+        // music.play(track, { fade = 1, sync = "bar" | "beat" | "now" | "end", volume = 1, intensity }) -> ok, error
+        music.set_function("play", [this, trackPath, syncOf, checkKeys](const std::string& track, sol::optional<sol::table> opts) {
+            MusicPlayOptions o;
+            if (opts) {
+                checkKeys(*opts, { "fade", "sync", "volume", "intensity" }, "music.play");
+                o.Fade = std::max(opts->get<sol::optional<float>>("fade").value_or(o.Fade), 0.0f);
+                if (auto s = opts->get<sol::optional<std::string>>("sync")) o.Sync = syncOf(*s);
+                o.Volume = std::max(opts->get<sol::optional<float>>("volume").value_or(o.Volume), 0.0f);
+                if (auto i = opts->get<sol::optional<float>>("intensity")) o.Intensity = std::clamp(*i, 0.0f, 1.0f);
+            }
+            std::string err;
+            const bool ok = Audio && Audio->PlayMusic(trackPath(track), o, &err);
+            if (!Audio) err = "no audio";
+            return std::make_tuple(ok, ok ? sol::optional<std::string>() : sol::optional<std::string>(err));
+        });
+        // music.stop({ fade = 1, sync = "now" })
+        music.set_function("stop", [this, syncOf, checkKeys](sol::optional<sol::table> opts) {
+            float fade = 1.0f;
+            MusicSync sync = MusicSync::Now;
+            if (opts) {
+                checkKeys(*opts, { "fade", "sync" }, "music.stop");
+                fade = std::max(opts->get<sol::optional<float>>("fade").value_or(fade), 0.0f);
+                if (auto s = opts->get<sol::optional<std::string>>("sync")) sync = syncOf(*s);
+            }
+            if (Audio) Audio->StopMusic(fade, sync);
+        });
+        // music.intensity([value [, seconds = 1]]) -> the intensity now (layers follow it over `seconds`)
+        music.set_function("intensity", [this](sol::optional<float> v, sol::optional<float> seconds) {
+            if (!Audio) return 0.0f;
+            if (v) Audio->SetMusicIntensity(*v, seconds.value_or(1.0f));
+            return Audio->GetMusicState().Intensity;
+        });
+        // music.layer(name, volume [, seconds = 1]) -> false if the track has no such layer
+        music.set_function("layer", [this](const std::string& name, float volume, sol::optional<float> seconds) {
+            return Audio && Audio->SetMusicLayer(name, volume, seconds.value_or(1.0f));
+        });
+        // music.stinger(sound, { sync = "beat", volume = 1 }) -> ok, error: a one-shot on the music bus, on the beat
+        music.set_function("stinger", [this, syncOf, checkKeys](const std::string& sound, sol::optional<sol::table> opts) {
+            MusicSync sync = MusicSync::Beat;
+            float volume = 1.0f;
+            if (opts) {
+                checkKeys(*opts, { "sync", "volume" }, "music.stinger");
+                if (auto s = opts->get<sol::optional<std::string>>("sync")) sync = syncOf(*s);
+                volume = std::max(opts->get<sol::optional<float>>("volume").value_or(volume), 0.0f);
+            }
+            std::string err;
+            const bool ok = Audio && Audio->PlayStinger(sound, sync, volume, &err);
+            if (!Audio) err = "no audio";
+            return std::make_tuple(ok, ok ? sol::optional<std::string>() : sol::optional<std::string>(err));
+        });
+        music.set_function("playing", [this]() -> sol::optional<std::string> {   // the current track (also while pending), or nil
+            if (!Audio) return sol::nullopt;
+            const MusicState s = Audio->GetMusicState();
+            if (s.Track.empty()) return sol::nullopt;
+            return s.Track;
+        });
+        // music.state() = { track, playing, pending, time, length, bpm, beats_per_bar, beat, bar, beats (time in beats),
+        // intensity, intensity_target, fading, layers = { name = level }, targets = { name = level it goes to } }
+        music.set_function("state", [this](sol::this_state ts) {
+            sol::state_view L(ts);
+            sol::table t = L.create_table();
+            const MusicState s = Audio ? Audio->GetMusicState() : MusicState{};
+            if (!s.Track.empty()) t["track"] = s.Track;
+            t["playing"] = s.Playing; t["pending"] = s.Pending;
+            t["time"] = s.Time; t["length"] = s.Length; t["bpm"] = s.Bpm; t["beats_per_bar"] = s.BeatsPerBar;
+            t["beat"] = s.Beat; t["bar"] = s.Bar; t["beats"] = s.Time * s.Bpm / 60.0;
+            t["intensity"] = s.Intensity; t["intensity_target"] = s.IntensityTarget; t["fading"] = s.Fading;
+            sol::table layers = L.create_table(), targets = L.create_table();
+            for (const MusicLayerState& l : s.Layers) { layers[l.Name] = l.Level; targets[l.Name] = l.Target; }
+            t["layers"] = layers;
+            t["targets"] = targets;
+            return t;
+        });
+    }
+
     ScriptEngine::ScriptEngine(std::string assetDir, std::string engineDir, PhysicsWorld* physics, AudioEngine* audio) : m_Impl(std::make_unique<Impl>()) {
         m_Impl->EngineDir = std::move(engineDir);
         m_Impl->AssetDir = std::move(assetDir);
@@ -7863,6 +8021,12 @@ namespace Engine {
         m.UpdateBehaviors(scene, dt);   // after on_update (scripts set the blackboard), before sequences
         m.UpdateSequences(scene, dt);   // after on_update: a cutscene wins over scripts moving the same things
         m.UpdateQuests(dt);         // play time, check objectives (their events go out with the rest)
+        if (m.Audio)                // music_started / music_bar / music_ended (seen by the audio engine's last update)
+            for (const MusicEvent& me : m.Audio->TakeMusicEvents()) {
+                nlohmann::json d = { { "track", me.Track } };
+                if (me.Name != "music_started") d["bar"] = me.Bar;
+                EmitEvent(me.Name, d);
+            }
         m.DispatchEvents();         // events.emit from on_update (on_event may destroy things too)
         if (m.Fog) m.Fog->EndFrame(scene.Fog, dt);   // what was revealed this frame: explored, faded, drawn
         m.FlushDestroys(scene);

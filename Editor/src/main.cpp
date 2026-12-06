@@ -4287,6 +4287,45 @@ private:
             }
             ImGui::TextDisabled("Ticked = muted; numbers are sounds playing. Kept in %%APPDATA%%/MDB Engine/audio.json.");
             ImGui::TextDisabled("A built game keeps the player's own settings (pause menu > Settings).");
+            ImGui::SeparatorText("Music");
+            {
+                auto& mu = m_Scene.Music;
+                char buf[256];
+                std::snprintf(buf, sizeof(buf), "%s", mu.Track.c_str());
+                if (ImGui::InputText("Level music", buf, sizeof(buf))) mu.Track = buf;
+                if (std::string dropped = AssetBrowser::AcceptDrop({ AssetBrowser::Kind::Sound, AssetBrowser::Kind::Other }); !dropped.empty()) mu.Track = dropped;
+                ImGui::SetItemTooltip("Music/<name>.json (layers by intensity) or a sound; played on the next bar when Play starts.\n"
+                                      "A level change to the same track keeps it going; \"\" = whatever plays keeps playing.");
+                ImGui::SliderFloat("Start intensity", &mu.Intensity, 0.0f, 1.0f);
+                ImGui::DragFloat("Cross-fade", &mu.Fade, 0.05f, 0.0f, 30.0f, "%.2f s");
+                if (m_PlayState != PlayState::Edit) {
+                    const MusicState s = audio.GetMusicState();
+                    if (s.Track.empty()) ImGui::TextDisabled("No music playing");
+                    else {
+                        ImGui::TextDisabled("%s %s  bar %d, beat %d  (%.0f bpm)", s.Pending ? "Waiting:" : "Playing:", s.Track.c_str(),
+                            s.Bar + 1, s.Beat % std::max(s.BeatsPerBar, 1) + 1, s.Bpm);
+                        float in = s.IntensityTarget;
+                        if (ImGui::SliderFloat("Intensity now", &in, 0.0f, 1.0f)) audio.SetMusicIntensity(in, 1.0f);
+                        for (const MusicLayerState& l : s.Layers) {
+                            ImGui::ProgressBar(l.Level, ImVec2(ImGui::GetContentRegionAvail().x * 0.55f, 0.0f), "");
+                            ImGui::SameLine();
+                            ImGui::TextUnformatted(l.Name.c_str());
+                        }
+                        if (ImGui::Button("Stop music")) audio.StopMusic(1.0f, MusicSync::Bar);
+                    }
+                }
+            }
+            if (m_PlayState != PlayState::Edit) {
+                const auto slots = audio.ReverbSlots();
+                if (!slots.empty()) {
+                    ImGui::SeparatorText("Reverbs heard");
+                    for (const AudioReverbSlot& s : slots) {
+                        const bool alive = s.Zone != entt::null && m_Scene.Registry().valid(s.Zone);
+                        ImGui::TextDisabled("%-20s %3.0f%%  room %.2f  wet %.2f", alive ? m_Scene.Registry().get<TagComponent>(s.Zone).Tag.c_str() : "(ringing out)",
+                            s.Weight * 100.0f, s.Room, s.Wet);
+                    }
+                }
+            }
         }
 
         if (ImGui::CollapsingHeader("Scripts")) {
@@ -4455,6 +4494,7 @@ private:
         m_Scene.Reflections = Engine::Scene::ReflectionSettings{};
         m_Scene.Sky = Engine::SkySettings{};
         m_Scene.Map = Engine::Scene::MapSettings{};
+        m_Scene.Music = Engine::Scene::MusicSettings{};
         {
             Entity e = m_Scene.CreateEntity("Floor");
             e.Get<TransformComponent>().Position = glm::vec3(0.0f, -1.0f, 0.0f);
@@ -7472,6 +7512,26 @@ private:
             ImGui::DragFloat("Anti-roll", &vc.AntiRoll, 10.0f, 0.0f, 1e6f, vc.AntiRoll > 0.0f ? "%.0f N/m" : "none");
             ImGui::DragFloat("Max tilt", &vc.MaxTilt, 0.5f, 1.0f, 180.0f, "%.0f deg");
             ImGui::SetItemTooltip("The car is kept within this pitch / roll (180 = free to roll over)");
+            if (ImGui::TreeNodeEx("Sounds##veh", ImGuiTreeNodeFlags_SpanAvailWidth)) {
+                auto soundField = [](const char* label, std::string& path) {
+                    char buf[256];
+                    std::snprintf(buf, sizeof(buf), "%s", path.c_str());
+                    if (ImGui::InputText(label, buf, sizeof(buf))) path = buf;
+                    if (std::string dropped = AssetBrowser::AcceptDrop({ AssetBrowser::Kind::Sound }); !dropped.empty()) path = dropped;
+                };
+                soundField("Engine sound", vc.EngineSound);
+                ImGui::SetItemTooltip("A loop; its pitch follows the rpm and it gets louder with the throttle");
+                ImGui::DragFloat("Engine volume", &vc.EngineVolume, 0.01f, 0.0f, 10.0f, "%.2f");
+                ImGui::DragFloat("Pitch at idle", &vc.IdlePitch, 0.01f, 0.05f, 8.0f, "%.2f");
+                ImGui::DragFloat("Pitch at max rpm", &vc.MaxPitch, 0.01f, 0.05f, 8.0f, "%.2f");
+                soundField("Tyre sound", vc.SkidSound);
+                ImGui::SetItemTooltip("A loop faded in when the tyres slide or spin");
+                ImGui::DragFloat("Tyre volume", &vc.SkidVolume, 0.01f, 0.0f, 10.0f, "%.2f");
+                float pitch = 0, vol = 0, skid = 0;
+                if (m_PlayState != PlayState::Edit && m_Session->Audio().VehicleSound(e.GetHandle(), pitch, vol, skid))
+                    ImGui::TextDisabled("Now: pitch %.2f, engine %.2f, tyres %.2f", pitch, vol, skid);
+                ImGui::TreePop();
+            }
             int remove = -1;
             for (int i = 0; i < (int)vc.Wheels.size(); i++) {
                 VehicleWheel& w = vc.Wheels[i];
@@ -8049,7 +8109,10 @@ private:
             }
             if (m_PlayState != PlayState::Edit) {
                 const AudioReverb& now = m_Session->Audio().CurrentReverb();
-                if (now.Zone == e.GetHandle()) ImGui::TextDisabled("Heard now: %.0f%% (reverb %.2f)", now.Weight * 100.0f, now.Wet);
+                float share = -1.0f;
+                for (const AudioReverbSlot& s : m_Session->Audio().ReverbSlots())
+                    if (s.Zone == e.GetHandle()) share = s.Weight;
+                if (share > 0.001f) ImGui::TextDisabled("Heard now: %.0f%%%s", share * 100.0f, now.Zone == e.GetHandle() ? " (the main room)" : "");
                 else ImGui::TextDisabled("Not heard now");
             }
             if (ImGui::Button("Remove##rz")) e.Remove<ReverbZoneComponent>();
@@ -8645,7 +8708,13 @@ private:
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("How much walls between the listener and the source muffle it (quieter, duller). 0 = never");
                 ImGui::SliderFloat("Reverb send##audio", &a.Reverb, 0.0f, 1.0f);
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("How much of it goes to the room sound of the Reverb Zone the listener is in (3D sources only)");
-                if (m_PlayState != PlayState::Edit) ImGui::TextDisabled("Occluded now: %.0f%%", m_Session->Audio().SourceOcclusion(e.GetHandle()) * 100.0f);
+                ImGui::Checkbox("Heard round corners", &a.Around);
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("When a wall is in the way, it is heard from the way round it (one corner), less muffled");
+                if (m_PlayState != PlayState::Edit) {
+                    const AudioSourcePath p = m_Session->Audio().SourcePath(e.GetHandle());
+                    ImGui::TextDisabled("Occluded now: %.0f%%", m_Session->Audio().SourceOcclusion(e.GetHandle()) * 100.0f);
+                    if (p.Around) ImGui::TextDisabled("Heard round a corner: %.1f m, turning %.0f deg", p.Length, p.Bend);
+                }
             }
             ImGui::TextDisabled("Plays during Play. Assets/Sounds: .wav .mp3 .flac");
             if (ImGui::Button("Remove##audio")) e.Remove<AudioSourceComponent>();

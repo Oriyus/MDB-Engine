@@ -67,6 +67,9 @@ namespace Engine {
         std::vector<bool> Contact;        // per wheel: touching the ground
         std::vector<float> Suspension;    // per wheel: suspension length (m)
         std::vector<entt::entity> Ground; // per wheel: the entity it stands on (null if none or the level isn't one)
+        std::vector<float> LateralSlip;   // per wheel: radians between where it points and where it goes (0 off the ground)
+        std::vector<float> LongitudinalSlip;   // per wheel: spin against the ground, relative (wheelspin, locked brakes)
+        float MinRpm = 1000.0f;           // the engine's idle
     };
 
     // A joint that broke (its BreakForce was exceeded), gathered during Step()

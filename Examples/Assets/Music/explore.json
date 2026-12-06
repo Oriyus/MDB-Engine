@@ -1,0 +1,10 @@
+{
+  "bpm": 96,
+  "beatsPerBar": 4,
+  "layers": [
+    { "name": "pad", "sound": "Music/explore_pad.wav" },
+    { "name": "bass", "sound": "Music/explore_bass.wav", "from": 0.2, "full": 0.4 },
+    { "name": "drums", "sound": "Music/explore_drums.wav", "from": 0.45, "full": 0.65 },
+    { "name": "arp", "sound": "Music/explore_arp.wav", "from": 0.7, "full": 0.9, "volume": 0.8 }
+  ]
+}

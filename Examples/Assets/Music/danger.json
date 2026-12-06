@@ -1,0 +1,9 @@
+{
+  "bpm": 96,
+  "beatsPerBar": 4,
+  "layers": [
+    { "name": "bass", "sound": "Music/danger_bass.wav" },
+    { "name": "drums", "sound": "Music/danger_drums.wav", "from": 0.3, "full": 0.5 },
+    { "name": "stabs", "sound": "Music/danger_stabs.wav", "from": 0.6, "full": 0.8, "volume": 0.9 }
+  ]
+}

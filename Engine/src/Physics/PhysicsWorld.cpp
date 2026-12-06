@@ -2729,7 +2729,11 @@ namespace Engine {
             if (w->HasContact())
                 if (auto f = m_Impl->BodyToEntity.find(w->GetContactBodyID().GetIndexAndSequenceNumber()); f != m_Impl->BodyToEntity.end()) g = f->second;
             s.Ground.push_back(g);
+            const auto* wv = static_cast<const JPH::WheelWV*>(w);
+            s.LateralSlip.push_back(w->HasContact() ? wv->mLateralSlip : 0.0f);
+            s.LongitudinalSlip.push_back(w->HasContact() ? wv->mLongitudinalSlip : 0.0f);
         }
+        s.MinRpm = ctl->GetEngine().mMinRPM;
         return s;
     }
     uint32_t PhysicsWorld::VehicleCount() const { return (uint32_t)m_Impl->Vehicles.size(); }

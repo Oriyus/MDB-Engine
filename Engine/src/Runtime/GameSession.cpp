@@ -264,6 +264,30 @@ namespace Engine {
             RayHit hit;
             return m_Physics->Raycast(from, d / len, len, hit, entt::null, true);
         });
+        // Vehicle sounds: the engine's rpm and the driver's throttle, and how much the tyres slide or spin
+        m_Audio->SetVehicleQuery([this](entt::entity e, AudioVehicleInput& out) {
+            if (!m_Running || !m_Scene.Registry().valid(e)) return false;
+            const VehicleState s = m_Physics->GetVehicleState(e);
+            if (!s.Active) return false;
+            const auto& v = m_Scene.Registry().get<VehicleComponent>(e);
+            out.Rpm = std::clamp((s.Rpm - s.MinRpm) / std::max(v.MaxRpm - s.MinRpm, 100.0f), 0.0f, 1.0f);
+            out.Throttle = std::clamp(std::fabs(v.Throttle), 0.0f, 1.0f);
+            // Jolt's slips are a ratio to the ground speed and an angle: as sliding speeds (m/s) they mean the same at any
+            // speed (a ratio is huge whenever the car barely moves). Squeal from 1 m/s of sliding, full at 4: sideways, and
+            // along only for wheels locked under braking. Not wheelspin: on an open differential one lightly loaded rear
+            // wheel spins at the slightest torque in this simulation (at 120 N*m too), which would squeal at every start.
+            const float speed = std::fabs(s.Speed);
+            const bool braking = (v.Brake > 0.0f || v.Handbrake > 0.0f) && v.Throttle <= 0.0f;
+            float skid = 0.0f;
+            for (size_t i = 0; i < s.LateralSlip.size(); i++) {
+                if (!s.Contact[i]) continue;
+                const float lon = braking ? std::min(std::fabs(s.LongitudinalSlip[i]), 1.0f) * speed : 0.0f;
+                const float lat = speed * std::sin(std::min(std::fabs(s.LateralSlip[i]), 1.5707963f));
+                skid = std::max(skid, std::clamp((std::sqrt(lon * lon + lat * lat) - 1.0f) / 3.0f, 0.0f, 1.0f));
+            }
+            out.Skid = skid;
+            return true;
+        });
         m_Scripts->SetResources(resources);
         m_Scripts->SetPrefabs(m_Prefabs.get());
         m_Scripts->SetNavigation(m_Nav.get());
@@ -323,13 +347,21 @@ namespace Engine {
         m_Scripts->Start(m_Scene);
         m_Scene.EnsureLightmaps(m_Campaign->AssetDir);   // (lightmapped parts stay out of the merged batches)
         m_Scene.BuildStaticBatches();    // after on_create, which may build or change the level
+        if (!m_Scene.Music.Track.empty()) {   // the level's music, on the bar (the same track carries on)
+            MusicPlayOptions mo;
+            mo.Fade = m_Scene.Music.Fade;
+            mo.Intensity = m_Scene.Music.Intensity;
+            std::string err;
+            if (!m_Audio->PlayMusic(m_Scene.Music.Track, mo, &err) && m_Audio->IsReady())
+                ENGINE_WARN("Level music: {}", err);
+        }
         m_Running = true;
         NetFromEnvironment();
     }
 
     void GameSession::Stop() {
         m_Scripts->Stop(m_Scene);        // first: on_destroy still sees the scene and its bodies
-        m_Audio->StopAll();
+        m_Audio->StopAll(!m_LevelChanging);   // music carries on into the next level (and restarts)
         m_Scene.ClearStaticBatches();
         m_Nav->Clear();
         *m_Fog = FogOfWar{};

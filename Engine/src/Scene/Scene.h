@@ -206,6 +206,15 @@ namespace Engine {
             int   PageSize = 1024;         // texels a side of each page
             bool operator==(const LightmapSettings&) const = default;
         } Lightmap;
+        // The level's music (AudioEngine's music player; GameSession::Start plays it, on the next bar, so a level change
+        // with the same track keeps it going). Track = Assets path of a music file (Music/x.json) or a sound; "" = none
+        // (whatever plays keeps playing). Settings section "music", written when Track is set.
+        struct MusicSettings {
+            std::string Track;
+            float Intensity = 0.0f;        // 0..1: which layers play (their "from" / "full")
+            float Fade = 1.0f;             // seconds of cross-fade from what played before
+            bool operator==(const MusicSettings&) const = default;
+        } Music;
         std::shared_ptr<LightmapSet> Lightmaps;
         std::string LightmapsLoaded;       // the File that Lightmaps came from
         std::string LightmapError;         // why it didn't load ("" = fine)

@@ -317,6 +317,10 @@ namespace Engine {
         float Grip = 1.0f;                 // tyre friction multiplier
         float AntiRoll = 1000.0f;          // N/m between the wheels of an axle (0 = none)
         float MaxTilt = 60.0f;             // degrees: past this the wheels stop pushing (a car on its side)
+        // sounds (Assets paths, "" = none): a looping engine sound whose pitch follows the rpm (IdlePitch at idle, MaxPitch at
+        // MaxRpm) and gets louder with the throttle; a looping tyre sound faded in by wheel slip (skids, wheelspin)
+        std::string EngineSound, SkidSound;
+        float EngineVolume = 1.0f, IdlePitch = 0.6f, MaxPitch = 2.0f, SkidVolume = 1.0f;
         // driving (runtime)
         float Throttle = 0.0f, Steering = 0.0f, Brake = 0.0f, Handbrake = 0.0f;
     };
@@ -775,6 +779,9 @@ namespace Engine {
         // How much of a 3D source goes to the reverb of the zone the listener is in (Reverb Zone), 0..1; JSON "reverb"
         // only when not 1. 2D sources (music, UI) never send.
         float Reverb = 1.0f;
+        // Round corners: when the straight line is blocked, the sound is heard from the way round (one corner found by
+        // rays: from that direction, as far as the path is long, less muffled the less it bends). JSON "around" only when false.
+        bool Around = true;
     };
 
     // A box (Size, local axes incl. scale, centred on the entity) of room sound: while the listener is inside, every 3D

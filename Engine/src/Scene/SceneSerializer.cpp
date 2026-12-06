@@ -235,6 +235,12 @@ namespace Engine {
                 if (l.Bounces != d.Bounces) j["bounces"] = l.Bounces;
                 if (l.PageSize != d.PageSize) j["pageSize"] = l.PageSize;
             }
+            if (const auto& mu = m_Scene.Music; !mu.Track.empty()) {
+                json& j = root["settings"]["music"];
+                j = { { "track", mu.Track } };
+                if (mu.Intensity != 0.0f) j["intensity"] = mu.Intensity;
+                if (mu.Fade != Scene::MusicSettings{}.Fade) j["fade"] = mu.Fade;
+            }
             if (const auto& r = m_Scene.Reflections; !(r == Scene::ReflectionSettings{}))
                 root["settings"]["ssr"] = { { "enabled", r.Enabled },{ "intensity", r.Intensity },{ "maxDistance", r.MaxDistance },
                                             { "maxRoughness", r.MaxRoughness },{ "thickness", r.Thickness } };
@@ -323,6 +329,7 @@ namespace Engine {
         SkySettings sky;                                // the same
         Scene::MapSettings map;                         // the same
         Scene::LightmapSettings lightmaps;              // the same
+        Scene::MusicSettings music;                     // the same
         try {
             if (root.contains("settings")) {
                 ReadSettings(root["settings"], parsedSettings, ambient);
@@ -375,6 +382,11 @@ namespace Engine {
                     lightmaps.Bounces = std::clamp(it->value("bounces", lightmaps.Bounces), 0, 8);
                     lightmaps.PageSize = std::clamp(it->value("pageSize", lightmaps.PageSize), 128, 4096);
                 }
+                if (auto it = root["settings"].find("music"); it != root["settings"].end() && it->is_object()) {
+                    music.Track = it->value("track", std::string());
+                    music.Intensity = std::clamp(it->value("intensity", 0.0f), 0.0f, 1.0f);
+                    music.Fade = std::clamp(it->value("fade", music.Fade), 0.0f, 30.0f);
+                }
                 if (auto it = root["settings"].find("ssr"); it != root["settings"].end() && it->is_object()) {
                     ssr.Enabled = it->value("enabled", ssr.Enabled);
                     ssr.Intensity = std::clamp(it->value("intensity", ssr.Intensity), 0.0f, 1.0f);
@@ -404,6 +416,7 @@ namespace Engine {
             map.Revision = m_Scene.Map.Revision + 1;      // a new level: its picture loads fresh
             m_Scene.Map = map;
             m_Scene.Lightmap = lightmaps;
+            m_Scene.Music = music;
             if (settings) *settings = parsedSettings;
         }
 

@@ -6,6 +6,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace Engine {
 
@@ -29,6 +30,61 @@ namespace Engine {
         float Weight = 0.0f;                       // how much the zones cover the listener, 0..1
     };
 
+    // One room sound heard now: a Reverb Zone that reaches the listener keeps a reverb of its own (up to
+    // AudioEngine::kReverbSlots at once), fed by the share the zone has there, so two rooms sound like two rooms in a
+    // doorway instead of one setting halfway between them
+    struct AudioReverbSlot {
+        entt::entity Zone = entt::null;            // null: free
+        float Weight = 0.0f;                       // its share of the send (eased); its tail rings on after it falls
+        float Wet = 0.0f, Room = 0.7f, Damping = 0.5f;
+        float EchoWet = 0.0f, EchoDelay = 0.3f, EchoDecay = 0.4f;
+        float Level = 0.0f;                        // its output's peak lately
+    };
+
+    // How a 3D source reaches the listener now. Around: the straight line is blocked and a way round one corner was found
+    // (rays: a point both see), so it is heard from the corner's direction, as far away as the path is long, muffled by how
+    // much the path bends instead of by the wall.
+    struct AudioSourcePath {
+        bool Around = false;
+        glm::vec3 Corner{ 0.0f };
+        float Length = 0.0f;                       // listener -> corner -> source, metres
+        float Direct = 0.0f;                       // share of the straight rays blocked, 0..1
+        float Bend = 0.0f;                         // degrees the path turns at the corner
+        glm::vec3 Heard{ 0.0f };                   // where the voice is placed (eased)
+    };
+
+    // What a vehicle's sounds follow (from the physics world: GameSession's VehicleQuery)
+    struct AudioVehicleInput {
+        float Rpm = 0.0f;                          // 0 = idle .. 1 = max rpm
+        float Throttle = 0.0f;                     // 0..1
+        float Skid = 0.0f;                         // 0..1: tyres sliding or spinning
+    };
+
+    // Music. A track is a file Assets/Music/<name>.json: { "bpm": 96, "beatsPerBar": 4, "volume": 1, "loop": true,
+    // "layers": [ { "name": "pad", "sound": "Music/x_pad.wav", "volume": 1, "from": 0, "full": 0 }, ... ] }: layers
+    // (stems of one length) start on the same sample and loop together; each plays by the intensity (0..1): silent below
+    // "from", full from "full" (from = full = 0: always). Or a plain sound file = one layer (bpm 120). Changes can wait for
+    // the next beat / bar / the end of the loop of what plays, so a new track or a stop lands on the music's time.
+    enum class MusicSync : uint8_t { Now, Beat, Bar, End };
+    struct MusicPlayOptions {
+        float Fade = 1.0f;                         // seconds of cross-fade (0 = a cut)
+        MusicSync Sync = MusicSync::Bar;
+        float Volume = 1.0f;
+        float Intensity = -1.0f;                   // >= 0: set at once (else it keeps the current one)
+    };
+    struct MusicLayerState { std::string Name; float Level = 0.0f, Target = 0.0f; };
+    struct MusicState {
+        bool Playing = false, Pending = false;     // Pending: waiting for its beat / bar
+        std::string Track;
+        double Time = 0.0;                         // seconds since it started (loops counted)
+        float Length = 0.0f, Bpm = 120.0f;
+        int BeatsPerBar = 4, Beat = 0, Bar = 0;    // counted from 0 since it started
+        float Intensity = 0.0f, IntensityTarget = 0.0f;
+        int Fading = 0;                            // tracks fading out
+        std::vector<MusicLayerState> Layers;
+    };
+    struct MusicEvent { std::string Name, Track; int Bar = 0; };   // music_started / music_bar / music_ended
+
     // Sound through miniaudio. Two kinds:
     //  - one-shots: Play / PlayAt, fire and forget (coin pickups, impacts). Cleaned up when done.
     //  - sources: one per entity with an AudioSourceComponent, kept in step with it by Update()
@@ -44,9 +100,13 @@ namespace Engine {
     // 700 Hz per source). A 3D one-shot is tested once when it starts.
     // Reverb send: every 3D voice also feeds (after its occlusion filter, by AudioSourceComponent::Reverb x its bus's
     // volume) one shared reverb + echo that plays only the effect, set each Update from the Reverb Zones around the
-    // listener (eased over about a quarter of a second).
+    // listener (eased over about a quarter of a second): one reverb per zone heard (AudioReverbSlot).
+    // Round corners: a blocked 3D source with Around looks for a way round one corner (AudioSourcePath) ten times a second.
+    // Vehicles: an entity with a Vehicle with an EngineSound / SkidSound gets looping 3D voices that follow its rpm,
+    // throttle and wheel slip (the VehicleQuery).
     class AudioEngine {
     public:
+        static constexpr int kReverbSlots = 4;
         explicit AudioEngine(std::string assetDir);
         ~AudioEngine();
         AudioEngine(const AudioEngine&) = delete;
@@ -65,7 +125,7 @@ namespace Engine {
         void StopSource(entt::entity e);
         bool IsSourcePlaying(entt::entity e) const;
 
-        void StopAll();                         // every one-shot and source (call on Stop)
+        void StopAll(bool music = true);        // every one-shot and source (call on Stop); music = the music too
         void SetPaused(bool paused);            // freeze / resume everything but the UI bus (game pause)
         bool IsPaused() const;
 
@@ -97,8 +157,25 @@ namespace Engine {
         void SetOcclusionQuery(OcclusionQuery query);
         float SourceOcclusion(entt::entity e) const;   // how muffled that entity's source is now, 0..1
 
-        const AudioReverb& CurrentReverb() const;  // the zones' room sound at the listener (as eased)
-        float ReverbLevel() const;                 // the reverb send's output peak lately (0..1), for meters and tests
+        const AudioReverb& CurrentReverb() const;  // the zones' room sound at the listener (as eased, blended into one)
+        float ReverbLevel() const;                 // the reverbs' output peak lately (0..1), for meters and tests
+        std::vector<AudioReverbSlot> ReverbSlots() const;   // the reverbs in use (Zone not null or still ringing)
+
+        AudioSourcePath SourcePath(entt::entity e) const;
+
+        using VehicleQuery = std::function<bool(entt::entity, AudioVehicleInput&)>;   // false = not driving (silent)
+        void SetVehicleQuery(VehicleQuery query);
+        // A vehicle's engine voice: pitch and volume now, and the skid voice's volume (false: it has none)
+        bool VehicleSound(entt::entity e, float& pitch, float& volume, float& skid) const;
+
+        // Music (MusicState above). Playing the track already playing changes nothing but the volume / intensity.
+        bool PlayMusic(const std::string& path, const MusicPlayOptions& options, std::string* error = nullptr);
+        void StopMusic(float fade = 1.0f, MusicSync sync = MusicSync::Now);
+        void SetMusicIntensity(float intensity, float seconds = 1.0f);   // layers follow over `seconds`
+        bool SetMusicLayer(const std::string& layer, float volume, float seconds = 1.0f);   // x the intensity's say
+        bool PlayStinger(const std::string& path, MusicSync sync, float volume = 1.0f, std::string* error = nullptr);
+        MusicState GetMusicState() const;
+        std::vector<MusicEvent> TakeMusicEvents();
 
         uint32_t VoiceCount() const;            // sounds currently alive (one-shots + sources)
         uint32_t VoiceCount(AudioBus bus) const;

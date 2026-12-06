@@ -22,7 +22,7 @@ const server = http.createServer((req, res) => {
   const port = server.address().port;
   const browser = await puppeteer.launch({
     executablePath: 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', headless: 'new',
-    args: ['--use-angle=d3d11', '--enable-gpu', '--ignore-gpu-blocklist', '--window-size=1280,720'],
+    args: ['--use-angle=d3d11', '--enable-gpu', '--ignore-gpu-blocklist', '--window-size=1280,720', '--autoplay-policy=no-user-gesture-required'],
   });
   const page = await browser.newPage();
   await page.setViewport({ width: 1280, height: 720 });
