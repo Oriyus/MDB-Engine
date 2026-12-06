@@ -404,6 +404,15 @@ namespace Engine {
         // go and falls (Lua e.ragdoll.balanced turns false). Set Balance to 0 and back to try again.
         float Balance = 0.0f;
         float BalanceLimit = 0.2f;
+        // Stepping (with Balance): when the capture point is more than StepTrigger m off, the foot on that side is lifted
+        // StepHeight and set down where it puts the feet back under the body (at most StepLength away) over StepTime s;
+        // the legs reach their feet by IK. It falls only when a step can't make up for it (BalanceLimit + StepLength).
+        // Once steady again for half a second, feet that were moved step back under the animated stance, one at a time.
+        bool  Stepping = false;
+        float StepTrigger = 0.08f;
+        float StepLength = 0.4f;
+        float StepTime = 0.25f;
+        float StepHeight = 0.08f;
         // In water (WaterComponent): x the water's Density, each part floats by its share (1 = about level with the surface)
         float Buoyancy = 1.1f;
 
@@ -415,6 +424,18 @@ namespace Engine {
         // A fallen pose from a save game (LevelState "ragdollPose"): the next build places the bodies there, at rest
         std::vector<int> RestoreNodes;
         std::vector<glm::mat4> RestoreWorld;
+        // IK goals for a powered ragdoll (Lua e.ragdoll:reach): the part of Bone is brought to Point (or to the entity
+        // with IDComponent Target, plus Point as an offset) by turning the parts above it: Chain 0 = its limb (up to the
+        // first part with more than one child), -1 = up to the root (the root stays), n = that many parts. The motors and
+        // the hold / balance springs then pull the bodies to that pose. Not saved.
+        struct Goal {
+            std::string Bone;
+            glm::vec3 Point{ 0.0f };
+            uint64_t Target = 0;
+            float Weight = 1.0f;
+            int Chain = 0;
+        };
+        std::vector<Goal> Goals;
     };
 
     // A reflection probe: the scene seen from the entity's position, baked into a cubemap (SceneRenderer, Renderer/

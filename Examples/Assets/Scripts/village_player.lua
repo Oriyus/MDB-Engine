@@ -74,6 +74,14 @@ function on_update(self, dt)
     minimap.update{ player = self }                   -- the round map (Maps/village.png) and the markers on screen
     local ch = self.character
     if not ch then return end
+    -- M / the pad's Back: the full-screen map (Lib/worldmap.lua); the player stands still while it is open
+    if has_action("map") and input.pressed("map") then worldmap.toggle() end
+    worldmap.update{ player = self, dt = dt }
+    if worldmap.is_open() then
+        flat = vec3(0, 0, 0)
+        ch:move(flat)
+        return
+    end
     update_crouch(self, ch)
 
     local forward, right = move_axes()

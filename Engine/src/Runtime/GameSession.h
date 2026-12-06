@@ -135,6 +135,19 @@ namespace Engine {
         // load itself stalls the frame it happens in), stays MinTime and fades over Fade.
         float UpdateLoadingScreen(float dt, float& progress);
 
+        // ---- watching a replay (also through ReplayCall: "pause", "rewind", "free_camera", "camera", "fly"); for the
+        // apps' controls (the Game's replay bar, the editor's Replays window)
+        struct ReplayView {
+            bool Active = false;           // a replay is being watched (playing, paused or rewinding)
+            bool Paused = false, Rewinding = false, FreeCamera = false, Seeking = false;
+            double Time = 0.0, Length = 0.0;
+            double HistoryFrom = 0.0;      // how far back rewinding can show (s)
+            float Speed = 1.0f;
+            std::string Name;
+        };
+        ReplayView GetReplayView() const;
+        struct ReplayRun;                  // (declared here for the helpers in GameSession.cpp)
+
     private:
         struct Campaign;
         ThumbnailSource m_Thumbnail;
@@ -142,7 +155,7 @@ namespace Engine {
         bool EnterLevel(const nlohmann::json& enter, SceneSettings& settings);
         void UpdateNavigation(float dt);   // re-bakes the grid where level geometry changed (NavSettings::AutoRebake)
         void StepFrame(float dt, bool singleStep);   // one frame of the game (Update without replays)
-        struct ReplayRun;
+        void UpdateFreeCamera(float dt);
         std::unique_ptr<ReplayRun> m_Replay;
         void FinishRecording();
         void EndPlayback(bool stopped);

@@ -186,7 +186,28 @@ namespace Engine {
         return fonts;
     }
 
+    namespace {
+        struct DynamicImage { int W = 0, H = 0; std::vector<uint8_t> Pixels; uint64_t Revision = 0; };
+        std::unordered_map<std::string, DynamicImage>& DynamicImages() { static std::unordered_map<std::string, DynamicImage> m; return m; }
+    }
+    void SetUIDynamicTexture(const std::string& name, int width, int height, std::vector<uint8_t> rgba, uint64_t revision) {
+        if (width <= 0 || height <= 0 || rgba.size() < (size_t)width * height * 4) { DynamicImages().erase(name); return; }
+        DynamicImages()[name] = DynamicImage{ width, height, std::move(rgba), revision };
+    }
+
     const Texture2D* UITextureCache::Get(const std::string& asked) {
+        // "dyn:<name>" = an image made at run time (SetUIDynamicTexture): made again when its revision changes
+        if (asked.rfind("dyn:", 0) == 0) {
+            auto& images = DynamicImages();
+            auto img = images.find(asked.substr(4));
+            if (img == images.end()) return nullptr;
+            auto& slot = m_Dynamic[asked];
+            if (!slot.second || slot.first != img->second.Revision) {
+                slot.second = std::make_shared<Texture2D>((uint32_t)img->second.W, (uint32_t)img->second.H, img->second.Pixels.data(), false, false);
+                slot.first = img->second.Revision;
+            }
+            return slot.second->GetID() ? slot.second.get() : nullptr;
+        }
         // "file:<absolute path>[?anything]" = a file outside Assets (save-game thumbnails); an Assets path may end in
         // "?anything" too (a baked minimap). The ?part only renews the cache key: a new one reads the file again.
         const bool outside = asked.rfind("file:", 0) == 0;
@@ -328,14 +349,21 @@ namespace Engine {
                     return ImVec2(u, 1.0f - v);              // GL textures are stored bottom-up
                 };
                 const int n = it.Circle ? 64 : 4;
+                const float hw = it.W > 0.0f ? it.W * scale * 0.5f : r;      // a rectangle: width W px, height Size px
                 dl->PushTextureID((ImTextureID)(intptr_t)tex->GetID());
                 dl->PrimReserve(n * 3, n + 1);
                 const ImDrawIdx base = (ImDrawIdx)dl->_VtxCurrentIdx;
                 dl->PrimWriteVtx(c, uv(0.0f, 0.0f), col);
                 for (int i = 0; i < n; i++) {
-                    const float a = it.Circle ? (float)i / n * 6.2831853f : (0.785398f + (float)i * 1.5707963f);
-                    const float rr = it.Circle ? r : r * 1.4142136f;
-                    const float dx = std::cos(a) * rr, dy = std::sin(a) * rr;
+                    float dx, dy;
+                    if (it.Circle) {
+                        const float a = (float)i / n * 6.2831853f;
+                        dx = std::cos(a) * r; dy = std::sin(a) * r;
+                    }
+                    else {
+                        dx = (i == 0 || i == 3) ? hw : -hw;
+                        dy = (i < 2) ? r : -r;
+                    }
                     dl->PrimWriteVtx(ImVec2(c.x + dx, c.y + dy), uv(dx, dy), col);
                 }
                 for (int i = 0; i < n; i++) {

@@ -201,7 +201,13 @@ namespace Engine {
             glm::vec2 Center{ 0.0f };
             float Size = 0.0f;
             uint32_t Revision = 0;         // runtime: bumped by each bake, so UI images reload ("?<revision>")
-            bool operator==(const MapSettings& o) const { return Image == o.Image && Center == o.Center && Size == o.Size; }
+            // Fog: the map shows only what the player has explored (minimap.reveal round them as they go: minimap.lua and
+            // worldmap.lua do it, Reveal metres round the player); kept per map picture with the campaign (game)
+            bool Fog = false;
+            float Reveal = 20.0f;
+            bool operator==(const MapSettings& o) const {
+                return Image == o.Image && Center == o.Center && Size == o.Size && Fog == o.Fog && Reveal == o.Reveal;
+            }
         } Map;
         bool TintLodLevels = false;        // debug (Viewport > Debug > LOD Levels): colour parts by their level, not saved
         bool ClusterDebug = false;         // debug (Viewport > Debug > Light Clusters): tint by how many point lights each pixel weighs, not saved

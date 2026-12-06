@@ -3,7 +3,10 @@
 -- map markers (Map Marker components: markers.list()) and the quest markers (quest.markers{}: the tracked quest's open
 -- objectives, quest givers) on it, held at its rim when farther; and the same markers floating over their places on
 -- screen, with the distance, waiting at the screen's edge when they point off it. It only reads public APIs, so a game
--- can draw its own instead.
+-- can draw its own instead. With the map's fog of war on (Scene Settings > Minimap), the map is uncovered round the
+-- player as it goes (minimap.reveal) and only explored parts show, and map markers in unexplored places are left out.
+-- The waypoint the player put on the world map (worldmap.lua) shows as a star on the map and over its place on screen,
+-- and is cleared when the player gets within 3 m of it.
 --
 --   function on_update(self, dt)
 --       minimap.update{ player = self }       -- every frame, from one script
@@ -49,11 +52,14 @@ function minimap.update(o)
     local rotate = o.rotate ~= false
     local heading = cam and heading_of(cam) or heading_of(player)
     local rot = rotate and heading or 0
+    local info = minimap.info()
+    local fog = info and info.fog
+    if fog then minimap.reveal(ppos) end
 
     -- everything to show: map markers, then quest markers
     local items = {}
     for _, m in ipairs(markers.list()) do
-        if m.entity ~= player then
+        if m.entity ~= player and (not fog or not m.map or minimap.explored(m.position) > 0.5) then
             items[#items + 1] = { kind = "marker", pos = m.position, top = m.top, icon = m.icon, color = m.color,
                                   label = m.label, size = m.size, map = m.map, world = m.world, range = m.range, edge = m.edge }
         end
@@ -67,15 +73,21 @@ function minimap.update(o)
         end
     end
 
+    local wp = worldmap and worldmap.waypoint and worldmap.waypoint()
+    if wp and vec3(wp.x - ppos.x, 0, wp.z - ppos.z):length() < 3 then worldmap.set_waypoint(nil); wp = nil end
+    if wp then
+        items[#items + 1] = { kind = "waypoint", pos = wp, top = wp + vec3(0, 1.5, 0), icon = "star", color = vec3(0.35, 0.9, 1.0),
+                              label = "", size = 1.1, map = true, world = true, range = 0, edge = true }
+    end
+
     -- the minimap
     if o.map ~= false then
         local px = 1 / (720 * aspect)          -- one 720p pixel across, as a share of the view's width
         local r = size * 0.5
         ui.shape("dot", cx, cy, size + 8, { color = vec3(0.05, 0.06, 0.08), alpha = 0.75, outline = 0 })
-        local info = minimap.info()
         if info then
             local u, v = minimap.to_map(ppos)
-            ui.map(info.image, cx, cy, size, { center = { u, v }, span = range / info.size, rotation = rot, alpha = 0.95 })
+            ui.map(info.image, cx, cy, size, { center = { u, v }, span = range / info.size, rotation = rot, alpha = 0.95, explored = fog })
         end
         ui.shape("ring", cx, cy, (size + 4) / 0.85, { color = vec3(0.85, 0.8, 0.65), alpha = 0.9, outline = 2.5 })   -- a ring is drawn at 0.85 of its size
         -- north on the rim

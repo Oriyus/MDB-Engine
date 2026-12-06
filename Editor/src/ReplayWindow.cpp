@@ -68,6 +68,18 @@ void ReplayWindow::Draw(bool* open, Engine::GameSession* session, bool playing, 
             if (ImGui::Button(b)) Call(session, "speed", { { "speed", s } });
             if (on) ImGui::PopStyleColor();
         }
+        // Pause, rewind (held: goes back through what was seen; let go = plays on from there), the free camera
+        const bool paused = st.value("paused", false), rewinding = st.value("rewinding", false);
+        if (ImGui::Button(paused ? "Play##rp" : "Pause##rp")) Call(session, "pause", { { "paused", !paused } });
+        ImGui::SameLine();
+        ImGui::Button("<< Rewind (hold)");
+        if (ImGui::IsItemActivated()) Call(session, "rewind", { { "rewinding", true } });
+        if (ImGui::IsItemDeactivated() && rewinding) Call(session, "rewind", { { "rewinding", false } });
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Back to %s at most (what this viewing has played)", Clock((float)st.value("history_from", 0.0)).c_str());
+        ImGui::SameLine();
+        bool free = st.value("free_camera", false);
+        if (ImGui::Checkbox("Free camera", &free)) Call(session, "free_camera", { { "on", free } });
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Look round on your own: W A S D, Q / E down / up, Shift faster, right-drag turns (the Viewport)");
         ImGui::SameLine(0.0f, 20.0f);
         if (ImGui::Button("Take over")) Call(session, "stop");
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Stop the replay here and play on yourself");

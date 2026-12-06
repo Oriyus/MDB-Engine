@@ -53,6 +53,7 @@
 #include <chrono>
 #include <filesystem>
 #include <map>
+#include "Runtime/GameUI.h"
 #include <fstream>
 #include <array>
 #include <random>
@@ -219,6 +220,45 @@ namespace Engine {
         sol::protected_function OnSave, OnLoad, OnEvent;
         bool Enabled = true;
     };
+
+    // The explored part of a map (minimap.reveal): kExploredRes x kExploredRes cells over the map picture, 0..255; saved
+    // as base64 text in game["$explored"][picture]
+    constexpr int kExploredRes = 128;
+    static std::string ExploredToText(const std::vector<uint8_t>& cells) {
+        static const char* k = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        std::string out;
+        out.reserve((cells.size() + 2) / 3 * 4);
+        for (size_t i = 0; i < cells.size(); i += 3) {
+            const uint32_t b0 = cells[i], b1 = i + 1 < cells.size() ? cells[i + 1] : 0, b2 = i + 2 < cells.size() ? cells[i + 2] : 0;
+            const uint32_t v = (b0 << 16) | (b1 << 8) | b2;
+            out += k[(v >> 18) & 63]; out += k[(v >> 12) & 63];
+            out += i + 1 < cells.size() ? k[(v >> 6) & 63] : '=';
+            out += i + 2 < cells.size() ? k[v & 63] : '=';
+        }
+        return out;
+    }
+    static std::vector<uint8_t> ExploredFromText(const std::string& s) {
+        auto val = [](char c) -> int {
+            if (c >= 'A' && c <= 'Z') return c - 'A';
+            if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+            if (c >= '0' && c <= '9') return c - '0' + 52;
+            if (c == '+') return 62;
+            if (c == '/') return 63;
+            return -1;
+        };
+        std::vector<uint8_t> out;
+        uint32_t acc = 0;
+        int bits = 0;
+        for (char c : s) {
+            const int v = val(c);
+            if (v < 0) continue;
+            acc = (acc << 6) | (uint32_t)v;
+            bits += 6;
+            if (bits >= 8) { bits -= 8; out.push_back((uint8_t)((acc >> bits) & 255)); }
+        }
+        out.resize((size_t)kExploredRes * kExploredRes, 0);
+        return out;
+    }
 
     struct ScriptEngine::Impl {
         std::string AssetDir;                   // the project's Assets
@@ -440,6 +480,63 @@ namespace Engine {
 
         ScriptEntity Wrap(entt::entity h) const { return ScriptEntity{ h, ActiveScene }; }
         ScriptEngine::MapBaker Baker;                     // minimap.bake{} (the app's; null = not available)
+        // The explored part of each map picture (MapSettings::Fog; minimap.reveal), drawn over ui.map{ explored = true }
+        // as the UI image "dyn:explored:<picture>" (dark, alpha = unexplored; rows bottom-up = south first)
+        struct ExploredMask { std::vector<uint8_t> Cells; uint64_t Revision = 0; };
+        std::map<std::string, ExploredMask> Explored;
+        void PublishExplored(const std::string& file, ExploredMask& mask) {
+            const int n = kExploredRes;
+            if (mask.Cells.size() != (size_t)n * n) mask.Cells.assign((size_t)n * n, 0);
+            std::vector<uint8_t> rgba((size_t)n * n * 4);
+            for (int row = 0; row < n; row++)
+                for (int x = 0; x < n; x++) {
+                    const uint8_t c = mask.Cells[(size_t)(n - 1 - row) * n + x];   // GL rows go up: the last cell row (south) first
+                    uint8_t* p = &rgba[((size_t)row * n + x) * 4];
+                    p[0] = 10; p[1] = 12; p[2] = 16;
+                    p[3] = (uint8_t)(255 - c);
+                }
+            SetUIDynamicTexture("explored:" + file, n, n, std::move(rgba), ++mask.Revision);
+        }
+        void ClearExplored() {
+            for (auto& [file, mask] : Explored) SetUIDynamicTexture("explored:" + file, 0, 0, {}, 0);
+            Explored.clear();
+        }
+        // Uncover the cells within radius m of p on the current map (soft over the last 1.5 cells); true if anything changed
+        bool RevealMap(const glm::vec3& p, float radius) {
+            const auto& m = ActiveScene->Map;
+            if (m.Size <= 0.0f || m.Image.empty() || radius <= 0.0f) return false;
+            auto& mask = Explored[m.Image];
+            const int n = kExploredRes;
+            const bool fresh = mask.Cells.size() != (size_t)n * n;
+            if (fresh) mask.Cells.assign((size_t)n * n, 0);
+            const float cell = m.Size / n;
+            const float u = (p.x - m.Center.x) / m.Size + 0.5f, v = (p.z - m.Center.y) / m.Size + 0.5f;
+            const float cx = u * n, cy = v * n, rc = radius / cell, soft = 1.5f;
+            const int x0 = std::max(0, (int)std::floor(cx - rc - 1)), x1 = std::min(n - 1, (int)std::ceil(cx + rc + 1));
+            const int y0 = std::max(0, (int)std::floor(cy - rc - 1)), y1 = std::min(n - 1, (int)std::ceil(cy + rc + 1));
+            bool changed = fresh;
+            for (int y = y0; y <= y1; y++)
+                for (int x = x0; x <= x1; x++) {
+                    const float d = std::hypot(x + 0.5f - cx, y + 0.5f - cy);
+                    const float k = std::clamp((rc - d) / soft, 0.0f, 1.0f);
+                    const uint8_t val = (uint8_t)std::lround(k * 255.0f);
+                    uint8_t& c = mask.Cells[(size_t)y * n + x];
+                    if (val > c) { c = val; changed = true; }
+                }
+            if (changed) PublishExplored(m.Image, mask);
+            return changed;
+        }
+        // 0..1: how explored the map is at p (the cell under it); 1 without a map or fog
+        float ExploredAt(const glm::vec3& p) const {
+            const auto& m = ActiveScene->Map;
+            if (m.Size <= 0.0f || m.Image.empty()) return 1.0f;
+            auto it = Explored.find(m.Image);
+            if (it == Explored.end() || it->second.Cells.empty()) return 0.0f;
+            const int n = kExploredRes;
+            const int x = (int)std::floor(((p.x - m.Center.x) / m.Size + 0.5f) * n), y = (int)std::floor(((p.z - m.Center.y) / m.Size + 0.5f) * n);
+            if (x < 0 || y < 0 || x >= n || y >= n) return 0.0f;
+            return it->second.Cells[(size_t)y * n + x] / 255.0f;
+        }
         // A quest marker's target: an entity name, or "x, y, z"; false if neither is found
         bool MarkerTarget(const std::string& m, glm::vec3& pos, entt::entity& entity) const;
         // Decal components from Lua: a shape name (an unknown one is an error), an image under Assets (a missing one too)
@@ -1480,6 +1577,11 @@ namespace Engine {
                     rc.Hold = std::clamp(opts->get<sol::optional<float>>("hold").value_or(rc.Hold), 0.0f, 1.0f);
                     rc.Balance = std::clamp(opts->get<sol::optional<float>>("balance").value_or(rc.Balance), 0.0f, 1.0f);
                     rc.BalanceLimit = std::max(opts->get<sol::optional<float>>("balance_limit").value_or(rc.BalanceLimit), 0.01f);
+                    rc.Stepping = opts->get<sol::optional<bool>>("stepping").value_or(false);
+                    rc.StepTrigger = std::max(opts->get<sol::optional<float>>("step_trigger").value_or(rc.StepTrigger), 0.005f);
+                    rc.StepLength = std::max(opts->get<sol::optional<float>>("step_length").value_or(rc.StepLength), 0.01f);
+                    rc.StepTime = std::max(opts->get<sol::optional<float>>("step_time").value_or(rc.StepTime), 0.05f);
+                    rc.StepHeight = std::max(opts->get<sol::optional<float>>("step_height").value_or(rc.StepHeight), 0.0f);
                     rc.Buoyancy = std::max(opts->get<sol::optional<float>>("buoyancy").value_or(rc.Buoyancy), 0.0f);
                 }
                 if (!reg.all_of<AnimatorComponent>(e.Handle)) reg.emplace<AnimatorComponent>(e.Handle);
@@ -2254,9 +2356,11 @@ namespace Engine {
             UIC.Bar(fraction, optF(opts, "w", 0.0f), optF(opts, "h", 0.0f), color, back, optS(opts, "text", ""));
         });
         // Laid out: ui.image(path [, opts]). Placed: ui.image(path, x, y, w [, h] [, opts])
-        // ui.map(image, x, y, size [, { center = { u, v }, span, rotation, circle, color, alpha }]): a part of a map picture in a
-        // disc (or square) size px across round x, y: center = the picture's point in the middle, span = the share of the
-        // picture across, rotation = radians the picture turns (clockwise)
+        // ui.map(image, x, y, size [, { center = { u, v }, span, rotation, circle, width, explored, color, alpha }]): a part of
+        // a map picture in a disc (or square) size px across round x, y: center = the picture's point in the middle, span =
+        // the share of the picture across (its height for a rectangle), rotation = radians the picture turns (clockwise);
+        // width = px: a rectangle that wide and size tall (not a disc); explored = true: what the player hasn't explored
+        // (minimap.reveal) is covered over
         ui.set_function("map", [push, optF, optB, optV](const std::string& image, float x, float y, float size, sol::optional<sol::table> opts) {
             ScriptUIItem m;
             m.Kind = ScriptUIItem::Type::Map;
@@ -2266,11 +2370,19 @@ namespace Engine {
                 if (sol::optional<sol::table> c = (*opts)["center"]; c) m.MapView = glm::vec3(c->get<sol::optional<float>>(1).value_or(0.5f), c->get<sol::optional<float>>(2).value_or(0.5f), m.MapView.z);
                 m.MapView.z = std::max(optF(opts, "span", 1.0f), 1e-4f);
                 m.Rotation = optF(opts, "rotation", 0.0f);
-                m.Circle = optB(opts, "circle", true);
+                m.W = std::max(optF(opts, "width", 0.0f), 0.0f);
+                m.Circle = m.W > 0.0f ? false : optB(opts, "circle", true);
                 optV(opts, "color", m.Color);
                 m.Alpha = optF(opts, "alpha", 1.0f);
             }
+            const bool explored = opts && optB(opts, "explored", false);
+            ScriptUIItem fog = m;
             push(std::move(m));
+            if (explored) {                               // the fog: unexplored cells dark over the picture
+                fog.Text = "dyn:explored:" + image.substr(0, image.find('?'));
+                fog.Color = glm::vec3(1.0f);
+                push(std::move(fog));
+            }
         });
         // ui.shape(name, x, y, size [, { color, alpha, rotation, outline }]): an icon size px tall round x, y: dot, ring,
         // diamond, square, triangle, arrow, star, exclaim, question, or an image path; rotation radians clockwise
@@ -2345,6 +2457,12 @@ namespace Engine {
             return UIC.Button(label, o);
         });
         ui.set_function("mouse", [this]() { return std::make_tuple(PtrX, PtrY, PtrInside); });
+        // ui.pointer() -> { x, y, inside, down, right_down, clicked (pressed this frame), wheel (notches, + = away) }:
+        // the pointer over the view this frame, as the UI sees it (simulated in tests)
+        ui.set_function("pointer", [this]() {
+            return Lua->create_table_with("x", PtrX, "y", PtrY, "inside", PtrInside, "down", PtrDown,
+                "right_down", PtrRightDown, "clicked", PtrClicked, "wheel", PtrInside ? PtrWheel : 0.0f);
+        });
 
         // ---- laid-out UI: panels, rows, scroll regions and the widgets inside them (Runtime/UILayout.h)
         ui.set_function("begin_panel", [this, optF, optB, optS, optV](const std::string& id, sol::optional<sol::table> opts) {
@@ -3525,6 +3643,122 @@ namespace Engine {
                 if (Physics) Physics->GetRagdollBalance(r.E.Handle, err);
                 return err;
             }),
+            // Stepping (live, with balance): stepping, step_trigger, step_length, step_time, step_height; read-only steps
+            // (taken since it was built), step_foot (the bone of the foot in the air, or nil), planted (feet held where
+            // steps put them), feet (the foot bones)
+            "stepping", sol::property(
+                [](const RagdollRef& r) { return r.E.Get<RagdollComponent>().Stepping; },
+                [](const RagdollRef& r, bool v) { r.E.Get<RagdollComponent>().Stepping = v; }),
+            "step_trigger", sol::property(
+                [](const RagdollRef& r) { return r.E.Get<RagdollComponent>().StepTrigger; },
+                [](const RagdollRef& r, float v) { r.E.Get<RagdollComponent>().StepTrigger = std::max(v, 0.005f); }),
+            "step_length", sol::property(
+                [](const RagdollRef& r) { return r.E.Get<RagdollComponent>().StepLength; },
+                [](const RagdollRef& r, float v) { r.E.Get<RagdollComponent>().StepLength = std::max(v, 0.01f); }),
+            "step_time", sol::property(
+                [](const RagdollRef& r) { return r.E.Get<RagdollComponent>().StepTime; },
+                [](const RagdollRef& r, float v) { r.E.Get<RagdollComponent>().StepTime = std::max(v, 0.05f); }),
+            "step_height", sol::property(
+                [](const RagdollRef& r) { return r.E.Get<RagdollComponent>().StepHeight; },
+                [](const RagdollRef& r, float v) { r.E.Get<RagdollComponent>().StepHeight = std::max(v, 0.0f); }),
+            "steps", sol::readonly_property([this](const RagdollRef& r) {
+                r.E.Get<RagdollComponent>();
+                PhysicsWorld::RagdollSteps s;
+                if (Physics) Physics->GetRagdollSteps(r.E.Handle, s);
+                return s.Steps;
+            }),
+            "step_foot", sol::readonly_property([this](const RagdollRef& r) -> sol::optional<std::string> {
+                r.E.Get<RagdollComponent>();
+                PhysicsWorld::RagdollSteps s;
+                if (Physics && Physics->GetRagdollSteps(r.E.Handle, s) && !s.Foot.empty()) return s.Foot;
+                return sol::nullopt;
+            }),
+            "planted", sol::readonly_property([this](const RagdollRef& r) {
+                r.E.Get<RagdollComponent>();
+                PhysicsWorld::RagdollSteps s;
+                return Physics && Physics->GetRagdollSteps(r.E.Handle, s) && s.Planted;
+            }),
+            "feet", sol::readonly_property([this](const RagdollRef& r) {
+                r.E.Get<RagdollComponent>();
+                PhysicsWorld::RagdollSteps s;
+                if (Physics) Physics->GetRagdollSteps(r.E.Handle, s);
+                sol::table t = Lua->create_table();
+                for (size_t i = 0; i < s.Feet.size(); i++) t[i + 1] = s.Feet[i];
+                return t;
+            }),
+            // Full-body IK (powered ragdolls): reach(bone, point | entity [, { weight = 0..1, chain = "limb" | "body" | n,
+            // offset = vec3 (with an entity) }]) keeps bringing that part there (one goal per bone; again replaces it);
+            // release([bone]) drops one / all; goals() lists them; part_position(bone) -> where the part's body is and
+            // where the drive wants it (nil unless simulated)
+            "reach", [](const RagdollRef& r, const std::string& bone, sol::object target, sol::optional<sol::table> opts) {
+                auto& rc = r.E.Get<RagdollComponent>();
+                bool known = false;
+                for (const auto& p : rc.Parts) if (p.Bone == bone) known = true;
+                if (!known) {
+                    const auto* mr = r.E.Owner->Registry().try_get<MeshRendererComponent>(r.E.Handle);
+                    const Model* model = mr ? dynamic_cast<const Model*>(mr->Geometry.get()) : nullptr;
+                    known = model && model->FindNode(bone) >= 0;
+                }
+                if (!known) throw std::runtime_error("ragdoll:reach: no bone '" + bone + "'");
+                RagdollComponent::Goal g;
+                g.Bone = bone;
+                if (target.is<ScriptEntity>()) {
+                    const ScriptEntity t = target.as<ScriptEntity>();
+                    if (!t.Valid() || !t.Has<IDComponent>()) throw std::runtime_error("ragdoll:reach: the entity no longer exists");
+                    g.Target = t.Get<IDComponent>().ID;
+                }
+                else if (target.is<glm::vec3>()) g.Point = target.as<glm::vec3>();
+                else throw std::runtime_error("ragdoll:reach: the target is a vec3 or an entity");
+                if (opts) {
+                    for (const auto& [k, v] : *opts) {
+                        const std::string key = k.as<std::string>();
+                        if (key == "weight") g.Weight = std::clamp(v.as<float>(), 0.0f, 1.0f);
+                        else if (key == "offset" && g.Target != 0) g.Point = v.as<glm::vec3>();
+                        else if (key == "chain") {
+                            if (v.is<std::string>()) {
+                                const std::string c = v.as<std::string>();
+                                if (c == "limb") g.Chain = 0;
+                                else if (c == "body") g.Chain = -1;
+                                else throw std::runtime_error("ragdoll:reach: chain is \"limb\", \"body\" or a number of parts");
+                            }
+                            else g.Chain = std::max(v.as<int>(), 1);
+                        }
+                        else throw std::runtime_error("ragdoll:reach: unknown option '" + key + "'");
+                    }
+                }
+                for (auto& old : rc.Goals) if (old.Bone == bone) { old = g; return; }
+                rc.Goals.push_back(g);
+            },
+            "release", [](const RagdollRef& r, sol::optional<std::string> bone) {
+                auto& goals = r.E.Get<RagdollComponent>().Goals;
+                if (!bone) { goals.clear(); return; }
+                goals.erase(std::remove_if(goals.begin(), goals.end(), [&](const auto& g) { return g.Bone == *bone; }), goals.end());
+            },
+            "goals", [this](const RagdollRef& r) {
+                sol::table list = Lua->create_table();
+                int i = 1;
+                for (const auto& g : r.E.Get<RagdollComponent>().Goals) {
+                    sol::table t = Lua->create_table();
+                    t["bone"] = g.Bone;
+                    t["weight"] = g.Weight;
+                    t["chain"] = g.Chain;
+                    if (g.Target != 0) {
+                        const entt::entity o = r.E.Owner->FindByID(g.Target);
+                        if (o != entt::null) t["target"] = MakeEntity(o);
+                        t["offset"] = g.Point;
+                    }
+                    else t["point"] = g.Point;
+                    list[i++] = t;
+                }
+                return list;
+            },
+            "part_position", [this](const RagdollRef& r, const std::string& bone) -> std::tuple<sol::object, sol::object> {
+                r.E.Get<RagdollComponent>();
+                glm::vec3 p, t;
+                if (!Physics || !Physics->GetRagdollPart(r.E.Handle, bone, p, &t))
+                    return { sol::make_object(*Lua, sol::lua_nil), sol::make_object(*Lua, sol::lua_nil) };
+                return { sol::make_object(*Lua, p), sol::make_object(*Lua, t) };
+            },
             // get_up{ front = clip or state, back = clip or state, blend = seconds, loop = false }: stop the ragdoll, turn
             // the entity to face the way the body lies (heading), and play the clip for how it lies ("back": its up
             // points down; else "front"; one missing = the other), as a graph state if the animator runs a graph.
@@ -5261,6 +5495,73 @@ namespace Engine {
         replay.set_function("speed", [call](sol::optional<double> v) {
             return call("speed", v ? nlohmann::json{ { "speed", *v } } : nlohmann::json::object()).value("speed", 1.0);
         });
+        replay.set_function("pause", [call, checkKeys](sol::optional<sol::object> o) {
+            nlohmann::json args = { { "paused", true } };
+            if (o && o->is<bool>()) args["paused"] = o->as<bool>();
+            else if (o && o->is<sol::table>()) {
+                sol::table t = o->as<sol::table>();
+                checkKeys(t, { "for" }, "replay.pause");
+                if (sol::optional<double> s = t["for"]) args["for"] = *s;
+            }
+            else if (o && o->valid() && o->get_type() != sol::type::lua_nil)
+                throw std::runtime_error("replay.pause: give true / false or { for = seconds }");
+            return call("pause", args).value("paused", false);
+        });
+        replay.set_function("resume", [call]() { call("pause", { { "paused", false } }); });
+        replay.set_function("paused", [state]() { return state().value("paused", false); });
+        replay.set_function("rewind", [call](sol::optional<sol::object> o) {
+            nlohmann::json args = { { "rewinding", true } };
+            if (o && o->is<bool>()) args["rewinding"] = o->as<bool>();
+            else if (o && o->is<double>()) args["speed"] = o->as<double>();
+            else if (o && o->is<sol::table>()) {
+                sol::table t = o->as<sol::table>();
+                for (auto& [k, v] : t) {
+                    const std::string key = k.is<std::string>() ? k.as<std::string>() : "?";
+                    if (key != "by" && key != "speed") throw std::runtime_error("replay.rewind: unknown key \"" + key + "\"");
+                }
+                if (sol::optional<double> b = t["by"]) args["by"] = *b;
+                if (sol::optional<double> s = t["speed"]) args["speed"] = *s;
+            }
+            else if (o && o->valid() && o->get_type() != sol::type::lua_nil)
+                throw std::runtime_error("replay.rewind: give true / false, a speed or { by, speed }");
+            return call("rewind", args).value("rewinding", false);
+        });
+        replay.set_function("rewinding", [state]() { return state().value("rewinding", false); });
+        replay.set_function("history", [state]() {        // how far back rewinding can go, in seconds of the replay
+            const nlohmann::json s = state();
+            return std::make_tuple(s.value("history_from", 0.0), s.value("samples", 0));
+        });
+        replay.set_function("free_camera", [this, call, checkKeys](sol::optional<sol::object> o) {
+            nlohmann::json args = nlohmann::json::object();
+            if (o && o->is<bool>()) args["on"] = o->as<bool>();
+            else if (o && o->is<sol::table>()) {
+                sol::table t = o->as<sol::table>();
+                checkKeys(t, { "on", "position", "yaw", "pitch", "fov" }, "replay.free_camera");
+                if (sol::optional<bool> b = t["on"]) args["on"] = *b;
+                if (sol::optional<glm::vec3> p = t["position"]) args["position"] = { p->x, p->y, p->z };
+                if (sol::optional<double> v = t["yaw"]) args["yaw"] = *v;
+                if (sol::optional<double> v = t["pitch"]) args["pitch"] = *v;
+                if (sol::optional<double> v = t["fov"]) args["fov"] = *v;
+            }
+            else if (o && o->valid() && o->get_type() != sol::type::lua_nil)
+                throw std::runtime_error("replay.free_camera: give true / false or a table");
+            nlohmann::json r = call("free_camera", args);
+            sol::table out = Lua->create_table();
+            out["on"] = r.value("on", false);
+            out["position"] = glm::vec3(r["position"][0].get<float>(), r["position"][1].get<float>(), r["position"][2].get<float>());
+            out["yaw"] = r.value("yaw", 0.0); out["pitch"] = r.value("pitch", 0.0); out["fov"] = r.value("fov", 60.0);
+            return out;
+        });
+        replay.set_function("fly", [call, checkKeys](sol::optional<sol::table> o) {
+            nlohmann::json args = nlohmann::json::object();
+            if (o) {
+                checkKeys(*o, { "move", "look" }, "replay.fly");
+                if (sol::optional<glm::vec3> m = (*o)["move"]) args["move"] = { m->x, m->y, m->z };
+                else args["move"] = { 0, 0, 0 };
+                if (sol::optional<sol::table> l = (*o)["look"]) args["look"] = { l->get<sol::optional<double>>(1).value_or(0.0), l->get<sol::optional<double>>(2).value_or(0.0) };
+            }
+            call("fly", args);
+        });
         replay.set_function("time", [state]() { return state().value("time", 0.0); });
         replay.set_function("length", [state]() { return state().value("length", 0.0); });
         replay.set_function("frame", [state]() { return state().value("frame", 0); });
@@ -6496,19 +6797,43 @@ namespace Engine {
             if (m.Size <= 0.0f || m.Image.empty()) return sol::make_object(*Lua, sol::lua_nil);
             const std::string image = m.Revision > 0 ? m.Image + "?" + std::to_string(m.Revision) : m.Image;
             return sol::make_object(*Lua, Lua->create_table_with("image", image, "file", m.Image,
-                "center", glm::vec3(m.Center.x, 0.0f, m.Center.y), "size", m.Size));
+                "center", glm::vec3(m.Center.x, 0.0f, m.Center.y), "size", m.Size, "fog", m.Fog, "reveal", m.Reveal));
         });
-        // set{ image, center, size } (or nil: no map) for this Play
+        // Fog of war on the map (Scene Settings > Minimap > Fog of war; minimap.set{ fog, reveal }): the explored part of
+        // each map picture, kept with the campaign. reveal(pos [, radius = the map's reveal]) -> true if more was uncovered;
+        // explored(pos) -> 0..1 (1 without a map); explored_share() -> 0..1 of the map; clear_explored() (this map's)
+        mp.set_function("reveal", [this](const glm::vec3& p, sol::optional<float> radius) {
+            return RevealMap(p, radius.value_or(ActiveScene->Map.Reveal));
+        });
+        mp.set_function("explored", [this](const glm::vec3& p) { return ExploredAt(p); });
+        mp.set_function("explored_share", [this]() {
+            const auto& m = ActiveScene->Map;
+            auto it = Explored.find(m.Image);
+            if (m.Size <= 0.0f || it == Explored.end() || it->second.Cells.empty()) return 0.0f;
+            size_t seen = 0;
+            for (uint8_t c : it->second.Cells) seen += c >= 128 ? 1 : 0;
+            return (float)seen / (float)it->second.Cells.size();
+        });
+        mp.set_function("clear_explored", [this]() {
+            auto it = Explored.find(ActiveScene->Map.Image);
+            if (it == Explored.end()) return;
+            it->second.Cells.assign((size_t)kExploredRes * kExploredRes, 0);
+            PublishExplored(it->first, it->second);
+        });
+        // set{ image, center, size, fog, reveal } (or nil: no map) for this Play
         mp.set_function("set", [this](sol::optional<sol::table> t) {
             auto& m = ActiveScene->Map;
             if (!t) { m = Scene::MapSettings{ {}, {}, 0.0f, m.Revision + 1 }; return; }
             for (auto& [k, v] : *t) {
                 const std::string key = k.is<std::string>() ? k.as<std::string>() : std::string("?");
-                if (key != "image" && key != "center" && key != "size") throw std::runtime_error("minimap.set: unknown key '" + key + "'");
+                if (key != "image" && key != "center" && key != "size" && key != "fog" && key != "reveal")
+                    throw std::runtime_error("minimap.set: unknown key '" + key + "'");
             }
             m.Image = t->get<sol::optional<std::string>>("image").value_or(m.Image);
             if (auto c = t->get<sol::optional<glm::vec3>>("center")) m.Center = glm::vec2(c->x, c->z);
             m.Size = std::max(t->get<sol::optional<float>>("size").value_or(m.Size), 0.0f);
+            m.Fog = t->get<sol::optional<bool>>("fog").value_or(m.Fog);
+            m.Reveal = std::clamp(t->get<sol::optional<float>>("reveal").value_or(m.Reveal), 1.0f, 10000.0f);
             m.Revision++;
         });
         // to_map(pos) -> u, v: where a world point is on the picture (0..1; u east, v south); nil without a map
@@ -7045,6 +7370,11 @@ namespace Engine {
         if (!scriptsOnly) {                               // the quest log travels with `game` (levels, saves, restarts)
             if (!out["game"].is_object()) out["game"] = nlohmann::json::object();
             out["game"]["$quests"] = m.Quests.ToJson();
+            if (!m.Explored.empty()) {                    // the explored parts of each map, with the campaign
+                nlohmann::json ex = nlohmann::json::object();
+                for (const auto& [file, mask] : m.Explored) ex[file] = ExploredToText(mask.Cells);
+                out["game"]["$explored"] = ex;
+            }
         }
         auto& reg = m.ActiveScene->Registry();
         std::vector<entt::entity> handles;               // on_save may (wrongly) start or stop scripts
@@ -7326,10 +7656,22 @@ namespace Engine {
 
         // A restored level or a level change: `game` and `shared` come back before any on_create
         m.Quests.Clear();
+        m.ClearExplored();
         if (m.HasPendingRestore) {
             nlohmann::json& r = m.PendingRestore;
             if (auto g = r.find("game"); g != r.end() && g->is_object())
                 if (auto q = g->find("$quests"); q != g->end()) { m.Quests.FromJson(*q); g->erase(q); }
+            if (auto g = r.find("game"); g != r.end() && g->is_object())
+                if (auto ex = g->find("$explored"); ex != g->end()) {
+                    if (ex->is_object())
+                        for (auto it = ex->begin(); it != ex->end(); ++it) {
+                            if (!it.value().is_string()) continue;
+                            auto& mask = m.Explored[it.key()];
+                            mask.Cells = ExploredFromText(it.value().get<std::string>());
+                            m.PublishExplored(it.key(), mask);
+                        }
+                    g->erase(ex);
+                }
             for (const char* name : { "game", "shared" }) {
                 auto it = r.find(name);
                 if (it == r.end() || !(it->is_object() || it->is_array())) continue;

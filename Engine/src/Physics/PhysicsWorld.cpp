@@ -493,9 +493,139 @@ namespace Engine {
         glm::vec3 RootForward{ 0, 0, 1 }, RootUp{ 0, 1, 0 };          // the entity's +Z and +Y in the root body's frame
         // Balance: the bodies it stands on (leaves of the part tree in the lowest 30% of the rest pose), whether it lost it
         std::vector<int> Feet;
+        // Each body's joint at rest (its rotation in its parent's) and limits (radians), for IK that stays inside them
+        std::vector<glm::quat> RestRel;
+        std::vector<float> SwingMax, TwistLo, TwistHi;
         bool BalanceLost = false;
         float BalanceError = 0.0f;                // m: the centre of mass from where it should be (last step)
+        // The pose driven towards this step: the targets shifted by the balance, with IK goals solved (stepping, reach)
+        std::vector<glm::vec3> EffPos;
+        std::vector<glm::quat> EffRot;
+        // Stepping: Plant = where each foot (Feet order) is held once a step was taken; StepFoot = the Feet index in the air
+        std::vector<glm::vec3> Plant;
+        std::vector<bool> Settled;                // stepped back home once since the last balance step (not again)
+        bool Planted = false;
+        int StepFoot = -1, LastStep = -1, Steps = 0;
+        float StepT = 0.0f, Steady = 0.0f;
+        glm::vec3 StepFrom{ 0.0f }, StepTo{ 0.0f };
     };
+
+    // Full-body IK on a ragdoll's target pose (bodies parents first, pos / rot = each body's world placement): the body
+    // `end` (its centre) is brought to `goal` by turning the chain above it (FABRIK on the joints, i.e. the bones' origins:
+    // body x BodyToBone), every body hanging off a moved one moving along rigidly. chain: 0 = the limb (up to the first
+    // part with more than one child), < 0 = up to the root (which stays), n = that many bodies.
+    static void RagdollChainIK(const RagdollBinding& rb, std::vector<glm::vec3>& pos, std::vector<glm::quat>& rot,
+        int end, int chain, glm::vec3 goal, float weight) {
+        const int n = (int)pos.size();
+        if (end <= 0 || end >= n || weight <= 0.0f) return;
+        std::vector<int> up;                                     // end, its parent, ... the root
+        for (int k = end; k >= 0 && (int)up.size() <= n; k = rb.Parent[k]) up.push_back(k);
+        std::vector<int> kids(n, 0);
+        for (int k = 0; k < n; k++) if (rb.Parent[k] >= 0) kids[rb.Parent[k]]++;
+        const int movable = (int)up.size() - 1;                  // the root never moves
+        int len = 0;
+        if (chain > 0) len = std::min(chain, movable);
+        else if (chain < 0) len = movable;
+        else {
+            for (int i = 0; i < movable; i++) { len = i + 1; if (kids[up[i + 1]] > 1) break; }
+        }
+        if (len <= 0) return;
+        std::vector<int> bodies(len);                            // top first
+        for (int i = 0; i < len; i++) bodies[i] = up[len - 1 - i];
+        auto jointOf = [&](int b) {
+            const glm::mat4 m = glm::translate(glm::mat4(1.0f), pos[b]) * glm::mat4_cast(rot[b]) * rb.BodyToBone[b];
+            return glm::vec3(m[3]);
+        };
+        std::vector<glm::vec3> P(len + 1), Q(len + 1);
+        for (int i = 0; i < len; i++) P[i] = jointOf(bodies[i]);
+        P[len] = pos[end];
+        std::vector<float> d(len);
+        float total = 0.0f;
+        for (int i = 0; i < len; i++) { d[i] = glm::length(P[i + 1] - P[i]); total += d[i]; }
+        goal = glm::mix(P[len], goal, std::clamp(weight, 0.0f, 1.0f));
+        Q = P;
+        auto toward = [](const glm::vec3& from, const glm::vec3& to, const glm::vec3& fallback) {
+            const glm::vec3 v = to - from;
+            const float l = glm::length(v);
+            return l > 1e-6f ? v / l : fallback;
+        };
+        if (glm::length(goal - P[0]) >= total) {                 // out of reach: straight at it
+            const glm::vec3 dir = toward(P[0], goal, glm::vec3(0, -1, 0));
+            for (int i = 0; i < len; i++) Q[i + 1] = Q[i] + dir * d[i];
+        }
+        else {
+            for (int it = 0; it < 16 && glm::length(Q[len] - goal) > 1e-4f; it++) {
+                Q[len] = goal;
+                for (int i = len - 1; i >= 0; i--) Q[i] = Q[i + 1] + toward(Q[i + 1], Q[i], P[i] - P[i + 1]) * d[i];
+                Q[0] = P[0];
+                for (int i = 0; i < len; i++) Q[i + 1] = Q[i] + toward(Q[i], Q[i + 1], P[i + 1] - P[i]) * d[i];
+            }
+        }
+        // Each body turned from its old direction onto the solved one about its joint, carrying everything below it
+        // (subtree: bodies are parents first), then clamped to its joint's limits; a few CCD rounds with the clamps
+        // then bring the end as near the goal as the limits allow
+        auto under = [&](int k, int b) { for (; k >= 0; k = rb.Parent[k]) if (k == b) return true; return false; };
+        auto turn = [&](int b, const glm::quat& q, const glm::vec3& J) {
+            for (int k = b; k < n; k++) {
+                if (!under(k, b)) continue;
+                pos[k] = J + q * (pos[k] - J);
+                rot[k] = glm::normalize(q * rot[k]);
+            }
+        };
+        auto between = [](glm::vec3 a, glm::vec3 c) {
+            if (glm::length(a) < 1e-6f || glm::length(c) < 1e-6f) return glm::quat(1, 0, 0, 0);
+            const glm::vec3 u = glm::normalize(a), v = glm::normalize(c);
+            const float cs = glm::dot(u, v);
+            if (cs < -0.9999f) {
+                glm::vec3 ax = glm::cross(u, glm::vec3(1, 0, 0));
+                if (glm::length(ax) < 1e-3f) ax = glm::cross(u, glm::vec3(0, 0, 1));
+                return glm::angleAxis(3.14159265f, glm::normalize(ax));
+            }
+            const glm::vec3 x = glm::cross(u, v);
+            return glm::normalize(glm::quat(1.0f + cs, x.x, x.y, x.z));
+        };
+        const bool limits = rb.RestRel.size() == (size_t)n;
+        auto clampJoint = [&](int b) {
+            const int p = rb.Parent[b];
+            if (!limits || p < 0) return;
+            glm::quat c = glm::normalize(glm::inverse(rb.RestRel[b]) * glm::inverse(rot[p]) * rot[b]);
+            if (c.w < 0.0f) c = -c;
+            glm::quat tw = glm::quat(c.w, 0.0f, c.y, 0.0f);         // twist about the frame's Y (along the bone)
+            const float tl = glm::length(glm::vec4(tw.w, tw.x, tw.y, tw.z));
+            tw = tl > 1e-6f ? glm::quat(tw.w / tl, 0.0f, tw.y / tl, 0.0f) : glm::quat(1, 0, 0, 0);
+            glm::quat sw = c * glm::inverse(tw);
+            if (sw.w < 0.0f) sw = -sw;
+            float ta = 2.0f * std::atan2(tw.y, tw.w);
+            if (ta > 3.14159265f) ta -= 6.2831853f;
+            if (ta < -3.14159265f) ta += 6.2831853f;
+            const float tc = std::clamp(ta, rb.TwistLo[b], rb.TwistHi[b]);
+            const float sa = 2.0f * std::acos(std::min(sw.w, 1.0f));
+            bool changed = tc != ta;
+            if (sa > rb.SwingMax[b] + 1e-4f) {
+                const glm::vec3 ax(sw.x, sw.y, sw.z);
+                if (glm::length(ax) > 1e-6f) sw = glm::angleAxis(rb.SwingMax[b], glm::normalize(ax));
+                changed = true;
+            }
+            if (!changed) return;
+            const glm::quat want = glm::normalize(rot[p] * rb.RestRel[b] * sw * glm::angleAxis(tc, glm::vec3(0, 1, 0)));
+            turn(b, glm::normalize(want * glm::inverse(rot[b])), jointOf(b));
+        };
+        auto pointOf = [&](int i) { return i + 1 < len ? jointOf(bodies[i + 1]) : pos[end]; };
+        for (int i = 0; i < len; i++) {
+            const int b = bodies[i];
+            const glm::vec3 J = jointOf(b);
+            turn(b, between(pointOf(i) - J, Q[i + 1] - Q[i]), J);
+            clampJoint(b);
+        }
+        for (int it = 0; it < 8 && limits && glm::length(pos[end] - goal) > 1e-3f; it++) {
+            for (int i = len - 1; i >= 0; i--) {
+                const int b = bodies[i];
+                const glm::vec3 J = jointOf(b);
+                turn(b, between(pos[end] - J, goal - J), J);
+                clampJoint(b);
+            }
+        }
+    }
     struct RagdollImpulse { entt::entity E = entt::null; std::string Bone; glm::vec3 Impulse{ 0.0f }, Point{ 0.0f }; bool HasPoint = false; };
 
     // A pair of bodies that touch, with how many sub-shape contacts they currently share
@@ -739,10 +869,12 @@ namespace Engine {
             rb.HasTarget = true;
         }
 
-        // One fixed step of a simulated ragdoll's power: joint motors towards the animated pose relative to each parent,
-        // and the hold, a critically damped spring on each body's velocity towards its animated place (implicit, so
-        // stable at any strength: v' = (v + dt k (x* - x) + (dt c + dt^2 k) v*) / (1 + dt c + dt^2 k))
-        void DriveRagdoll(RagdollBinding& rb, const RagdollComponent& rc, float dt) {
+        // One fixed step of a simulated ragdoll's power. The pose it drives towards = the animation's (TargetPos / Rot),
+        // shifted by the balance, with the IK goals solved (feet held where steps set them down, the swinging foot on its
+        // arc, the script's reach goals): EffPos / EffRot. Then joint motors towards it relative to each parent, and the
+        // hold, a critically damped spring on each body's velocity towards its place (implicit, so stable at any strength:
+        // v' = (v + dt k (x* - x) + (dt c + dt^2 k) v*) / (1 + dt c + dt^2 k)), and the balance springs.
+        void DriveRagdoll(entt::entity e, RagdollBinding& rb, const RagdollComponent& rc, float dt) {
             const size_t n = rb.Nodes.size();
             const bool targets = rb.HasTarget && rb.TargetPos.size() == n;
             auto strength = [&](size_t k) {
@@ -751,58 +883,15 @@ namespace Engine {
             };
             auto& bi = System.GetBodyInterface();
             bool powered = false;
-            for (size_t k = 0; k < n; k++) {
-                const int ci = rb.Constraint[k];
-                if (ci < 0 || rb.Parent[k] < 0) continue;
-                auto* st = static_cast<JPH::SwingTwistConstraint*>(rb.R->GetConstraint(ci));
-                const float m = std::max(rc.Motor, 0.0f) * strength(k);
-                if (!targets || m <= 0.0f) {
-                    st->SetSwingMotorState(JPH::EMotorState::Off);
-                    st->SetTwistMotorState(JPH::EMotorState::Off);
-                    continue;
-                }
-                powered = true;
-                for (JPH::MotorSettings* ms : { &st->GetSwingMotorSettings(), &st->GetTwistMotorSettings() }) {
-                    ms->mSpringSettings.mMode = JPH::ESpringMode::FrequencyAndDamping;
-                    ms->mSpringSettings.mFrequency = std::clamp(rc.MotorFrequency, 0.5f, 30.0f);
-                    ms->mSpringSettings.mDamping = 1.0f;
-                    ms->SetTorqueLimit(m * rb.MotorTorque[k]);
-                }
-                st->SetSwingMotorState(JPH::EMotorState::Position);
-                st->SetTwistMotorState(JPH::EMotorState::Position);
-                st->SetTargetOrientationBS(ToJolt(glm::normalize(glm::inverse(rb.TargetRot[rb.Parent[k]]) * rb.TargetRot[k])));
-            }
-            if (targets && rc.Hold > 0.0f) {
-                for (size_t k = 0; k < n; k++) {
-                    const float h = std::clamp(rc.Hold * strength(k), 0.0f, 1.0f);
-                    if (h <= 0.0f) continue;
-                    powered = true;
-                    const float w = 2.0f * 3.14159265f * 8.0f * h;
-                    const float K = w * w, C = 2.0f * w;
-                    const float denom = 1.0f + dt * C + dt * dt * K;
-                    const JPH::BodyID id = rb.R->GetBodyID((int)k);
-                    const glm::vec3 x = ToGlm(JPH::Vec3(bi.GetPosition(id)));
-                    const glm::quat q = ToGlm(bi.GetRotation(id));
-                    glm::vec3 v, av;
-                    {
-                        JPH::Vec3 lv, ang;
-                        bi.GetLinearAndAngularVelocity(id, lv, ang);
-                        v = ToGlm(lv);
-                        av = ToGlm(ang);
-                    }
-                    const glm::vec3 nv = (v + dt * K * (rb.TargetPos[k] - x) + (dt * C + dt * dt * K) * rb.TargetVel[k]) / denom;
-                    glm::quat d = rb.TargetRot[k] * glm::inverse(q);
-                    if (d.w < 0.0f) d = -d;
-                    const float angle = 2.0f * std::acos(std::min(d.w, 1.0f));
-                    const glm::vec3 axis(d.x, d.y, d.z);
-                    const float len = glm::length(axis);
-                    const glm::vec3 err = len > 1e-6f ? axis / len * angle : glm::vec3(0.0f);
-                    const glm::vec3 nav = (av + dt * K * err + (dt * C + dt * dt * K) * rb.TargetAngVel[k]) / denom;
-                    bi.SetLinearAndAngularVelocity(id, ToJolt(nv), ToJolt(nav));
-                }
-            }
+            if (!targets) { rb.EffPos.clear(); rb.EffRot.clear(); }
+            else { rb.EffPos = rb.TargetPos; rb.EffRot = rb.TargetRot; }
+
             // Balance: the parts above the feet go to the animated posture and height, placed so the centre of mass moves
-            // back over the feet (keeping the animation's offset from them) at about 3 /s; lost past BalanceLimit
+            // back over the feet (keeping the animation's offset from them) at about 3 /s; lost past BalanceLimit (+ a
+            // step's length when it can step)
+            bool balancing = false;
+            glm::vec3 shift(0.0f);
+            if (rc.Balance <= 0.0f || !rc.Stepping) ResetSteps(rb);
             if (rc.Balance <= 0.0f) { rb.BalanceLost = false; rb.BalanceError = 0.0f; }
             else if (targets && !rb.BalanceLost && !rb.Feet.empty()) {
                 float mass = 0.0f;
@@ -824,53 +913,229 @@ namespace Engine {
                 feet /= (float)rb.Feet.size(); feetT /= (float)rb.Feet.size();
                 glm::vec3 err = feet + (comT - feetT) - com;
                 err.y = 0.0f;
-                // Lost when the capture point (where the centre of mass would come to rest over, moving as it does: com +
-                // v / sqrt(g / h), velocities relative to the feet) is more than BalanceLimit off: a blow that sets the
-                // body moving fast enough topples it before it has actually left its feet
+                // The capture point (where the centre of mass would come to rest over, moving as it does: com +
+                // v / sqrt(g / h), velocities relative to the feet): a blow that sets the body moving fast enough topples
+                // it before it has actually left its feet
                 const float g = std::abs(System.GetGravity().GetY());
                 const float omega = std::sqrt(std::max(g, 0.1f) / std::max(com.y - feet.y, 0.1f));
                 glm::vec3 capture = err - (vcom - vfeet) / omega;
                 capture.y = 0.0f;
                 rb.BalanceError = glm::length(capture);
-                if (rb.BalanceError > std::max(rc.BalanceLimit, 0.01f)) rb.BalanceLost = true;
+                const float limit = std::max(rc.BalanceLimit, 0.01f) + (rc.Stepping ? std::max(rc.StepLength, 0.0f) : 0.0f);
+                if (rb.BalanceError > limit) { rb.BalanceLost = true; ResetSteps(rb); }
                 else {
-                    glm::vec3 shift = com - comT + err * std::min(1.0f, 3.0f * dt);
+                    balancing = true;
+                    shift = com - comT + err * std::min(1.0f, 3.0f * dt);
                     shift.y = 0.0f;
-                    std::vector<bool> isFoot(n, false);
-                    for (int f : rb.Feet) isFoot[f] = true;
-                    for (size_t k = 0; k < n; k++) {
-                        if (isFoot[k]) continue;
-                        const float h = std::clamp(rc.Balance * strength(k), 0.0f, 1.0f);
-                        if (h <= 0.0f) continue;
-                        powered = true;
-                        const float w = 2.0f * 3.14159265f * 8.0f * h;
-                        const float K = w * w, C = 2.0f * w;
-                        const float denom = 1.0f + dt * C + dt * dt * K;
-                        const JPH::BodyID id = rb.R->GetBodyID((int)k);
-                        const glm::vec3 x = ToGlm(JPH::Vec3(bi.GetPosition(id)));
-                        const glm::quat q = ToGlm(bi.GetRotation(id));
-                        JPH::Vec3 lv, ang;
-                        bi.GetLinearAndAngularVelocity(id, lv, ang);
-                        const glm::vec3 v = ToGlm(lv), av = ToGlm(ang);
-                        // No sideways target speed: the targets ride along with the body (the entity follows the hip), so its own
-                        // speed would never be damped and a drift would run away
-                        const glm::vec3 tv(0.0f, rb.TargetVel[k].y, 0.0f);
-                        const glm::vec3 nv = (v + dt * K * (rb.TargetPos[k] + shift - x) + (dt * C + dt * dt * K) * tv) / denom;
-                        glm::quat d = rb.TargetRot[k] * glm::inverse(q);
-                        if (d.w < 0.0f) d = -d;
-                        const float angle = 2.0f * std::acos(std::min(d.w, 1.0f));
-                        const glm::vec3 axis(d.x, d.y, d.z);
-                        const float len = glm::length(axis);
-                        const glm::vec3 e = len > 1e-6f ? axis / len * angle : glm::vec3(0.0f);
-                        const glm::vec3 nav = (av + dt * K * e + (dt * C + dt * dt * K) * rb.TargetAngVel[k]) / denom;
-                        bi.SetLinearAndAngularVelocity(id, ToJolt(nv), ToJolt(nav));
+                    if (rc.Stepping) UpdateSteps(rb, rc, dt, capture, shift);
+                }
+            }
+            if (!balancing) ResetSteps(rb);
+            if (targets && balancing) for (size_t k = 0; k < n; k++) rb.EffPos[k] += shift;
+
+            // IK goals: the feet where steps set them down (the one in the air on its arc), then the script's
+            int swingBody = -1;
+            if (targets && rb.Planted && rb.Plant.size() == rb.Feet.size()) {
+                for (size_t i = 0; i < rb.Feet.size(); i++) {
+                    glm::vec3 goal = rb.Plant[i];
+                    if ((int)i == rb.StepFoot) {
+                        const float s = std::clamp(rb.StepT / std::max(rc.StepTime, 0.05f), 0.0f, 1.0f);
+                        const float eased = s * s * (3.0f - 2.0f * s);
+                        goal = glm::mix(rb.StepFrom, rb.StepTo, eased) + glm::vec3(0.0f, rc.StepHeight * 4.0f * s * (1.0f - s), 0.0f);
+                        swingBody = rb.Feet[i];
                     }
+                    RagdollChainIK(rb, rb.EffPos, rb.EffRot, rb.Feet[i], 0, goal, 1.0f);
+                }
+            }
+            if (targets) {
+                for (const auto& gl : rc.Goals) {
+                    const int b = BodyOfBone(e, rb, gl.Bone);
+                    if (b < 0) continue;
+                    glm::vec3 goal = gl.Point;
+                    if (gl.Target != 0 && Sc) {
+                        const entt::entity t = Sc->FindByID(gl.Target);
+                        if (t == entt::null || !Reg->valid(t)) continue;
+                        goal += glm::vec3(Sc->GetWorldMatrix(t)[3]);
+                    }
+                    RagdollChainIK(rb, rb.EffPos, rb.EffRot, b, gl.Chain, goal, gl.Weight);
+                }
+            }
+
+            for (size_t k = 0; k < n; k++) {
+                const int ci = rb.Constraint[k];
+                if (ci < 0 || rb.Parent[k] < 0) continue;
+                auto* st = static_cast<JPH::SwingTwistConstraint*>(rb.R->GetConstraint(ci));
+                const float m = std::max(rc.Motor, 0.0f) * strength(k);
+                if (!targets || m <= 0.0f) {
+                    st->SetSwingMotorState(JPH::EMotorState::Off);
+                    st->SetTwistMotorState(JPH::EMotorState::Off);
+                    continue;
+                }
+                powered = true;
+                for (JPH::MotorSettings* ms : { &st->GetSwingMotorSettings(), &st->GetTwistMotorSettings() }) {
+                    ms->mSpringSettings.mMode = JPH::ESpringMode::FrequencyAndDamping;
+                    ms->mSpringSettings.mFrequency = std::clamp(rc.MotorFrequency, 0.5f, 30.0f);
+                    ms->mSpringSettings.mDamping = 1.0f;
+                    ms->SetTorqueLimit(m * rb.MotorTorque[k]);
+                }
+                st->SetSwingMotorState(JPH::EMotorState::Position);
+                st->SetTwistMotorState(JPH::EMotorState::Position);
+                st->SetTargetOrientationBS(ToJolt(glm::normalize(glm::inverse(rb.EffRot[rb.Parent[k]]) * rb.EffRot[k])));
+            }
+            // A spring on body k towards (pos, rot) at 8 Hz x h; vel = the target's own velocity
+            auto spring = [&](size_t k, float h, const glm::vec3& tpos, const glm::quat& trot, const glm::vec3& tv, const glm::vec3& tav) {
+                const float w = 2.0f * 3.14159265f * 8.0f * h;
+                const float K = w * w, C = 2.0f * w;
+                const float denom = 1.0f + dt * C + dt * dt * K;
+                const JPH::BodyID id = rb.R->GetBodyID((int)k);
+                const glm::vec3 x = ToGlm(JPH::Vec3(bi.GetPosition(id)));
+                const glm::quat q = ToGlm(bi.GetRotation(id));
+                JPH::Vec3 lv, ang;
+                bi.GetLinearAndAngularVelocity(id, lv, ang);
+                const glm::vec3 v = ToGlm(lv), av = ToGlm(ang);
+                const glm::vec3 nv = (v + dt * K * (tpos - x) + (dt * C + dt * dt * K) * tv) / denom;
+                glm::quat d = trot * glm::inverse(q);
+                if (d.w < 0.0f) d = -d;
+                const float angle = 2.0f * std::acos(std::min(d.w, 1.0f));
+                const glm::vec3 axis(d.x, d.y, d.z);
+                const float len = glm::length(axis);
+                const glm::vec3 er = len > 1e-6f ? axis / len * angle : glm::vec3(0.0f);
+                const glm::vec3 nav = (av + dt * K * er + (dt * C + dt * dt * K) * tav) / denom;
+                bi.SetLinearAndAngularVelocity(id, ToJolt(nv), ToJolt(nav));
+            };
+            if (targets && rc.Hold > 0.0f) {
+                for (size_t k = 0; k < n; k++) {
+                    const float h = std::clamp(rc.Hold * strength(k), 0.0f, 1.0f);
+                    if (h <= 0.0f) continue;
+                    powered = true;
+                    spring(k, h, rb.EffPos[k], rb.EffRot[k], rb.TargetVel[k], rb.TargetAngVel[k]);
+                }
+            }
+            if (balancing) {
+                std::vector<bool> isFoot(n, false);
+                for (int f : rb.Feet) isFoot[f] = true;
+                for (size_t k = 0; k < n; k++) {
+                    if (isFoot[k] && (int)k != swingBody) continue;       // planted feet stay where they are
+                    const float h = std::clamp(rc.Balance * strength(k), 0.0f, 1.0f);
+                    if (h <= 0.0f) continue;
+                    powered = true;
+                    // No sideways target speed: the targets ride along with the body (the entity follows the hip), so its own
+                    // speed would never be damped and a drift would run away
+                    spring(k, h, rb.EffPos[k], rb.EffRot[k], glm::vec3(0.0f, (int)k == swingBody ? 0.0f : rb.TargetVel[k].y, 0.0f), rb.TargetAngVel[k]);
                 }
             }
             if (powered) {                                  // a powered ragdoll follows a moving animation: never asleep
                 const JPH::Array<JPH::BodyID>& ids = rb.R->GetBodyIDs();
                 bi.ActivateBodies(ids.data(), (int)ids.size());
             }
+        }
+
+        static void ResetSteps(RagdollBinding& rb) {
+            rb.Planted = false;
+            rb.StepFoot = -1;
+            rb.StepT = rb.Steady = 0.0f;
+        }
+
+        // Ground height under p (static bodies and nav obstacles only: not the ragdoll), else fallback
+        float GroundUnder(const glm::vec3& p, float fallback) const {
+            JPH::RRayCast ray{ JPH::RVec3(p.x, p.y + 0.6f, p.z), JPH::Vec3(0.0f, -2.0f, 0.0f) };
+            JPH::RayCastResult result;
+            RayFilter filter(IgnoreList{}, true);
+            if (!System.GetNarrowPhaseQuery().CastRay(ray, result, {}, {}, filter)) return fallback;
+            return (float)ray.GetPointOnRay(result.mFraction).GetY();
+        }
+
+        // Stepping, once a fixed step: a step under way goes on (and sets its foot down at the end); otherwise a capture
+        // point past StepTrigger starts one with the foot furthest out that way, to where it brings the middle of the
+        // feet under the capture point (at most StepLength); steady for half a second, a moved foot steps back under the
+        // stance (the animated place, shifted with the body); when none is left the feet follow the animation again
+        void UpdateSteps(RagdollBinding& rb, const RagdollComponent& rc, float dt, const glm::vec3& capture, const glm::vec3& shift) {
+            auto& bi = System.GetBodyInterface();
+            const size_t nf = rb.Feet.size();
+            if (rb.Plant.size() != nf) { rb.Plant.assign(nf, glm::vec3(0.0f)); rb.Planted = false; rb.StepFoot = -1; }
+            if (rb.Settled.size() != nf) rb.Settled.assign(nf, false);
+            if (!rb.Planted)
+                for (size_t i = 0; i < nf; i++) rb.Plant[i] = ToGlm(JPH::Vec3(bi.GetPosition(rb.R->GetBodyID(rb.Feet[i]))));
+            if (rb.StepFoot >= 0) {
+                rb.StepT += dt;
+                if (rb.StepT >= std::max(rc.StepTime, 0.05f)) {
+                    // Held where it came down (a joint limit may have stopped it short of the aim)
+                    const glm::vec3 at = ToGlm(JPH::Vec3(bi.GetPosition(rb.R->GetBodyID(rb.Feet[rb.StepFoot]))));
+                    rb.Plant[rb.StepFoot] = glm::length(at - rb.StepTo) < 0.5f ? glm::vec3(at.x, rb.StepTo.y, at.z) : rb.StepTo;
+                    rb.StepFoot = -1;
+                    rb.Steps++;
+                    rb.Steady = 0.0f;
+                }
+                return;
+            }
+            auto start = [&](int i, glm::vec3 to) {
+                const glm::vec3 from = rb.Plant[i];
+                const float above = from.y - GroundUnder(from, from.y - 1e3f);    // the foot's height over its ground
+                const float ground = GroundUnder(to, 1e9f);
+                to.y = ground < 1e8f && above < 1e2f ? ground + above : from.y;
+                rb.StepFrom = from;
+                rb.StepTo = to;
+                rb.StepFoot = i;
+                rb.LastStep = i;
+                rb.StepT = 0.0f;
+                rb.Planted = true;
+            };
+            const float off = glm::length(capture);
+            if (off > std::max(rc.StepTrigger, 0.005f)) {
+                const glm::vec3 d = -capture / off;
+                glm::vec3 mean(0.0f);
+                for (const auto& p : rb.Plant) mean += p;
+                mean /= (float)nf;
+                int best = 0;
+                float bestScore = -1e9f;
+                for (size_t i = 0; i < nf; i++) {
+                    glm::vec3 r = rb.Plant[i] - mean;
+                    r.y = 0.0f;
+                    const float score = glm::dot(r, d) - ((int)i == rb.LastStep && nf > 1 ? 0.05f : 0.0f);
+                    if (score > bestScore) { bestScore = score; best = (int)i; }
+                }
+                glm::vec3 move = -capture * (float)nf * 1.1f;  // one foot of nf moves their middle by 1 / nf of it
+                const float len = glm::length(move), maxLen = std::max(rc.StepLength, 0.01f);
+                if (len > maxLen) move *= maxLen / len;
+                start(best, rb.Plant[best] + move);
+                // A real blow starts a new round of stepping home; the small wobble of a foot being lifted doesn't
+                if (off > 2.0f * rc.StepTrigger) std::fill(rb.Settled.begin(), rb.Settled.end(), false);
+                return;
+            }
+            rb.Steady = off < 0.5f * rc.StepTrigger ? rb.Steady + dt : 0.0f;
+            if (rb.Planted && rb.Steady > 0.5f && rb.TargetPos.size() == rb.Nodes.size()) {
+                int worst = -1;
+                float most = 0.06f;
+                for (size_t i = 0; i < nf; i++) {
+                    if (rb.Settled[i]) continue;
+                    glm::vec3 home = rb.TargetPos[rb.Feet[i]] + shift;
+                    glm::vec3 dv = home - rb.Plant[i];
+                    dv.y = 0.0f;
+                    if (glm::length(dv) > most) { most = glm::length(dv); worst = (int)i; }
+                }
+                if (worst >= 0) {
+                    glm::vec3 home = rb.TargetPos[rb.Feet[worst]] + shift;
+                    home.y = rb.Plant[worst].y;
+                    start(worst, home);
+                    rb.Settled[worst] = true;
+                    rb.Steady = 0.0f;
+                }
+                else rb.Planted = false;
+            }
+        }
+
+        // The body of a part named by its bone, or by a bone inside it (the nearest part above it); -1 if none
+        int BodyOfBone(entt::entity e, const RagdollBinding& rb, const std::string& bone) const {
+            for (size_t k = 0; k < rb.Bones.size(); k++) if (rb.Bones[k] == bone) return (int)k;
+            const auto* mr = Reg->try_get<MeshRendererComponent>(e);
+            const Model* model = mr ? dynamic_cast<const Model*>(mr->Geometry.get()) : nullptr;
+            if (!model) return -1;
+            int node = model->FindNode(bone);
+            while (node >= 0) {
+                for (size_t k = 0; k < rb.Nodes.size(); k++) if (rb.Nodes[k] == node) return (int)k;
+                node = model->NodeParent(node);
+            }
+            return -1;
         }
 
         std::string BoneOf(JPH::BodyID id) const {
@@ -1008,6 +1273,13 @@ namespace Engine {
                 rb.Nodes.push_back(d.Node);
                 rb.Bones.push_back(rc.Parts[d.Part].Bone);
                 rb.Mass.push_back(d.Mass);
+                {
+                    const RagdollPart& rp = rc.Parts[d.Part];
+                    rb.RestRel.push_back(d.Parent >= 0 ? glm::normalize(glm::inverse(rest[d.Parent].Rotation) * rest[i].Rotation) : glm::quat(1, 0, 0, 0));
+                    rb.SwingMax.push_back(glm::radians(std::clamp(rp.SwingLimit, 0.0f, 175.0f)));
+                    rb.TwistLo.push_back(glm::radians(std::clamp(rp.TwistMin, -175.0f, 0.0f)));
+                    rb.TwistHi.push_back(glm::radians(std::clamp(rp.TwistMax, 0.0f, 175.0f)));
+                }
                 const glm::mat4 body = glm::translate(glm::mat4(1.0f), d.Center) * glm::mat4_cast(d.Rotation);
                 rb.BodyToBone.push_back(glm::inverse(body) * d.BoneWorld);
                 rb.PrevPos.push_back(d.Center); rb.CurPos.push_back(d.Center);
@@ -2500,6 +2772,28 @@ namespace Engine {
         return !it->second.BalanceLost;
     }
 
+    bool PhysicsWorld::GetRagdollSteps(entt::entity e, RagdollSteps& out) const {
+        out = RagdollSteps{};
+        auto it = m_Impl->Ragdolls.find(e);
+        if (it == m_Impl->Ragdolls.end() || !it->second.Dynamic) return false;
+        const RagdollBinding& rb = it->second;
+        out.Steps = rb.Steps;
+        out.Planted = rb.Planted;
+        if (rb.StepFoot >= 0 && rb.StepFoot < (int)rb.Feet.size()) out.Foot = rb.Bones[rb.Feet[rb.StepFoot]];
+        for (int f : rb.Feet) out.Feet.push_back(rb.Bones[f]);
+        return true;
+    }
+    bool PhysicsWorld::GetRagdollPart(entt::entity e, const std::string& bone, glm::vec3& position, glm::vec3* target) const {
+        auto it = m_Impl->Ragdolls.find(e);
+        if (it == m_Impl->Ragdolls.end() || !it->second.Dynamic) return false;
+        const RagdollBinding& rb = it->second;
+        const int b = m_Impl->BodyOfBone(e, rb, bone);
+        if (b < 0) return false;
+        position = ToGlm(JPH::Vec3(m_Impl->System.GetBodyInterface().GetPosition(rb.R->GetBodyID(b))));
+        if (target) *target = b < (int)rb.EffPos.size() ? rb.EffPos[b] : position;
+        return true;
+    }
+
     bool PhysicsWorld::GetRagdollFacing(entt::entity e, glm::vec3& forward, glm::vec3& up) const {
         auto it = m_Impl->Ragdolls.find(e);
         if (it == m_Impl->Ragdolls.end() || !it->second.Dynamic || it->second.CurRot.empty()) return false;
@@ -2745,7 +3039,7 @@ namespace Engine {
                     I.MoveCharacter(e, *cb, reg.get<CharacterControllerComponent>(e), kFixedStep);
                 for (auto& [e, rb] : I.Ragdolls) {
                     if (!rb.Dynamic || !reg.valid(e)) continue;
-                    if (const auto* rc = reg.try_get<RagdollComponent>(e)) I.DriveRagdoll(rb, *rc, kFixedStep);
+                    if (const auto* rc = reg.try_get<RagdollComponent>(e)) I.DriveRagdoll(e, rb, *rc, kFixedStep);
                 }
                 I.DriveVehicles(reg);
                 I.ApplyWater(scene, reg, kFixedStep);

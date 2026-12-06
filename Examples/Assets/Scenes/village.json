@@ -22299,7 +22299,7 @@
     }
   ],
   "settings": {
-    "map": { "image": "Maps/village.png", "center": [-0.37, 0.0], "size": 97.69 },
+    "map": { "image": "Maps/village.png", "center": [-0.37, 0.0], "size": 97.69, "fog": true, "reveal": 18 },
     "ao": {
       "bias": 0.02500000037252903,
       "enabled": true,

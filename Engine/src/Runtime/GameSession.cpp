@@ -20,6 +20,10 @@
 #include "Runtime/Replay.h"
 #include "Network/NetSession.h"
 #include <random>
+#include <map>
+#include <cmath>
+#include <glm/gtc/quaternion.hpp>
+#include "Core/Input.h"
 
 #include <algorithm>
 #include <ctime>
@@ -125,7 +129,123 @@ namespace Engine {
             return x;
         }
         bool Busy() const { return M != Mode::Off; }
+
+        // Watching: pause, rewind and a free camera. Rewinding shows the history below (what moved, as it was) going back
+        // at RewindSpeed x real time; resuming plays on exactly from there (a seek: the level from its start, then fast).
+        bool Paused = false;
+        bool Rewinding = false;
+        float RewindSpeed = 1.0f;
+        double ViewTime = 0.0;               // while rewinding: the moment shown
+        double RewindTo = -1.0;              // rewind{ by }: stop there and play on (< 0: until told)
+        double PauseLeft = 0.0;              // pause{ for }: real seconds until it plays on (0: until told)
+        int Rewinds = 0;                     // rewinds played on from (this viewing)
+        // The history: about 30 samples a second of replay time, each the local transform (and animator state) of every
+        // entity that has moved since the replay began (by IDComponent: a seek restarts the level with the same IDs)
+        struct Pose {
+            uint64_t Id = 0;
+            glm::vec3 Position{ 0.0f }, Rotation{ 0.0f }, Scale{ 1.0f };
+            bool Anim = false;
+            std::string Clip, ActiveClip, FadeFrom;
+            float Time = 0.0f, FadeFromTime = 0.0f, Fade = 1.0f;
+            std::vector<AnimGraphLayerState> Layers;
+            std::unordered_map<std::string, float> Params;
+        };
+        struct Sample { double Time = 0.0; std::vector<Pose> Poses; };
+        std::map<int, Sample> History;       // by frame
+        std::unordered_map<uint64_t, glm::mat3> Baseline;   // each entity's local placement when first seen (position / rotation / scale rows)
+        std::unordered_set<uint64_t> Tracked;                // ... and those that have left it since
+        std::unordered_set<int> Buckets;
+        static constexpr size_t kMaxSamples = 30 * 300;      // five minutes
+        // The free camera (live keys / mouse / pad, not the replay's): flies while a replay plays, paused or rewinding
+        bool FreeCam = false;
+        glm::vec3 CamPos{ 0.0f };
+        float CamYaw = 0.0f, CamPitch = 0.0f, CamFov = 60.0f;
+        bool SimFly = false;                 // replay.fly{}: instead of the devices (tests)
+        glm::vec3 FlyMove{ 0.0f };           // right, up, forward (-1..1)
+        glm::vec2 FlyLook{ 0.0f };           // yaw, pitch radians a second
+        glm::vec2 LastMouse{ 0.0f };
+        bool MouseLooking = false;
+        void ClearHistory() { History.clear(); Baseline.clear(); Tracked.clear(); Buckets.clear(); }
+        glm::quat CamRotation() const {
+            return glm::angleAxis(CamYaw, glm::vec3(0, 1, 0)) * glm::angleAxis(CamPitch, glm::vec3(1, 0, 0));
+        }
     };
+
+    namespace {
+        // Note what moved this frame into the replay's history (at most ~30 samples a second of replay time; a frame
+        // sampled already, e.g. when a seek plays through it again, is kept)
+        void SampleHistory(GameSession::ReplayRun& R, Scene& scene) {
+            const int bucket = (int)std::floor(R.Time * 30.0);   // one sample per 1/30 s of replay time (kept across seeks)
+            if (R.History.count(R.Frame) || !R.Buckets.insert(bucket).second) return;
+            auto& reg = scene.Registry();
+            GameSession::ReplayRun::Sample s;
+            s.Time = R.Time;
+            for (auto [e, id, t] : reg.view<IDComponent, TransformComponent>().each()) {
+                const glm::mat3 now(t.Position, t.Rotation, t.Scale);
+                auto b = R.Baseline.find(id.ID);
+                if (b == R.Baseline.end()) { R.Baseline.emplace(id.ID, now); continue; }
+                if (!R.Tracked.count(id.ID)) {
+                    if (b->second == now) continue;
+                    R.Tracked.insert(id.ID);
+                }
+                GameSession::ReplayRun::Pose p;
+                p.Id = id.ID; p.Position = t.Position; p.Rotation = t.Rotation; p.Scale = t.Scale;
+                if (const auto* an = reg.try_get<AnimatorComponent>(e)) {
+                    p.Anim = true;
+                    p.Clip = an->Clip; p.ActiveClip = an->ActiveClip; p.FadeFrom = an->FadeFrom;
+                    p.Time = an->Time; p.FadeFromTime = an->FadeFromTime; p.Fade = an->Fade;
+                    p.Layers = an->GraphLayers; p.Params = an->Params;
+                }
+                s.Poses.push_back(std::move(p));
+            }
+            R.History[R.Frame] = std::move(s);
+            while (R.History.size() > GameSession::ReplayRun::kMaxSamples) R.History.erase(R.History.begin());
+        }
+
+        // Show the moment t from the history: the samples either side, placements blended (rotations as Euler angles
+        // are blended along the shorter way per axis), animators set as sampled before, then posed with no time passing
+        void ShowHistory(GameSession::ReplayRun& R, Scene& scene, double t) {
+            if (R.History.empty()) return;
+            auto hi = R.History.begin();
+            while (hi != R.History.end() && hi->second.Time < t) ++hi;
+            auto lo = hi;
+            if (hi == R.History.end()) { --hi; lo = hi; }
+            else if (hi != R.History.begin() && hi->second.Time > t) --lo;
+            const double span = hi->second.Time - lo->second.Time;
+            const float k = span > 1e-9 ? (float)std::clamp((t - lo->second.Time) / span, 0.0, 1.0) : 0.0f;
+            std::unordered_map<uint64_t, const GameSession::ReplayRun::Pose*> next;
+            for (const auto& p : hi->second.Poses) next[p.Id] = &p;
+            std::unordered_set<uint64_t> shown;
+            for (const auto& a : lo->second.Poses) {
+                const entt::entity e = scene.FindByID(a.Id);
+                if (e == entt::null) continue;
+                shown.insert(a.Id);
+                auto n = next.find(a.Id);
+                const auto& b = n != next.end() ? *n->second : a;
+                auto& tr = scene.Registry().get<TransformComponent>(e);
+                tr.Position = glm::mix(a.Position, b.Position, k);
+                glm::vec3 d = b.Rotation - a.Rotation;
+                for (int i = 0; i < 3; i++) d[i] = std::remainder(d[i], 6.2831853f);
+                tr.Rotation = a.Rotation + d * k;
+                tr.Scale = glm::mix(a.Scale, b.Scale, k);
+                if (auto* an = scene.Registry().try_get<AnimatorComponent>(e); an && a.Anim) {
+                    an->Clip = a.Clip; an->ActiveClip = a.ActiveClip; an->FadeFrom = a.FadeFrom;
+                    an->Time = a.ActiveClip == b.ActiveClip ? glm::mix(a.Time, b.Time, b.Time >= a.Time ? k : 0.0f) : a.Time;
+                    an->FadeFromTime = a.FadeFromTime; an->Fade = a.Fade;
+                    an->GraphLayers = a.Layers; an->Params = a.Params;
+                }
+                if (auto* mr = scene.Registry().try_get<MeshRendererComponent>(e)) mr->Hidden = false;
+            }
+            // Tracked entities missing from the sample didn't exist yet then (spawned later): hidden
+            for (uint64_t id : R.Tracked) {
+                if (shown.count(id)) continue;
+                const entt::entity e = scene.FindByID(id);
+                if (e == entt::null) continue;
+                if (auto* mr = scene.Registry().try_get<MeshRendererComponent>(e)) mr->Hidden = true;
+            }
+            scene.UpdateAnimations(0.0f);
+        }
+    }
 
     GameSession::GameSession(Scene& scene, const std::string& assetDir, const std::string& engineDir, const ResourceRegistry& resources)
         : m_Scene(scene) {
@@ -229,10 +349,22 @@ namespace Engine {
         ReplayRun& R = *m_Replay;
         Campaign& c = *m_Campaign;
         if (R.M == ReplayRun::Mode::Playing) {
+            if (R.FreeCam) UpdateFreeCamera(dt);
             // The replay's frames instead of the player: as many as the speed owes (all up to a seek target), but never
             // past one that asked for a restart / load / level change (ApplyPending must carry it out first; a level
             // change waits for the frame it was entered at when recorded)
             const bool seeking = R.SkipTo > R.Frame;
+            if (R.Rewinding && !seeking) {           // going back through the history (nothing runs)
+                const double from = R.History.empty() ? R.Time : R.History.begin()->second.Time;
+                R.ViewTime = std::max({ from, R.RewindTo, R.ViewTime - (double)dt * R.RewindSpeed });
+                ShowHistory(R, m_Scene, R.ViewTime);
+                if (R.RewindTo >= 0.0 && R.ViewTime <= R.RewindTo + 1e-9) ReplayCall("rewind", { { "rewinding", false } });
+                return;
+            }
+            if (R.Paused && !seeking) {
+                if (R.PauseLeft > 0.0 && (R.PauseLeft -= dt) <= 0.0) { R.Paused = false; R.PauseLeft = 0.0; }
+                return;
+            }
             if (!seeking) R.Acc += R.Speed;
             int ran = 0;
             const int frames = (int)R.Play.Frames.size();
@@ -250,6 +382,7 @@ namespace Engine {
                 R.Time += f.Single ? 1.0 / 60.0 : f.Dt;
                 if (!seeking) R.Acc -= 1.0;
                 ran++;
+                SampleHistory(R, m_Scene);
                 if (R.Frame % Replay::kCheckEvery == 0) {
                     const size_t i = (size_t)(R.Frame / Replay::kCheckEvery - 1);
                     if (i < R.Play.Checks.size() && R.Desync < 0 && ReplayStateHash(m_Scene) != R.Play.Checks[i]) {
@@ -722,7 +855,65 @@ namespace Engine {
     }
 
     // ------------------------------------------------------------------ cameras, listener, parts
+    void GameSession::UpdateFreeCamera(float dt) {
+        ReplayRun& R = *m_Replay;
+        dt = std::clamp(dt, 0.0f, 0.1f);
+        glm::vec3 move(0.0f);
+        glm::vec2 look(0.0f);
+        float boost = 1.0f;
+        if (R.SimFly) { move = R.FlyMove; look = R.FlyLook * dt; }
+        else {
+            auto key = [](int k) { return Input::IsKeyDown(k) ? 1.0f : 0.0f; };
+            move.z += key(Key::W) - key(Key::S);
+            move.x += key(Key::D) - key(Key::A);
+            move.y += key(Key::E) - key(Key::Q);
+            if (Input::IsKeyDown(Key::LeftShift)) boost = 4.0f;
+            const GamepadState& pad = Input::Gamepad();
+            if (pad.Connected) {
+                auto dz = [](float v) { return std::abs(v) < 0.15f ? 0.0f : v; };
+                move.x += dz(pad.Axes[Pad::LeftX]);
+                move.z += dz(pad.Axes[Pad::LeftY]);
+                move.y += dz(pad.Axes[Pad::RT]) - dz(pad.Axes[Pad::LT]);
+                look += glm::vec2(-dz(pad.Axes[Pad::RightX]), dz(pad.Axes[Pad::RightY])) * 2.0f * dt;
+                if (pad.Buttons[Pad::LS]) boost = 4.0f;
+            }
+            const auto [mx, my] = Input::GetMousePosition();
+            if (Input::IsMouseButtonDown(Mouse::Right)) {      // right-drag looks round
+                if (R.MouseLooking) look += glm::vec2(-(mx - R.LastMouse.x), -(my - R.LastMouse.y)) * 0.003f;
+                R.MouseLooking = true;
+            }
+            else R.MouseLooking = false;
+            R.LastMouse = glm::vec2(mx, my);
+        }
+        R.CamYaw += look.x;
+        R.CamPitch = std::clamp(R.CamPitch + look.y, -1.55f, 1.55f);
+        const glm::quat q = R.CamRotation();
+        R.CamPos += (q * glm::vec3(1, 0, 0) * move.x + glm::vec3(0, 1, 0) * move.y + q * glm::vec3(0, 0, -1) * move.z) * (6.0f * boost * dt);
+    }
+
+    GameSession::ReplayView GameSession::GetReplayView() const {
+        const ReplayRun& R = *m_Replay;
+        ReplayView v;
+        v.Active = R.M == ReplayRun::Mode::Playing || R.M == ReplayRun::Mode::PlayPending;
+        if (!v.Active) return v;
+        v.Paused = R.Paused; v.Rewinding = R.Rewinding; v.FreeCamera = R.FreeCam;
+        v.Seeking = R.SkipTo > R.Frame || R.M == ReplayRun::Mode::PlayPending;
+        v.Time = R.Rewinding ? R.ViewTime : R.Time;
+        v.Length = R.Play.Length();
+        v.HistoryFrom = R.History.empty() ? R.Time : R.History.begin()->second.Time;
+        v.Speed = R.Speed;
+        v.Name = R.Play.Name;
+        return v;
+    }
+
     bool GameSession::UpdateGameCamera(Camera& camera, float aspect) const {
+        const ReplayRun& R = *m_Replay;
+        if (R.FreeCam && (R.M == ReplayRun::Mode::Playing || R.M == ReplayRun::Mode::PlayPending)) {
+            camera.SetAspect(aspect);
+            camera.SetLens(R.CamFov, 0.1f, 2000.0f);
+            camera.SetPose(R.CamPos, R.CamRotation());
+            return true;
+        }
         auto& reg = m_Scene.Registry();
         entt::entity chosen = entt::null;
         for (auto [e, c] : reg.view<CameraComponent>().each()) {
@@ -807,6 +998,8 @@ namespace Engine {
         R.M = ReplayRun::Mode::Off;
         R.Seeded = false;
         R.SkipTo = -1;
+        R.Paused = R.Rewinding = R.FreeCam = R.SimFly = false;
+        R.ClearHistory();
         m_Scripts->SetReplayInput(nullptr);
         m_Scene.UnseedIDs();
         m_Scripts->SetDeterministic(false);
@@ -847,8 +1040,10 @@ namespace Engine {
             const bool rec = R.M == Mode::Recording || R.M == Mode::RecordPending;
             const Replay& r = rec ? R.Rec : R.Play;
             const char* mode = R.M == Mode::Recording ? "recording" : R.M == Mode::Playing ? "playing" : R.M == Mode::Off ? "off" : "starting";
-            json s = { { "mode", mode }, { "frame", R.Frame }, { "time", R.Time }, { "speed", R.Speed }, { "desync", R.Desync },
-                       { "recorded", R.HasRec ? (int)R.Rec.Frames.size() : 0 }, { "seeking", R.SkipTo > R.Frame } };
+            json s = { { "mode", mode }, { "frame", R.Frame }, { "time", R.Rewinding ? R.ViewTime : R.Time }, { "speed", R.Speed }, { "desync", R.Desync },
+                       { "recorded", R.HasRec ? (int)R.Rec.Frames.size() : 0 }, { "seeking", R.SkipTo > R.Frame },
+                       { "paused", R.Paused }, { "rewinding", R.Rewinding }, { "free_camera", R.FreeCam }, { "rewinds", R.Rewinds },
+                       { "history_from", R.History.empty() ? R.Time : R.History.begin()->second.Time }, { "samples", (int)R.History.size() } };
             if (R.M != Mode::Off) {
                 s["frames"] = (int)r.Frames.size();
                 s["length"] = rec ? R.Time : (double)r.Length();
@@ -887,6 +1082,9 @@ namespace Engine {
             if (!rp.FromJson(j, err)) return { { "error", name + ": " + err } };
             rp.Name = name;
             R.Play = std::move(rp);
+            R.ClearHistory();
+            R.Paused = R.Rewinding = false;
+            R.Rewinds = 0; R.RewindTo = -1.0; R.PauseLeft = 0.0;
             R.Speed = std::clamp(args.value("speed", 1.0f), 0.05f, 16.0f);
             R.Tag = args.value("tag", std::string());
             R.SkipTo = -1;
@@ -920,6 +1118,70 @@ namespace Engine {
         if (op == "speed") {
             if (args.contains("speed")) R.Speed = std::clamp(args["speed"].get<float>(), 0.05f, 16.0f);
             return { { "speed", R.Speed } };
+        }
+        if (op == "pause") {                      // { paused }: hold the replay where it is (rewinding stops too)
+            if (R.M != Mode::Playing && R.M != Mode::PlayPending) return { { "error", "no replay is playing" } };
+            const bool want = args.value("paused", true);
+            if (!want && R.Rewinding) return ReplayCall("rewind", { { "rewinding", false } });
+            R.Paused = want;
+            R.PauseLeft = want ? std::max(0.0, args.value("for", 0.0)) : 0.0;
+            return { { "paused", R.Paused } };
+        }
+        if (op == "rewind") {                     // { rewinding, speed }: go back through what was seen; off = play on from there
+            if (R.M != Mode::Playing) return { { "error", "no replay is playing" } };
+            if (args.contains("speed")) R.RewindSpeed = std::clamp(args["speed"].get<float>(), 0.05f, 16.0f);
+            const bool want = args.value("rewinding", true);
+            if (want && !R.Rewinding) {
+                R.Rewinding = true; R.ViewTime = R.Time;
+                R.RewindTo = args.contains("by") ? std::max(0.0, R.Time - args["by"].get<double>()) : -1.0;
+            }
+            else if (!want && R.Rewinding) {
+                R.Rewinding = false;
+                R.RewindTo = -1.0;
+                R.Rewinds++;
+                const double to = R.ViewTime;
+                if (to < R.Time - 1e-6) {             // play on from the moment shown: the level again, fast to there
+                    double t = 0.0;
+                    int f = 0;
+                    while (f < (int)R.Play.Frames.size() && t < to - 1e-9) { t += R.Play.Frames[f].Single ? 1.0 / 60.0 : R.Play.Frames[f].Dt; f++; }
+                    R.SkipTo = f;
+                    R.M = Mode::PlayPending;
+                    c.Pending = PendingKind::Restart;
+                    m_Scripts->SetReplayInput(nullptr);
+                }
+            }
+            return { { "rewinding", R.Rewinding }, { "time", R.Rewinding ? R.ViewTime : R.Time } };
+        }
+        if (op == "free_camera") {                // { on, position, yaw, pitch, fov }: a camera of the watcher's own
+            if (args.contains("on")) {
+                const bool on = args["on"].get<bool>();
+                if (on && (R.M != Mode::Playing && R.M != Mode::PlayPending)) return { { "error", "no replay is playing" } };
+                if (on && !R.FreeCam) {             // starts where the game camera is
+                    Camera cam;
+                    if (UpdateGameCamera(cam, 16.0f / 9.0f)) {
+                        R.CamPos = cam.Position;
+                        const glm::vec3 f = cam.GetFront();
+                        R.CamYaw = std::atan2(-f.x, -f.z);
+                        R.CamPitch = std::asin(std::clamp(f.y, -1.0f, 1.0f));
+                    }
+                }
+                R.FreeCam = on;
+                if (!on) R.SimFly = false;
+            }
+            if (args.contains("position")) { const auto& p = args["position"]; R.CamPos = glm::vec3(p[0].get<float>(), p[1].get<float>(), p[2].get<float>()); }
+            if (args.contains("yaw")) R.CamYaw = args["yaw"].get<float>();
+            if (args.contains("pitch")) R.CamPitch = std::clamp(args["pitch"].get<float>(), -1.55f, 1.55f);
+            if (args.contains("fov")) R.CamFov = std::clamp(args["fov"].get<float>(), 10.0f, 120.0f);
+            return { { "on", R.FreeCam }, { "position", { R.CamPos.x, R.CamPos.y, R.CamPos.z } }, { "yaw", R.CamYaw },
+                     { "pitch", R.CamPitch }, { "fov", R.CamFov } };
+        }
+        if (op == "fly") {                        // { move = [right, up, forward], look = [yaw, pitch] a second } or {} = the devices
+            if (args.empty()) { R.SimFly = false; return json::object(); }
+            R.SimFly = true;
+            R.FlyMove = glm::vec3(0.0f); R.FlyLook = glm::vec2(0.0f);
+            if (args.contains("move")) { const auto& m = args["move"]; R.FlyMove = glm::vec3(m[0].get<float>(), m[1].get<float>(), m[2].get<float>()); }
+            if (args.contains("look")) { const auto& l = args["look"]; R.FlyLook = glm::vec2(l[0].get<float>(), l[1].get<float>()); }
+            return json::object();
         }
         if (op == "list") {
             json list = json::array();

@@ -331,6 +331,7 @@ public:
         if (m_Paused && q) Close();
         if (!m_Running) return;
         if (m_Paused && r) { m_RestartPending = true; m_Paused = false; }
+        if (!m_Paused) UpdateReplayKeys(pad);
         if (m_RestartPending) { m_RestartPending = false; m_Session->RequestRestart(); }
 
         // A save loaded, a level change or a restart (asked for last frame) replaces the scene now,
@@ -412,12 +413,53 @@ public:
         if (m_LoadAlpha > 0.0f)       // a level change waiting for its files, or just entered (project.json "loadingScreen")
             DrawLoadingScreen(dl, m_Fonts, m_Session->GetLoadingScreen(), m_LoadAlpha, m_LoadProgress, ImVec2(0, 0), size, &m_UITextures);
 
+        if (!m_Paused) DrawReplayBar(dl, size);
         if (m_Paused) {
             dl->AddRectFilled(ImVec2(0, 0), size, IM_COL32(0, 0, 0, 150));
             DrawMenu(dl, size);
         }
         else { m_MenuPage = MenuPage::Main; m_MenuOpen = false; }
         if (m_ProfilerOverlay) DrawProfilerOverlay(ImGui::GetForegroundDrawList(), size, std::max(1.0f, size.y / 1080.0f));
+    }
+
+    // Watching a replay: the recorded input runs the game, so the live keys are free for the watcher. Space / pad A
+    // pause, Backspace / pad LB held rewinds (let go: plays on from there), C / pad Y the free camera (W A S D, Q / E,
+    // Shift, right-drag; the pad's sticks and triggers: GameSession::UpdateFreeCamera)
+    void UpdateReplayKeys(const Engine::GamepadState& pad) {
+        using namespace Engine;
+        const GameSession::ReplayView v = m_Session->GetReplayView();
+        const bool space = Edge(Key::Space, m_RpSpace), c = Edge(Key::C, m_RpC);
+        const bool a = PadEdge(pad.Connected && pad.Buttons[Pad::A], m_RpPadA), y = PadEdge(pad.Connected && pad.Buttons[Pad::Y], m_RpPadY);
+        const bool rewindHeld = Input::IsKeyDown(259) || (pad.Connected && pad.Buttons[Pad::LB]);   // Backspace
+        m_RpBack = rewindHeld;
+        if (!v.Active || v.Seeking) { m_RpRewinding = false; return; }
+        if (space || a) m_Session->ReplayCall("pause", { { "paused", !v.Paused } });
+        if (c || y) m_Session->ReplayCall("free_camera", { { "on", !v.FreeCamera } });
+        if (rewindHeld != m_RpRewinding) {
+            m_RpRewinding = rewindHeld;
+            m_Session->ReplayCall("rewind", { { "rewinding", rewindHeld } });
+        }
+    }
+
+    void DrawReplayBar(ImDrawList* dl, const ImVec2& size) {
+        using namespace Engine;
+        const GameSession::ReplayView v = m_Session->GetReplayView();
+        if (!v.Active) return;
+        const float s = std::max(1.0f, size.y / 1080.0f);
+        const float x0 = size.x * 0.25f, x1 = size.x * 0.75f, y = size.y - 46.0f * s;
+        dl->AddRectFilled(ImVec2(x0 - 12 * s, y - 30 * s), ImVec2(x1 + 12 * s, size.y - 8 * s), IM_COL32(10, 14, 20, 170), 8 * s);
+        const float len = (float)std::max(v.Length, 1e-3);
+        auto at = [&](double t) { return x0 + (x1 - x0) * (float)std::clamp(t / len, 0.0, 1.0); };
+        dl->AddRectFilled(ImVec2(x0, y), ImVec2(x1, y + 6 * s), IM_COL32(70, 80, 95, 255), 3 * s);
+        dl->AddRectFilled(ImVec2(at(v.HistoryFrom), y), ImVec2(at(v.Time), y + 6 * s), IM_COL32(115, 205, 255, 255), 3 * s);
+        dl->AddCircleFilled(ImVec2(at(v.Time), y + 3 * s), 7 * s, IM_COL32(230, 240, 255, 255));
+        char line[160];
+        std::snprintf(line, sizeof(line), "%s  %.1f / %.1f s%s    Space %s   Backspace rewind   C %s camera",
+            v.Rewinding ? "<< REWIND" : v.Paused ? "PAUSED" : v.Seeking ? "..." : "REPLAY", v.Time, v.Length,
+            v.Speed != 1.0f ? (std::string("  x") + std::to_string(v.Speed).substr(0, 4)).c_str() : "",
+            v.Paused ? "plays" : "pauses", v.FreeCamera ? "game" : "free");
+        ImFont* f = m_Fonts.Regular ? m_Fonts.Regular : ImGui::GetFont();
+        dl->AddText(f, 20.0f * s, ImVec2(x0, y - 26 * s), IM_COL32(200, 225, 255, 255), line);
     }
 
     // F3: the profiler overlay (Core/ProfilerOverlay). Showing it switches the profiler on, with spike capture (auto
@@ -850,6 +892,7 @@ private:
     bool m_PadLast = false;                  // the gamepad was used last (the menu shows its focus at once)
     bool m_Running = false, m_Paused = false, m_RestartPending = false;
     bool m_ProfilerOverlay = false, m_F3Down = false;
+    bool m_RpSpace = false, m_RpBack = false, m_RpC = false, m_RpPadA = false, m_RpPadY = false, m_RpRewinding = false;
     bool m_EscDown = false, m_F11Down = false, m_EnterDown = false, m_RDown = false, m_QDown = false;
     bool m_StartDown = false, m_BDown = false;
     float m_Time = 0.0f;

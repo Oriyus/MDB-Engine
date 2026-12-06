@@ -62,7 +62,12 @@ namespace Engine {
         std::string m_AssetDir;
         std::unordered_map<std::string, std::shared_ptr<Texture2D>> m_Textures;
         std::unordered_set<std::string> m_Failed;
+        std::unordered_map<std::string, std::pair<uint64_t, std::shared_ptr<Texture2D>>> m_Dynamic;   // "dyn:" images by revision
     };
+
+    // An image made at run time, drawn by any UI item as "dyn:<name>" (rows bottom-up, as GL stores them); a new revision
+    // uploads it again; width 0 removes it. (The map's fog of war: ScriptEngine's explored masks.)
+    void SetUIDynamicTexture(const std::string& name, int width, int height, std::vector<uint8_t> rgba, uint64_t revision);
 
     // Draw a frame's ui.* items into a rectangle (the viewport, or the whole window). Sizes are
     // given at 720p and scale with the rectangle's height. `textures` may be null (no images then).

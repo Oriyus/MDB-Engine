@@ -4089,6 +4089,10 @@ private:
                 float c[2] = { m.Center.x, m.Center.y };
                 if (ImGui::DragFloat2("Middle (x, z)", c, 0.5f)) m.Center = glm::vec2(c[0], c[1]);
                 ImGui::DragFloat("Size", &m.Size, 0.5f, 1.0f, 100000.0f, "%.0f m");
+                ImGui::Checkbox("Fog of war on the map", &m.Fog);
+                ImGui::SetItemTooltip("The minimap and the world map show only what the player has explored: the map is\n"
+                                      "uncovered round the player as they go, and remembered with the campaign (saves)");
+                if (m.Fog) ImGui::DragFloat("Uncovered round the player", &m.Reveal, 0.5f, 1.0f, 10000.0f, "%.0f m");
             } else ImGui::TextDisabled("No map yet");
             ImGui::SetNextItemWidth(120.0f);
             const int sizes[] = { 256, 512, 1024, 2048 };
@@ -7524,7 +7528,24 @@ private:
                 ImGui::SliderFloat("Balance", &rc.Balance, 0.0f, 1.0f, rc.Balance > 0.0f ? "%.2f" : "off");
                 ImGui::SetItemTooltip("With Hold at 0: stands on its own feet. The parts above the feet keep the animated posture\n"
                                       "and height and its weight is steered back over its feet; pushed further than the limit, it falls");
-                if (rc.Balance > 0.0f) ImGui::DragFloat("Balance limit", &rc.BalanceLimit, 0.01f, 0.01f, 2.0f, "%.2f m");
+                if (rc.Balance > 0.0f) {
+                    ImGui::DragFloat("Balance limit", &rc.BalanceLimit, 0.01f, 0.01f, 2.0f, "%.2f m");
+                    ImGui::Checkbox("Steps to keep it", &rc.Stepping);
+                    ImGui::SetItemTooltip("Pushed off its feet, it steps under itself instead of only swaying: the foot on that side\n"
+                                          "is lifted and set down where the feet hold the body again (the legs follow by IK). It\n"
+                                          "falls only past the limit plus a step's length. Once steady, moved feet step back.");
+                    if (rc.Stepping) {
+                        ImGui::DragFloat("Step when off by", &rc.StepTrigger, 0.005f, 0.005f, 1.0f, "%.3f m");
+                        ImGui::DragFloat("Step length", &rc.StepLength, 0.01f, 0.01f, 3.0f, "%.2f m");
+                        ImGui::DragFloat("Step time", &rc.StepTime, 0.01f, 0.05f, 2.0f, "%.2f s");
+                        ImGui::DragFloat("Step height", &rc.StepHeight, 0.005f, 0.0f, 1.0f, "%.3f m");
+                    }
+                }
+            }
+            if (!rc.Goals.empty()) {
+                ImGui::TextDisabled("Reaching (IK):");
+                for (const auto& g : rc.Goals)
+                    ImGui::TextDisabled("  %s%s, weight %.2f", g.Bone.c_str(), g.Target ? " to an entity" : "", g.Weight);
             }
             ImGui::DragFloat("Buoyancy##ragdoll", &rc.Buoyancy, 0.01f, 0.0f, 10.0f, "%.2f");
             ImGui::SetItemTooltip("In water: x the water's Density, how its parts float (1 = about level with the surface, 0 = sinks)");
@@ -7585,9 +7606,14 @@ private:
             }
             if (m_PlayState != PlayState::Edit) {
                 auto& physics = m_Session->Physics();
-                if (physics.RagdollSimulated(e.GetHandle()))
+                if (physics.RagdollSimulated(e.GetHandle())) {
                     ImGui::TextDisabled("%s, moving %.2f m/s, %.2f m off the pose", physics.RagdollHeld(e.GetHandle()) ? "Held" : "Simulated",
                         glm::length(physics.GetRagdollVelocity(e.GetHandle())), physics.GetRagdollPoseError(e.GetHandle(), true));
+                    PhysicsWorld::RagdollSteps steps;
+                    if (rc.Stepping && physics.GetRagdollSteps(e.GetHandle(), steps))
+                        ImGui::TextDisabled("%d step(s)%s%s", steps.Steps, steps.Foot.empty() ? "" : (", stepping with " + steps.Foot).c_str(),
+                            steps.Planted ? ", feet held where they were set down" : "");
+                }
                 else if (rc.Weight > 0.0f) ImGui::TextDisabled("Fading back to the animation (%.0f%%)", rc.Weight * 100.0f);
                 else if (rc.Active) ImGui::TextDisabled("Not simulated (see the Console)");
                 else ImGui::TextDisabled(rc.Hitboxes ? "Animated, with hitboxes" : "Animated");

@@ -238,6 +238,11 @@ namespace Engine {
             if (rc.Hold != def.Hold) jr["hold"] = rc.Hold;
             if (rc.Balance != def.Balance) jr["balance"] = rc.Balance;
             if (rc.BalanceLimit != def.BalanceLimit) jr["balanceLimit"] = rc.BalanceLimit;
+            if (rc.Stepping) jr["stepping"] = true;
+            if (rc.StepTrigger != def.StepTrigger) jr["stepTrigger"] = rc.StepTrigger;
+            if (rc.StepLength != def.StepLength) jr["stepLength"] = rc.StepLength;
+            if (rc.StepTime != def.StepTime) jr["stepTime"] = rc.StepTime;
+            if (rc.StepHeight != def.StepHeight) jr["stepHeight"] = rc.StepHeight;
             if (rc.Buoyancy != def.Buoyancy) jr["buoyancy"] = rc.Buoyancy;
             j["ragdoll"] = jr;
         }
@@ -815,6 +820,11 @@ namespace Engine {
             rc.Hold = jr.value("hold", rc.Hold);
             rc.Balance = jr.value("balance", rc.Balance);
             rc.BalanceLimit = jr.value("balanceLimit", rc.BalanceLimit);
+            rc.Stepping = jr.value("stepping", false);
+            rc.StepTrigger = std::max(jr.value("stepTrigger", rc.StepTrigger), 0.005f);
+            rc.StepLength = std::max(jr.value("stepLength", rc.StepLength), 0.01f);
+            rc.StepTime = std::max(jr.value("stepTime", rc.StepTime), 0.05f);
+            rc.StepHeight = std::max(jr.value("stepHeight", rc.StepHeight), 0.0f);
             rc.Buoyancy = std::max(jr.value("buoyancy", rc.Buoyancy), 0.0f);
             if (jr.contains("parts") && jr["parts"].is_array()) {
                 for (const auto& jp : jr["parts"]) {

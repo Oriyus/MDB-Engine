@@ -176,6 +176,13 @@ namespace Engine {
         bool GetRagdollFacing(entt::entity e, glm::vec3& forward, glm::vec3& up) const;
         // Balance (RagdollComponent::Balance > 0, simulated): true while it keeps it; error = m its centre of mass is off
         bool GetRagdollBalance(entt::entity e, float& error) const;
+        // Stepping (RagdollComponent::Stepping): steps taken since it was built, the bone of the foot in the air ("" none),
+        // whether the feet are held where they were set down (IK) rather than where the animation has them
+        struct RagdollSteps { int Steps = 0; std::string Foot; bool Planted = false; std::vector<std::string> Feet; };
+        bool GetRagdollSteps(entt::entity e, RagdollSteps& out) const;
+        // A part's body (by its bone, or a bone inside it): its centre now (world), and where the drive wants it (the
+        // animation + balance + IK goals) as of the last fixed step; false: not simulated / no such part
+        bool GetRagdollPart(entt::entity e, const std::string& bone, glm::vec3& position, glm::vec3* target = nullptr) const;
         glm::vec3 GetRagdollVelocity(entt::entity e) const;   // m/s, the mass-weighted mean of its parts (0: not simulated)
         uint32_t RagdollCount() const;                         // ragdolls with bodies (simulated or hitboxes)
 

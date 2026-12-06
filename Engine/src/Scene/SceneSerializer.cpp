@@ -217,8 +217,12 @@ namespace Engine {
                 put("sunIntensity", s.SunIntensity, d.SunIntensity); put("moonIntensity", s.MoonIntensity, d.MoonIntensity);
                 if (j.is_null()) j = json::object();
             }
-            if (const auto& m = m_Scene.Map; m.Size > 0.0f)
-                root["settings"]["map"] = { { "image", m.Image }, { "center", { m.Center.x, m.Center.y } }, { "size", m.Size } };
+            if (const auto& m = m_Scene.Map; m.Size > 0.0f) {
+                json& jm = root["settings"]["map"];
+                jm = { { "image", m.Image }, { "center", { m.Center.x, m.Center.y } }, { "size", m.Size } };
+                if (m.Fog) jm["fog"] = true;
+                if (m.Reveal != Scene::MapSettings{}.Reveal) jm["reveal"] = m.Reveal;
+            }
             if (const auto& r = m_Scene.Reflections; !(r == Scene::ReflectionSettings{}))
                 root["settings"]["ssr"] = { { "enabled", r.Enabled },{ "intensity", r.Intensity },{ "maxDistance", r.MaxDistance },
                                             { "maxRoughness", r.MaxRoughness },{ "thickness", r.Thickness } };
@@ -347,6 +351,8 @@ namespace Engine {
                     map.Image = it->value("image", std::string());
                     if (auto c = it->find("center"); c != it->end() && c->is_array() && c->size() == 2) map.Center = glm::vec2((*c)[0].get<float>(), (*c)[1].get<float>());
                     map.Size = std::max(it->value("size", 0.0f), 0.0f);
+                    map.Fog = it->value("fog", false);
+                    map.Reveal = std::clamp(it->value("reveal", map.Reveal), 1.0f, 10000.0f);
                 }
                 if (auto it = root["settings"].find("ssr"); it != root["settings"].end() && it->is_object()) {
                     ssr.Enabled = it->value("enabled", ssr.Enabled);
