@@ -3125,8 +3125,9 @@ namespace Engine {
                 if (!AnimGraphPlayState(a.E.Get<AnimatorComponent>(), (size_t)std::max(layer.value_or(1) - 1, 0), name, blend.value_or(0.2f)))
                     throw std::runtime_error("no state \"" + name + "\" in that layer of the animation graph");
             },
-            // ---- IK (1-based): set_ik(n, { type = "look"|"limb", bone, target = vec3 or entity, offset = vec3,
+            // ---- IK (1-based): set_ik(n, { type = "look"|"limb"|"chain", bone, target = vec3 or entity, offset = vec3,
             //      weight, max_angle (degrees), chain, pole = vec3 (entity space) }) creates or changes one
+            //      (chain: the `chain` bones above `bone` bend so it reaches the target, each at most max_angle off the animation)
             "set_ik", [](const AnimatorRef& a, int n, sol::table opts) {
                 auto& iks = a.E.Get<AnimatorComponent>().IK;
                 if (n < 1 || n > 8) throw std::runtime_error("IK number must be 1..8");
@@ -3135,7 +3136,8 @@ namespace Engine {
                 if (const auto t = opts.get<sol::optional<std::string>>("type")) {
                     if (*t == "look") ik.Type = IKType::Look;
                     else if (*t == "limb") ik.Type = IKType::Limb;
-                    else throw std::runtime_error("IK type must be \"look\" or \"limb\"");
+                    else if (*t == "chain") ik.Type = IKType::Chain;
+                    else throw std::runtime_error("IK type must be \"look\", \"limb\" or \"chain\"");
                 }
                 ik.Bone = opts.get<sol::optional<std::string>>("bone").value_or(ik.Bone);
                 sol::object target = opts["target"];
@@ -3193,15 +3195,20 @@ namespace Engine {
                 f.BodyPitch = std::clamp(opts.get<sol::optional<float>>("body_pitch").value_or(f.BodyPitch), 0.0f, 1.0f);
                 f.BodyRoll = std::clamp(opts.get<sol::optional<float>>("body_roll").value_or(f.BodyRoll), 0.0f, 1.0f);
                 f.MaxBodyTilt = std::clamp(opts.get<sol::optional<float>>("max_body_tilt").value_or(f.MaxBodyTilt), 0.0f, 60.0f);
+                f.ToeContact = opts.get<sol::optional<bool>>("toe_contact").value_or(f.ToeContact);
             },
             "feet", [this](const AnimatorRef& a) {
                 const FootPlacement& f = a.E.Get<AnimatorComponent>().Feet;
                 sol::table bones = Lua->create_table(), lift = Lua->create_table(), ground = Lua->create_table(), normal = Lua->create_table();
+                sol::table toeLift = Lua->create_table(), toeGround = Lua->create_table(), footPitch = Lua->create_table();
                 for (size_t i = 0; i < f.Feet.size(); i++) {
                     bones[i + 1] = f.Feet[i].Bone;
                     lift[i + 1] = f.Feet[i].Lift;
                     ground[i + 1] = f.Feet[i].Ground > 0.5f;
                     normal[i + 1] = f.Feet[i].Normal;
+                    toeLift[i + 1] = f.Feet[i].ToeLift;
+                    toeGround[i + 1] = f.Feet[i].ToeGround > 0.5f;
+                    footPitch[i + 1] = f.Feet[i].FootPitch;
                 }
                 sol::table t = Lua->create_table_with("enabled", f.Enabled, "bones", bones, "pelvis", f.Pelvis, "weight", f.Weight,
                     "ray_up", f.RayUp, "ray_down", f.RayDown, "max_pelvis_drop", f.MaxPelvisDrop, "align_slope", f.AlignSlope,
@@ -3210,6 +3217,7 @@ namespace Engine {
                 t["pelvis_drop"] = f.PelvisDrop; t["fade"] = f.Fade;
                 t["body_pitch"] = f.BodyPitch; t["body_roll"] = f.BodyRoll; t["max_body_tilt"] = f.MaxBodyTilt;
                 t["pitch"] = f.Pitch; t["roll"] = f.Roll;
+                t["toe_contact"] = f.ToeContact; t["toe_lift"] = toeLift; t["toe_ground"] = toeGround; t["foot_pitch"] = footPitch;
                 return t;
             },
             "ik_count", [](const AnimatorRef& a) { return (int)a.E.Get<AnimatorComponent>().IK.size(); },
@@ -3217,7 +3225,7 @@ namespace Engine {
                 const auto& iks = a.E.Get<AnimatorComponent>().IK;
                 if (n < 1 || n > (int)iks.size()) return sol::lua_nil;
                 const AnimIK& ik = iks[n - 1];
-                sol::table t = Lua->create_table_with("type", ik.Type == IKType::Limb ? "limb" : "look", "bone", ik.Bone,
+                sol::table t = Lua->create_table_with("type", ik.Type == IKType::Limb ? "limb" : ik.Type == IKType::Chain ? "chain" : "look", "bone", ik.Bone,
                     "weight", ik.Weight, "max_angle", ik.MaxAngle, "chain", ik.Chain, "pole", ik.Pole);
                 // target: always the world point it aims at now; entity + offset when it follows an entity
                 if (ik.TargetID != 0) {

@@ -956,15 +956,18 @@ namespace Engine {
     //         limited to MaxAngle degrees from the way the entity faces. "Facing" is the entity's +Z.
     //   Limb: two-bone IK. Bone is the end (paw, foot, hand); its parent and grandparent bend so it
     //         reaches the target. Pole (entity space, optional) is the direction the middle joint bends.
-    enum class IKType : int { Look = 0, Limb = 1 };     // stored in scene files: append only
+    // Look: turn a head (and Chain bones above it) towards the target. Limb: two-bone IK (end on the target, middle joint
+    // towards Pole). Chain: Chain bones ending at Bone (a spine, a neck, a tail) bend together so Bone reaches the target
+    // (cyclic coordinate descent from the end upwards, each bone at most MaxAngle degrees from its animated rotation)
+    enum class IKType : int { Look = 0, Limb = 1, Chain = 2 };     // stored in scene files: append only
     struct AnimIK {
         IKType Type = IKType::Look;
         std::string Bone;
         uint64_t TargetID = 0;            // an entity's IDComponent; 0 = use Target
         glm::vec3 Target{ 0.0f };         // world point (TargetID 0), or offset from the target entity
         float Weight = 1.0f;
-        float MaxAngle = 70.0f;           // Look: degrees
-        int   Chain = 2;                  // Look: how many bones turn (1 = just Bone)
+        float MaxAngle = 70.0f;           // Look: degrees from the facing; Chain: degrees each bone may turn from its animated rotation
+        int   Chain = 2;                  // Look / Chain: how many bones turn (Look: 1 = just Bone; Chain: the bones above Bone)
         glm::vec3 Pole{ 0.0f };           // Limb: bend direction in entity space (0 = keep the current bend)
     };
 
@@ -981,6 +984,9 @@ namespace Engine {
         float Lift = 0.0f;                // smoothed ground height under the foot, from the origin (m, world)
         glm::vec3 Normal{ 0.0f, 1.0f, 0.0f };   // smoothed ground normal (world)
         float Ground = 0.0f;              // last frame: 1 = the ray hit ground, 0 = it didn't
+        float ToeLift = 0.0f;             // ToeContact: smoothed ground height under the toe (m, from the origin)
+        float ToeGround = 0.0f;           // ... 1 = its ray hit
+        float FootPitch = 0.0f;           // degrees the foot was pitched by heel / toe contact (+ = toe up)
     };
     struct FootPlacement {
         bool Enabled = false;
@@ -999,6 +1005,10 @@ namespace Engine {
         float BodyPitch = 0.0f;
         float BodyRoll = 0.0f;
         float MaxBodyTilt = 25.0f;
+        // Heel and toe: a second ray goes down under each foot's toe (the foot bone's first child); the foot pitches so the
+        // toe meets its own ground (a step's edge, a kerb) instead of following the ground's normal under the heel; the roll
+        // still follows the normal. Feet without a child bone keep the normal.
+        bool ToeContact = false;
         // Runtime (not saved)
         float PelvisDrop = 0.0f;          // smoothed, m (<= 0)
         float Fade = 1.0f;                // 0..1: on a character controller, 0 while in the air

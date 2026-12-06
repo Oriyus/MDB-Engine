@@ -457,7 +457,7 @@ namespace Engine {
             if (!a.IK.empty()) {
                 json iks = json::array();
                 for (const auto& ik : a.IK)
-                    iks.push_back({ { "type", ik.Type == IKType::Limb ? "limb" : "look" },{ "bone", ik.Bone },
+                    iks.push_back({ { "type", ik.Type == IKType::Limb ? "limb" : ik.Type == IKType::Chain ? "chain" : "look" },{ "bone", ik.Bone },
                                     { "targetId", ik.TargetID },{ "target", ik.Target },{ "weight", ik.Weight },
                                     { "maxAngle", ik.MaxAngle },{ "chain", ik.Chain },{ "pole", ik.Pole } });
                 j["animator"]["ik"] = iks;
@@ -472,6 +472,7 @@ namespace Engine {
                 if (f.BodyPitch != 0.0f) j["animator"]["feet"]["bodyPitch"] = f.BodyPitch;   // only when used
                 if (f.BodyRoll != 0.0f) j["animator"]["feet"]["bodyRoll"] = f.BodyRoll;
                 if (f.MaxBodyTilt != 25.0f) j["animator"]["feet"]["maxBodyTilt"] = f.MaxBodyTilt;
+                if (f.ToeContact) j["animator"]["feet"]["toeContact"] = true;
             }
             if (a.RootMotion || !a.RootBone.empty()) {
                 j["animator"]["rootMotion"] = a.RootMotion;
@@ -1146,7 +1147,10 @@ namespace Engine {
             if (ja.contains("ik"))
                 for (const auto& ji : ja["ik"]) {
                     AnimIK ik;
-                    ik.Type = ji.value("type", std::string("look")) == "limb" ? IKType::Limb : IKType::Look;
+                    {
+                        const std::string t = ji.value("type", std::string("look"));
+                        ik.Type = t == "limb" ? IKType::Limb : t == "chain" ? IKType::Chain : IKType::Look;
+                    }
                     ik.Bone = ji.value("bone", std::string());
                     ik.TargetID = ji.value("targetId", (uint64_t)0);
                     if (ji.contains("target")) ik.Target = ji["target"].get<glm::vec3>();
@@ -1173,6 +1177,7 @@ namespace Engine {
                 f.BodyPitch = jf.value("bodyPitch", 0.0f);
                 f.BodyRoll = jf.value("bodyRoll", 0.0f);
                 f.MaxBodyTilt = jf.value("maxBodyTilt", 25.0f);
+                f.ToeContact = jf.value("toeContact", false);
             }
             a.RootMotion = ja.value("rootMotion", false);
             a.RootBone = ja.value("rootBone", std::string());

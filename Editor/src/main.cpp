@@ -8360,7 +8360,7 @@ private:
                         ImGui::PushID(2000 + i);
                         ImGui::SeparatorText(("IK " + std::to_string(i + 1)).c_str());
                         int type = (int)ik.Type;
-                        static const char* types[] = { "Look at (head)", "Limb (two bones)" };
+                        static const char* types[] = { "Look at (head)", "Limb (two bones)", "Chain (spine, tail)" };
                         if (ImGui::Combo("Type", &type, types, IM_ARRAYSIZE(types))) ik.Type = (IKType)type;
                         if (ImGui::BeginCombo("Bone##ik", ik.Bone.empty() ? "(choose)" : ik.Bone.c_str())) {
                             for (const auto& b : bones)
@@ -8368,7 +8368,8 @@ private:
                             ImGui::EndCombo();
                         }
                         ImGui::SetItemTooltip(ik.Type == IKType::Look ? "The head: it and Chain-1 parents turn"
-                                                                      : "The end of the limb (paw, foot, hand)");
+                                              : ik.Type == IKType::Chain ? "The end of the chain: it reaches the target, the Chain bones above it bend"
+                                                                         : "The end of the limb (paw, foot, hand)");
                         // Target: another entity, or a world point
                         const entt::entity targetEntity = ik.TargetID ? m_Scene.FindByID(ik.TargetID) : entt::null;
                         const std::string targetName = ik.TargetID == 0 ? "(world point)"
@@ -8389,6 +8390,12 @@ private:
                             ImGui::SliderFloat("Max angle", &ik.MaxAngle, 0.0f, 180.0f, "%.0f deg");
                             ImGui::SliderInt("Chain", &ik.Chain, 1, 4);
                             ImGui::SetItemTooltip("How many bones share the turn: 1 = the head only, 2 = head and neck...");
+                        }
+                        else if (ik.Type == IKType::Chain) {
+                            ImGui::SliderInt("Chain", &ik.Chain, 1, 12);
+                            ImGui::SetItemTooltip("How many bones above the end bend (a spine and neck: 3 or 4; a tail: all of it)");
+                            ImGui::SliderFloat("Max turn", &ik.MaxAngle, 0.0f, 180.0f, "%.0f deg");
+                            ImGui::SetItemTooltip("How far each bone may turn from its animated rotation");
                         }
                         else {
                             ImGui::DragFloat3("Pole", &ik.Pole.x, 0.02f);
@@ -8422,8 +8429,10 @@ private:
                         ImGui::SetItemTooltip("The end of the leg (ankle, paw): its parent and grandparent bend");
                         ImGui::SameLine();
                         if (ImGui::SmallButton("x")) removeFoot = i;
-                        if (m_PlayState != PlayState::Edit && fp.Enabled)
+                        if (m_PlayState != PlayState::Edit && fp.Enabled) {
                             ImGui::TextDisabled("    ground %+.2f m%s", fp.Feet[i].Lift, fp.Feet[i].Ground > 0.5f ? "" : " (no hit)");
+                            if (fp.ToeContact) ImGui::TextDisabled("    toe %+.2f m, foot pitched %+.0f deg", fp.Feet[i].ToeLift, fp.Feet[i].FootPitch);
+                        }
                         ImGui::PopID();
                     }
                     if (removeFoot >= 0) fp.Feet.erase(fp.Feet.begin() + removeFoot);
@@ -8460,6 +8469,9 @@ private:
                     ImGui::DragFloat("Pelvis drop", &fp.MaxPelvisDrop, 0.01f, 0.0f, 5.0f, "%.2f m");
                     ImGui::SliderFloat("Align to slope", &fp.AlignSlope, 0.0f, 1.0f);
                     ImGui::SliderFloat("Max slope", &fp.MaxSlope, 0.0f, 89.0f, "%.0f deg");
+                    ImGui::Checkbox("Heel and toe", &fp.ToeContact);
+                    ImGui::SetItemTooltip("A second ray under each foot's toe (the foot bone's first child): the foot pitches so its\n"
+                        "toe meets its own ground (a step's edge, a kerb) instead of following the slope under the heel");
                     ImGui::DragFloat("Smoothing", &fp.Smoothing, 0.1f, 0.0f, 60.0f, "%.1f /s");
                     ImGui::SetItemTooltip("How fast the feet follow the ground (0 = at once)");
                     ImGui::SliderFloat("Body pitch", &fp.BodyPitch, 0.0f, 1.0f);

@@ -337,6 +337,36 @@ namespace Engine {
                 continue;
             }
 
+            if (ik.Type == IKType::Chain) {
+                // The bones above the end (top first when turning back the weight), the end's own rotation untouched
+                std::vector<int> joints;
+                for (int n = model.NodeParent(end); n >= 0 && (int)joints.size() < std::max(ik.Chain, 1); n = model.NodeParent(n)) joints.push_back(n);
+                if (joints.empty()) continue;
+                std::vector<glm::quat> animated(joints.size());
+                for (size_t k = 0; k < joints.size(); k++) animated[k] = pose[joints[k]].R;
+                const float maxTurn = glm::radians(std::clamp(ik.MaxAngle, 0.0f, 180.0f));
+                auto pos = [&](int n) { return glm::vec3(an.Globals[n][3]); };
+                for (int round = 0; round < 12; round++) {
+                    if (glm::length(pos(end) - target) < 1e-4f) break;
+                    for (size_t k = 0; k < joints.size(); k++) {          // nearest the end first
+                        const int j = joints[k];
+                        const glm::vec3 have = pos(end) - pos(j), want = target - pos(j);
+                        if (glm::length(have) < 1e-6f || glm::length(want) < 1e-6f) continue;
+                        RotateNode(model, an.Globals, pose, j, RotationBetween(have, want));
+                        // ... but no further than MaxAngle from where the animation has it
+                        const glm::quat off = glm::inverse(animated[k]) * pose[j].R;
+                        const float angle = 2.0f * SafeAcos(std::abs(off.w));
+                        if (angle > maxTurn && angle > 1e-5f)
+                            pose[j].R = glm::normalize(glm::slerp(animated[k], pose[j].R, maxTurn / angle));
+                        model.PoseToGlobals(pose, an.Globals);
+                    }
+                }
+                if (w < 1.0f) {
+                    for (size_t k = 0; k < joints.size(); k++) pose[joints[k]].R = glm::normalize(glm::slerp(animated[k], pose[joints[k]].R, w));
+                    model.PoseToGlobals(pose, an.Globals);
+                }
+                continue;
+            }
             SolveLimb(model, an, pose, end, target, entityToModel * ik.Pole, glm::length(ik.Pole) > 1e-5f, w);
         }
     }
@@ -418,7 +448,7 @@ namespace Engine {
         const float maxTilt = glm::radians(std::clamp(fp.MaxSlope, 0.0f, 89.0f));
 
         // 1) Probe the ground under each foot (world): the smoothed height from the origin, and the slope
-        struct Leg { int End = -1; glm::vec3 Foot{ 0.0f }; glm::quat Rot{ 1.0f, 0.0f, 0.0f, 0.0f }; };
+        struct Leg { int End = -1; int Toe = -1; glm::vec3 Foot{ 0.0f }, ToePos{ 0.0f }; glm::quat Rot{ 1.0f, 0.0f, 0.0f, 0.0f }; };
         static thread_local std::vector<Leg> legs;
         legs.assign(fp.Feet.size(), Leg{});
         float lowest = 0.0f;
@@ -443,6 +473,19 @@ namespace Engine {
             }
             leg.Ground = hit ? 1.0f : 0.0f;
             leg.Lift += (lift - leg.Lift) * follow;
+            if (fp.ToeContact) {                         // heel and toe: the ground under the foot's first child bone too
+                for (int c = end + 1; c < model.NodeCount() && c < (int)an.Globals.size(); c++)
+                    if (model.NodeParent(c) == end) { legs[i].Toe = c; break; }
+                leg.ToeGround = 0.0f;
+                if (legs[i].Toe >= 0) {
+                    legs[i].ToePos = glm::vec3(modelToWorld * an.Globals[legs[i].Toe][3]);
+                    glm::vec3 tp, tn;
+                    const glm::vec3 tfrom(legs[i].ToePos.x, originY + rayUp, legs[i].ToePos.z);
+                    float toeLift = lift;
+                    if (ray && ray(tfrom, -up, rayUp + rayDown, self, tp, tn)) { toeLift = std::clamp(tp.y - originY, -rayDown, rayUp); leg.ToeGround = 1.0f; }
+                    leg.ToeLift += (toeLift - leg.ToeLift) * follow;
+                }
+            }
             leg.Normal = glm::normalize(glm::mix(leg.Normal, normal, follow));
             lowest = any ? std::min(lowest, leg.Lift) : leg.Lift;
             any = true;
@@ -550,7 +593,21 @@ namespace Engine {
             glm::quat tilt(1.0f, 0.0f, 0.0f, 0.0f);
             const float amount = std::clamp(fp.AlignSlope, 0.0f, 1.0f) * w;
             if (amount > 0.0f) {
-                glm::vec3 nModel = glm::normalize(normalToModel * leg.Normal);
+                glm::vec3 groundN = leg.Normal;
+                fp.Feet[i].FootPitch = 0.0f;
+                if (fp.ToeContact && l.Toe >= 0) {
+                    // Heel and toe: pitched along the foot by the two grounds' difference, rolled across it by the normal
+                    glm::vec3 d(l.ToePos.x - l.Foot.x, 0.0f, l.ToePos.z - l.Foot.z);
+                    const float len = glm::length(d);
+                    if (len > 1e-3f) {
+                        d /= len;
+                        const glm::vec3 side = glm::cross(up, d);
+                        const float s = (leg.ToeLift - leg.Lift) / len;
+                        groundN = glm::normalize(up - d * s + side * (glm::dot(leg.Normal, side) / std::max(leg.Normal.y, 0.2f)));
+                        fp.Feet[i].FootPitch = glm::degrees(std::atan(s));
+                    }
+                }
+                glm::vec3 nModel = glm::normalize(normalToModel * groundN);
                 const float angle = SafeAcos(glm::dot(upModel, nModel));
                 tilt = RotationBetween(upModel, nModel);
                 if (angle > maxTilt && angle > 1e-5f) tilt = glm::slerp(glm::quat(1.0f, 0.0f, 0.0f, 0.0f), tilt, maxTilt / angle);

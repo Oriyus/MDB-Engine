@@ -691,6 +691,7 @@
         "clip": "",
         "feet": {
           "alignSlope": 1.0,
+          "toeContact": true,
           "bodyPitch": 1.0,
           "bodyRoll": 0.5,
           "bones": [
