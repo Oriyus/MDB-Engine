@@ -214,6 +214,9 @@ namespace Engine {
         // skinned models nor while selected.
         float ImpostorDistance = 0.0f;
         bool  ImpostorShown = false;              // runtime: drawn as its impostor last frame
+        // Baked lighting (Renderer/Lightmap): a Static, opaque, unskinned part without levels of detail or wind gets a
+        // lightmap when the scene's lighting is baked; this scales its texels per metre (0 = none: probes light it)
+        float LightmapScale = 1.0f;
     };
 
     // Levels of detail nearest first (after edits and loading); equal distances keep their order

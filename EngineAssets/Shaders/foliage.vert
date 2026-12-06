@@ -52,6 +52,7 @@ out vec3 v_Normal;
 out vec2 v_TexCoord;
 out vec4 v_Color;
 flat out float v_Parallax;    // lit.frag: no parallax on grass
+out vec3 v_Lightmap;          // lit.frag: no lightmap on grass
 flat out vec4  v_Surface;     // metallic, roughness, specular (0..1, 1 = the usual 4% for non-metals), normal map strength
 flat out vec3  v_Emissive;
 flat out int   v_EntityID;
@@ -105,6 +106,7 @@ void main() {
     v_Color = vec4(col, 1.0);
     v_Surface = vec4(0.0, u_Roughness, 1.0, 1.0);
     v_Parallax = 0.0;
+    v_Lightmap = vec3(0.0);
     v_Emissive = vec3(0.0);
     v_EntityID = -1;             // not written: the entity-ID target is masked, so clicks pick the ground under the grass
     v_Unlit = 0;

@@ -321,6 +321,7 @@ namespace Engine {
             else m_Scene.UnseedIDs();
         }
         m_Scripts->Start(m_Scene);
+        m_Scene.EnsureLightmaps(m_Campaign->AssetDir);   // (lightmapped parts stay out of the merged batches)
         m_Scene.BuildStaticBatches();    // after on_create, which may build or change the level
         m_Running = true;
         NetFromEnvironment();

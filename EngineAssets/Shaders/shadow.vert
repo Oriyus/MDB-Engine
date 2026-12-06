@@ -33,6 +33,7 @@ struct Instance {
     vec4  Emissive;
     ivec4 Info;
     mat4  PrevModel;   // last frame's Model (motion vectors; unused here)
+    vec4  Lightmap;    // the lightmap square (Renderer/Lightmap): page uv = uv2 x xy + zw
 };
 uniform int u_InstanceBase;
 #include "instance_fetch.glsl"

@@ -5,6 +5,7 @@ in vec3 v_Normal;
 in vec2 v_TexCoord;
 in vec4  v_Color;            // per instance (DrawList), or per vertex (foliage.vert): rgb sRGB-style, a alpha
 flat in float v_Parallax;    // parallax occlusion depth (texture repeats), 0 = none: the normal map's alpha is height
+in vec3 v_Lightmap;          // xy: the lightmap page's uv, z: page + 1 (0 = none: Renderer/Lightmap)
 flat in vec4  v_Surface;     // metallic, roughness, specular (KHR_materials_specular factor x Mesh Renderer Specular), normal strength
 flat in vec3  v_Emissive;
 flat in int   v_EntityID;
@@ -614,6 +615,9 @@ void ProbeLighting(vec3 P, vec3 N, vec3 R, float rough, float ambient, inout vec
 // specific (smallest) volumes come first, each taking its share of what the earlier left. Bakes hold the ambient
 // intensity like probe captures (divided out here). Desktop only, not in shader graph programs (samplers).
 #if !defined(MDB_WEB) && !defined(MDB_GRAPH)
+// Baked lighting (Renderer/Lightmap): the pages, RGBA16F, rgb = the mean radiance arriving (ambient intensity included)
+uniform sampler2DArray u_Lightmaps;      // unit 37
+uniform int u_HasLightmaps;
 uniform sampler3D u_LightVolumes;        // unit 35
 uniform int  u_VolumeCount;
 uniform mat4 u_VolumeInv[4];
@@ -1053,6 +1057,9 @@ void main() {
 #endif
 #if !defined(MDB_WEB) && !defined(MDB_GRAPH)
     VolumeLighting(v_WorldPos, N, u_Ambient, diffuseLight);
+    // A lightmapped surface: the baked light replaces the sky's, the probes' and the volumes' diffuse light
+    if (u_HasLightmaps == 1 && v_Lightmap.z > 0.5)
+        diffuseLight = texture(u_Lightmaps, vec3(v_Lightmap.xy, v_Lightmap.z - 1.0)).rgb / max(u_Ambient, 1e-3);
 #endif
     vec3 ambientSpec = specularLight * u_Ambient;
 #if defined(MDB_SSR) && !defined(MDB_WEB) && !defined(MDB_GRAPH)

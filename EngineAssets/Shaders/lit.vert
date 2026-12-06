@@ -16,6 +16,7 @@ layout(location = 7) in vec4 a_Morph;
 layout(location = 8) in vec3 a_MorphNormal;
 layout(location = 9) in vec4 a_MorphEdges;
 layout(location = 10) in vec2 a_MorphChunk;
+layout(location = 11) in vec2 a_LightmapUV;   // lightmapped geometry only (Renderer/Lightmap); else 0
 float TerrainMorph() {
     if (a_Morph.x == 0.0 && a_MorphNormal == vec3(0.0)) return 0.0;
     if (abs(a_Morph.y - a_MorphChunk.y) > 0.5) return 0.0;      // not one this level drops next
@@ -32,6 +33,7 @@ struct Instance {
     vec4  Emissive;    // rgb linear
     ivec4 Info;        // x entity ID, y unlit, z 1000 x (1 - specular): 0 = full specular
     mat4  PrevModel;   // last frame's Model: motion vectors for temporal anti-aliasing
+    vec4  Lightmap;    // the lightmap square (Renderer/Lightmap): page uv = uv2 x xy + zw
 };
 uniform int u_InstanceBase;          // the batch's first entry in u_Indices
 #include "instance_fetch.glsl"
@@ -53,6 +55,7 @@ out vec3 v_Normal;
 out vec2 v_TexCoord;
 out vec4  v_Color;        // the same at every vertex of a mesh (foliage.vert varies it along a blade)
 flat out float v_Parallax;    // parallax occlusion depth (texture repeats; the normal map's alpha is height), 0 = none
+out vec3 v_Lightmap;          // xy: the lightmap page's uv, z: page + 1 (0 = no lightmap)
 flat out vec4  v_Surface;     // metallic, roughness, specular (0..1, 1 = the usual 4% for non-metals), normal map strength
 flat out vec3  v_Emissive;
 flat out int   v_EntityID;
@@ -131,6 +134,7 @@ void main() {
         v_TexCoord = iuv;
         v_Color = inst.Color;
         v_Parallax = 0.0;
+        v_Lightmap = vec3(0.0);
         v_Surface = vec4(inst.Surface.xy, 1.0 - float(inst.Info.z) / 1000.0, 1.0);
         v_Emissive = inst.Emissive.rgb;
         v_EntityID = inst.Info.x;
@@ -181,6 +185,7 @@ void main() {
     v_TexCoord = a_TexCoord * (1.0 + vec2(inst.Normal[0].w, inst.Normal[1].w)) + inst.Normal[3].xy;
     v_Color = inst.Color * a_VertexColor;   // sRGB-style both: pow(a*b, 2.2) = pow(a, 2.2) * pow(b, 2.2) in lit.frag
     v_Parallax = inst.Normal[3].z;
+    v_Lightmap = vec3(a_LightmapUV * inst.Lightmap.xy + inst.Lightmap.zw, inst.Normal[3].w - 1.0);   // (w = page + 2; 1 = none)
     v_Surface = vec4(inst.Surface.xy, 1.0 - float(inst.Info.z) / 1000.0, 1.0 - inst.Normal[2].w);   // Info.z: 1000 x (1 - specular)
     v_Emissive = inst.Emissive.rgb;
     v_EntityID = inst.Info.x;

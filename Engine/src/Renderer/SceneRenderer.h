@@ -4,6 +4,7 @@
 #include "Renderer/VolumetricFog.h"
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -12,6 +13,7 @@ namespace Engine {
 
     class Scene;
     class Camera;
+    class Renderable;
     class Shader;
     class Framebuffer;
     class Environment;
@@ -50,6 +52,8 @@ namespace Engine {
         std::string CurrentEnvironment() const;   // the requested one if a bake is pending
         std::vector<std::string> ListEnvironments() const;
         Environment& GetEnvironment();
+        // How geometry is named in files ("cube", "model:Models/x.glb"): lightmap bakes need it (Scene::LightmapBake)
+        void SetGeometryNamer(std::function<std::string(const std::shared_ptr<Renderable>&)> namer);
 
         // Copy the rendering parts of a level's settings in or out (environment, sky, post, AO,
         // bloom, shadows). Gravity and the editor camera are left alone.

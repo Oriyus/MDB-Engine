@@ -25,6 +25,11 @@ FetchContent_Declare(miniaudio GIT_REPOSITORY https://github.com/mackron/miniaud
 FetchContent_Declare(meshoptimizer GIT_REPOSITORY https://github.com/zeux/meshoptimizer.git GIT_TAG v1.3
     SOURCE_SUBDIR no-cmake)
 
+# xatlas (Jonathan Young, MIT): unwraps meshes into lightmap UVs (Renderer/LightmapBake.cpp). No release tags: a pinned
+# commit. Its own build files are skipped; vendor/xatlas compiles the one source file, optimised even in Debug.
+FetchContent_Declare(xatlas GIT_REPOSITORY https://github.com/jpcy/xatlas.git GIT_TAG f700c7790aaa030e794b52ba7791a05c085faf0c
+    SOURCE_SUBDIR no-cmake)
+
 FetchContent_Declare(JoltPhysics
     GIT_REPOSITORY https://github.com/jrouwe/JoltPhysics.git
     GIT_TAG v5.2.0
@@ -93,10 +98,11 @@ if(EMSCRIPTEN)
     return()
 endif()
 
-FetchContent_MakeAvailable(glfw glm spdlog entt imgui assimp json JoltPhysics lua sol2 miniaudio meshoptimizer)
+FetchContent_MakeAvailable(glfw glm spdlog entt imgui assimp json JoltPhysics lua sol2 miniaudio meshoptimizer xatlas)
 
 add_subdirectory(vendor/glad)
 add_subdirectory(vendor/meshopt)
+add_subdirectory(vendor/xatlas)
 add_subdirectory(vendor/bc7enc)
 add_subdirectory(Engine)
 add_subdirectory(Editor)

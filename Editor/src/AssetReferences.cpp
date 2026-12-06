@@ -51,7 +51,7 @@ namespace {
     bool IsAssetExtension(const std::string& ext) {
         static const std::set<std::string> exts = {
             ".glb", ".gltf", ".fbx", ".obj", ".bin", ".png", ".jpg", ".jpeg", ".tga", ".bmp", ".lua", ".wav", ".mp3",
-            ".flac", ".ogg", ".hdr", ".mat", ".shadergraph", ".json", ".terrain", ".ies", ".vert", ".frag", ".glsl", ".comp" };
+            ".flac", ".ogg", ".hdr", ".mat", ".shadergraph", ".json", ".terrain", ".lightmap", ".ies", ".vert", ".frag", ".glsl", ".comp" };
         return exts.count(ext) > 0;
     }
 

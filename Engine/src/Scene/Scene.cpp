@@ -1376,7 +1376,8 @@ namespace Engine {
     };
     static void FillPart(const MeshRendererComponent& mr, const Renderable* geometry, uint32_t i, bool split, const InstanceData& base,
                          const glm::vec3& lodTint, const glm::vec3& windMin, const glm::vec3& windMax,
-                         const std::vector<glm::mat4>* bones, const std::vector<glm::mat4>* prevBones, PartBuild& out) {
+                         const std::vector<glm::mat4>* bones, const std::vector<glm::mat4>* prevBones, PartBuild& out,
+                         const Scene::LightmapUse* lightmap = nullptr) {
         const Material* mat = PartMaterial(mr, geometry, i);
         const SurfaceAlpha s = GetSurfaceAlpha(mr, i, geometry);
         out.Mat = mat;
@@ -1417,6 +1418,42 @@ namespace Engine {
         sh.Normal = sh.MetalRough = sh.Emissive = nullptr;
         if (sh.Graph && !sh.Graph->WritesAlpha && !sh.Graph->HasVertexOffset) sh.Graph = nullptr;   // only a graph's alpha matters here
         if (s.Mode == AlphaMode::Opaque) { sh.Albedo = nullptr; sh.Cutoff = 0.5f; }
+
+        // Baked lighting: the camera draws the lightmapped copy of the geometry (its UVs at location 11) with the part's
+        // square of the page; shadows keep the plain geometry (same positions). Not for see-through parts nor graphs.
+        if (lightmap && lightmap->Geometry && !b.Graph && s.Mode != AlphaMode::Blend && geometry == lightmap->Geometry->Source()) {
+            b.Geometry = lightmap->Geometry;
+            inst.Lightmap = lightmap->Rect;
+            inst.Normal[3].w = (float)(lightmap->Page + 2);   // (1 = none: a mat3 padded to a mat4 has w 1)
+        }
+    }
+
+    void Scene::EnsureLightmaps(const std::string& assetDir, bool reload) {
+        if (!reload && Lightmap.File == LightmapsLoaded) return;
+        LightmapsLoaded = Lightmap.File;
+        Lightmaps.reset();
+        LightmapError.clear();
+        if (Lightmap.File.empty()) return;
+        Lightmaps = LightmapSet::Load(assetDir + Lightmap.File, &LightmapError);
+        if (!Lightmaps) ENGINE_WARN("Lightmaps: {}", LightmapError);
+    }
+
+    Scene::LightmapUse Scene::LightmapFor(entt::entity e, const MeshRendererComponent& mr) {
+        LightmapUse use;
+#ifdef __EMSCRIPTEN__
+        (void)e; (void)mr;
+        return use;                                   // (the web build draws without lightmaps: lit.frag has no samplers left)
+#endif
+        if (!Lightmaps || !Lightmap.Enabled || mr.LightmapScale <= 0.0f || !mr.Geometry) return use;
+        const auto* id = m_Registry.try_get<IDComponent>(e);
+        if (!id) return use;
+        const auto it = Lightmaps->Entries.find(id->ID);
+        if (it == Lightmaps->Entries.end()) return use;
+        use.Geometry = Lightmaps->GeometryFor(it->second.Unwrap, mr.Geometry);
+        if (!use.Geometry) return use;
+        use.Rect = it->second.Rect;
+        use.Page = it->second.Page;
+        return use;
     }
 
     // First directional light, if any. dir = the direction the light travels.
@@ -1877,6 +1914,7 @@ namespace Engine {
             if (!mr.Static || !mr.Geometry || GetBonePalette(e, mr) || mr.Wind != 0.0f) continue;   // swaying parts stay apart
             if (m_Registry.any_of<ClothComponent, RoadComponent>(e)) continue;   // cloth moves; roads are remade when the ground changes
             if (!mr.Lods.empty() || mr.CullDistance > 0.0f || mr.ImpostorDistance > 0.0f) continue;   // levels of detail / impostors are picked per frame, by distance
+            if (LightmapFor(e, mr).Geometry) continue;                    // lightmapped: its own UVs and square, instanced
             if (uses[mr.Geometry.get()] > 1) continue;                   // repeated: instancing handles it better
             const uint32_t parts = PartCount(mr, mr.Geometry.get());
             const bool split = SplitParts(mr) && mr.Geometry->SubmeshCount() > 1;   // drawn submesh by submesh
@@ -2181,13 +2219,14 @@ namespace Engine {
                 const uint32_t n = PartCount(mr, geometry);
                 const bool split = SplitParts(mr) && geometry->SubmeshCount() > 1;
                 const size_t first = parts.size();
+                const LightmapUse lightmap = LightmapFor(entity, mr);
                 bool ok = true;
                 for (uint32_t i = 0; i < n && ok; i++) {
                     PartBuild pb;
-                    FillPart(mr, geometry, i, split, base, kWhite, windMin, windMax, nullptr, nullptr, pb);
+                    FillPart(mr, geometry, i, split, base, kWhite, windMin, windMax, nullptr, nullptr, pb, &lightmap);
                     IndexedDraw d;
                     ok = pb.Alpha.Mode != AlphaMode::Blend && !pb.State.Graph && pb.Inst.Normal[3].z <= 0.0f &&   // parallax parts stay on the CPU (DrawList::Parallax)
-                        geometry->GetIndexedDraw(pb.State.Part, d) && d.Count > 0;
+                        pb.State.Geometry->GetIndexedDraw(pb.State.Part, d) && d.Count > 0;
                     GpuScene::Part p;
                     p.Inst = pb.Inst;
                     p.Camera = pb.State;
@@ -2382,6 +2421,11 @@ namespace Engine {
             if (visible) opaque.push_back(item);
         }
 
+        // Baked lighting: the pages go to every lit pass (GPU scene members use them too)
+#ifndef __EMSCRIPTEN__
+        if (Lightmaps && Lightmap.Enabled && Lightmaps->PageCount > 0) list.LightmapTexture = Lightmaps->Texture();
+#endif
+
         PROFILE_SCOPE("Objects");
         static thread_local std::vector<DrawList::Item> selected;   // highlighted parts (editor outline)
         selected.clear();
@@ -2570,12 +2614,14 @@ namespace Engine {
             }
 
             const uint32_t parts = PartCount(mr, geometry);
+            const LightmapUse lightmap = geometry == mr.Geometry.get() ? LightmapFor(entity, mr) : LightmapUse{};   // (not on lower levels of detail)
             bool boxKnown = false;                           // the world box for occlusion tests (opaque parts only)
             glm::vec3 boxCenter(0.0f), boxExtent(-1.0f);
             const bool split = SplitParts(mr) && geometry->SubmeshCount() > 1;   // drawn submesh by submesh
             for (uint32_t i = 0; i < parts; i++) {
                 PartBuild pb;
-                FillPart(mr, geometry, i, split, base, lodTint, windMin, windMax, bones, prevBones, pb);
+                FillPart(mr, geometry, i, split, base, lodTint, windMin, windMax, bones, prevBones, pb, bones ? nullptr : &lightmap);
+                if (pb.Inst.Normal[3].w > 1.5f) { list.Lightmapped++; RenderStats::LightmappedParts++; }
                 const SurfaceAlpha& s = pb.Alpha;
                 if (pb.Inst.Normal[3].z > 0.0f) { list.Parallax = true; RenderStats::ParallaxParts++; }
 
@@ -3045,6 +3091,12 @@ namespace Engine {
             shader.SetVec4("u_WaterBox" + idx, list.Waters[i].Box);
             shader.SetVec4("u_WaterParams" + idx, list.Waters[i].Params);
         }
+        // Baked lighting (unit 37, the lightmap pages; desktop only, not in shader graph programs)
+#ifndef __EMSCRIPTEN__
+        shader.SetInt("u_Lightmaps", 37);
+        shader.SetInt("u_HasLightmaps", list.LightmapTexture ? 1 : 0);
+        if (list.LightmapTexture) glBindTextureUnit(37, list.LightmapTexture);
+#endif
         // Light probe volumes (unit 35, a 3D atlas; desktop only, not in shader graph programs)
 #ifndef __EMSCRIPTEN__
         shader.SetInt("u_LightVolumes", 35);

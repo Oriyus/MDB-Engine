@@ -224,6 +224,17 @@ namespace Engine {
                 if (m.Fog) jm["fog"] = true;
                 if (m.Reveal != Scene::MapSettings{}.Reveal) jm["reveal"] = m.Reveal;
             }
+            if (const auto& l = m_Scene.Lightmap; !(l == Scene::LightmapSettings{})) {
+                const Scene::LightmapSettings d;
+                json& j = root["settings"]["lightmaps"];
+                j = json::object();
+                if (!l.File.empty()) j["file"] = l.File;
+                if (!l.Enabled) j["enabled"] = false;
+                if (l.TexelsPerMetre != d.TexelsPerMetre) j["texelsPerMetre"] = l.TexelsPerMetre;
+                if (l.Samples != d.Samples) j["samples"] = l.Samples;
+                if (l.Bounces != d.Bounces) j["bounces"] = l.Bounces;
+                if (l.PageSize != d.PageSize) j["pageSize"] = l.PageSize;
+            }
             if (const auto& r = m_Scene.Reflections; !(r == Scene::ReflectionSettings{}))
                 root["settings"]["ssr"] = { { "enabled", r.Enabled },{ "intensity", r.Intensity },{ "maxDistance", r.MaxDistance },
                                             { "maxRoughness", r.MaxRoughness },{ "thickness", r.Thickness } };
@@ -311,6 +322,7 @@ namespace Engine {
         Scene::ReflectionSettings ssr;                  // the same
         SkySettings sky;                                // the same
         Scene::MapSettings map;                         // the same
+        Scene::LightmapSettings lightmaps;              // the same
         try {
             if (root.contains("settings")) {
                 ReadSettings(root["settings"], parsedSettings, ambient);
@@ -355,6 +367,14 @@ namespace Engine {
                     map.Fog = it->value("fog", false);
                     map.Reveal = std::clamp(it->value("reveal", map.Reveal), 1.0f, 10000.0f);
                 }
+                if (auto it = root["settings"].find("lightmaps"); it != root["settings"].end() && it->is_object()) {
+                    lightmaps.File = it->value("file", std::string());
+                    lightmaps.Enabled = it->value("enabled", true);
+                    lightmaps.TexelsPerMetre = std::clamp(it->value("texelsPerMetre", lightmaps.TexelsPerMetre), 0.25f, 128.0f);
+                    lightmaps.Samples = std::clamp(it->value("samples", lightmaps.Samples), 1, 8192);
+                    lightmaps.Bounces = std::clamp(it->value("bounces", lightmaps.Bounces), 0, 8);
+                    lightmaps.PageSize = std::clamp(it->value("pageSize", lightmaps.PageSize), 128, 4096);
+                }
                 if (auto it = root["settings"].find("ssr"); it != root["settings"].end() && it->is_object()) {
                     ssr.Enabled = it->value("enabled", ssr.Enabled);
                     ssr.Intensity = std::clamp(it->value("intensity", ssr.Intensity), 0.0f, 1.0f);
@@ -383,6 +403,7 @@ namespace Engine {
             m_Scene.Sky = sky;
             map.Revision = m_Scene.Map.Revision + 1;      // a new level: its picture loads fresh
             m_Scene.Map = map;
+            m_Scene.Lightmap = lightmaps;
             if (settings) *settings = parsedSettings;
         }
 

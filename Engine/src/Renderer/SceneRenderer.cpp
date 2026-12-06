@@ -33,6 +33,7 @@
 #include <algorithm>
 #include <chrono>
 #include <filesystem>
+#include "Renderer/LightmapBake.h"
 #include <cstdlib>
 #include <string>
 
@@ -455,6 +456,13 @@ namespace Engine {
         std::vector<ParticleDraw> ParticleDraws;           // reused each frame
         std::unique_ptr<DrawList> Draws = std::make_unique<DrawList>();   // this frame's batches and instances
         std::unique_ptr<Environment> Env;
+        // Lightmap bakes (Scene::LightmapBake)
+        std::function<std::string(const std::shared_ptr<Renderable>&)> GeometryNamer;
+        std::unique_ptr<LightmapBaker> Baker;
+        int BakeRequestSeen = 0, BakeCancelSeen = 0;
+        Scene* BakeScene = nullptr;
+        std::string BakeOut;
+        void UpdateLightmapBake(Scene& scene);
         std::unique_ptr<ReflectionProbes> Probes;   // reflection probes: captured scene cubemaps (ReflectionProbeComponent)
         std::unique_ptr<LightProbeVolumes> Volumes; // light probe volumes: grids of baked light (LightProbeVolumeComponent)
         bool SSRVariant = false;
@@ -600,6 +608,8 @@ namespace Engine {
         I.Gpu.BeginFrame();
         Impostors::NewFrame();                           // one new impostor bake a frame
         if (!scene.Sky.Physical) I.BakePendingEnvironment();   // (a physical sky leaves the panorama asked for until it is off)
+        I.UpdateLightmapBake(scene);
+        scene.EnsureLightmaps(I.AssetDir);               // the scene's baked lighting file, when it changed
         width = std::max(width, 1u);
         height = std::max(height, 1u);
         I.HDR->Resize(width, height);
@@ -1195,6 +1205,69 @@ namespace Engine {
     SSAO& SceneRenderer::GetSSAO() { return *m_Impl->AO; }
     Bloom& SceneRenderer::GetBloom() { return *m_Impl->Glow; }
     Environment& SceneRenderer::GetEnvironment() { return *m_Impl->Env; }
+    void SceneRenderer::SetGeometryNamer(std::function<std::string(const std::shared_ptr<Renderable>&)> namer) { m_Impl->GeometryNamer = std::move(namer); }
+
+    // Starts a bake the scene asked for, follows a running one and, when it is done, saves it and puts it to use
+    void SceneRenderer::Impl::UpdateLightmapBake(Scene& scene) {
+        auto& st = scene.LightmapBake;
+        if (st.Cancel != BakeCancelSeen) {
+            BakeCancelSeen = st.Cancel;
+            if (Baker && BakeScene == &scene) Baker->Cancel();
+        }
+        if (st.Request != BakeRequestSeen) {
+            BakeRequestSeen = st.Request;
+            st.Error.clear();
+            if (Baker && Baker->Running()) { Baker->Cancel(); std::string e; Baker->Finish(&e); }
+            Baker = std::make_unique<LightmapBaker>();
+            BakeScene = &scene;
+            BakeOut = st.Out.empty() ? std::string("Lightmaps/scene.lightmap") : st.Out;
+            if (!GeometryNamer) st.Error = "this renderer can't name geometry (SetGeometryNamer)";
+            else if (!Baker->Start(scene, Env.get(), GeometryNamer, &st.Error)) {}
+            if (!st.Error.empty()) {
+                ENGINE_WARN("Lightmaps: {}", st.Error);
+                Baker.reset();
+                st.Running = false;
+                st.Finished++;
+                return;
+            }
+            st.Running = true;
+            st.Progress = 0.0f;
+        }
+        if (!Baker || BakeScene != &scene) return;
+        st.Progress = Baker->Progress();
+        if (!Baker->Done()) return;
+        std::string err;
+        auto set = Baker->Finish(&err);
+        const LightmapBakeStats stats = Baker->Stats();
+        Baker.reset();
+        st.Running = false;
+        st.Progress = 1.0f;
+        if (set) {
+            std::error_code ec;
+            const std::filesystem::path full = std::filesystem::path(AssetDir) / BakeOut;
+            std::filesystem::create_directories(full.parent_path(), ec);
+            if (!set->Save(full.string(), &err)) set.reset();
+        }
+        if (!set) {
+            st.Error = err;
+            ENGINE_WARN("Lightmaps: {}", err);
+        } else {
+            scene.Lightmap.File = BakeOut;
+            scene.Lightmaps = set;
+            scene.LightmapsLoaded = BakeOut;
+            scene.LightmapError.clear();
+            scene.MarkStaticDirty();                 // (in Play: lightmapped parts leave the merged batches)
+            st.Seconds = stats.PrepareSeconds + stats.TraceSeconds;
+            st.Texels = stats.Texels;
+            st.Objects = stats.Receivers;
+            st.Pages = stats.Pages;
+            char buf[256];
+            snprintf(buf, sizeof buf, "%d objects, %zu texels on %d page(s) in %.1f s", stats.Receivers, stats.Texels, stats.Pages, st.Seconds);
+            st.Status = buf;
+            ENGINE_INFO("Lightmaps: saved {} ({})", BakeOut, st.Status);
+        }
+        st.Finished++;
+    }
 
     void SceneRenderer::ReloadShaders() {
         Impl& I = *m_Impl;

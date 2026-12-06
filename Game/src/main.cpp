@@ -182,6 +182,7 @@ public:
 
         m_Resources = std::make_unique<ResourceLibrary>(m_Cfg.AssetDir, m_Cfg.EngineDir);
         m_Renderer = std::make_unique<SceneRenderer>(m_Cfg.EngineDir, m_Cfg.AssetDir, GetWindow().GetWidth(), GetWindow().GetHeight());
+        m_Renderer->SetGeometryNamer([this](const std::shared_ptr<Renderable>& g) { return m_Resources->Registry().GeometryName(g); });
         m_Session = std::make_unique<GameSession>(m_Scene, m_Cfg.AssetDir, m_Cfg.EngineDir, m_Resources->Registry());
         m_Session->Scripts().SetUIFonts(m_Fonts.Bold, m_Fonts.Regular);   // ui.label measures with them
         m_Session->SetLoadingScreen(m_Cfg.Loading);

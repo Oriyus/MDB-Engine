@@ -2088,6 +2088,100 @@ namespace Engine {
             if (!ActiveScene) return;
             for (auto [e, p] : ActiveScene->Registry().view<ReflectionProbeComponent>().each()) p.BakeRequest++;
         });
+        // ---- Baked lighting (Renderer/Lightmap): lightmaps.bake{ file, texels_per_metre, samples, bounces, page_size }
+        // starts a bake (the renderer runs it on a worker; file default Lightmaps/<level>.lightmap), baking() / progress()
+        // / cancel(), info(), enabled([on]), load(file | ""), has(e), at(e, u, v) = the light at u, v (0..1) of the
+        // entity's unwrap (nil without a lightmap)
+        {
+            sol::table lm = Lua->create_named_table("lightmaps");
+            lm.set_function("bake", [this](sol::optional<sol::table> opts) {
+                if (!ActiveScene) return;
+                Scene& s = *ActiveScene;
+                std::string file;
+                if (opts) {
+                    static const std::set<std::string> known = { "file", "texels_per_metre", "samples", "bounces", "page_size" };
+                    for (auto& [k, v] : *opts)
+                        if (!k.is<std::string>() || !known.count(k.as<std::string>()))
+                            throw std::runtime_error("lightmaps.bake: unknown key '" + (k.is<std::string>() ? k.as<std::string>() : std::string("?")) + "'");
+                    file = opts->get<sol::optional<std::string>>("file").value_or("");
+                    s.Lightmap.TexelsPerMetre = std::clamp(opts->get<sol::optional<float>>("texels_per_metre").value_or(s.Lightmap.TexelsPerMetre), 0.25f, 128.0f);
+                    s.Lightmap.Samples = std::clamp(opts->get<sol::optional<int>>("samples").value_or(s.Lightmap.Samples), 1, 8192);
+                    s.Lightmap.Bounces = std::clamp(opts->get<sol::optional<int>>("bounces").value_or(s.Lightmap.Bounces), 0, 8);
+                    s.Lightmap.PageSize = std::clamp(opts->get<sol::optional<int>>("page_size").value_or(s.Lightmap.PageSize), 128, 4096);
+                }
+                if (file.empty()) {
+                    std::string level = Host ? Host->CurrentLevel() : std::string();
+                    level = std::filesystem::path(level).stem().string();
+                    file = "Lightmaps/" + (level.empty() ? std::string("scene") : level) + ".lightmap";
+                }
+                s.LightmapBake.Out = file;
+                s.LightmapBake.Request++;
+                s.LightmapBake.Running = true;          // (until the renderer has looked: baking() is true at once)
+                s.LightmapBake.Progress = 0.0f;
+            });
+            lm.set_function("baking", [this]() { return ActiveScene && ActiveScene->LightmapBake.Running; });
+            lm.set_function("progress", [this]() { return ActiveScene ? ActiveScene->LightmapBake.Progress : 0.0f; });
+            lm.set_function("cancel", [this]() { if (ActiveScene) ActiveScene->LightmapBake.Cancel++; });
+            lm.set_function("enabled", [this](sol::optional<bool> on) {
+                if (!ActiveScene) return false;
+                if (on) ActiveScene->Lightmap.Enabled = *on;
+                return ActiveScene->Lightmap.Enabled;
+            });
+            lm.set_function("load", [this](const std::string& file) { if (ActiveScene) ActiveScene->Lightmap.File = file; });
+            lm.set_function("info", [this](sol::this_state ts) {
+                sol::state_view L(ts);
+                sol::table t = L.create_table();
+                if (!ActiveScene) return t;
+                const Scene& s = *ActiveScene;
+                t["file"] = s.Lightmap.File;
+                t["enabled"] = s.Lightmap.Enabled;
+                t["texels_per_metre"] = s.Lightmap.TexelsPerMetre;
+                t["samples"] = s.Lightmap.Samples;
+                t["bounces"] = s.Lightmap.Bounces;
+                t["page_size"] = s.Lightmap.PageSize;
+                t["loaded"] = (bool)s.Lightmaps;
+                t["error"] = s.LightmapError;
+                t["bake_error"] = s.LightmapBake.Error;
+                t["bakes"] = s.LightmapBake.Finished;
+                t["status"] = s.LightmapBake.Status;
+                if (s.Lightmaps) {
+                    t["pages"] = s.Lightmaps->PageCount;
+                    t["objects"] = (int)s.Lightmaps->Entries.size();
+                    t["geometries"] = (int)s.Lightmaps->Unwraps.size();
+                    t["seconds"] = s.Lightmaps->Seconds;
+                    t["baked_texels_per_metre"] = s.Lightmaps->TexelsPerMetre;
+                }
+                return t;
+            });
+            // the mean light over the entity's square (nil without one)
+            lm.set_function("mean", [this](const ScriptEntity& e) -> sol::optional<glm::vec3> {
+                if (!ActiveScene || !e.Valid() || !ActiveScene->Lightmaps) return sol::nullopt;
+                const auto* id = ActiveScene->Registry().try_get<IDComponent>(e.Handle);
+                if (!id) return sol::nullopt;
+                const LightmapSet& set = *ActiveScene->Lightmaps;
+                const auto it = set.Entries.find(id->ID);
+                if (it == set.Entries.end()) return sol::nullopt;
+                const glm::vec4 r = it->second.Rect * (float)set.PageSize;
+                glm::vec3 sum(0.0f); int n = 0;
+                for (int y = (int)r.w; y < (int)(r.w + r.y); y++)
+                    for (int x = (int)r.z; x < (int)(r.z + r.x); x++) { sum += set.Texel(it->second.Page, x, y); n++; }
+                return n ? sum / (float)n : glm::vec3(0.0f);
+            });
+            lm.set_function("has", [this](const ScriptEntity& e) {
+                if (!ActiveScene || !e.Valid() || !ActiveScene->Registry().all_of<MeshRendererComponent>(e.Handle)) return false;
+                return ActiveScene->LightmapFor(e.Handle, ActiveScene->Registry().get<MeshRendererComponent>(e.Handle)).Geometry != nullptr;
+            });
+            lm.set_function("at", [this](const ScriptEntity& e, float u, float v) -> sol::optional<glm::vec3> {
+                if (!ActiveScene || !e.Valid() || !ActiveScene->Lightmaps) return sol::nullopt;
+                const auto* id = ActiveScene->Registry().try_get<IDComponent>(e.Handle);
+                if (!id) return sol::nullopt;
+                const LightmapSet& set = *ActiveScene->Lightmaps;
+                const auto it = set.Entries.find(id->ID);
+                if (it == set.Entries.end()) return sol::nullopt;
+                const glm::vec2 p = (glm::clamp(glm::vec2(u, v), 0.0f, 1.0f) * glm::vec2(it->second.Rect) + glm::vec2(it->second.Rect.z, it->second.Rect.w)) * (float)set.PageSize;
+                return set.Texel(it->second.Page, (int)p.x, (int)p.y);
+            });
+        }
         // Impostor atlases kept and baked so far (Renderer/Impostor)
         scene.set_function("impostors", [this]() {
             return Lua->create_table_with("atlases", (int)Impostors::Count(), "baked", Impostors::Baked());
@@ -2103,7 +2197,7 @@ namespace Engine {
                 "atlas_largest", c.AtlasLargest, "atlas_used", c.AtlasUsed / 1000.0,
                 "sun_cascades", c.SunCascades, "sun_cascades_drawn", c.SunCascadesDrawn,
                 "probes", c.Probes, "probe_bakes", c.ProbeBakes, "probe_cache_loads", c.ProbeCacheLoads,
-                "light_volumes", c.LightVolumes, "light_volume_points", c.LightVolumePoints, "sky_bakes", c.SkyBakes, "gpu_particles", c.GpuParticles, "trails", c.Trails, "parallax_parts", c.ParallaxParts, "impostors", c.Impostors, "sorted_emitters", c.SortedEmitters, "lit_particles", c.LitParticles, "clouds", c.Clouds, "cloud_shadows", c.CloudShadows, "caustic_volumes", c.CausticVolumes,
+                "light_volumes", c.LightVolumes, "light_volume_points", c.LightVolumePoints, "sky_bakes", c.SkyBakes, "gpu_particles", c.GpuParticles, "trails", c.Trails, "parallax_parts", c.ParallaxParts, "impostors", c.Impostors, "sorted_emitters", c.SortedEmitters, "lit_particles", c.LitParticles, "lightmapped_parts", c.LightmappedParts, "clouds", c.Clouds, "cloud_shadows", c.CloudShadows, "caustic_volumes", c.CausticVolumes,
                 "occlusion_tested", c.OcclusionTested, "occlusion_culled", c.OcclusionCulled,
                 "occlusion_phase0", c.OcclusionPhase0, "occlusion_phase1", c.OcclusionPhase1,
                 "shadow_casters_tested", c.ShadowCastersTested, "shadow_casters_culled", c.ShadowCastersCulled,

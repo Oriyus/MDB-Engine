@@ -3,6 +3,7 @@
 #include "Core/Rumble.h"
 #include "Renderer/Thumbnail.h"
 #include "Renderer/MapBake.h"
+#include "Renderer/ReflectionProbes.h"
 #include "Core/Log.h"
 #include "Core/SplashScreen.h"
 #include "Core/EntryPoint.h"
@@ -121,6 +122,7 @@ public:
         m_Resources = std::make_unique<ResourceLibrary>(Projects::Current().AssetDir(), Projects::EngineDir());
         m_Resources->SetWriteGeneratedMaterials(true);   // older scenes' Mesh Renderer looks become files under Materials/Generated
         m_Renderer = std::make_unique<SceneRenderer>(Projects::EngineDir(), Projects::Current().AssetDir());
+        m_Renderer->SetGeometryNamer([this](const std::shared_ptr<Renderable>& g) { return m_Resources->Registry().GeometryName(g); });
         Splash::Report(0.10f, "Starting physics, audio and scripting");
         m_Session = std::make_unique<GameSession>(m_Scene, Projects::Current().AssetDir(), Projects::EngineDir(), m_Resources->Registry());
         m_Session->SetLoadingScreen(Projects::Current().Loading);
@@ -4159,6 +4161,52 @@ private:
             ImGui::EndDisabled();
             if (r.Enabled && !m_Renderer->Post.TAA) ImGui::TextColored(ImVec4(1.0f, 0.7f, 0.3f, 1.0f), "Turn TAA on (Post Processing)");
         }
+        if (ImGui::CollapsingHeader("Baked Lighting")) {
+            auto& l = m_Scene.Lightmap;
+            auto& b = m_Scene.LightmapBake;
+            ImGui::TextWrapped("Lightmaps hold the light that bounces round the level (and the sky's) on Static, opaque "
+                "meshes; the sun and lamps stay real-time. Bake after moving the level's static parts or its lights.");
+            ImGui::Checkbox("Use lightmaps", &l.Enabled);
+            ImGui::Text("File: %s", l.File.empty() ? "(none)" : l.File.c_str());
+            if (m_Scene.Lightmaps) {
+                const LightmapSet& s = *m_Scene.Lightmaps;
+                ImGui::TextDisabled("%d objects, %d page(s) of %d, %.0f texels/m, %d samples, %d bounces, %.1f s",
+                    (int)s.Entries.size(), s.PageCount, s.PageSize, s.TexelsPerMetre, s.Samples, s.Bounces, s.Seconds);
+                static double hashAt = -10.0; static uint64_t hashNow = 0;   // (the hash walks the scene: twice a second)
+                if (ImGui::GetTime() - hashAt > 0.5) { hashAt = ImGui::GetTime(); hashNow = ReflectionProbes::WorldHash(m_Scene, &m_Renderer->GetEnvironment()); }
+                if (s.WorldHash != hashNow)
+                    ImGui::TextColored(ImVec4(1.0f, 0.7f, 0.3f, 1.0f), "The level changed since the bake: bake again");
+            }
+            else if (!m_Scene.LightmapError.empty()) ImGui::TextColored(ImVec4(1.0f, 0.5f, 0.4f, 1.0f), "%s", m_Scene.LightmapError.c_str());
+            ImGui::SliderFloat("Texels per metre##lm", &l.TexelsPerMetre, 1.0f, 64.0f, "%.1f", ImGuiSliderFlags_Logarithmic);
+            ImGui::SetItemTooltip("Lightmap detail (x each Mesh Renderer's Lightmap scale). More = sharper bounce light, longer bakes.");
+            ImGui::SliderInt("Samples##lm", &l.Samples, 16, 2048, "%d", ImGuiSliderFlags_Logarithmic);
+            ImGui::SetItemTooltip("Rays per texel: more = less noise");
+            ImGui::SliderInt("Bounces##lm", &l.Bounces, 0, 4);
+            int page = l.PageSize == 512 ? 0 : l.PageSize == 2048 ? 2 : l.PageSize == 4096 ? 3 : 1;
+            if (ImGui::Combo("Page size##lm", &page, "512\0" "1024\0" "2048\0" "4096\0")) l.PageSize = 512 << page;
+            if (b.Running) {
+                ImGui::ProgressBar(b.Progress, ImVec2(-80.0f, 0.0f));
+                ImGui::SameLine();
+                if (ImGui::Button("Cancel##lm")) b.Cancel++;
+            }
+            else {
+                if (ImGui::Button("Bake lightmaps")) {
+                    const std::string stem = m_SceneFile.empty() ? std::string("scene") : std::filesystem::path(m_SceneFile).stem().string();
+                    b.Out = l.File.empty() ? "Lightmaps/" + stem + ".lightmap" : l.File;
+                    b.Request++;
+                    b.Running = true;
+                    b.Progress = 0.0f;
+                }
+                if (!l.File.empty()) {
+                    ImGui::SameLine();
+                    if (ImGui::Button("Remove##lm")) { l.File.clear(); }
+                    ImGui::SetItemTooltip("Stop using the bake (the file stays; save the scene to keep the change)");
+                }
+            }
+            if (!b.Error.empty()) ImGui::TextColored(ImVec4(1.0f, 0.5f, 0.4f, 1.0f), "%s", b.Error.c_str());
+            else if (!b.Status.empty()) ImGui::TextDisabled("Last bake: %s", b.Status.c_str());
+        }
         if (ImGui::CollapsingHeader("Levels of Detail")) {
             ImGui::SliderFloat("Distance scale##lod", &m_Scene.Lod.DistanceScale, 0.25f, 4.0f, "x %.2f", ImGuiSliderFlags_Logarithmic);
             m_Scene.Lod.DistanceScale = std::max(m_Scene.Lod.DistanceScale, 0.01f);
@@ -6798,6 +6846,12 @@ private:
                 "parts of the same material when Play starts (fewer draws)");
             ImGui::SameLine();
             ImGui::Checkbox("Double-sided", &mr.DoubleSided);
+            if (mr.Static) {
+                ImGui::SliderFloat("Lightmap scale", &mr.LightmapScale, 0.0f, 4.0f, mr.LightmapScale <= 0.0f ? "no lightmap" : "x %.2f");
+                mr.LightmapScale = std::max(mr.LightmapScale, 0.0f);
+                ImGui::SetItemTooltip("Lightmap detail on this object (Scene Settings > Baked Lighting); 0 = none");
+                if (m_Scene.LightmapFor(e.GetHandle(), mr).Geometry) { ImGui::SameLine(); ImGui::TextDisabled("baked"); }
+            }
             ImGui::SetItemTooltip("Draw the back faces too, lit from their own side, so a single plane\n"
                 "(a leaf, a sign, cloth) is visible from behind. Back faces cost extra only on this object.");
             if (mr.Static) {

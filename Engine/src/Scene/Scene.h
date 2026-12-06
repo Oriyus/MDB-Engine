@@ -7,6 +7,7 @@
 #include "Scene/Decal.h"
 #include "Scene/Fog.h"
 #include "Scene/Sky.h"
+#include "Renderer/Lightmap.h"
 #include <algorithm>
 #include <cstdint>
 #include <functional>
@@ -193,6 +194,40 @@ namespace Engine {
             bool operator==(const ReflectionSettings&) const = default;
         } Reflections;
         SkySettings Sky;                   // the physical sky and the time of day (Scene/Sky.h; "sky" settings section)
+        // Baked lighting (Renderer/Lightmap; "lightmaps" settings section): File = the scene's bake (Assets path, "" = none),
+        // used when Enabled; the rest are the next bake's settings. Lightmaps = the file loaded (SceneRenderer::Render loads
+        // it when File changes: EnsureLightmaps).
+        struct LightmapSettings {
+            std::string File;
+            bool  Enabled = true;
+            float TexelsPerMetre = 8.0f;   // lightmap texels per metre of surface (x each part's LightmapScale)
+            int   Samples = 128;           // rays per texel
+            int   Bounces = 2;
+            int   PageSize = 1024;         // texels a side of each page
+            bool operator==(const LightmapSettings&) const = default;
+        } Lightmap;
+        std::shared_ptr<LightmapSet> Lightmaps;
+        std::string LightmapsLoaded;       // the File that Lightmaps came from
+        std::string LightmapError;         // why it didn't load ("" = fine)
+        // Load Lightmap.File (under assetDir, ends in '/') if it isn't the one loaded; reload = read it again anyway
+        void EnsureLightmaps(const std::string& assetDir, bool reload = false);
+        // A bake (Renderer/LightmapBake), run by SceneRenderer: Request++ with Out = the Assets path to write; it sets
+        // Running / Progress, and when done saves the file, points Lightmap.File at it, loads it and Finished++ (Error =
+        // why not, then). Cancel++ stops a running one.
+        struct LightmapBakeState {
+            int Request = 0, Cancel = 0, Finished = 0;
+            std::string Out;
+            bool Running = false;
+            float Progress = 0.0f;
+            std::string Error, Status;     // Status: the last bake's summary
+            float Seconds = 0.0f;
+            size_t Texels = 0;
+            int Objects = 0, Pages = 0;
+        } LightmapBake;
+        void MarkStaticDirty() { if (m_StaticActive) m_StaticDirty = true; }   // merged batches made again next build
+        // The lightmap of an entity's Mesh Renderer (geometry to draw, square, page), if the loaded bake has one for it
+        struct LightmapUse { const LightmapGeometry* Geometry = nullptr; glm::vec4 Rect{ 0.0f }; int Page = -1; };
+        LightmapUse LightmapFor(entt::entity e, const MeshRendererComponent& mr);
         // The level's map (the minimap's picture; "map" settings section): an image of the level seen from straight above,
         // north (-Z) up and +X right, covering Size metres round Center (x, z). Baked by the editor (Scene Settings >
         // Minimap) or minimap.bake{}; Size 0 = no map.
