@@ -14,6 +14,13 @@ namespace Engine {
                 std::lock_guard<std::mutex> lock(mutex_);
                 return { m_Lines.begin(), m_Lines.end() };
             }
+            bool TryCopy(std::vector<LogEntry>& out, size_t maxLines) {
+                std::unique_lock<std::mutex> lock(mutex_, std::try_to_lock);
+                if (!lock.owns_lock()) return false;
+                const size_t first = m_Lines.size() > maxLines ? m_Lines.size() - maxLines : 0;
+                out.assign(m_Lines.begin() + (std::ptrdiff_t)first, m_Lines.end());
+                return true;
+            }
             void Clear() {
                 std::lock_guard<std::mutex> lock(mutex_);
                 m_Lines.clear();
@@ -73,6 +80,7 @@ namespace Engine {
     }
 
     std::vector<LogEntry> Log::History() { return s_Memory ? s_Memory->Copy() : std::vector<LogEntry>{}; }
+    bool Log::TryHistory(std::vector<LogEntry>& out, size_t maxLines) { return s_Memory && s_Memory->TryCopy(out, maxLines); }
     void Log::ClearHistory() { if (s_Memory) s_Memory->Clear(); }
     uint64_t Log::HistoryCount() { return s_Memory ? s_Memory->Count() : 0; }
 

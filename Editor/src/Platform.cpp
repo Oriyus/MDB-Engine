@@ -1,4 +1,5 @@
 #include "Platform.h"
+#include "Core/CrashHandler.h"
 
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -112,6 +113,7 @@ namespace Platform {
     std::string PickFolder(const std::string& title, const std::string& startIn) {
         HWND owner = GetActiveWindow();
         std::string result;
+        Engine::CrashHandler::WatchdogPause pause;   // the editor draws no frames while the dialog is up: not a hang
         std::thread picker([&] { result = PickFolderOnThisThread(title, startIn, owner); });
         // Keep handling the editor window's messages while waiting: the dialog disables its owner and
         // activates it again with messages sent to this thread, so a plain join() would deadlock.
@@ -179,6 +181,7 @@ namespace Platform {
                          const std::string& startIn) {
         HWND owner = GetActiveWindow();
         std::string result;
+        Engine::CrashHandler::WatchdogPause pause;   // the editor draws no frames while the dialog is up: not a hang
         std::thread picker([&] { result = PickFileOnThisThread(title, save, filterName, pattern, startIn, owner); });
         const HANDLE done = picker.native_handle();   // as PickFolder: keep the editor's messages going meanwhile
         while (MsgWaitForMultipleObjects(1, &done, FALSE, INFINITE, QS_ALLINPUT) != WAIT_OBJECT_0) {

@@ -121,6 +121,22 @@ if(MSVC)
     endforeach()
 endif()
 
+# Release builds of the engine and both apps keep debug information in .pdb files beside them (the exe is the same
+# size, still fully optimised: /OPT:REF /OPT:ICF undo what /DEBUG would turn off), so crash reports name functions
+# and a minidump opens in Visual Studio at the crash (Core/CrashHandler). The PDBs are not shipped with a game.
+if(MSVC)
+    foreach(t Engine MDBEditor Game)
+        if(TARGET ${t})
+            target_compile_options(${t} PRIVATE $<$<CONFIG:Release>:/Zi /bigobj>)   # /bigobj: the editor's main.cpp passes the section limit with debug info
+        endif()
+    endforeach()
+    foreach(t MDBEditor Game)
+        if(TARGET ${t})
+            target_link_options(${t} PRIVATE $<$<CONFIG:Release>:/DEBUG /OPT:REF /OPT:ICF>)
+        endif()
+    endforeach()
+endif()
+
 # Visual Studio: F5 runs the editor
 set_property(DIRECTORY ${CMAKE_SOURCE_DIR} PROPERTY VS_STARTUP_PROJECT MDBEditor)
 # The editor as a folder you can zip and give to someone who will not build it:

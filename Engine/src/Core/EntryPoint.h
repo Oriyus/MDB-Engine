@@ -1,10 +1,12 @@
 #pragma once
 #include "Core/Application.h"
 #include "Core/Log.h"
+#include "Core/CrashHandler.h"
 
 // Include this header in exactly ONE .cpp file of your game.
 int main(int argc, char** argv) {
     Engine::Log::Init();
+    Engine::CrashHandler::Install();       // crash and hang reports (Core/CrashHandler.h)
     ENGINE_INFO("MDB Engine starting");
 
     Engine::Application::SetCommandLineArgs(argc, argv);

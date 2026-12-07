@@ -1,6 +1,7 @@
 #include "Core/Application.h"
 #include "Core/Profiler.h"
 #include "Core/Log.h"
+#include "Core/CrashHandler.h"
 #include "Core/Input.h"
 #include "Core/Rumble.h"
 #include "Core/SplashScreen.h"
@@ -85,6 +86,7 @@ namespace Engine {
         ui();
         m_ImGui->End();
         m_Window->OnUpdate();
+        CrashHandler::Heartbeat();       // a paused script debugger is not a hang
         if (!m_Window->IsVisible()) { m_Window->Show(); Splash::Close(); }   // a pause in the very first frame
         return true;
     }
@@ -136,6 +138,7 @@ namespace Engine {
                 Texture2D::CompressedBytes() / 1048576.0, Texture2D::LoadSeconds() * 1000.0);
         }
         Profiler::EndFrame();
+        CrashHandler::Heartbeat();      // the hang watchdog sees the frame finish
         return m_Running;
     }
 

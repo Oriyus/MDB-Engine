@@ -39,6 +39,7 @@
 #include "Core/InputMap.h"
 #include "Core/SettingsFile.h"
 #include "Core/Log.h"
+#include "Core/CrashHandler.h"
 
 #define SOL_ALL_SAFETIES_ON 1
 #define SOL_PRINT_ERRORS 0          // errors are reported through the engine log instead
@@ -298,6 +299,7 @@ namespace Engine {
         std::vector<uint8_t> ScreenCache;
         int ScreenCacheW = 0, ScreenCacheH = 0;
         uint64_t ScreenCacheFrame = ~0ull;
+        float HangBefore = -1.0f;                         // crash.hang_seconds: the watchdog's limit before a script changed it (Stop puts it back)
         float RealTime = 0.0f, RealDt = 0.0f;             // unscaled: since Play, and this frame
         float TimeScale = 1.0f;                           // scene.time_scale
         float HitStopLeft = 0.0f, HitStopScale = 1.0f;    // scene.hitstop: real seconds left, and its speed
@@ -2236,6 +2238,41 @@ namespace Engine {
             return L.create_table_with("enabled", r.Enabled, "intensity", r.Intensity, "max_distance", r.MaxDistance,
                                        "max_roughness", r.MaxRoughness, "thickness", r.Thickness);
         });
+        // Crash and hang reports (Core/CrashHandler): write one now, list them, the watchdog's limit
+        {
+            sol::table crash = lua.create_named_table("crash");
+            crash.set_function("report", [](sol::optional<std::string> reason) -> sol::optional<std::string> {   // the .txt path, nil if none
+                std::string p = CrashHandler::WriteReport(reason.value_or("Script report"));
+                if (p.empty()) return sol::nullopt;
+                return p;
+            });
+            crash.set_function("reports", [this]() {
+                sol::table out = Lua->create_table();
+                int i = 1;
+                for (const CrashHandler::ReportInfo& r : CrashHandler::Reports()) {
+                    std::ifstream f(std::filesystem::u8path(r.Text));
+                    std::string text((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+                    if (text.size() > 262144) text.resize(262144);
+                    out[i++] = Lua->create_table_with("path", r.Text, "dump", r.Dump, "kind", r.Kind, "reason", r.Reason,
+                                                      "time", r.Time, "text", text);
+                }
+                return out;
+            });
+            crash.set_function("folder", []() { return CrashHandler::ReportDir(); });
+            crash.set_function("previous", []() -> sol::optional<std::string> {
+                std::string p = CrashHandler::PreviousCrash();
+                if (p.empty()) return sol::nullopt;
+                return p;
+            });
+            crash.set_function("count", []() { return CrashHandler::ReportsThisRun(); });
+            crash.set_function("hang_seconds", [this](sol::optional<float> s) {
+                if (s) {
+                    if (HangBefore < 0.0f) HangBefore = CrashHandler::HangSeconds();
+                    CrashHandler::SetHangSeconds(std::max(*s, 0.0f));
+                }
+                return CrashHandler::HangSeconds();
+            });
+        }
         // Camera effects (Scene::CameraFx): depth of field, motion blur, chromatic aberration, sharpening. Sets what the
         // table gives, returns every setting plus `focus` (the focus distance used last frame: auto focus's, read back)
         scene.set_function("camera_effects", [this](sol::optional<sol::table> t, sol::this_state s) {
@@ -8212,6 +8249,7 @@ namespace Engine {
     void ScriptEngine::Stop(Scene& scene) {
         Impl& m = *m_Impl;
         if (!m.Lua) return;
+        if (m.HangBefore >= 0.0f) { CrashHandler::SetHangSeconds(m.HangBefore); m.HangBefore = -1.0f; }
         ScriptDebugger::Get().Detach(m.Lua->lua_state());
         m.ActiveScene = &scene;
         // (test peers stay through a level change, so a test can go on with them in the next level)

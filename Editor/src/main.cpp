@@ -5,6 +5,7 @@
 #include "Renderer/MapBake.h"
 #include "Renderer/ReflectionProbes.h"
 #include "Core/Log.h"
+#include "Core/CrashHandler.h"
 #include "Core/SplashScreen.h"
 #include "Core/EntryPoint.h"
 #include "Renderer/Shader.h"
@@ -133,6 +134,15 @@ public:
         if (const char* lang = std::getenv("MDB_LANGUAGE"); lang && !Localization::Get().SetLanguage(lang))
             LOG_WARN("MDB_LANGUAGE: no string table for '{}'", lang);
         m_TerrainEditor.OnEditMaterial = [this](const std::string& path) { m_MaterialEditor.Open(path); m_ShowMaterialEditor = true; };
+        {   // crash and hang reports: %APPDATA%/MDB Engine/Crashes (Core/CrashHandler); one the last run left is shown
+            const std::string app = EnvVar("APPDATA");
+            if (!app.empty()) CrashHandler::SetReportDir((std::filesystem::path(app) / "MDB Engine" / "Crashes").generic_string());
+            m_PreviousCrash = CrashHandler::PreviousCrash();
+            if (!m_PreviousCrash.empty()) {
+                LOG_WARN("The editor stopped unexpectedly last time; the report is {}", m_PreviousCrash);
+                m_OpenCrashNotice = !std::getenv("MDB_TEST_SCRIPT") && !std::getenv("MDB_CRASH_QUIET");
+            }
+        }
         // Renaming / moving assets: the files' references are rewritten by the Assets panel, the rest is ours
         m_Assets.CanMove = [this](const AssetRefs::Plan& plan) { return CanMoveAssets(plan); };
         m_Assets.OnMoved = [this](const AssetRefs::Plan& plan) { AssetsMoved(plan); };
@@ -568,6 +578,9 @@ public:
 
         if (m_PendingNewScene) { m_PendingNewScene = false; NewScene(); }
         m_Scene.StudioLight.On = !m_Stages.empty() && m_StageStudioLight;   // prefab mode: a sun of its own
+        CrashHandler::SetContext("Project", Projects::Current().Title + " (" + Projects::Current().Root + ")");
+        CrashHandler::SetContext("Scene", m_SceneFile);
+        CrashHandler::SetContext("Mode", !m_Stages.empty() ? "prefab mode" : m_PlayState == PlayState::Edit ? "edit" : "play");
         if (m_PlayState == PlayState::Edit) StepQolTest();
         if (m_ToggleFullscreen) { m_ToggleFullscreen = false; GetWindow().SetFullscreen(!GetWindow().IsFullscreen()); }
         if (!m_PendingSceneLoad.empty()) {   // a requested environment bakes in this frame's Render
@@ -3635,6 +3648,11 @@ private:
         if (ImGui::BeginMenu("Help")) {
             if (ImGui::MenuItem("Controls...")) m_ShowControls = true;
             if (ImGui::MenuItem("About MDB Engine...")) m_OpenAbout = true;
+            if (ImGui::MenuItem("Crash Reports...")) {
+                const auto reports = Engine::CrashHandler::Reports();
+                Platform::ShowInExplorer(reports.empty() ? Engine::CrashHandler::ReportDir() : reports.front().Text);
+            }
+            ImGui::SetItemTooltip("The folder of crash and hang reports (a minidump and a text file each)");
             ImGui::EndMenu();
         }
 
@@ -4546,6 +4564,18 @@ private:
         }
 
         // About
+        if (m_OpenCrashNotice) { ImGui::OpenPopup("Crashed last time"); m_OpenCrashNotice = false; }
+        ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+        if (ImGui::BeginPopupModal("Crashed last time", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+            ImGui::TextUnformatted("The editor stopped unexpectedly last time. A report was saved:");
+            ImGui::TextDisabled("%s", m_PreviousCrash.c_str());
+            for (const auto& r : Engine::CrashHandler::Reports())
+                if (r.Text == m_PreviousCrash) { ImGui::TextWrapped("%s", r.Reason.c_str()); break; }
+            if (ImGui::Button("Show the report", ImVec2(160, 0))) { Platform::ShowInExplorer(m_PreviousCrash); ImGui::CloseCurrentPopup(); }
+            ImGui::SameLine();
+            if (ImGui::Button("Close", ImVec2(120, 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
+            ImGui::EndPopup();
+        }
         if (m_OpenAbout) { ImGui::OpenPopup("About MDB Engine"); m_OpenAbout = false; }
         ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
         if (ImGui::BeginPopupModal("About MDB Engine", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
@@ -9508,6 +9538,8 @@ private:
     std::vector<entt::entity> m_Selection;             // every selected entity, m_Selected last (see SyncSelection)
     std::mt19937 m_Rng{ std::random_device{}() };
     std::string m_SceneFile = "scene.json";      // in Assets/Scenes
+    std::string m_PreviousCrash;                 // a crash / hang report the last run left ("" = none)
+    bool m_OpenCrashNotice = false;
     std::string m_HistoryFor;                    // the scene file the undo history belongs to ("" = none: built, new)
     bool m_StageStudioLight = true;              // prefab mode: Scene::StudioLight on (the prefab bar's checkbox)
     int m_FocusAssetsLater = 0;                  // MDB_ASSETS_FOLDER: bring the Assets tab to the front a few frames in

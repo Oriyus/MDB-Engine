@@ -25,6 +25,9 @@ namespace Engine {
         static std::vector<LogEntry> History();
         static void ClearHistory();
         static uint64_t HistoryCount();     // grows with every line logged (to notice new ones)
+        // The last `maxLines` lines without waiting: false if the log is busy (a crash report must never block on a
+        // lock the crashed thread may hold)
+        static bool TryHistory(std::vector<LogEntry>& out, size_t maxLines);
 
     private:
         static inline std::shared_ptr<spdlog::logger> s_CoreLogger;

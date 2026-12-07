@@ -22,6 +22,7 @@
 #include "Core/Rumble.h"
 #include "Core/InputMap.h"
 #include "Core/Log.h"
+#include "Core/CrashHandler.h"
 #include "Core/Profiler.h"
 #include "Core/ProfilerOverlay.h"
 #include "Core/Project.h"
@@ -72,6 +73,7 @@ namespace {
         float QuitAfter = 0.0f;               // test hook: close after this many seconds (0 = never)
         std::string SaveDir;                  // save slots: %APPDATA%/<title>/Saves unless --save-dir is given
         std::string SettingsFile;             // the player's settings: %APPDATA%/<title>/settings.json (see the top)
+        std::string CrashDir;                 // crash and hang reports: %APPDATA%/<title>/Crashes (Core/CrashHandler)
         Engine::VideoSettings Video;          // the player's video settings (settings.json "video"), window ones applied below
         bool FullscreenArg = false, VSyncArg = false;   // --fullscreen / --windowed / --no-vsync win over saved settings
         std::string FontRegular, FontBold, FontCjk, FontRtl;   // the project's UI fonts (full paths; empty: the engine's)
@@ -131,19 +133,20 @@ namespace {
             else if (a == "--settings" && hasValue) c.SettingsFile = args[++i];
             else LOG_WARN("Unknown argument '{}'", a);
         }
-        if (c.SaveDir.empty()) {
-            // %APPDATA%/<title>/Saves (the title without characters Windows refuses in names)
-            std::string title;
-            for (char ch : c.Window.Title) if (std::string("<>:\"/\\|?*").find(ch) == std::string::npos) title += ch;
-            if (title.empty()) title = "MDB Game";
+        // %APPDATA%/<title> (the title without characters Windows refuses in names): saves, settings, crash reports
+        std::string title;
+        for (char ch : c.Window.Title) if (std::string("<>:\"/\\|?*").find(ch) == std::string::npos) title += ch;
+        if (title.empty()) title = "MDB Game";
 #ifdef __EMSCRIPTEN__
-            const fs::path root = fs::path("/persist") / title;   // IndexedDB, kept by the browser per site
+        const fs::path root = fs::path("/persist") / title;   // IndexedDB, kept by the browser per site
 #else
-            char* appData = nullptr;
-            size_t len = 0;
-            const fs::path root = (_dupenv_s(&appData, &len, "APPDATA") == 0 && appData) ? fs::path(appData) / title : exeDir;
-            std::free(appData);
+        char* appData = nullptr;
+        size_t len = 0;
+        const fs::path root = (_dupenv_s(&appData, &len, "APPDATA") == 0 && appData) ? fs::path(appData) / title : exeDir;
+        std::free(appData);
 #endif
+        c.CrashDir = (root / "Crashes").generic_string();
+        if (c.SaveDir.empty()) {
             c.SaveDir = (root / "Saves").generic_string();
             if (c.SettingsFile.empty()) c.SettingsFile = (root / "settings.json").generic_string();
         }
@@ -176,6 +179,10 @@ public:
     void OnStart() override {
         using namespace Engine;
         ImGui::GetIO().IniFilename = nullptr;    // no imgui.ini next to a shipped game
+        CrashHandler::SetReportDir(m_Cfg.CrashDir);
+        CrashHandler::SetContext("Game", m_Cfg.Window.Title);
+        if (const std::string prev = CrashHandler::PreviousCrash(); !prev.empty())
+            LOG_WARN("The game stopped unexpectedly last time; the report is {}", prev);
         glClearColor(0.02f, 0.02f, 0.03f, 1.0f);   // only visible if the scene can't be shown
         m_Fonts = LoadGameFonts(m_Cfg.FontRegular, m_Cfg.FontBold, m_Cfg.AssetDir, m_Cfg.FontCjk, m_Cfg.FontRtl);
         if (const char* v = std::getenv("MDB_PROFILER_OVERLAY"); v && std::string(v) == "1") SetProfilerOverlay(true);
@@ -291,6 +298,7 @@ public:
     void OnUpdate(float dt) override {
         using namespace Engine;
         if (m_VideoSaveIn > 0.0f && (m_VideoSaveIn -= dt) <= 0.0f) SaveVideo();
+        CrashHandler::SetContext("Scene", m_Session->CurrentLevel());
         dt = std::min(dt, 0.1f);     // a long hitch (window drag, environment bake) shouldn't fling the game
 #ifdef __EMSCRIPTEN__
         if (++m_Frames == 2) EM_ASM({ if (Module.gameReady) Module.gameReady(); });   // a frame is up: hide the loader

@@ -72,4 +72,5 @@ if(NOT EMSCRIPTEN)                                 # baking lightmaps (Renderer/
 endif()
 if(WIN32)
     target_link_libraries(Engine PUBLIC ws2_32 secur32 crypt32 ncrypt)    # Network/NetSession.cpp (UDP sockets), WebSocket.cpp (wss://: Schannel)
+    target_link_libraries(Engine PUBLIC dbghelp)    # Core/CrashHandler.cpp (minidumps, stack traces)
 endif()

@@ -1,5 +1,6 @@
 #include "Core/Window.h"
 #include "Core/Log.h"
+#include "Core/CrashHandler.h"
 #include "Core/Input.h"
 
 #include <algorithm>
@@ -164,6 +165,7 @@ namespace Engine {
         ENGINE_INFO("OpenGL vendor:   {}", (const char*)glGetString(GL_VENDOR));
         ENGINE_INFO("OpenGL renderer: {}", (const char*)glGetString(GL_RENDERER));
         ENGINE_INFO("OpenGL version:  {}", (const char*)glGetString(GL_VERSION));
+        CrashHandler::SetContext("GPU", std::string((const char*)glGetString(GL_RENDERER)) + ", OpenGL " + (const char*)glGetString(GL_VERSION));
 
         // Lets callbacks find our Window object
         glfwSetWindowUserPointer(m_Window, this);
