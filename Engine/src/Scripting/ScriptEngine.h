@@ -37,6 +37,7 @@ namespace Engine {
         virtual bool RequestLoad(const std::string& slot) = 0;       // false: no such save
         virtual bool DeleteSave(const std::string& slot) = 0;
         virtual nlohmann::json ListSaves() const = 0;               // newest first
+        virtual nlohmann::json ReadSave(const std::string& slot) const { (void)slot; return nullptr; }   // the file as written by the engine's format steps (null if none)
         virtual void RequestLevel(const std::string& scene, const std::string& entry, const std::vector<uint64_t>& carry) = 0;
         virtual std::string CurrentLevel() const = 0;
         virtual std::string LevelEntry() const = 0;
@@ -570,6 +571,11 @@ namespace Engine {
         // The next Start restores this: `game` and `shared` before any on_create, and each entity's
         // on_load(self, data) right after its on_create. loading: scene.is_loading() is true meanwhile.
         void SetRestore(nlohmann::json state, bool loading);
+        // Save migration (saves.version / saves.migration): the game's own save version (written as "gameVersion"), and
+        // running the registered steps from `from` up to it on a save's script data (game, meta, every level's shared /
+        // scripts) while the scripts that registered them still run. False with the reason (a step's error) in error.
+        int GameSaveVersion() const;
+        bool MigrateSave(nlohmann::json& save, int from, std::string& error);
 
         void Start(Scene& scene);              // call when Play starts (after PhysicsWorld::Sync)
         void Update(Scene& scene, float dt);   // call once per simulated frame, before the physics step

@@ -90,7 +90,8 @@ namespace Engine {
         std::vector<uint64_t> PendingCarry;
 
         fs::path SlotPath(const std::string& slot) const { return fs::path(SaveDir) / (slot + ".json"); }
-        fs::path ThumbPath(const std::string& slot) const { return fs::path(SaveDir) / (slot + ".bmp"); }
+        fs::path ThumbPath(const std::string& slot) const { return fs::path(SaveDir) / (slot + ".png"); }
+        fs::path OldThumbPath(const std::string& slot) const { return fs::path(SaveDir) / (slot + ".bmp"); }   // saves before format 3
 
         const LevelBase& Base(const std::string& level, PrefabLibrary* prefabs) {
             static const LevelBase empty;
@@ -520,7 +521,22 @@ namespace Engine {
 
     namespace {
         std::string Utf8(const std::u8string& s) { return std::string(s.begin(), s.end()); }
-        constexpr int kSaveVersion = 2;   // 2: levels (file hashes), meta, thumbnails beside the save
+        constexpr int kSaveVersion = 3;   // 2: levels (file hashes), meta, thumbnails beside the save; 3: gameVersion, PNG thumbnails
+
+        // The engine's own steps from older save formats to kSaveVersion (each one version up). The game's own data is
+        // brought up by its scripts afterwards (saves.migration, ScriptEngine::MigrateSave).
+        void UpgradeSaveFormat(json& save) {
+            int v = save.value("version", 1);
+            if (v < 2) {                     // 1 -> 2: no level hashes (never outdated), no meta
+                if (!save.contains("levels")) save["levels"] = json::object();
+                v = 2;
+            }
+            if (v < 3) {                     // 2 -> 3: the game's data version (0 = before the game numbered its saves)
+                if (!save.contains("gameVersion")) save["gameVersion"] = 0;
+                v = 3;
+            }
+            save["version"] = std::max(v, save.value("version", 1));
+        }
 
         // A scene file's contents as 16 hex digits (FNV-1a 64), cached by path and write time; "" if it can't be read
         std::string SceneFileHash(const std::string& path) {
@@ -644,6 +660,7 @@ namespace Engine {
         json game;
         json current = CaptureLevel({}, &game);
         json root = { { "version", kSaveVersion }, { "name", name }, { "time", NowString() }, { "playTime", c.PlayTime },
+                      { "gameVersion", m_Scripts->GameSaveVersion() },
                       { "level", c.Level }, { "entry", c.Entry }, { "game", game },
                       { "current", std::move(current) }, { "visited", c.Visited } };
         if (!meta.is_null()) root["meta"] = meta;
@@ -675,8 +692,9 @@ namespace Engine {
             int tw = 0, th = 0;
             const fs::path thumb = c.ThumbPath(slot);
             if (!(m_Thumbnail && m_Thumbnail(px, tw, th) && tw > 0 && th > 0 &&
-                  WriteBmp(Utf8(thumb.u8string()), px.data(), (uint32_t)tw, (uint32_t)th)))
+                  WritePng(Utf8(thumb.u8string()), px.data(), (uint32_t)tw, (uint32_t)th)))
                 fs::remove(thumb, ec);                   // never keep an older save's picture
+            fs::remove(c.OldThumbPath(slot), ec);        // (nor a BMP from before format 3)
         }
         ENGINE_INFO("Saved the game to {} ({})", path.string(), name);
         return true;
@@ -686,6 +704,7 @@ namespace Engine {
         if (!ValidSlot(slot) || m_Campaign->SaveDir.empty()) return false;
         std::error_code ec;
         fs::remove(m_Campaign->ThumbPath(slot), ec);
+        fs::remove(m_Campaign->OldThumbPath(slot), ec);
         return fs::remove(m_Campaign->SlotPath(slot), ec);
     }
 
@@ -707,9 +726,15 @@ namespace Engine {
             e["outdated"] = !changed.empty();            // a level's scene file changed since (the save still loads)
             if (!changed.empty()) e["outdated_levels"] = changed;
             e["newer"] = j.value("version", 1) > kSaveVersion;   // made by a newer version: won't load
-            const fs::path thumb = c.ThumbPath(slot);
+            const int gameVersion = j.value("gameVersion", 0), current = m_Scripts->GameSaveVersion();
+            e["game_version"] = gameVersion;             // the game's data version it was saved with (saves.version)
+            e["migrate"] = gameVersion < current;        // older: saves.migration steps run when it loads
+            e["newer_game"] = gameVersion > current;     // a newer game's save: won't load
+            fs::path thumb = c.ThumbPath(slot);
             int tw = 0, th = 0;
-            if (BmpSize(Utf8(thumb.u8string()), tw, th)) {     // "file:<path>?<time>": ui.image shows it; the time renews it
+            bool pic = PngSize(Utf8(thumb.u8string()), tw, th);
+            if (!pic) { thumb = c.OldThumbPath(slot); pic = BmpSize(Utf8(thumb.u8string()), tw, th); }   // before format 3
+            if (pic) {                                    // "file:<path>?<time>": ui.image shows it; the time renews it
                 std::error_code tec;
                 const auto stamp = fs::last_write_time(thumb, tec);
                 e["thumbnail"] = "file:" + Utf8(fs::absolute(thumb, tec).generic_u8string()) + "?" + std::to_string((int64_t)stamp.time_since_epoch().count());
@@ -722,6 +747,13 @@ namespace Engine {
         json out = json::array();
         for (auto& [t, j] : found) out.push_back(std::move(j));
         return out;
+    }
+
+    json GameSession::ReadSave(const std::string& slot) const {
+        json save;
+        if (!ValidSlot(slot) || m_Campaign->SaveDir.empty() || !ReadJson(m_Campaign->SlotPath(slot), save)) return nullptr;
+        if (save.value("version", 1) <= kSaveVersion) UpgradeSaveFormat(save);
+        return save;
     }
 
     bool GameSession::ApplyPending(SceneSettings& settings) {
@@ -741,7 +773,7 @@ namespace Engine {
         c.PendingFile.clear();
         if (what == PendingKind::None || !m_Running) return false;
 
-        json enter, pendingOutdated;          // pendingOutdated: a loaded save whose levels changed since
+        json enter, pendingOutdated, pendingMigrated;   // a loaded save whose levels changed since / whose data was migrated
         const ReplayRun::Mode starting = R.M;
         if (what == PendingKind::Restart && starting == ReplayRun::Mode::RecordPending) {
             // A recording starts here: the level as it was entered, the levels visited before and a seed for every Start
@@ -810,6 +842,23 @@ namespace Engine {
                              c.PendingSlot, save.value("version", 1), kSaveVersion);
                 return false;
             }
+            UpgradeSaveFormat(save);
+            {   // the game's own data: its scripts' saves.migration steps, run now while the scripts that registered them run
+                const int from = save.value("gameVersion", 0), to = m_Scripts->GameSaveVersion();
+                if (from > to) {
+                    ENGINE_ERROR("Save {} was made by a newer version of the game (its data version {}, this one is {})", c.PendingSlot, from, to);
+                    return false;
+                }
+                if (from < to) {
+                    std::string error;
+                    if (!m_Scripts->MigrateSave(save, from, error)) {
+                        ENGINE_ERROR("Save {} couldn't be brought from version {} to {}: {}", c.PendingSlot, from, to, error);
+                        return false;
+                    }
+                    ENGINE_INFO("Save {}: brought its data from version {} to {}", c.PendingSlot, from, to);
+                    pendingMigrated = { { "slot", c.PendingSlot }, { "from", from }, { "to", to } };
+                }
+            }
             const json changed = ChangedLevels(save, c.AssetDir);
             if (!changed.empty()) {
                 ENGINE_WARN("Save {}: {} changed since it was saved; changed entities from the save win, new ones appear",
@@ -845,6 +894,7 @@ namespace Engine {
             else if (R.M == ReplayRun::Mode::Playing) R.NextLevel++;
         }
         if (entered && !pendingOutdated.is_null()) m_Scripts->EmitEvent("save_outdated", pendingOutdated);   // after Start: the new scripts get it
+        if (entered && !pendingMigrated.is_null()) m_Scripts->EmitEvent("save_migrated", pendingMigrated);
         return entered;
     }
 

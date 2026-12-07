@@ -5,6 +5,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <stb_image_write.h>   // (implemented in MapBake.cpp)
 
 namespace Engine {
 
@@ -75,6 +76,33 @@ namespace Engine {
         width = w;
         height = h < 0 ? -h : h;
         return w > 0 && height > 0;
+    }
+
+
+    bool WritePng(const std::string& path, const uint8_t* rgba, uint32_t w, uint32_t h) {
+        if (!w || !h) return false;
+        std::vector<uint8_t> rgb((size_t)w * h * 3);           // top-down RGB (no alpha: a picture of the screen)
+        for (uint32_t y = 0; y < h; y++)
+            for (uint32_t x = 0; x < w; x++) {
+                const uint8_t* p = rgba + (size_t(h - 1 - y) * w + x) * 4;
+                uint8_t* o = &rgb[(size_t(y) * w + x) * 3];
+                o[0] = p[0]; o[1] = p[1]; o[2] = p[2];
+            }
+        std::ofstream f(std::filesystem::u8path(path), std::ios::binary | std::ios::trunc);   // (UTF-8 paths: not stb's fopen)
+        if (!f) return false;
+        auto put = [](void* ctx, void* data, int size) { static_cast<std::ofstream*>(ctx)->write(static_cast<const char*>(data), size); };
+        return stbi_write_png_to_func(put, &f, (int)w, (int)h, 3, rgb.data(), (int)w * 3) != 0 && (bool)f;
+    }
+
+    bool PngSize(const std::string& path, int& width, int& height) {
+        std::ifstream f(std::filesystem::u8path(path), std::ios::binary);
+        unsigned char head[24] = {};
+        static const unsigned char sig[8] = { 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A };
+        if (!f.read(reinterpret_cast<char*>(head), sizeof head) || std::memcmp(head, sig, 8) != 0 || std::memcmp(head + 12, "IHDR", 4) != 0) return false;
+        auto be = [&](int at) { return int((uint32_t(head[at]) << 24) | (uint32_t(head[at + 1]) << 16) | (uint32_t(head[at + 2]) << 8) | head[at + 3]); };
+        width = be(16);
+        height = be(20);
+        return width > 0 && height > 0;
     }
 
 } // namespace Engine

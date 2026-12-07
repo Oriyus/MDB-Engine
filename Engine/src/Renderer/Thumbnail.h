@@ -15,5 +15,9 @@ namespace Engine {
     bool WriteBmp(const std::string& path, const uint8_t* rgba, uint32_t width, uint32_t height);
     // The size in a BMP's header; false if the file isn't one
     bool BmpSize(const std::string& path, int& width, int& height);
+    // A PNG (RGB, top-down) from bottom-up RGBA8 rows: save-game thumbnails, a fraction of a BMP's size
+    bool WritePng(const std::string& path, const uint8_t* rgba, uint32_t width, uint32_t height);
+    // The size in a PNG's header; false if the file isn't one
+    bool PngSize(const std::string& path, int& width, int& height);
 
 } // namespace Engine

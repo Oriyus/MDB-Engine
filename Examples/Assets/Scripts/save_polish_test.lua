@@ -1,4 +1,4 @@
--- Checks the save-game extras (GameSession save format 2, Lua saves.save(slot, name, meta) / saves.info / saves.list):
+-- Checks the save-game extras (GameSession save format 3, Lua saves.save(slot, name, meta) / saves.info / saves.list):
 -- custom meta shown without loading, a thumbnail of the last frame beside the save (a "file:" path ui.image can
 -- show, renewed by each save), the scene-file hashes that tell whether the game changed since (outdated), the
 -- format version, and deleting a save taking its thumbnail along.
@@ -21,10 +21,10 @@ function on_update(self, dt)
         check("info finds it", info ~= nil and info.name == "Chapter one" and info.slot == "polish")
         if not info then return end
         check("meta comes back", info.meta and info.meta.chapter == 2 and info.meta.gold == 15 and info.meta.where == "the yard")
-        check("format version 2", info.version == 2 and info.newer == false, info.version)
+        check("format version 3", info.version == 3 and info.newer == false and info.game_version == 0 and info.migrate == false, info.version)
         check("not outdated", info.outdated == false and info.outdated_levels == nil)
         check("a thumbnail beside it", type(info.thumbnail) == "string" and info.thumbnail:sub(1, 5) == "file:" and
-              info.thumbnail:find("polish.bmp", 1, true) ~= nil, info.thumbnail)
+              info.thumbnail:find("polish.png", 1, true) ~= nil, info.thumbnail)
         check("thumbnail size", (info.thumbnail_width or 0) > 0 and info.thumbnail_width <= 320 and (info.thumbnail_height or 0) > 0,
               tostring(info.thumbnail_width) .. " x " .. tostring(info.thumbnail_height))
         ui.image(info.thumbnail, 0.8, 0.1, 160, 90)   -- drawn like any image (a load failure would warn in the log)

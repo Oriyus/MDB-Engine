@@ -78,6 +78,7 @@ namespace Engine {
         bool RequestLoad(const std::string& slot) override;
         bool DeleteSave(const std::string& slot) override;
         nlohmann::json ListSaves() const override;
+        nlohmann::json ReadSave(const std::string& slot) const override;   // brought up to this engine's save format
         void RequestLevel(const std::string& scene, const std::string& entry, const std::vector<uint64_t>& carry) override;
         std::string CurrentLevel() const override;
         std::string LevelEntry() const override;

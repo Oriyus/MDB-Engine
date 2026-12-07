@@ -409,6 +409,12 @@ namespace Engine {
         RawInput LastRaw;
         const RawInput* ReplayIn = nullptr;               // SetReplayInput: play this frame from it
         bool Deterministic = false;                       // Start samples no held input (records and replays start alike)
+        int SaveVersion = 0;                              // saves.version: the game's save data version (kept across Start / Stop)
+        std::map<int, sol::protected_function> Migrations;   // saves.migration(from, fn): from -> from + 1 (this Lua state's)
+        bool RawEntities = false;                         // FromJson keeps { "$entity": uid } as a table (migrations: the level isn't loaded)
+        // The script data of a save file (game, meta, the current and visited levels' shared / scripts) after the steps
+        // from `from` up to SaveVersion: { version, game, meta, levels = { [scene] = { shared, scripts } } }
+        bool MigrateView(const nlohmann::json& save, int from, nlohmann::json& view, std::string& error);
         bool HasSeed = false; uint32_t Seed = 0;          // SetRandomSeed: math.random and Rng at the next Start
         float DevPtrX = 0.0f, DevPtrY = 0.0f, DevWheel = 0.0f;   // SetPointer, as the app gave it
         bool DevPtrInside = false, DevPtrDown = false, DevPtrRight = false;
@@ -5529,7 +5535,7 @@ namespace Engine {
         }
         case nlohmann::json::value_t::object: {
             if (j.size() == 1 && j.contains("$vec3")) return sol::make_object(lua, j["$vec3"].get<glm::vec3>());
-            if (j.size() == 1 && j.contains("$entity")) {
+            if (j.size() == 1 && j.contains("$entity") && !RawEntities) {
                 const entt::entity h = ActiveScene->FindByID(j["$entity"].get<uint64_t>());
                 return h != entt::null ? MakeEntity(h) : sol::make_object(lua, sol::lua_nil);
             }
@@ -6032,6 +6038,62 @@ namespace Engine {
             if (!Host) return false;
             for (const auto& s : Host->ListSaves()) if (s.value("slot", std::string()) == slot) return true;
             return false;
+        });
+
+
+        // Save migration: saves.version(n) = this game's save data version (saves record it); saves.migration(from, fn)
+        // = the step from `from` to from + 1: fn(save, from) changes save.game / save.meta / save.levels[scene].shared /
+        // .scripts in place (or returns a new table). Run when an older save loads, before the old level's scripts stop.
+        saves.set_function("version", [this](sol::optional<int> v) {
+            if (v) {
+                if (*v < 0) throw std::runtime_error("saves.version: 0 or more");
+                SaveVersion = *v;
+            }
+            return SaveVersion;
+        });
+        saves.set_function("migration", [this](int from, sol::protected_function fn) {
+            if (from < 0) throw std::runtime_error("saves.migration: the version it starts from is 0 or more");
+            if (!fn.valid()) throw std::runtime_error("saves.migration: a function(save, from)");
+            Migrations[from] = fn;
+        });
+        saves.set_function("migrations", [this]() {    // the versions that have a step, in order
+            sol::table t = Lua->create_table();
+            int i = 1;
+            for (auto& [v, fn] : Migrations) t[i++] = v;
+            return t;
+        });
+        // saves.migrate(slot | save table, [from]) -> the script data a load would get after the steps (tests, tools);
+        // nil + the error. A table is { game, meta, levels = { [scene] = { shared, scripts } } } at version `from`.
+        saves.set_function("migrate", [this](sol::object what, sol::optional<int> from) -> std::tuple<sol::object, sol::object> {
+            nlohmann::json save;
+            int start = from.value_or(0);
+            if (what.is<std::string>()) {
+                if (!Host) throw std::runtime_error("saves.migrate: saving is not available here");
+                const std::string slot = what.as<std::string>();
+                bool found = false;
+                for (const auto& s : Host->ListSaves()) if (s.value("slot", std::string()) == slot) { found = true; if (!from) start = s.value("game_version", 0); }
+                if (!found) return { sol::make_object(*Lua, sol::lua_nil), sol::make_object(*Lua, "no save " + slot) };
+                save = Host->ReadSave(slot);
+                if (save.is_null()) return { sol::make_object(*Lua, sol::lua_nil), sol::make_object(*Lua, "can't read save " + slot) };
+            }
+            else if (what.is<sol::table>()) {
+                RawEntities = true;
+                const nlohmann::json view = ToJson(what);
+                RawEntities = false;
+                // the same shape as a save file, so MigrateSave reads it alike
+                save = { { "game", view.value("game", nlohmann::json::object()) }, { "level", "" }, { "visited", nlohmann::json::object() } };
+                if (view.contains("meta")) save["meta"] = view["meta"];
+                if (auto lv = view.find("levels"); lv != view.end() && lv->is_object())
+                    for (auto& [k, v] : lv->items()) save["visited"][k] = v;
+            }
+            else throw std::runtime_error("saves.migrate: a slot name or a save table");
+            std::string error;
+            nlohmann::json out;
+            if (!MigrateView(save, start, out, error)) return { sol::make_object(*Lua, sol::lua_nil), sol::make_object(*Lua, error) };
+            RawEntities = true;
+            sol::object o = FromJson(out);
+            RawEntities = false;
+            return { o, sol::make_object(*Lua, sol::lua_nil) };
         });
 
         sol::table level = lua.create_named_table("level");
@@ -8064,6 +8126,65 @@ namespace Engine {
         m.Events.push_back({ name, m.FromJson(data) });
     }
 
+    bool ScriptEngine::Impl::MigrateView(const nlohmann::json& save, int from, nlohmann::json& view, std::string& error) {
+        using json = nlohmann::json;
+        if (!Lua) { error = "the scripts aren't running"; return false; }
+        view = { { "version", from }, { "game", save.value("game", json::object()) }, { "levels", json::object() } };
+        if (save.contains("meta")) view["meta"] = save["meta"];
+        if (auto v = save.find("visited"); v != save.end() && v->is_object())
+            for (auto& [k, lvl] : v->items())
+                view["levels"][k] = { { "shared", lvl.value("shared", json::object()) }, { "scripts", lvl.value("scripts", json::object()) } };
+        const std::string level = save.value("level", std::string());
+        if (!level.empty() && save.contains("current")) {
+            const json& cur = save["current"];
+            view["levels"][level] = { { "shared", cur.value("shared", json::object()) }, { "scripts", cur.value("scripts", json::object()) } };
+        }
+        if (from >= SaveVersion) return true;
+        struct Raw { bool& f; Raw(bool& b) : f(b) { f = true; } ~Raw() { f = false; } } raw(RawEntities);
+        sol::object t = FromJson(view);
+        for (int v = from; v < SaveVersion; v++) {
+            auto it = Migrations.find(v);
+            if (it == Migrations.end()) continue;       // no step: nothing changed between those versions
+            sol::protected_function_result r = it->second(t, v);
+            if (!r.valid()) {
+                sol::error err = r;
+                error = "saves.migration(" + std::to_string(v) + "): " + err.what();
+                return false;
+            }
+            if (r.return_count() > 0 && r.get<sol::object>(0).is<sol::table>()) t = r.get<sol::object>(0);
+            if (!t.is<sol::table>()) { error = "saves.migration(" + std::to_string(v) + ") left no save table"; return false; }
+            t.as<sol::table>()["version"] = v + 1;
+        }
+        view = ToJson(t);
+        if (!view.is_object()) { error = "a migration made the save something other than a table"; return false; }
+        view["version"] = SaveVersion;
+        return true;
+    }
+
+    int ScriptEngine::GameSaveVersion() const { return m_Impl->SaveVersion; }
+
+    bool ScriptEngine::MigrateSave(nlohmann::json& save, int from, std::string& error) {
+        using json = nlohmann::json;
+        Impl& m = *m_Impl;
+        json view;
+        if (!m.MigrateView(save, from, view, error)) return false;
+        auto table = [](const json& j) { return j.is_object() || j.is_array() ? j : json::object(); };
+        save["game"] = table(view.value("game", json::object()));
+        if (view.contains("meta")) save["meta"] = view["meta"]; else save.erase("meta");
+        const std::string level = save.value("level", std::string());
+        if (auto lv = view.find("levels"); lv != view.end() && lv->is_object())
+            for (auto& [k, v] : lv->items()) {
+                json* target = nullptr;
+                if (k == level && save.contains("current")) target = &save["current"];
+                else if (save.contains("visited") && save["visited"].contains(k)) target = &save["visited"][k];
+                if (!target || !v.is_object()) continue;   // (a migration can't add a level the player never saw)
+                if (v.contains("shared")) (*target)["shared"] = table(v["shared"]);
+                if (v.contains("scripts")) (*target)["scripts"] = table(v["scripts"]);
+            }
+        save["gameVersion"] = m.SaveVersion;
+        return true;
+    }
+
     void ScriptEngine::Start(Scene& scene) {
         Impl& m = *m_Impl;
         if (m.Lua) Stop(scene);
@@ -8410,6 +8531,7 @@ namespace Engine {
         for (auto& [path, original] : m.MaterialOriginals)   // material.set lasts one Play
             if (m.Resources.SetMaterialFile) m.Resources.SetMaterialFile(path, original);
         m.MaterialOriginals.clear();
+        m.Migrations.clear();       // their functions belong to this state
         m.UIProxy = sol::protected_function();
         m.Lua.reset();
         m.ActiveScene = nullptr;
