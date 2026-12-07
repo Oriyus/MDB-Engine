@@ -41,6 +41,8 @@ namespace Engine {
         bool IsCompressed() const { return m_Compressed; }
         bool IsCompressing() const { return m_Job != nullptr; }   // RGBA8 for now: BC7 blocks being made on the worker
         bool IsSRGB() const { return m_SRGB; }
+        uint64_t ContentHash() const { return m_Hash; }   // what it was made from (file or pixels; 0 = not known): cache keys
+        const std::string& Label() const { return m_Label; }   // the file name, "embedded" or "generated"
         // An RGBA8 copy of level `level` (decoded by the driver if compressed), rows bottom first
         std::vector<uint8_t> ReadPixels(uint32_t level, uint32_t& width, uint32_t& height) const;
 

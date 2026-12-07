@@ -4,6 +4,8 @@
 #include "Renderer/MaterialAsset.h"
 #include "Renderer/Mesh.h"
 #include "Renderer/Model.h"
+#include "Renderer/Impostor.h"
+#include "Renderer/DiskCache.h"
 #include "Renderer/Texture.h"
 #include "Renderer/TextureCompress.h"
 #include "Renderer/IesProfile.h"
@@ -53,6 +55,8 @@ namespace Engine {
         m_Checker = MakeChecker();
         // Compressed textures are cached next to the project's Assets (<project>/Library/TextureCache)
         TextureCompress::SetCacheDir(m_AssetDir.empty() ? std::string() : m_AssetDir + "../Library/TextureCache/");
+        Model::SetCacheDir(m_AssetDir.empty() ? std::string() : m_AssetDir + "../Library/MeshCache/");   // generated levels of detail
+        Impostors::SetCacheDir(m_AssetDir.empty() ? std::string() : m_AssetDir + "../Library/ImpostorCache/");
         // Subgraph nodes read their files through this library (the editor's unsaved copies win)
         s_GraphLoaderOwner = this;
         SetShaderGraphLoader([this](const std::string& path) { return LoadShaderGraph(path); });
@@ -379,6 +383,7 @@ namespace Engine {
             std::error_code ec;
             const auto folder = std::filesystem::u8path(m_AssetDir + path).parent_path();
             model->NativeSize = std::filesystem::exists(folder / "kit.json", ec);
+            model->SetCacheKey(DiskCache::FileKey(m_AssetDir + path, path));   // for its generated levels and impostor (Library)
             if (model->IsSkinned()) AddClipLibrary(*model, path);
         }
         return m_Models[path] = model;
@@ -390,7 +395,9 @@ namespace Engine {
         const bool made = model->SimplifiedLevels().count(percent) != 0;
         auto level = model->Simplified(percent);
         if (!made) {
-            if (level) ENGINE_INFO("Simplified '{}' to {}%: {} -> {} triangles in {:.1f} ms (deviation {:.2f}% of its size)", path, percent,
+            if (level && level->SimplifiedFromCache())
+                ENGINE_INFO("Read '{}' at {}% from Library/MeshCache: {} triangles in {:.1f} ms", path, percent, level->TriangleCount(), level->SimplifySeconds() * 1000.0);
+            else if (level) ENGINE_INFO("Simplified '{}' to {}%: {} -> {} triangles in {:.1f} ms (deviation {:.2f}% of its size)", path, percent,
                 model->TriangleCount(), level->TriangleCount(), level->SimplifySeconds() * 1000.0, level->SimplifyError() * 100.0);
             else ENGINE_WARN("Couldn't simplify '{}' (nothing to simplify)", path);
         }
@@ -462,6 +469,7 @@ namespace Engine {
         r.LoadTerrainSurface = [this](const TerrainLayer& layer) { return LoadTerrainSurface(layer); };
         r.LoadAnimGraph = [this](const std::string& path) { return LoadAnimGraph(path); };
         r.LoadDatabase = [this]() { return LoadDatabase(); };
+        r.ClearGenerated = [this]() { for (auto& [p, m] : m_Models) if (m) m->ForgetSimplified(); Impostors::Clear(); };
         r.LoadQuests = [this]() { return LoadQuests(); };
         r.LoadUIDocument = [this](const std::string& path) { return LoadUIDocument(path); };
         r.LoadMaterial = [this](const std::string& path) { return LoadMaterial(path); };

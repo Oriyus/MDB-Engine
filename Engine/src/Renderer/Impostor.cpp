@@ -6,6 +6,7 @@
 #include "Renderer/Mesh.h"
 #include "Renderer/ShaderGraph.h"
 #include "Core/Log.h"
+#include "Renderer/DiskCache.h"
 
 #include <glad/glad.h>
 #include <glm/gtc/matrix_transform.hpp>
@@ -21,6 +22,9 @@ namespace Engine {
     namespace {
         std::string g_ShaderDir;
         int g_Baked = 0;
+        std::string g_CacheDir;                      // Library/ImpostorCache ("" = off)
+        int g_CacheLoads = 0;
+        constexpr uint32_t kImpostorCacheVersion = 2;   // bump when the bake changes
 
         struct Key {
             const Renderable* Geometry;
@@ -32,6 +36,8 @@ namespace Engine {
         struct Job {
             std::shared_ptr<ImpostorAtlas> Atlas;
             std::vector<uint8_t> Albedo, Normal;
+            std::string CacheFile;                   // where to write it (the worker does, before filling); "" = don't
+            bool FromCache = false;
             bool Covered = false;
             float DrawMs = 0.0f, FillMs = 0.0f;
             std::future<void> Fill;
@@ -133,6 +139,8 @@ SGOut GraphSurface(SGIn IN) {
     }
 
     void Impostors::SetShaderDir(const std::string& dir) { g_ShaderDir = dir; }
+    void Impostors::SetCacheDir(const std::string& dir) { g_CacheDir = dir; }
+    int Impostors::CacheLoads() { return g_CacheLoads; }
     size_t Impostors::Count() { return Cache().size(); }
     int Impostors::Baked() { return g_Baked; }
     void Impostors::Clear() {
@@ -208,7 +216,9 @@ SGOut GraphSurface(SGIn IN) {
             }
         }
 
-        std::shared_ptr<Job> Bake(Renderable& geometry, const std::vector<const Material*>& materials) {
+        void StartFill(const std::shared_ptr<Job>& job);
+
+        std::shared_ptr<Job> Bake(Renderable& geometry, const std::vector<const Material*>& materials, const std::string& cacheFile) {
             if (g_ShaderDir.empty()) return nullptr;
             static std::unique_ptr<Shader> shader;
             static bool tried = false;
@@ -330,13 +340,52 @@ SGOut GraphSurface(SGIn IN) {
             job->Albedo = std::move(albedo);
             job->Normal = std::move(normal);
             job->DrawMs = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            job->CacheFile = cacheFile;
+            StartFill(job);
+            return job;
+        }
+
+        // Run-length coded texels (runs of one RGBA value: the empty texels round a cut-out are most of an atlas)
+        void PutRuns(std::vector<uint8_t>& out, const std::vector<uint8_t>& px) {
+            const uint32_t* t = (const uint32_t*)px.data();
+            const size_t n = px.size() / 4;
+            const size_t countAt = out.size();
+            DiskCache::Put(out, (uint32_t)0);
+            uint32_t runs = 0;
+            for (size_t i = 0; i < n;) {
+                size_t j = i + 1;
+                while (j < n && t[j] == t[i] && j - i < 0xFFFFFFFFu) j++;
+                DiskCache::Put(out, (uint32_t)(j - i));
+                DiskCache::Put(out, t[i]);
+                runs++;
+                i = j;
+            }
+            std::memcpy(out.data() + countAt, &runs, 4);
+        }
+        bool GetRuns(DiskCache::Reader& r, std::vector<uint8_t>& px) {
+            uint32_t* t = (uint32_t*)px.data();
+            const size_t n = px.size() / 4;
+            const uint32_t runs = r.Get<uint32_t>();
+            size_t at = 0;
+            for (uint32_t k = 0; k < runs && r.Ok; k++) {
+                const uint32_t len = r.Get<uint32_t>(), v = r.Get<uint32_t>();
+                if (!r.Ok || at + len > n) return false;
+                std::fill(t + at, t + at + len, v);
+                at += len;
+            }
+            return r.Ok && at == n;
+        }
+
+        // Empty texels filled on a worker (the web: at once); a fresh bake is written to the cache first, as drawn
+        void StartFill(const std::shared_ptr<Job>& job) {
             Job* j = job.get();
+            const int S = job->Atlas->FrameSize, W = job->Atlas->Frames * S;
             auto fill = [j, W, S]() {
                 const auto t1 = std::chrono::steady_clock::now();
                 std::vector<uint8_t>& albedo = j->Albedo;
                 std::vector<uint8_t>& normal = j->Normal;
                 for (size_t i = 3; i < albedo.size() && !j->Covered; i += 4) j->Covered = albedo[i] > 0;
-                if (!j->Covered) return;
+                if (!j->Covered || j->FromCache) return;   // (a cached atlas was saved filled)
                 // the normal atlas holds roughness in alpha: fill its empty texels by the albedo's coverage, then put it back
                 std::vector<uint8_t> rough((size_t)W * W);
                 for (size_t i = 0; i < rough.size(); i++) { rough[i] = normal[i * 4 + 3]; normal[i * 4 + 3] = albedo[i * 4 + 3]; }
@@ -344,6 +393,17 @@ SGOut GraphSurface(SGIn IN) {
                 for (size_t i = 0; i < rough.size(); i++) normal[i * 4 + 3] = albedo[i * 4 + 3] ? rough[i] : 204;
                 Dilate(albedo, W, W, 6, S);
                 j->FillMs = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t1).count();
+                if (!j->CacheFile.empty() && !j->FromCache) {
+                    std::vector<uint8_t> out;
+                    DiskCache::PutBytes(out, "MDBIMP02", 8);
+                    DiskCache::Put(out, (int32_t)j->Atlas->Frames);
+                    DiskCache::Put(out, (int32_t)j->Atlas->FrameSize);
+                    DiskCache::Put(out, j->Atlas->Center);
+                    DiskCache::Put(out, j->Atlas->Radius);
+                    PutRuns(out, albedo);
+                    PutRuns(out, normal);
+                    DiskCache::Write(j->CacheFile, out, 128);
+                }
             };
 #ifdef __EMSCRIPTEN__
             fill();                                      // no threads on the web
@@ -351,7 +411,55 @@ SGOut GraphSurface(SGIn IN) {
 #else
             job->Fill = std::async(std::launch::async, fill);
 #endif
+        }
+
+        // A bake saved before (Library/ImpostorCache): the atlas as drawn, filled again on the worker
+        std::shared_ptr<Job> LoadCached(const std::string& file) {
+            std::vector<uint8_t> data;
+            if (file.empty() || !DiskCache::Read(file, data)) return nullptr;
+            DiskCache::Reader r{ data };
+            char magic[8] = {};
+            if (!r.GetBytes(magic, 8) || std::memcmp(magic, "MDBIMP02", 8) != 0) return nullptr;
+            auto atlas = std::make_shared<ImpostorAtlas>();
+            atlas->Frames = r.Get<int32_t>();
+            atlas->FrameSize = r.Get<int32_t>();
+            atlas->Center = r.Get<glm::vec3>();
+            atlas->Radius = r.Get<float>();
+            if (!r.Ok || atlas->Frames < 2 || atlas->Frames > 32 || atlas->FrameSize < 8 || atlas->FrameSize > 1024) return nullptr;
+            const size_t W = (size_t)atlas->Frames * atlas->FrameSize;
+            auto job = std::make_shared<Job>();
+            job->Atlas = atlas;
+            job->Albedo.resize(W * W * 4);
+            job->Normal.resize(W * W * 4);
+            if (!GetRuns(r, job->Albedo) || !GetRuns(r, job->Normal)) return nullptr;
+            job->FromCache = true;
+            atlas->FromCache = true;
+            StartFill(job);
             return job;
+        }
+
+        // A key of the geometry and how its parts look that holds across runs (0: can't be had: not cached)
+        uint64_t DiskKey(const Renderable& geometry, const std::vector<const Material*>& materials) {
+            uint64_t h = geometry.CacheKey();
+            if (!h) return 0;
+            h = DiskCache::Mix(h, (uint64_t)kImpostorCacheVersion);
+            const uint32_t parts = std::max(geometry.SubmeshCount(), 1u);
+            for (uint32_t i = 0; i < parts; i++) {
+                const Material* m = i < materials.size() && materials[i] ? materials[i] : geometry.GetSubmeshMaterial(i);
+                if (!m) { h = DiskCache::Mix(h, (uint64_t)0); continue; }
+                h = DiskCache::Mix(h, m->Color.r); h = DiskCache::Mix(h, m->Color.g); h = DiskCache::Mix(h, m->Color.b);
+                h = DiskCache::Mix(h, m->Roughness); h = DiskCache::Mix(h, (uint64_t)m->Mode); h = DiskCache::Mix(h, m->AlphaCutoff);
+                if (m->Albedo) {
+                    uint64_t t = m->Albedo->ContentHash();
+                    if (!t) {                            // no content key (compression off): its file name and size
+                        const std::string& label = m->Albedo->Label();
+                        if (label == "embedded" || label == "generated") return 0;
+                        t = DiskCache::Mix(DiskCache::Mix(DiskCache::kSeed, label), (uint64_t)m->Albedo->GetWidth() * 65536 + m->Albedo->GetHeight());
+                    }
+                    h = DiskCache::Mix(h, t);
+                }
+            }
+            return h ? h : 1;
         }
 
         // The textures and the binding of a filled bake (GL thread). Null if nothing was drawn.
@@ -362,9 +470,10 @@ SGOut GraphSurface(SGIn IN) {
             const int N = atlas->Frames, S = atlas->FrameSize, W = N * S;
             std::vector<uint8_t>& albedo = job.Albedo;
             std::vector<uint8_t>& normal = job.Normal;
-            atlas->Albedo = std::make_shared<Texture2D>((uint32_t)W, (uint32_t)W, albedo.data(), true, false);
+            // BC7 (on the texture worker; Library/TextureCache serves it on later runs): a quarter of the memory
+            atlas->Albedo = std::make_shared<Texture2D>((uint32_t)W, (uint32_t)W, albedo.data(), true, true);
             atlas->Albedo->PreserveAlphaCoverage(0.5f);     // the cut-out keeps its share of pixels in the small mips
-            atlas->Normal = std::make_shared<Texture2D>((uint32_t)W, (uint32_t)W, normal.data(), false, false);
+            atlas->Normal = std::make_shared<Texture2D>((uint32_t)W, (uint32_t)W, normal.data(), false, true);
             atlas->Normal->DropPixels();                    // alpha is roughness (data): plain mips
 
             auto b = std::make_shared<SGBinding>();
@@ -384,6 +493,11 @@ SGOut GraphSurface(SGIn IN) {
             atlas->Binding = b;
             const float texMs = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t0).count();
             atlas->BakeMs = job.DrawMs + texMs;
+            if (job.FromCache) {
+                g_CacheLoads++;
+                ENGINE_INFO("Impostor read from the cache: textures {:.1f} ms (GL thread); filling {:.1f} ms on a worker", texMs, job.FillMs);
+                return atlas;
+            }
             g_Baked++;
             ENGINE_INFO("Impostor baked: {} x {} views of {} px ({} px): drawing and reading back {:.1f} ms, textures {:.1f} ms "
                         "(GL thread); filling {:.1f} ms on a worker", N, N, S, W, job.DrawMs, texMs, job.FillMs);
@@ -417,7 +531,10 @@ SGOut GraphSurface(SGIn IN) {
         g_StartedFrame = g_Frame;
         Entry& e = cache[key];
         e.Geometry = geometry;
-        e.Pending = Bake(*geometry, materials);
+        const uint64_t disk = g_CacheDir.empty() ? 0 : DiskKey(*geometry, materials);
+        const std::string file = disk ? DiskCache::EntryPath(g_CacheDir, disk, "mdbimp", geometry->CacheSource()) : std::string();
+        e.Pending = LoadCached(file);               // made before (nothing to draw), else baked now
+        if (!e.Pending) e.Pending = Bake(*geometry, materials, file);
         e.Failed = !e.Pending;
         return nullptr;
     }

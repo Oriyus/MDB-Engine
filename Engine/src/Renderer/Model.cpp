@@ -2,6 +2,7 @@
 #include "Core/Log.h"
 #include "Runtime/AssetPrefetch.h"
 #include "Renderer/MeshSimplify.h"
+#include "Renderer/DiskCache.h"
 
 #include <assimp/Importer.hpp>
 #include <chrono>
@@ -713,6 +714,12 @@ namespace Engine {
         return added;
     }
 
+    namespace {
+        std::string g_MeshCacheDir;               // Library/MeshCache ("" = off)
+        constexpr uint32_t kMeshCacheVersion = 1;  // bump when the simplifier's output changes
+    }
+    void Model::SetCacheDir(const std::string& dir) { g_MeshCacheDir = dir; }
+
     std::shared_ptr<Model> Model::Simplified(int percent) const {
         if (percent < 1 || percent > 99 || m_Submeshes.empty()) return nullptr;
         if (auto it = m_Simplified.find(percent); it != m_Simplified.end()) return it->second;
@@ -726,6 +733,22 @@ namespace Engine {
         level->m_Bones = m_Bones;
         level->m_RestPalette = m_RestPalette;
         level->NativeSize = NativeSize;
+        // Library/MeshCache: made before from the same file at the same share
+        const uint64_t cacheKey = m_CacheKey ? DiskCache::Mix(DiskCache::Mix(m_CacheKey, (uint64_t)percent), (uint64_t)kMeshCacheVersion) : 0;
+        const std::string cacheFile = cacheKey && !g_MeshCacheDir.empty() ? DiskCache::EntryPath(g_MeshCacheDir, cacheKey, "mdbmesh", m_CacheSource) : std::string();
+        level->m_CacheKey = cacheKey;
+        level->m_CacheSource = m_CacheSource;
+        if (!cacheFile.empty()) {
+            std::vector<uint8_t> data;
+            float cachedError = 0.0f;
+            if (DiskCache::Read(cacheFile, data) && level->ReadLevel(data, cachedError)) {
+                level->m_SimplifyError = cachedError;
+                level->m_FromCache = true;
+                level->m_SimplifySeconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+                return m_Simplified[percent] = level;
+            }
+            level->m_Submeshes.clear();
+        }
         SimplifyOptions options;
         options.Ratio = percent / 100.0f;
         options.LockBorder = m_Submeshes.size() > 1;
@@ -766,8 +789,69 @@ namespace Engine {
         if (level->m_Submeshes.empty()) return m_Simplified[percent] = nullptr;
         level->m_Min = mn; level->m_Max = mx;
         level->m_SimplifyError = error;
+        if (!cacheFile.empty()) {                    // for next time
+            std::vector<uint8_t> out;
+            DiskCache::PutBytes(out, "MDBMESH1", 8);
+            DiskCache::Put(out, (uint32_t)sizeof(Vertex));
+            DiskCache::Put(out, (uint32_t)sizeof(SkinnedVertex));
+            DiskCache::Put(out, error);
+            DiskCache::Put(out, (uint32_t)level->m_Submeshes.size());
+            for (const auto& s : level->m_Submeshes) {
+                const Mesh& m = *s.Geometry;
+                const bool skinned = m.IsSkinned();
+                const uint32_t nv = (uint32_t)(skinned ? m.SkinnedVertices().size() : m.Vertices().size());
+                DiskCache::Put(out, s.MaterialIndex);
+                DiskCache::Put(out, (uint32_t)(skinned ? 1 : 0));
+                DiskCache::Put(out, nv);
+                DiskCache::Put(out, (uint32_t)m.Indices().size());
+                if (skinned) {
+                    DiskCache::PutBytes(out, m.SkinnedVertices().data(), nv * sizeof(SkinnedVertex));
+                    DiskCache::PutBytes(out, m.Positions().data(), nv * sizeof(glm::vec3));
+                }
+                else DiskCache::PutBytes(out, m.Vertices().data(), nv * sizeof(Vertex));
+                DiskCache::PutBytes(out, m.Indices().data(), m.Indices().size() * sizeof(uint32_t));
+            }
+            DiskCache::Write(cacheFile, out, 512);
+        }
         level->m_SimplifySeconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
         return m_Simplified[percent] = level;
+    }
+
+    bool Model::ReadLevel(const std::vector<uint8_t>& data, float& error) {
+        DiskCache::Reader r{ data };
+        char magic[8] = {};
+        if (!r.GetBytes(magic, 8) || std::memcmp(magic, "MDBMESH1", 8) != 0) return false;
+        if (r.Get<uint32_t>() != sizeof(Vertex) || r.Get<uint32_t>() != sizeof(SkinnedVertex)) return false;
+        error = r.Get<float>();
+        const uint32_t subs = r.Get<uint32_t>();
+        if (!r.Ok || subs == 0 || subs > 4096) return false;
+        glm::vec3 mn(FLT_MAX), mx(-FLT_MAX);
+        for (uint32_t i = 0; i < subs; i++) {
+            Submesh sub;
+            sub.MaterialIndex = r.Get<uint32_t>();
+            const bool skinned = r.Get<uint32_t>() != 0;
+            const uint32_t nv = r.Get<uint32_t>(), ni = r.Get<uint32_t>();
+            if (!r.Ok || nv == 0 || ni == 0 || sub.MaterialIndex >= std::max<size_t>(m_Materials.size(), 1)) return false;
+            std::vector<uint32_t> idx(ni);
+            if (skinned) {
+                std::vector<SkinnedVertex> v(nv);
+                std::vector<glm::vec3> p(nv);
+                if (!r.GetBytes(v.data(), nv * sizeof(SkinnedVertex)) || !r.GetBytes(p.data(), nv * sizeof(glm::vec3)) ||
+                    !r.GetBytes(idx.data(), ni * sizeof(uint32_t))) return false;
+                for (const auto& q : p) { mn = glm::min(mn, q); mx = glm::max(mx, q); }
+                for (uint32_t k : idx) if (k >= nv) return false;
+                sub.Geometry = std::make_unique<Mesh>(v, idx, p);
+            } else {
+                std::vector<Vertex> v(nv);
+                if (!r.GetBytes(v.data(), nv * sizeof(Vertex)) || !r.GetBytes(idx.data(), ni * sizeof(uint32_t))) return false;
+                for (const auto& q : v) { mn = glm::min(mn, q.Position); mx = glm::max(mx, q.Position); }
+                for (uint32_t k : idx) if (k >= nv) return false;
+                sub.Geometry = std::make_unique<Mesh>(v, idx);
+            }
+            m_Submeshes.push_back(std::move(sub));
+        }
+        m_Min = mn; m_Max = mx;
+        return r.Ok;
     }
 
     int Model::AddClipsFrom(const std::string& path, std::string* error) {

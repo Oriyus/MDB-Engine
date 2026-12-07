@@ -73,6 +73,14 @@ namespace Engine {
         float SimplifyError() const { return m_SimplifyError; }       // of a simplified copy: the deviation reached,
                                                                       // as a share of the model's size
         double SimplifySeconds() const { return m_SimplifySeconds; }  // how long making it took
+        bool SimplifiedFromCache() const { return m_FromCache; }       // of a simplified copy: read from Library/MeshCache
+        void ForgetSimplified() const { m_Simplified.clear(); }      // made again on the next Simplified (users keep theirs)
+        // Disk cache of generated levels (Library/MeshCache, set by ResourceLibrary; "" = off): a level is read from
+        // there when the model has a CacheKey, else made and written there
+        static void SetCacheDir(const std::string& dir);
+        void SetCacheKey(uint64_t key) { m_CacheKey = m_CacheSource = key; }   // the file's key (DiskCache::FileKey)
+        uint64_t CacheKey() const override { return m_CacheKey; }
+        uint64_t CacheSource() const override { return m_CacheSource; }
         uint32_t TriangleCount() const override {
             uint32_t n = 0;
             for (const auto& s : m_Submeshes) n += s.Geometry->TriangleCount();
@@ -138,6 +146,9 @@ namespace Engine {
         mutable std::map<int, std::shared_ptr<Model>> m_Simplified;
         float m_SimplifyError = 0.0f;
         double m_SimplifySeconds = 0.0;
+        bool m_FromCache = false;
+        uint64_t m_CacheKey = 0, m_CacheSource = 0;
+        bool ReadLevel(const std::vector<uint8_t>& data, float& error);   // a cached level into this (empty) model
         std::vector<float> m_LodDistances;
         std::vector<glm::vec3> m_CollisionPositions;
         std::vector<uint32_t> m_CollisionIndices;

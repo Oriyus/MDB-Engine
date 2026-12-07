@@ -52,6 +52,8 @@ namespace Engine {
         // paths of the models and images loaded already. Either may be empty (no prefetch).
         std::string AssetDir, BuiltinModel;   // BuiltinModel: the file of geometry "model"
         std::function<std::unordered_set<std::string>()> LoadedAssets;
+        // Forget generated levels of detail and impostor atlases (made again on use, from Library's caches when they match)
+        std::function<void()> ClearGenerated;
     };
 
     // Everything about a level that isn't an entity. The scene's ambient intensity is saved

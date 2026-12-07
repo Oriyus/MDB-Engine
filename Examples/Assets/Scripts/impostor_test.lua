@@ -27,7 +27,7 @@ function on_update(self, dt)
         for _, c in ipairs(scene.find_all("Main Camera")) do if c.camera then c.camera.primary = false end end
         cam = scene.spawn("Impostor camera", EYE)
         cam:add_camera{ fov = 60, primary = true, far = 1500 }
-        baked0 = scene.impostors().baked
+        baked0 = scene.impostors().baked + scene.impostors().cached   -- (a bake, or read from Library/ImpostorCache)
         tree = scene.spawn("Imp tree", at(20))
         tree:add_mesh{ geometry = PINE, impostor_distance = 50 }
         check("add_mesh takes impostor_distance", tree.mesh.impostor_distance == 50, tree.mesh.impostor_distance)
@@ -51,7 +51,7 @@ function on_update(self, dt)
         local s = scene.render_stats()
         check("stats count it", s.impostors >= 1, s.impostors)
         local info = scene.impostors()
-        check("its atlas was baked", info.baked == baked0 + 1 and info.atlases >= 1, info.baked .. " baked, " .. info.atlases .. " kept")
+        check("its atlas was baked (or read from the cache)", info.baked + info.cached == baked0 + 1 and info.atlases >= 1, info.baked .. " baked, " .. info.cached .. " cached, " .. info.atlases .. " kept")
         -- Hysteresis: back to the whole tree only 5% nearer than the distance
         tree.position = at(48.5)
     elseif frame == 11 then
@@ -63,8 +63,8 @@ function on_update(self, dt)
         twin = scene.spawn("Imp twin", at(90, 8))
         twin:add_mesh{ geometry = PINE, impostor_distance = 50 }
     elseif frame == 17 then
-        check("a second tree of the model shares the atlas", twin.mesh.impostor and scene.impostors().baked == baked0 + 1,
-            scene.impostors().baked - baked0)
+        check("a second tree of the model shares the atlas", twin.mesh.impostor and scene.impostors().baked + scene.impostors().cached == baked0 + 1,
+            scene.impostors().baked + scene.impostors().cached - baked0)
         twin.mesh.impostor_distance = 0
     elseif frame == 19 then
         check("impostor_distance 0 at run time: whole", twin.mesh.impostor == false and twin.mesh.impostor_distance == 0)

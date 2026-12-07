@@ -3,6 +3,7 @@
 
 #include "Core/Log.h"
 #include "Renderer/TextureCompress.h"
+#include "Renderer/DiskCache.h"
 
 #include <algorithm>
 #include <cctype>
@@ -271,6 +272,14 @@ void GameBuilder::Run(Engine::Project project, std::string engineDir, std::strin
             if (!copyOne(projectDir / fs::u8path(p), out / fs::u8path(p), p)) return;
         if (!probes.empty()) Add("Copied " + std::to_string(probes.size()) + " saved reflection probe captures");
     }
+    // 5. Generated levels of detail and impostor atlases of the shipped models: no simplifying or baking at start
+    {
+        const std::vector<std::string> made = GeneratedCaches(project, assets);
+        const fs::path projectDir = fs::u8path(project.AssetDir()) / "..";
+        for (const std::string& p : made)
+            if (!copyOne(projectDir / fs::u8path(p), out / fs::u8path(p), p)) return;
+        if (!made.empty()) Add("Copied " + std::to_string(made.size()) + " generated levels of detail and impostor atlases");
+    }
 
     char size[64];
     std::snprintf(size, sizeof(size), "%.1f MB", double(bytes) / (1024.0 * 1024.0));
@@ -280,6 +289,33 @@ void GameBuilder::Run(Engine::Project project, std::string engineDir, std::strin
     m_Succeeded = true;
     m_Done = true;
     m_Running = false;
+}
+
+std::vector<std::string> GameBuilder::GeneratedCaches(const Engine::Project& project, const std::vector<std::string>& assets) {
+    std::vector<std::string> out;
+    std::set<std::string> groups;
+    for (const std::string& rel : assets) {
+        std::string ext = fs::u8path(rel).extension().string();
+        for (char& c : ext) c = (char)std::tolower((unsigned char)c);
+        if (ext != ".gltf" && ext != ".glb" && ext != ".fbx" && ext != ".obj" && ext != ".dae") continue;
+        if (const uint64_t key = Engine::DiskCache::FileKey(project.AssetDir() + rel, rel)) {
+            char hex[24];
+            std::snprintf(hex, sizeof(hex), "%016llx-", (unsigned long long)key);
+            groups.insert(hex);
+        }
+    }
+    if (groups.empty()) return out;
+    const fs::path library = fs::u8path(project.AssetDir()) / ".." / "Library";
+    for (const char* folder : { "MeshCache", "ImpostorCache" }) {
+        std::error_code ec;
+        for (auto it = fs::directory_iterator(library / folder, ec); !ec && it != fs::directory_iterator(); it.increment(ec)) {
+            const std::string name = it->path().filename().string();
+            if (name.size() > 17 && groups.count(name.substr(0, 17)) && name.find(".tmp") == std::string::npos)
+                out.push_back(std::string("Library/") + folder + "/" + name);
+        }
+    }
+    std::sort(out.begin(), out.end());
+    return out;
 }
 
 std::vector<std::string> GameBuilder::SavedProbes(const Engine::Project& project, const std::vector<std::string>& assets) {
@@ -487,6 +523,11 @@ void GameBuilder::RunWeb(Engine::Project project, std::string engineDir, std::st
         const std::vector<std::string> probes = SavedProbes(project, assets);
         for (const std::string& p : probes) files.emplace_back(p, Engine::Project::Normalize(project.AssetDir() + "../") + p);
         if (!probes.empty()) Add("Packing " + std::to_string(probes.size()) + " saved reflection probe captures");
+    }
+    {   // generated levels of detail and impostor atlases
+        const std::vector<std::string> made = GeneratedCaches(project, assets);
+        for (const std::string& p : made) files.emplace_back(p, Engine::Project::Normalize(project.AssetDir() + "../") + p);
+        if (!made.empty()) Add("Packing " + std::to_string(made.size()) + " generated levels of detail and impostor atlases");
     }
     uintmax_t bytes = 0;
     std::string error;

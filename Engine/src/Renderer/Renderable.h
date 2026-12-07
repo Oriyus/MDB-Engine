@@ -51,6 +51,10 @@ namespace Engine {
         // Right before any draw of it, also an indirect one through GetIndexedDraw's vertex array (terrain chunks set
         // their geomorph values as constant vertex attributes here)
         virtual void BeforeDraw() const {}
+        // A key of what it was made from, stable across runs, for disk caches (a model file: its name and contents, see
+        // DiskCache::FileKey; its generated levels mix in their percentage). 0 = none: nothing about it is cached.
+        virtual uint64_t CacheKey() const { return 0; }
+        virtual uint64_t CacheSource() const { return 0; }   // the source file's key (DiskCache::FileKey) it was made from
     };
 
 } // namespace Engine

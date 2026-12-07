@@ -71,6 +71,9 @@ public:
     // The saved reflection probe captures (Library/ProbeCache/<id>.mdbprobe, Renderer/ReflectionProbes) and light probe
     // volume bakes (<id>.mdbvol, Renderer/LightProbeVolumes) of the shipped scenes that have one: paths relative to the project folder
     static std::vector<std::string> SavedProbes(const Engine::Project& project, const std::vector<std::string>& assets);
+    // Generated levels of detail and impostor atlases (Library/MeshCache, Library/ImpostorCache) of the shipped models:
+    // project-relative paths of the entries whose file name starts with a shipped model's key (DiskCache::FileKey)
+    static std::vector<std::string> GeneratedCaches(const Engine::Project& project, const std::vector<std::string>& assets);
     static std::vector<std::string> CachedTextures(const Engine::Project& project, const std::string& engineDir,
                                                    const std::vector<std::string>& assets,
                                                    const std::vector<std::string>& engineFiles, size_t* missing);

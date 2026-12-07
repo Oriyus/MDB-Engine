@@ -791,8 +791,11 @@ namespace Engine {
                 sol::table t = Lua->create_table();
                 int i = 1;
                 for (const MeshLod& l : mr.Lods)
+                {
+                    const Model* lm = dynamic_cast<const Model*>(l.Geometry.get());
                     t[i++] = Lua->create_table_with("geometry", Resources.GeometryName(l.Geometry), "distance", l.Distance,
-                        "triangles", l.Geometry ? l.Geometry->TriangleCount() : 0u);
+                        "triangles", l.Geometry ? l.Geometry->TriangleCount() : 0u, "cached", lm && lm->SimplifiedFromCache());
+                }
                 return t;
             },
             // Triangles of a level (0 = the main geometry, default; 1.. = Lods)
@@ -2203,7 +2206,11 @@ namespace Engine {
         }
         // Impostor atlases kept and baked so far (Renderer/Impostor)
         scene.set_function("impostors", [this]() {
-            return Lua->create_table_with("atlases", (int)Impostors::Count(), "baked", Impostors::Baked());
+            return Lua->create_table_with("atlases", (int)Impostors::Count(), "baked", Impostors::Baked(), "cached", Impostors::CacheLoads());
+        });
+        // Forget generated levels of detail and impostor atlases: asked for again, they come from Library's caches (tests)
+        scene.set_function("clear_generated", [this]() {
+            if (Resources.ClearGenerated) Resources.ClearGenerated();
         });
         scene.set_function("render_stats", [this]() {
             const auto& c = RenderStats::LastFrame;

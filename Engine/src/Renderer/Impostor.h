@@ -31,10 +31,16 @@ namespace Engine {
         std::shared_ptr<Texture2D> Albedo, Normal;
         std::shared_ptr<SGBinding> Binding;    // what draw batches carry (DrawBatch::Graph)
         float BakeMs = 0.0f;
+        bool FromCache = false;                // read from Library/ImpostorCache instead of drawn
     };
 
     namespace Impostors {
         void SetShaderDir(const std::string& dir);        // where impostor_bake.* are (SceneRenderer sets it)
+        // Disk cache of bakes (Library/ImpostorCache, set by ResourceLibrary; "" = off): an atlas is read from there (no
+        // drawing; its empty texels are filled on the worker as usual) when the geometry has a CacheKey and its parts'
+        // looks (colour, roughness, alpha, the albedo texture's contents) match; else baked and written there
+        void SetCacheDir(const std::string& dir);
+        int CacheLoads();                                  // atlases read from the cache since start
         // The atlas of a geometry drawn with these materials (one per submesh; empty = its own). Null while it is being
         // baked (asked the first time: drawn and read back now, on the GL thread, a few ms; its empty texels filled on a
         // worker thread; the textures made when that is done; one new bake a frame) or if it can't be (no shaders, an
