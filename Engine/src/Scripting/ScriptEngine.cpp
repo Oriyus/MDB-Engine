@@ -1012,6 +1012,9 @@ namespace Engine {
             "trigger", sol::readonly_property([](const BodyRef& b) { return b.E.Get<RigidBodyComponent>().IsTrigger; }),
             "lock_rotation", sol::readonly_property([](const BodyRef& b) { return b.E.Get<RigidBodyComponent>().LockRotation; }),
             "nav_obstacle", sol::readonly_property([](const BodyRef& b) { return b.E.Get<RigidBodyComponent>().NavObstacle; }),
+            // a trigger also reports kinematic / static bodies (add_body{ trigger = true, detect_kinematic, detect_static })
+            "detect_kinematic", sol::readonly_property([](const BodyRef& b) { return b.E.Get<RigidBodyComponent>().DetectKinematic; }),
+            "detect_static", sol::readonly_property([](const BodyRef& b) { return b.E.Get<RigidBodyComponent>().DetectStatic; }),
             "buoyancy", sol::property(
                 [](const BodyRef& b) { return b.E.Get<RigidBodyComponent>().Buoyancy; },
                 [](const BodyRef& b, float v) { b.E.Get<RigidBodyComponent>().Buoyancy = std::max(v, 0.0f); }),
@@ -1924,6 +1927,8 @@ namespace Engine {
                     rb.IsTrigger = opts->get<sol::optional<bool>>("trigger").value_or(false);
                     rb.LockRotation = opts->get<sol::optional<bool>>("lock_rotation").value_or(false);
                     rb.NavObstacle = opts->get<sol::optional<bool>>("nav_obstacle").value_or(false);
+                    rb.DetectKinematic = opts->get<sol::optional<bool>>("detect_kinematic").value_or(false);
+                    rb.DetectStatic = opts->get<sol::optional<bool>>("detect_static").value_or(false);
                     rb.Buoyancy = std::max(opts->get<sol::optional<float>>("buoyancy").value_or(rb.Buoyancy), 0.0f);
                     rb.InitialVelocity = opts->get<sol::optional<glm::vec3>>("velocity").value_or(glm::vec3(0.0f));
                 }

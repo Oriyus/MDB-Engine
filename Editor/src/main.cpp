@@ -415,6 +415,11 @@ public:
         // The script debugger: a script that hits a breakpoint waits in RunDebugBreak, which draws the editor's paused UI
         m_DebuggerWin.AssetDir = Projects::Current().AssetDir();
         m_DebuggerWin.EngineDir = Projects::EngineDir();
+        if (std::filesystem::is_directory(std::filesystem::u8path(Projects::Current().AssetDir() + "Scripts")))
+            Projects::WriteLuaConfig(Projects::Current(), false);   // Lua IntelliSense for VS Code (kept if there is one)
+        m_DebuggerWin.OnSaved = [this](const std::string& file) {   // saved during Play: scripts reload (as F5)
+            if (m_PlayState != PlayState::Edit && m_DebuggerWin.ReloadOnSave) { m_ReloadScripts = true; LOG_INFO("Saved {}: reloading scripts", file); }
+        };
         Engine::ScriptDebugger::Get().SetHandler([this](Engine::DebugBreak& b) { return RunDebugBreak(b); });
         // test hooks: MDB_BREAKPOINT=Scripts/x.lua:12[;...], MDB_OPEN_DEBUGGER=1 | Scripts/x.lua, MDB_BREAK_ON_ERROR=1
         std::stringstream bps(EnvVar("MDB_BREAKPOINT"));
@@ -557,6 +562,7 @@ public:
         if (EnvVar("MDB_PREFAB_STAGE_TEST") == "1") RunPrefabStageTest();   // before Play (Scripts/prefab_stage_test.lua)
         if (EnvVar("MDB_SEQUENCE_EDITOR_TEST") == "1") RunSequencerSelfTest();   // (Scripts/sequence_record_test.lua)
         if (EnvVar("MDB_REFACTOR_TEST") == "1") RunRefactorSelfTest();   // asset move undo, id renames (Scripts/refactor_test.lua)
+        if (EnvVar("MDB_SCRIPT_EDITOR_TEST") == "1") RunScriptEditorSelfTest();   // the Script Editor (Scripts/script_editor_test.lua)
         if (EnvVar("MDB_STRINGS_TEST") == "1")       // the String Tables editor (Scripts/strings_test.lua)
             RunStringTableSelfTest(Projects::Current().Root, Projects::Current().AssetDir());
         if (auto p = EnvVar("MDB_OPEN_PREFAB"); !p.empty()) OpenPrefabStage(p);   // prefab mode on that prefab
@@ -652,7 +658,8 @@ public:
 
         // Typing: into an ImGui text box, or into a game text field (ui.input) while playing: shortcuts stay off
         const bool gameTyping = m_PlayState == PlayState::Play && m_Session->Scripts().WantsKeyboard();
-        const bool typing = ImGui::GetIO().WantTextInput || gameTyping;
+        const bool codeTyping = m_ShowDebugger && m_DebuggerWin.IsFocused();   // the Script Editor has the keyboard
+        const bool typing = ImGui::GetIO().WantTextInput || gameTyping || codeTyping;
 
         bool kesc = EdgePressed(Key::Escape, m_EscDown);
         bool kp = EdgePressed(Key::P, m_PDown);
@@ -1018,6 +1025,7 @@ public:
             m_ShaderGraph.Draw(&m_ShowShaderGraph);
         }
         DrawMaterialQuitModal();
+        DrawScriptQuitModal();
         DrawShaderGraphQuitModal();
         DrawDatabaseQuitModal();
         DrawQuestsQuitModal();
@@ -1100,6 +1108,7 @@ public:
         if (m_ShaderGraph.IsDirty() && !m_GraphEditorDiscarded) { m_AskGraphEditorQuit = true; m_ShowShaderGraph = true; return; }
         if (m_AnimGraph.IsDirty() && !m_GraphDiscarded) { m_AskGraphQuit = true; m_ShowAnimGraph = true; return; }
         if (m_Dialogue.IsDirty() && !m_DialogueDiscarded) { m_AskDialogueQuit = true; m_ShowDialogue = true; return; }
+        if (m_DebuggerWin.IsDirty() && !m_ScriptDiscarded) { m_AskScriptQuit = true; m_ShowDebugger = true; return; }
         if (!m_Stages.empty()) { RequestStageBack(0, true); return; }   // leave prefab mode (asking about each level), then quit
         if (m_History.IsDirty()) m_Confirm = ConfirmAction::Quit;
         else Close();
@@ -1171,6 +1180,7 @@ public:
             if (dirty) w.insert(w.begin(), std::string("Unsaved changes in ") + what + ": the game uses the saved files. Save first to include them.");
         };
         unsaved(m_Dialogue.IsDirty(), "the Dialogue Editor");
+        unsaved(m_DebuggerWin.IsDirty(), "the Script Editor");
         unsaved(m_AnimGraph.IsDirty(), "the AnimGraph Editor");
         unsaved(m_BehaviorTree.IsDirty(), "the Behavior Tree Editor");
         unsaved(m_ShaderGraph.IsDirty(), "the Shader Graph Editor");
@@ -1450,6 +1460,7 @@ public:
         if (m_ShaderGraph.IsDirty() && !m_GraphEditorDiscarded && !m_QuitConfirmed) { m_AskGraphEditorQuit = true; m_ShowShaderGraph = true; return false; }
         if (m_AnimGraph.IsDirty() && !m_GraphDiscarded && !m_QuitConfirmed) { m_AskGraphQuit = true; m_ShowAnimGraph = true; return false; }
         if (m_Dialogue.IsDirty() && !m_DialogueDiscarded && !m_QuitConfirmed) { m_AskDialogueQuit = true; m_ShowDialogue = true; return false; }
+        if (m_DebuggerWin.IsDirty() && !m_ScriptDiscarded && !m_QuitConfirmed) { m_AskScriptQuit = true; m_ShowDebugger = true; return false; }
         if (!m_Stages.empty() && !m_QuitConfirmed) { RequestStageBack(0, true); return false; }   // back to the scene first
         if (m_QuitConfirmed || !m_History.IsDirty()) return true;
         m_Confirm = ConfirmAction::Quit;
@@ -1527,6 +1538,118 @@ public:
         }
         ImGui::SameLine();
         if (ImGui::Button("Cancel", ImVec2(110, 0))) { m_AskMaterialQuit = false; m_SwitchProject.clear(); ImGui::CloseCurrentPopup(); }
+        ImGui::EndPopup();
+    }
+
+    // MDB_SCRIPT_EDITOR_TEST=1: the code editor's own checks, then a save through the Script Editor window on a scratch
+    // script (Assets/Scripts/_editor_test, git-ignored). Logs "script_editor_test: PASS / FAIL" lines.
+    void RunScriptEditorSelfTest() {
+        int passed = 0, failed = 0;
+        auto check = [&](bool ok, const std::string& name, const std::string& detail) {
+            (ok ? passed : failed)++;
+            LOG_INFO("script_editor_test: {} {}{}", ok ? "PASS" : "FAIL", name, detail.empty() ? std::string() : "  (" + detail + ")");
+        };
+        CodeEditor::SelfTest(check);
+        namespace fs = std::filesystem;
+        const std::string dir = Projects::Current().AssetDir() + "Scripts/_editor_test/";
+        std::error_code ec;
+        fs::create_directories(fs::u8path(dir), ec);
+        auto write = [&](const std::string& name, const std::string& text) { std::ofstream(fs::u8path(dir + name), std::ios::binary) << text; };
+        auto read = [&](const std::string& name) { std::ifstream in(fs::u8path(dir + name), std::ios::binary); std::stringstream ss; ss << in.rdbuf(); return ss.str(); };
+        write("a.lua", "-- a\r\nlocal x = 1\r\n");
+        write("b.lua", "-- b\n");
+        ScriptDebuggerWindow& w = m_DebuggerWin;
+        w.OpenFile("Scripts/_editor_test/a.lua");
+        check(w.File() == "Scripts/_editor_test/a.lua" && !w.IsDirty(), "the window opens a script", w.File());
+        w.Editor().SetCaret({ 1, 11 });
+        w.Editor().Type(" + 2");
+        check(w.IsDirty(), "an edit makes it unsaved", "");
+        w.OpenFile("Scripts/_editor_test/b.lua");
+        check(w.File() == "Scripts/_editor_test/a.lua", "another file waits while this one is unsaved (asked first)", w.File());
+        check(w.Save() && !w.IsDirty(), "saved", "");
+        check(read("a.lua") == "-- a\r\nlocal x = 1 + 2\r\n", "the file holds the edit, CRLF kept", read("a.lua"));
+        w.OpenFile("Scripts/_editor_test/b.lua", 1);
+        check(w.File() == "Scripts/_editor_test/b.lua" && w.Editor().Lines().size() == 2, "then the other one opens", w.File());
+        w.Editor().Type("x");
+        w.Discard();
+        check(!w.IsDirty() && w.Editor().Text() == "-- b\n", "discard goes back to the file", w.Editor().Text());
+        fs::remove_all(fs::u8path(dir), ec);
+
+        // completion, signature help and hover docs from the API definitions (EngineAssets/Scripts/Types/mdb_api.lua)
+        LuaApi api;
+        check(api.Load(Projects::EngineDir() + "Scripts/Types/mdb_api.lua"), "the API definitions load", "");
+        auto labels = [&](const std::vector<std::string>& lines, int line) {
+            const auto list = api.Complete(lines[line], (int)lines[line].size(), false, lines);
+            std::string all;
+            for (const auto& c : list.Items) all += c.Label + " ";
+            return all;
+        };
+        auto has = [](const std::string& all, const std::string& w) { return (" " + all).find(" " + w + " ") != std::string::npos; };
+        { const std::vector<std::string> l{ "scene.sp" }; const std::string a = labels(l, 0);
+          check(has(a, "spawn") && has(a, "spawn_prefab") && !has(a, "find"), "scene. offers its functions by prefix", a.substr(0, 120)); }
+        { const std::vector<std::string> l{ "  self.pos" }; const std::string a = labels(l, 0);
+          check(has(a, "position"), "self. offers the entity's fields", a.substr(0, 120)); }
+        { const std::vector<std::string> l{ "  self:add_m" }; const std::string a = labels(l, 0);
+          check(has(a, "add_mesh") && !has(a, "mesh"), "self: offers methods only", a.substr(0, 120)); }
+        { const std::vector<std::string> l{ "local box = scene.find(\"Box\")", "box.mesh.rough" }; const std::string a = labels(l, 1);
+          check(has(a, "roughness"), "a local from scene.find is an entity, its mesh a Mesh", a.substr(0, 120)); }
+        { const std::vector<std::string> l{ "function on_up" };
+          const auto list = api.Complete(l[0], (int)l[0].size(), false, l);
+          check(!list.Items.empty() && list.Items[0].Insert == "on_update(self, dt)", "callbacks complete with their parameters",
+                list.Items.empty() ? std::string("none") : list.Items[0].Insert); }
+        { const std::vector<std::string> l{ "local co", "local count = 0" }; const std::string a = labels(l, 0);
+          check(has(a, "count") && has(a, "coroutine"), "the script's own names and Lua's libraries", a.substr(0, 120)); }
+        { const std::string line = "ui.begin_panel(\"inv\", ";
+          const auto sig = api.SignatureAt(line, (int)line.size());
+          check(sig.Text.rfind("begin_panel(", 0) == 0 && sig.Text.substr(sig.HiStart, sig.HiEnd - sig.HiStart).rfind("opts", 0) == 0,
+                "signature help marks the argument being typed", sig.Text); }
+        { const std::string line = "self:add_mesh{ geometry = ";
+          const auto sig = api.SignatureAt(line, (int)line.size());
+          check(sig.Text.rfind("add_mesh(", 0) == 0 && !sig.Doc.empty(), "a table call e:f{ shows f's signature and docs", sig.Text); }
+        check(api.HoverText("scene.spawn").find("spawn(") != std::string::npos && !api.HoverText("self.position").empty(),
+              "hovering a name shows its signature", api.HoverText("scene.spawn").substr(0, 80));
+        {
+            CodeEditor ed;
+            ed.Completer = [&](const std::string& line, int col, bool ask, const std::vector<std::string>& lines) { return api.Complete(line, col, ask, lines); };
+            ed.SetText("scene.sp");
+            ed.SetCaret({ 0, 8 });
+            ed.AskCompletion(false);
+            const bool open = ed.CompletionOpen();
+            ed.AcceptCompletion();
+            check(open && ed.Text() == "scene.spawn", "the editor's list opens and Enter puts the item in", ed.Text());
+            ed.SetText("-- scene.sp");
+            ed.SetCaret({ 0, 11 });
+            ed.AskCompletion(false);
+            check(!ed.CompletionOpen(), "no completion inside a comment", "");
+            ed.SetText("log(\"scene.sp");
+            ed.SetCaret({ 0, 13 });
+            ed.AskCompletion(false);
+            check(!ed.CompletionOpen(), "no completion inside a string", "");
+        }
+        LOG_INFO("script_editor_test: editor checks {} passed, {} failed", passed, failed);
+    }
+
+    // Quitting with unsaved changes in the Script Editor: asked first
+    void DrawScriptQuitModal() {
+        if (m_AskScriptQuit && !ImGui::IsPopupOpen("Unsaved script changes")) ImGui::OpenPopup("Unsaved script changes");
+        ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+        if (!ImGui::BeginPopupModal("Unsaved script changes", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
+        ImGui::Text("The script %s has unsaved changes.", m_DebuggerWin.File().c_str());
+        ImGui::Spacing();
+        if (ImGui::Button("Save", ImVec2(110, 0)) && m_DebuggerWin.Save()) {
+            m_AskScriptQuit = false;
+            ImGui::CloseCurrentPopup();
+            RequestQuit();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Discard", ImVec2(110, 0))) {
+            m_AskScriptQuit = false;
+            m_ScriptDiscarded = true;
+            ImGui::CloseCurrentPopup();
+            RequestQuit();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel", ImVec2(110, 0))) { m_AskScriptQuit = false; m_SwitchProject.clear(); ImGui::CloseCurrentPopup(); }
         ImGui::EndPopup();
     }
 
@@ -3665,7 +3788,7 @@ private:
             ImGui::MenuItem("Quests", nullptr, &m_ShowQuests);
             ImGui::MenuItem("String Tables", nullptr, &m_ShowStrings);
             ImGui::MenuItem("Profiler", nullptr, &m_ShowProfiler);
-            ImGui::MenuItem("Script Debugger", nullptr, &m_ShowDebugger);
+            ImGui::MenuItem("Script Editor", nullptr, &m_ShowDebugger);
             ImGui::MenuItem("Replays", nullptr, &m_ShowReplays);
             ImGui::MenuItem("Network", nullptr, &m_ShowNetwork);
             ImGui::MenuItem("UI Editor", nullptr, &m_ShowUIEditor);
@@ -3690,6 +3813,13 @@ private:
                 Platform::ShowInExplorer(reports.empty() ? Engine::CrashHandler::ReportDir() : reports.front().Text);
             }
             ImGui::SetItemTooltip("The folder of crash and hang reports (a minidump and a text file each)");
+            ImGui::Separator();
+            if (ImGui::MenuItem("Set Up Lua IntelliSense")) {
+                const std::string file = Projects::WriteLuaConfig(Projects::Current(), true);
+                if (!file.empty()) Platform::ShowInExplorer(file);
+            }
+            ImGui::SetItemTooltip("Writes .luarc.json in the project folder: VS Code with the \"Lua\" extension (or any editor with the\n"
+                                  "Lua language server) then completes the engine's script API with parameter hints and docs");
             ImGui::EndMenu();
         }
 
@@ -5352,6 +5482,12 @@ private:
                 m_Dialogue.Open(a.Path);
                 m_ShowDialogue = true;
                 ImGui::SetWindowFocus("###DialogueEditor");
+                break;
+            case AssetBrowser::Action::OpenScript:
+                m_DebuggerWin.OpenFile(a.Path);
+                m_DebuggerWin.Editor().Focus();
+                m_ShowDebugger = true;
+                m_FocusDebugger = true;
                 break;
             case AssetBrowser::Action::OpenExternal:
                 if (a.Path == Engine::GameDatabase::kPath) { m_ShowDatabase = true; ImGui::SetWindowFocus("###DatabaseEditor"); break; }
@@ -7689,7 +7825,17 @@ private:
             ImGui::Checkbox("Trigger", &rb.IsTrigger);
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("Reports overlaps to scripts (on_trigger_enter / exit) instead of colliding.\n"
-                    "Triggers follow their transform like kinematic bodies and detect dynamic bodies.");
+                    "Triggers follow their transform like kinematic bodies and detect dynamic bodies and characters.");
+            if (rb.IsTrigger) {
+                ImGui::Indent();
+                ImGui::Checkbox("Detect kinematic", &rb.DetectKinematic);
+                ImGui::SetItemTooltip("Also reports kinematic bodies: moving platforms, doors, scripted movers.\nApplies on the next Play.");
+                ImGui::SameLine();
+                ImGui::Checkbox("Detect static", &rb.DetectStatic);
+                ImGui::SetItemTooltip("Also reports static bodies (level geometry): a trigger moved into a wall.\n"
+                    "Off by default: a trigger touching the floor would report the floor. Applies on the next Play.");
+                ImGui::Unindent();
+            }
             if (rb.Type == BodyType::Dynamic) {
                 ImGui::SameLine();
                 ImGui::Checkbox("Lock rotation", &rb.LockRotation);
@@ -9259,6 +9405,15 @@ private:
             const bool exists = !sc.Path.empty() && std::filesystem::exists(Projects::Current().AssetDir() + sc.Path);
             if (!exists) ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.3f, 1.0f), "File not found in Assets/");
             ImGui::TextDisabled("Relative to Assets/. Loads on Play; F5 reloads while playing.");
+            ImGui::BeginDisabled(!exists);
+            if (ImGui::Button("Edit##script")) {         // the Script Editor
+                m_DebuggerWin.OpenFile(sc.Path);
+                m_DebuggerWin.Editor().Focus();
+                m_ShowDebugger = true;
+                m_FocusDebugger = true;
+            }
+            ImGui::EndDisabled();
+            ImGui::SameLine();
             if (ImGui::Button("Remove##script")) e.Remove<ScriptComponent>();
         }
 
@@ -9688,6 +9843,7 @@ private:
     bool  m_ShowShaderGraph = false;
     bool  m_AskGraphEditorQuit = false, m_GraphEditorDiscarded = false;
     bool  m_AskMaterialQuit = false, m_MaterialDiscarded = false;
+    bool  m_AskScriptQuit = false, m_ScriptDiscarded = false;
     float m_MaterialCheck = 0.0f;              // seconds since material files were last checked for changes
     bool  m_AskUIQuit = false, m_UIDiscarded = false;
     std::shared_ptr<const Engine::GameDatabase> m_LastDb;   // the database before the last edit (to see what changed)

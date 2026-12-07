@@ -82,3 +82,5 @@ Desktop.ini
 # written by Scripts/marker_test.lua
 /Examples/Assets/Maps/_test/
 /Examples/Assets/Lightmaps/_test/
+# written by Scripts/script_editor_test.lua (MDB_SCRIPT_EDITOR_TEST)
+/Examples/Assets/Scripts/_editor_test/

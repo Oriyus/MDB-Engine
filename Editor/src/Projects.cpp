@@ -143,4 +143,36 @@ namespace Projects {
         WriteRecent(list);
     }
 
+
+    std::string WriteLuaConfig(const Engine::Project& project, bool force) {
+        namespace fs = std::filesystem;
+        std::error_code ec;
+        const fs::path root = fs::u8path(project.Root);
+        const fs::path file = root / ".luarc.json";
+        auto u8 = [](const fs::path& p) { const std::u8string s = p.generic_u8string(); return std::string(s.begin(), s.end()); };
+        if (!force && fs::exists(file, ec)) return u8(file);
+        // the engine's script folders, relative to the project when it is the engine's own Examples
+        fs::path engine = fs::u8path(EngineDir()) / "Scripts";
+        if (IsExamples(project)) { const fs::path rel = fs::relative(engine, root, ec); if (!ec && !rel.empty()) engine = rel; }
+        nlohmann::ordered_json j;
+        j["$schema"] = "https://raw.githubusercontent.com/LuaLS/vscode-lua/master/setting/schema.json";
+        j["runtime.version"] = "Lua 5.4";
+        j["workspace.library"] = { u8(engine / "Types"), u8(engine / "Lib") };
+        j["workspace.checkThirdParty"] = false;
+        j["diagnostics.disable"] = { "lowercase-global" };   // scripts define on_create / on_update ... as globals
+        {
+            std::ofstream out(file, std::ios::binary | std::ios::trunc);
+            if (!out) { LOG_WARN("Couldn't write {}", u8(file)); return std::string(); }
+            out << j.dump(2) << "\n";
+        }
+        // VS Code offers to install the Lua extension when the folder is opened
+        const fs::path vscode = root / ".vscode" / "extensions.json";
+        if (!fs::exists(vscode, ec)) {
+            fs::create_directories(vscode.parent_path(), ec);
+            std::ofstream(vscode, std::ios::binary) << "{\n  \"recommendations\": [\"sumneko.lua\"]\n}\n";
+        }
+        LOG_INFO("Lua IntelliSense: wrote {} (open the project folder in VS Code with the Lua extension)", u8(file));
+        return u8(file);
+    }
+
 } // namespace Projects

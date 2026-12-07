@@ -1,4 +1,5 @@
 #include "ScriptDebuggerWindow.h"
+#include "Platform.h"
 
 #include <imgui.h>
 #include <algorithm>
@@ -32,20 +33,90 @@ void ScriptDebuggerWindow::ListScripts() {
     std::sort(m_Scripts.begin(), m_Scripts.end());
 }
 
+long long ScriptDebuggerWindow::DiskStamp() const {
+    std::error_code ec;
+    const auto t = fs::last_write_time(fs::u8path(PathOf(m_File)), ec);
+    return ec ? 0 : (long long)t.time_since_epoch().count();
+}
+
+void ScriptDebuggerWindow::Load(const std::string& source) {
+    m_File = source;
+    std::ifstream in(fs::u8path(PathOf(source)), std::ios::binary);
+    std::stringstream ss;
+    ss << in.rdbuf();
+    m_Editor.SetText(ss.str());
+    m_Stamp = DiskStamp();
+    m_DiskChanged = false;
+    m_Status.clear();
+}
+
 void ScriptDebuggerWindow::OpenFile(const std::string& source, int line) {
     if (source.empty()) return;
     if (source != m_File) {
-        m_File = source;
-        m_Lines.clear();
-        std::ifstream in(fs::u8path(PathOf(source)), std::ios::binary);
-        std::string l;
-        while (std::getline(in, l)) {
-            if (!l.empty() && l.back() == '\r') l.pop_back();
-            for (char& c : l) if (c == '\t') c = ' ';
-            m_Lines.push_back(l);
-        }
+        if (IsDirty()) { m_AskFile = source; m_AskLine = line; m_Ask = true; return; }   // asked first (DrawAskModal)
+        m_Ask = false; m_AskFile.clear();   // (a question about an earlier file is moot now)
+        Load(source);
     }
-    if (line > 0) m_ScrollTo = line;
+    if (line > 0) m_Editor.GoToLine(line);
+}
+
+bool ScriptDebuggerWindow::Save() {
+    if (m_File.empty()) return false;
+    const fs::path path = fs::u8path(PathOf(m_File)), temp = fs::u8path(PathOf(m_File) + ".tmp");
+    {
+        std::ofstream out(temp, std::ios::binary | std::ios::trunc);
+        const std::string text = m_Editor.Text();
+        if (!out || !out.write(text.data(), (std::streamsize)text.size())) { m_Status = "Couldn't write " + m_File; return false; }
+    }
+    std::error_code ec;
+    fs::rename(temp, path, ec);                  // whole or not at all
+    if (ec) { fs::remove(temp, ec); m_Status = "Couldn't replace " + m_File; return false; }
+    m_Editor.MarkSaved();
+    m_Stamp = DiskStamp();
+    m_DiskChanged = false;
+    m_Status = "Saved " + m_File;
+    if (OnSaved) OnSaved(m_File);
+    return true;
+}
+
+void ScriptDebuggerWindow::Discard() {
+    if (m_File.empty()) return;
+    const CodeEditor::Pos caret = m_Editor.Caret();
+    Load(m_File);
+    m_Editor.GoToLine(caret.Line + 1);
+}
+
+// Twice a second: a file changed by another program reloads (or, with unsaved edits here, asks)
+void ScriptDebuggerWindow::CheckDisk() {
+    if (m_File.empty() || ImGui::GetTime() - m_LastCheck < 0.5) return;
+    m_LastCheck = ImGui::GetTime();
+    const long long now = DiskStamp();
+    if (now == 0 || now == m_Stamp) return;
+    if (!m_Editor.Dirty()) { Discard(); m_Status = m_File + " changed on disk: reloaded"; }
+    else m_DiskChanged = true;
+    m_Stamp = now;
+}
+
+void ScriptDebuggerWindow::DrawAskModal() {
+    if (m_Ask && !ImGui::IsPopupOpen("Unsaved script")) ImGui::OpenPopup("Unsaved script");
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    if (!ImGui::BeginPopupModal("Unsaved script", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
+    ImGui::Text("%s has unsaved changes.", m_File.c_str());
+    ImGui::Spacing();
+    auto go = [&]() {
+        m_Ask = false;
+        ImGui::CloseCurrentPopup();
+        const std::string file = m_AskFile;
+        m_AskFile.clear();
+        Load(file);
+        if (m_AskLine > 0) m_Editor.GoToLine(m_AskLine);
+    };
+    if (ImGui::Button("Save", ImVec2(110, 0)) && Save()) go();
+    ImGui::SameLine();
+    if (ImGui::Button("Discard", ImVec2(110, 0))) go();
+    ImGui::SameLine();
+    if (ImGui::Button("Cancel", ImVec2(110, 0))) { m_Ask = false; m_AskFile.clear(); ImGui::CloseCurrentPopup(); }
+    ImGui::EndPopup();
 }
 
 void ScriptDebuggerWindow::OnBreak(DebugBreak& b) {
@@ -71,11 +142,33 @@ void ScriptDebuggerWindow::Refresh(DebugBreak& b) {
     }
 }
 
+
+void ScriptDebuggerWindow::HookApi() {
+    const std::string file = EngineDir + "Scripts/Types/mdb_api.lua";
+    if (!m_ApiHooked) {
+        m_ApiHooked = true;
+        m_Api.Load(file);   // without it, completion still offers keywords and the script's own names
+        m_Editor.Completer = [this](const std::string& line, int col, bool ask, const std::vector<std::string>& lines) { return m_Api.Complete(line, col, ask, lines); };
+        m_Editor.SignatureHelp = [this](const std::string& line, int col) { return m_Api.SignatureAt(line, col); };
+    }
+    m_Api.Refresh(file);
+}
+
 void ScriptDebuggerWindow::Draw(bool* open, DebugBreak* paused) {
     ImGui::SetNextWindowSize(ImVec2(900, 600), ImGuiCond_FirstUseEver);
-    std::string title = paused ? "Script Debugger (paused)###ScriptDebugger" : "Script Debugger###ScriptDebugger";
+    std::string title = std::string(paused ? "Script Editor (paused)" : "Script Editor") + (IsDirty() ? " *" : "") + "###ScriptDebugger";
+    m_Focused = false;
     if (!ImGui::Begin(title.c_str(), open)) { ImGui::End(); return; }
+    HookApi();
+    CheckDisk();
     DrawToolbar(paused);
+    if (m_DiskChanged) {
+        ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.3f, 1.0f), "%s changed on disk.", m_File.c_str());
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Reload it")) Discard();
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Keep my changes")) m_DiskChanged = false;
+    }
     ImGui::Separator();
     const float sideW = paused ? std::max(ImGui::GetContentRegionAvail().x * 0.4f, 260.0f) : 0.0f;
     ImGui::BeginChild("##source", ImVec2(paused ? -sideW : 0.0f, 0.0f), ImGuiChildFlags_None);
@@ -87,6 +180,7 @@ void ScriptDebuggerWindow::Draw(bool* open, DebugBreak* paused) {
         DrawPausedPanels(*paused);
         ImGui::EndChild();
     }
+    DrawAskModal();
     ImGui::End();
 }
 
@@ -122,8 +216,22 @@ void ScriptDebuggerWindow::DrawToolbar(DebugBreak* paused) {
     if (ImGui::Button("Clear breakpoints")) d.ClearBreakpoints();
     ImGui::EndDisabled();
     ImGui::SameLine();
+    ImGui::BeginDisabled(!IsDirty());
+    if (ImGui::Button("Save")) Save();
+    ImGui::EndDisabled();
+    ImGui::SetItemTooltip("Ctrl+S");
+    ImGui::SameLine();
+    ImGui::Checkbox("Reload on save", &ReloadOnSave);
+    ImGui::SetItemTooltip("While playing, saving a script reloads the scripts (as F5 does)");
+    ImGui::SameLine();
+    ImGui::BeginDisabled(m_File.empty());
+    if (ImGui::Button("External")) Platform::OpenWithSystem(PathOf(m_File));
+    ImGui::EndDisabled();
+    ImGui::SetItemTooltip("Open the script with the program Windows uses for .lua files");
+    ImGui::SameLine();
     ImGui::SetNextItemWidth(std::max(ImGui::GetContentRegionAvail().x, 120.0f));
-    if (ImGui::BeginCombo("##file", m_File.empty() ? "Open a script..." : m_File.c_str(), ImGuiComboFlags_HeightLarge)) {
+    const std::string shown = m_File.empty() ? std::string("Open a script...") : m_File + (IsDirty() ? " *" : "");
+    if (ImGui::BeginCombo("##file", shown.c_str(), ImGuiComboFlags_HeightLarge)) {
         if (ImGui::IsWindowAppearing()) { ListScripts(); m_Filter[0] = 0; ImGui::SetKeyboardFocusHere(); }
         ImGui::InputTextWithHint("##filter", "filter", m_Filter, sizeof m_Filter);
         std::string f = m_Filter;
@@ -154,103 +262,58 @@ void ScriptDebuggerWindow::DrawToolbar(DebugBreak* paused) {
     }
 }
 
+
 void ScriptDebuggerWindow::DrawSource(DebugBreak* paused) {
     ScriptDebugger& d = ScriptDebugger::Get();
     if (m_File.empty()) {
-        ImGui::TextDisabled("Open a script (the list above) and click left of a line to set a breakpoint.");
-        ImGui::TextDisabled("Scripts stop there during Play; the editor waits until you continue.");
+        ImGui::TextDisabled("Open a script (the list above, or double-click one in Assets).");
+        ImGui::TextDisabled("Click left of a line to set a breakpoint: scripts stop there during Play.");
         return;
     }
-    if (m_Lines.empty()) { ImGui::TextDisabled("%s: empty or not found", m_File.c_str()); return; }
     // where the paused frame is in this file
     int current = 0;
     if (paused && m_Frame < (int)paused->Frames.size() && paused->Frames[m_Frame].Source == m_File) current = paused->Frames[m_Frame].Line;
 
-    ImFont* mono = Mono;
-    if (mono) ImGui::PushFont(mono);
-    const float lineH = ImGui::GetTextLineHeightWithSpacing();
-    const float gutter = ImGui::CalcTextSize("00000").x + lineH;
-    if (m_ScrollTo > 0) {
-        ImGui::SetScrollY(std::max(0.0f, (m_ScrollTo - 1) * lineH - ImGui::GetWindowHeight() * 0.4f));
-        m_ScrollTo = 0;
-    }
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    m_HoverLine = 0;
-    ImGuiListClipper clip;
-    clip.Begin((int)m_Lines.size(), lineH);
-    while (clip.Step()) {
-        for (int i = clip.DisplayStart; i < clip.DisplayEnd; i++) {
-            const int line = i + 1;
-            const ImVec2 p = ImGui::GetCursorScreenPos();
-            const float w = ImGui::GetContentRegionAvail().x;
-            ImGui::PushID(line);
-            ImGui::InvisibleButton("##row", ImVec2(std::max(w, 1.0f), lineH));
-            const bool hovered = ImGui::IsItemHovered();
-            if (hovered) m_HoverLine = line;
-            const bool inGutter = ImGui::GetIO().MousePos.x < p.x + gutter;
-            if (ImGui::IsItemClicked(ImGuiMouseButton_Left) && inGutter) d.ToggleBreakpoint(m_File, line);
-            ImGui::PopID();
-            if (line == current) dl->AddRectFilled(p, ImVec2(p.x + w, p.y + lineH), IM_COL32(110, 90, 20, 160));
-            else if (hovered) dl->AddRectFilled(p, ImVec2(p.x + w, p.y + lineH), IM_COL32(255, 255, 255, 14));
-            const bool bp = d.HasBreakpoint(m_File, line);
-            const ImVec2 c(p.x + lineH * 0.5f, p.y + lineH * 0.5f);
-            if (bp) dl->AddCircleFilled(c, lineH * 0.32f, IM_COL32(220, 50, 50, 255));
-            else if (hovered && inGutter) dl->AddCircle(c, lineH * 0.32f, IM_COL32(220, 50, 50, 140));
-            if (line == current) {                   // an arrow at the paused line
-                const float x = p.x + lineH * 0.15f, y = c.y;
-                dl->AddTriangleFilled(ImVec2(x, y - lineH * 0.25f), ImVec2(x + lineH * 0.55f, y), ImVec2(x, y + lineH * 0.25f), IM_COL32(255, 210, 60, 255));
+    CodeEditor::Gutter gutter;
+    gutter.Current = current;
+    gutter.HasBreakpoint = [&](int line) { return d.HasBreakpoint(m_File, line); };
+    gutter.ToggleBreakpoint = [&](int line) { d.ToggleBreakpoint(m_File, line); };
+    m_Focused = m_Editor.Draw("##code", ImVec2(0.0f, 0.0f), gutter, Mono);
+    const bool hovered = ImGui::IsItemHovered() || m_Editor.HoverLine() > 0;
+    if (m_Focused && ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_S, false)) Save();
+    // F9 toggles a breakpoint on the hovered line, else the caret's
+    if ((m_Focused || hovered) && ImGui::IsKeyPressed(ImGuiKey_F9, false))
+        d.ToggleBreakpoint(m_File, m_Editor.HoverLine() > 0 ? m_Editor.HoverLine() : m_Editor.Caret().Line + 1);
+    // while paused, the value of the name under the pointer
+    const std::string& name = m_Editor.HoverWord();
+    if (paused && paused->Evaluate && !name.empty()) {
+        static const char* kKeywords[] = { "local", "function", "end", "if", "then", "else", "elseif", "for", "in", "do",
+            "while", "repeat", "until", "return", "and", "or", "not", "nil", "true", "false", "break", "goto" };
+        const bool keyword = std::any_of(std::begin(kKeywords), std::end(kKeywords), [&](const char* k) { return name == k; });
+        if (!keyword) {
+            static std::string lastName, lastValue;
+            static int lastFrame = -1;
+            static const void* lastBreak = nullptr;
+            if (name != lastName || lastFrame != m_Frame || lastBreak != paused) {
+                bool ok = false;
+                lastValue = paused->Evaluate(m_Frame, name, ok);
+                if (!ok) lastValue.clear();
+                lastName = name; lastFrame = m_Frame; lastBreak = paused;
             }
-            char num[16];
-            std::snprintf(num, sizeof num, "%4d", line);
-            dl->AddText(ImVec2(p.x + lineH, p.y), IM_COL32(120, 125, 135, 255), num);
-            const std::string& text = m_Lines[i];
-            const size_t comment = text.find("--");
-            const ImVec2 tp(p.x + gutter, p.y);
-            if (comment == std::string::npos) dl->AddText(tp, IM_COL32(220, 222, 228, 255), text.c_str());
-            else {
-                dl->AddText(tp, IM_COL32(220, 222, 228, 255), text.c_str(), text.c_str() + comment);
-                const float cx = ImGui::CalcTextSize(text.c_str(), text.c_str() + comment).x;
-                dl->AddText(ImVec2(tp.x + cx, tp.y), IM_COL32(110, 160, 110, 255), text.c_str() + comment);
-            }
+            if (!lastValue.empty()) ImGui::SetTooltip("%s = %s", name.c_str(), lastValue.c_str());
         }
     }
-    clip.End();
-    // F9 toggles a breakpoint on the hovered line
-    if (m_HoverLine && ImGui::IsWindowHovered() && ImGui::IsKeyPressed(ImGuiKey_F9, false)) d.ToggleBreakpoint(m_File, m_HoverLine);
-    // while paused, the value of the word under the pointer
-    if (paused && m_HoverLine && ImGui::IsWindowHovered() && paused->Evaluate) {
-        const std::string& text = m_Lines[m_HoverLine - 1];
-        const float x = ImGui::GetIO().MousePos.x - (ImGui::GetWindowPos().x + ImGui::GetStyle().WindowPadding.x + gutter - ImGui::GetScrollX());
-        if (x > 0.0f) {
-            // the character under the pointer, then the name round it (letters, digits, _ and . for fields)
-            size_t at = 0;
-            while (at < text.size() && ImGui::CalcTextSize(text.c_str(), text.c_str() + at + 1).x < x) at++;
-            auto word = [](char c) { return std::isalnum((unsigned char)c) || c == '_' || c == '.'; };
-            if (at < text.size() && word(text[at]) && !std::isdigit((unsigned char)text[at])) {
-                size_t a = at, b = at;
-                while (a > 0 && word(text[a - 1])) a--;
-                while (b < text.size() && word(text[b])) b++;
-                std::string name = text.substr(a, b - a);
-                while (!name.empty() && name.back() == '.') name.pop_back();
-                static const char* kKeywords[] = { "local", "function", "end", "if", "then", "else", "elseif", "for", "in", "do",
-                    "while", "repeat", "until", "return", "and", "or", "not", "nil", "true", "false", "break", "goto" };
-                const bool keyword = std::any_of(std::begin(kKeywords), std::end(kKeywords), [&](const char* k) { return name == k; });
-                if (!name.empty() && !keyword && !std::isdigit((unsigned char)name[0])) {
-                    static std::string lastName, lastValue;
-                    static int lastFrame = -1;
-                    static const void* lastBreak = nullptr;
-                    if (name != lastName || lastFrame != m_Frame || lastBreak != paused) {
-                        bool ok = false;
-                        lastValue = paused->Evaluate(m_Frame, name, ok);
-                        if (!ok) lastValue.clear();
-                        lastName = name; lastFrame = m_Frame; lastBreak = paused;
-                    }
-                    if (!lastValue.empty()) ImGui::SetTooltip("%s = %s", name.c_str(), lastValue.c_str());
-                }
-            }
+    // otherwise what the engine's API says about it (scene.spawn, self.position ...)
+    else if (!name.empty() && !m_Editor.CompletionOpen()) {
+        const std::string text = m_Api.HoverText(name);
+        if (!text.empty()) {
+            ImGui::BeginTooltip();
+            ImGui::PushTextWrapPos(ImGui::GetFontSize() * 40.0f);
+            ImGui::TextUnformatted(text.c_str());
+            ImGui::PopTextWrapPos();
+            ImGui::EndTooltip();
         }
     }
-    if (mono) ImGui::PopFont();
 }
 
 void ScriptDebuggerWindow::DrawVars(DebugBreak& b, const std::vector<DebugVar>& vars, int depth) {

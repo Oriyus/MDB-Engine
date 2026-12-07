@@ -91,6 +91,11 @@ namespace Engine {
         float Restitution = 0.2f;        // bounciness
         glm::vec3 InitialVelocity{ 0.0f };   // used once when the body is created (e.g. thrown balls)
         bool IsTrigger = false;          // sensor: reports overlaps (on_trigger_enter/exit) but doesn't collide
+        // A trigger always reports dynamic bodies (and characters); these add kinematic bodies (platforms, doors, other
+        // kinematic movers) and static ones (level geometry: a trigger moved into a wall). Off by default: a trigger
+        // lying on the floor would otherwise report the floor.
+        bool DetectKinematic = false;
+        bool DetectStatic = false;
         // Dynamic only: physics never turns it (contacts and forces only move it). For characters: a pushed box would
         // tip over. Scripts can still turn it by setting its rotation.
         bool LockRotation = false;

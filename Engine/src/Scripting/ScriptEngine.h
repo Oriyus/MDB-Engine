@@ -261,7 +261,9 @@ namespace Engine {
     //                                         (never saved); an unknown key or a wrong type is an error
     //   e:add_body{ type="dynamic"|"static"|"kinematic", shape="box"|"sphere"|"capsule"|"convex"|"mesh"|"none", size=number|vec3,
     //               center=vec3, mass, friction, bounciness, trigger=bool, velocity=vec3,
-    //               lock_rotation=bool (dynamic: physics never turns it; characters) }
+    //               lock_rotation=bool (dynamic: physics never turns it; characters),
+    //               detect_kinematic=bool, detect_static=bool (a trigger: also report kinematic / static bodies; a trigger
+    //               always reports dynamic bodies and characters) }
     //   e:add_collider{ shape="box"|"sphere"|"capsule"|"convex"|"mesh", size, center }   an extra shape for the
     //               rigid body above this entity (compound collider). Capsule size = vec3(diameter, height, 0)
     //   e:add_light{ color=vec3, intensity, shadows, range, radius, contact_shadows, shape, width, height, spot_angle, spot_blend, cookie, cookie_columns, cookie_rows,

@@ -27,4 +27,11 @@ namespace Projects {
     void AddRecent(const std::string& root);   // to the front (at most 10 are kept)
     void RemoveRecent(const std::string& root);
 
+    // Lua IntelliSense for editors with the Lua language server (VS Code's "Lua" extension, ...): writes
+    // <project>/.luarc.json pointing at EngineAssets/Scripts/Types (the API definitions, Tools/generate_lua_api.ps1) and
+    // EngineAssets/Scripts/Lib, plus .vscode/extensions.json recommending the extension. Paths are relative for the
+    // Examples project (it lives in the engine's tree), absolute otherwise. An existing file is kept unless force.
+    // Returns the .luarc.json path ("" on failure).
+    std::string WriteLuaConfig(const Engine::Project& project, bool force);
+
 } // namespace Projects

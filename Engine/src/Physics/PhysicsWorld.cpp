@@ -174,6 +174,21 @@ namespace Engine {
                 const JPH::CollideShapeResult&) override {
                 if (!Excluded.empty() && Excluded.count(PairOf(b1.GetID(), b2.GetID())))
                     return JPH::ValidateResult::RejectAllContactsForThisBodyPair;
+                // Triggers (sensors) report dynamic bodies and characters' inner bodies (kinematic, layer 2). Jolt pairs any
+                // kinematic body with a sensor, and a trigger that detects static bodies sees static ones too
+                // (CollideKinematicVsNonDynamic): keep only the kinds the trigger asked for (its user data: kTriggerData |
+                // 1 kinematic | 2 static; plain triggers have neither). Two triggers never report each other.
+                if (b1.IsSensor() && b2.IsSensor()) return JPH::ValidateResult::RejectAllContactsForThisBodyPair;
+                if (b1.IsSensor() || b2.IsSensor()) {
+                    const JPH::Body& sensor = b1.IsSensor() ? b1 : b2;
+                    const JPH::Body& other = b1.IsSensor() ? b2 : b1;
+                    if (!other.IsDynamic() && other.GetObjectLayer() != 2) {
+                        const JPH::uint64 data = sensor.GetUserData();
+                        const JPH::uint64 mask = (data & ~JPH::uint64(0xFF)) == 0x100 ? (data & 3) : 0;
+                        const JPH::uint64 want = other.IsStatic() ? 2 : 1;   // kTriggerStatic : kTriggerKinematic
+                        if (!(mask & want)) return JPH::ValidateResult::RejectAllContactsForThisBodyPair;
+                    }
+                }
                 return JPH::ValidateResult::AcceptAllContactsForThisBodyPair;
             }
 
@@ -192,6 +207,8 @@ namespace Engine {
 
         // Body user data of a RigidBody marked NavObstacle: staticOnly queries (the navigation bake, sight, cover) see it
         constexpr JPH::uint64 kNavObstacleData = 1;
+        // A trigger's user data: kTriggerData + what else it detects (kTriggerKinematic, kTriggerStatic)
+        constexpr JPH::uint64 kTriggerData = 0x100, kTriggerKinematic = 1, kTriggerStatic = 2;
 
         // The bodies of one entity a query skips (its body, a character's inner body, its ragdoll parts)
         using IgnoreList = std::vector<JPH::BodyID>;
@@ -1689,6 +1706,11 @@ namespace Engine {
             bs.mRestitution = rb.Restitution;
             bs.mIsSensor = rb.IsTrigger;
             if (rb.NavObstacle && !rb.IsTrigger && type != BodyType::Static) bs.mUserData = kNavObstacleData;
+            if (rb.IsTrigger && (rb.DetectKinematic || rb.DetectStatic)) {
+                bs.mCollideKinematicVsNonDynamic = true;
+                bs.mAllowSleeping = false;   // static bodies never look for pairs: a sleeping trigger would miss them
+                bs.mUserData = kTriggerData | (rb.DetectKinematic ? kTriggerKinematic : 0) | (rb.DetectStatic ? kTriggerStatic : 0);
+            }
             if (motion == JPH::EMotionType::Dynamic) {
                 bs.mOverrideMassProperties = JPH::EOverrideMassProperties::CalculateInertia;
                 bs.mMassPropertiesOverride.mMass = std::max(rb.Mass, 0.001f);

@@ -38,11 +38,15 @@ namespace {
     const char* kScriptTemplate =
         "-- %s\n"
         "-- Runs during Play on the entity it is attached to (Inspector > Script, or drag it onto the entity).\n"
-        "-- The full API is listed in Engine/src/Scripting/ScriptEngine.h.\n"
+        "-- The full API is listed in Engine/src/Scripting/ScriptEngine.h (and completes in editors with the Lua\n"
+        "-- language server: Help > Set Up Lua IntelliSense).\n"
         "\n"
+        "---@param self Entity\n"
         "function on_create(self)\n"
         "end\n"
         "\n"
+        "---@param self Entity\n"
+        "---@param dt number seconds since the last frame\n"
         "function on_update(self, dt)\n"
         "end\n";
 
@@ -480,6 +484,7 @@ void AssetBrowser::HandleItem(const Entry& e) {
         case Kind::BehaviorTree: m_Actions.push_back({ Action::OpenBehaviorTree, e.Path }); break;
         case Kind::Material: m_Actions.push_back({ Action::OpenMaterial, e.Path }); break;
         case Kind::ShaderGraph: m_Actions.push_back({ Action::OpenShaderGraph, e.Path }); break;
+        case Kind::Script: m_Actions.push_back({ Action::OpenScript, e.Path }); break;   // the Script Editor (Open with System: the external one)
         default: m_Actions.push_back({ Action::OpenExternal, e.Path }); break;
         }
     };
@@ -503,7 +508,7 @@ void AssetBrowser::HandleItem(const Entry& e) {
         const char* openLabel = e.Type == Kind::Folder ? "Open" : e.Type == Kind::Scene ? "Open Scene"
             : e.Type == Kind::Model ? "Place in Scene" : e.Type == Kind::Prefab ? "Open Prefab" : e.Type == Kind::Sound ? "Play"
             : e.Type == Kind::Environment ? "Use as Sky" : e.Type == Kind::Dialogue ? "Edit Dialogue"
-            : e.Type == Kind::Material ? "Edit Material" : e.Type == Kind::ShaderGraph ? "Edit Shader Graph" : "Open";
+            : e.Type == Kind::Material ? "Edit Material" : e.Type == Kind::ShaderGraph ? "Edit Shader Graph" : e.Type == Kind::Script ? "Edit Script" : "Open";
         if (ImGui::MenuItem(openLabel)) open();
         if (e.Type == Kind::Prefab && ImGui::MenuItem("Place in Scene")) m_Actions.push_back({ Action::Place, e.Path });
         if (e.Type == Kind::ShaderGraph && ImGui::MenuItem("New Material from Graph")) {

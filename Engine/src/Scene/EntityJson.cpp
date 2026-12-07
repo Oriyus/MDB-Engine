@@ -109,6 +109,8 @@ namespace Engine {
                                { "trigger", rb.IsTrigger } };
             if (rb.LockRotation) j["rigidBody"]["lockRotation"] = true;     // only when set (no new prefab overrides)
             if (rb.NavObstacle) j["rigidBody"]["navObstacle"] = true;
+            if (rb.IsTrigger && rb.DetectKinematic) j["rigidBody"]["detectKinematic"] = true;
+            if (rb.IsTrigger && rb.DetectStatic) j["rigidBody"]["detectStatic"] = true;
             if (rb.Buoyancy != RigidBodyComponent{}.Buoyancy) j["rigidBody"]["buoyancy"] = rb.Buoyancy;
         }
         if (e.Has<CharacterControllerComponent>()) {
@@ -665,6 +667,8 @@ namespace Engine {
             rb.IsTrigger = jr.value("trigger", false);
             rb.LockRotation = jr.value("lockRotation", false);
             rb.NavObstacle = jr.value("navObstacle", false);
+            rb.DetectKinematic = jr.value("detectKinematic", false);
+            rb.DetectStatic = jr.value("detectStatic", false);
             rb.Buoyancy = std::max(jr.value("buoyancy", rb.Buoyancy), 0.0f);
             e.Add<RigidBodyComponent>(rb);
         }
