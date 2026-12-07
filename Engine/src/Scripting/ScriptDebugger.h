@@ -36,6 +36,19 @@ namespace Engine {
 
     enum class DebugAction { Continue, StepOver, StepInto, StepOut, Stop };
 
+    // What a breakpoint does when its line runs (all optional: the default just breaks)
+    enum class HitMode { Off, Equal, AtLeast, Every };   // break on hit N only / from hit N on / every Nth hit
+    struct BreakpointSettings {
+        std::string Condition;     // a Lua expression in the function's scope: only a true value counts as a hit
+        HitMode Mode = HitMode::Off;
+        int HitCount = 0;
+        std::string Log;           // a logpoint: writes this to the Console instead of breaking; {expr} parts are
+                                   // worked out in the function's scope ("hp = {self.hp}")
+        bool Enabled = true;       // off: kept, ignored
+        bool operator==(const BreakpointSettings&) const = default;
+    };
+    struct LogpointLine { std::string Source; int Line = 0; std::string Text; };
+
     // Valid only while the handler runs. Frames[0] is the innermost Lua function.
     struct DebugBreak {
         std::string Reason;          // "breakpoint", "step", "pause", "break" (debugger.break_here), "error"
@@ -62,6 +75,12 @@ namespace Engine {
         bool HasBreakpoint(const std::string& source, int line) const;
         void ToggleBreakpoint(const std::string& source, int line) { SetBreakpoint(source, line, !HasBreakpoint(source, line)); }
         const std::set<std::pair<std::string, int>>& Breakpoints() const { return m_Breakpoints; }
+        // Settings of a breakpoint (made if missing); Settings() = null if there is none
+        void SetBreakpointSettings(const std::string& source, int line, const BreakpointSettings& s);
+        const BreakpointSettings* Settings(const std::string& source, int line) const;
+        int BreakpointHits(const std::string& source, int line) const;   // times its condition held (since Attach)
+        // The last logpoint messages (at most 200), oldest first
+        const std::vector<LogpointLine>& LogpointLines() const { return m_LogLines; }
         void ClearBreakpoints();
 
         void SetBreakOnError(bool on) { m_BreakOnError = on; }
@@ -93,6 +112,9 @@ namespace Engine {
         std::string m_AssetDir, m_EngineDir;
         std::set<std::pair<std::string, int>> m_Breakpoints;
         std::vector<int> m_LineCount;          // breakpoints per line number (the hook's quick filter)
+        std::map<std::pair<std::string, int>, BreakpointSettings> m_Settings;   // only breakpoints that have some
+        std::map<std::pair<std::string, int>, int> m_BreakpointHits;
+        std::vector<LogpointLine> m_LogLines;
         bool m_BreakOnError = false;
         bool m_Enabled = true;
         bool m_InBreak = false;

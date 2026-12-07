@@ -162,6 +162,7 @@ void ScriptDebuggerWindow::Draw(bool* open, DebugBreak* paused) {
     HookApi();
     CheckDisk();
     DrawToolbar(paused);
+    DrawBreakpointPopup();
     if (m_DiskChanged) {
         ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.3f, 1.0f), "%s changed on disk.", m_File.c_str());
         ImGui::SameLine();
@@ -254,7 +255,19 @@ void ScriptDebuggerWindow::DrawToolbar(DebugBreak* paused) {
             ImGui::PushID((src + std::to_string(line)).c_str());
             if (ImGui::SmallButton("x")) drop = { src, line };
             ImGui::SameLine();
-            if (ImGui::Selectable((src + ":" + std::to_string(line)).c_str())) OpenFile(src, line);
+            const BreakpointSettings* s = d.Settings(src, line);
+            if (s) {
+                bool on = s->Enabled;
+                if (ImGui::Checkbox("##on", &on)) { BreakpointSettings c = *s; c.Enabled = on; d.SetBreakpointSettings(src, line, c); }
+                ImGui::SetItemTooltip("Enabled (off: kept, ignored)");
+                ImGui::SameLine();
+            }
+            if (ImGui::Selectable((src + ":" + std::to_string(line) + "  " + Describe(src, line)).c_str())) OpenFile(src, line);
+            if (ImGui::BeginPopupContextItem()) {
+                if (ImGui::MenuItem("Edit...")) BeginEditBreakpoint(src, line);
+                if (ImGui::MenuItem("Remove")) drop = { src, line };
+                ImGui::EndPopup();
+            }
             ImGui::PopID();
         }
         if (drop.second) d.SetBreakpoint(drop.first, drop.second, false);
@@ -278,7 +291,16 @@ void ScriptDebuggerWindow::DrawSource(DebugBreak* paused) {
     gutter.Current = current;
     gutter.HasBreakpoint = [&](int line) { return d.HasBreakpoint(m_File, line); };
     gutter.ToggleBreakpoint = [&](int line) { d.ToggleBreakpoint(m_File, line); };
+    gutter.BreakpointKind = [&](int line) {
+        const BreakpointSettings* s = d.Settings(m_File, line);
+        if (!s) return 0;
+        if (!s->Enabled) return 4;
+        if (!s->Log.empty()) return 3;
+        return (!s->Condition.empty() || s->Mode != HitMode::Off) ? 2 : 1;
+    };
+    gutter.EditBreakpoint = [&](int line) { BeginEditBreakpoint(m_File, line); };
     m_Focused = m_Editor.Draw("##code", ImVec2(0.0f, 0.0f), gutter, Mono);
+
     const bool hovered = ImGui::IsItemHovered() || m_Editor.HoverLine() > 0;
     if (m_Focused && ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_S, false)) Save();
     // F9 toggles a breakpoint on the hovered line, else the caret's
@@ -413,4 +435,86 @@ void ScriptDebuggerWindow::DrawPausedPanels(DebugBreak& b) {
             Refresh(b);                                  // it may have changed something
         }
     }
+}
+
+// ---------------------------------------------------------------- breakpoint settings
+
+std::string ScriptDebuggerWindow::Describe(const std::string& source, int line) {
+    const BreakpointSettings* s = ScriptDebugger::Get().Settings(source, line);
+    if (!s) return std::string();
+    std::string t;
+    if (!s->Condition.empty()) t += "if " + s->Condition;
+    if (s->Mode != HitMode::Off) {
+        if (!t.empty()) t += ", ";
+        t += (s->Mode == HitMode::Equal ? "hit " : s->Mode == HitMode::AtLeast ? "hit >= " : "every ") + std::to_string(s->HitCount)
+           + (s->Mode == HitMode::Every ? "th hit" : "");
+    }
+    if (!s->Log.empty()) { if (!t.empty()) t += ", "; t += "log \"" + s->Log + "\""; }
+    if (!s->Enabled) t += t.empty() ? "(off)" : " (off)";
+    const int hits = ScriptDebugger::Get().BreakpointHits(source, line);
+    if (hits > 0) t += "  [" + std::to_string(hits) + (hits == 1 ? " hit]" : " hits]");
+    return t;
+}
+
+void ScriptDebuggerWindow::BeginEditBreakpoint(const std::string& source, int line) {
+    ScriptDebugger& d = ScriptDebugger::Get();
+    const BreakpointSettings* s = d.Settings(source, line);
+    const BreakpointSettings plain;
+    if (!s) s = &plain;
+    m_BpSource = source;
+    m_BpLine = line;
+    std::snprintf(m_BpCondition, sizeof m_BpCondition, "%s", s->Condition.c_str());
+    std::snprintf(m_BpLog, sizeof m_BpLog, "%s", s->Log.c_str());
+    m_BpMode = (int)s->Mode;
+    m_BpCount = std::max(1, s->HitCount);
+    m_BpEnabled = s->Enabled;
+    m_BpOpen = true;
+}
+
+void ScriptDebuggerWindow::DrawBreakpointPopup() {
+    if (m_BpOpen) { ImGui::OpenPopup("Breakpoint##settings"); m_BpOpen = false; m_BpFocus = true; }
+    if (!ImGui::BeginPopup("Breakpoint##settings")) return;
+    ScriptDebugger& d = ScriptDebugger::Get();
+    const bool exists = d.Settings(m_BpSource, m_BpLine) != nullptr;
+    ImGui::Text("Breakpoint at %s:%d", m_BpSource.c_str(), m_BpLine);
+    ImGui::TextDisabled("hit %d time(s) this Play", d.BreakpointHits(m_BpSource, m_BpLine));
+    ImGui::Separator();
+    ImGui::Checkbox("Enabled", &m_BpEnabled);
+    ImGui::SetNextItemWidth(380.0f);
+    if (m_BpFocus) { ImGui::SetKeyboardFocusHere(); m_BpFocus = false; }
+    bool apply = ImGui::InputTextWithHint("Condition", "a Lua expression: self.hp < 10", m_BpCondition, sizeof m_BpCondition, ImGuiInputTextFlags_EnterReturnsTrue);
+    ImGui::SetItemTooltip("Breaks only when this is true, worked out in the function's scope (locals, upvalues, self, globals).\n"
+                          "An expression that fails breaks, with its error shown.");
+    const char* modes[] = { "Every time", "On hit N only", "From hit N on", "Every Nth hit" };
+    ImGui::SetNextItemWidth(180.0f);
+    ImGui::Combo("##mode", &m_BpMode, modes, 4);
+    if (m_BpMode != 0) {
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(110.0f);
+        ImGui::InputInt("N", &m_BpCount);
+        m_BpCount = std::max(1, m_BpCount);
+    }
+    ImGui::SetNextItemWidth(380.0f);
+    apply |= ImGui::InputTextWithHint("Log message", "a logpoint: hp = {self.hp} (doesn't stop)", m_BpLog, sizeof m_BpLog, ImGuiInputTextFlags_EnterReturnsTrue);
+    ImGui::SetItemTooltip("Writes this to the Console instead of stopping: {expr} parts are worked out in the\n"
+                          "function's scope ({{ and }} for braces). Empty: it breaks.");
+    ImGui::Separator();
+    apply |= ImGui::Button(exists ? "Apply" : "Add", ImVec2(90, 0));
+    if (apply) {
+        BreakpointSettings s;
+        s.Condition = m_BpCondition;
+        s.Log = m_BpLog;
+        s.Mode = (HitMode)m_BpMode;
+        s.HitCount = m_BpMode != 0 ? m_BpCount : 0;
+        s.Enabled = m_BpEnabled;
+        d.SetBreakpointSettings(m_BpSource, m_BpLine, s);
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!exists);
+    if (ImGui::Button("Remove", ImVec2(90, 0))) { d.SetBreakpoint(m_BpSource, m_BpLine, false); ImGui::CloseCurrentPopup(); }
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    if (ImGui::Button("Cancel", ImVec2(90, 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
 }

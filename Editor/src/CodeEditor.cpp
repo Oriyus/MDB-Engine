@@ -740,8 +740,10 @@ void CodeEditor::HandleMouse(const ImVec2& origin, float gutterW, float lineH, c
         }
     }
 
+    if (hovered && inGutter && ImGui::IsMouseClicked(ImGuiMouseButton_Right) && gutter.EditBreakpoint) { gutter.EditBreakpoint(line + 1); return; }
     if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
         if (inGutter) { if (gutter.ToggleBreakpoint) gutter.ToggleBreakpoint(line + 1); return; }
+
         m_BlinkStart = ImGui::GetTime();
         m_WantX = -1.0f;
         m_LastEditKind = 0;
@@ -909,7 +911,16 @@ bool CodeEditor::Draw(const char* id, ImVec2 size, const Gutter& gutter, ImFont*
         const float y = origin.y + i * lineH;
         const ImVec2 c(winPos.x + lineH * 0.5f, y + lineH * 0.5f);
         const bool hoverGutter = m_HoverLine == line && ImGui::GetIO().MousePos.x < winPos.x + gutterW;
-        if (gutter.HasBreakpoint && gutter.HasBreakpoint(line)) dl->AddCircleFilled(c, lineH * 0.32f, IM_COL32(220, 50, 50, 255));
+        const int kind = gutter.HasBreakpoint && gutter.HasBreakpoint(line) ? (gutter.BreakpointKind ? gutter.BreakpointKind(line) : 1) : 0;
+        const float br = lineH * 0.32f;
+        if (kind == 1) dl->AddCircleFilled(c, br, IM_COL32(220, 50, 50, 255));
+        else if (kind == 2) {   // a condition or hit count: a dot with an equals sign
+            dl->AddCircleFilled(c, br, IM_COL32(220, 50, 50, 255));
+            dl->AddLine(ImVec2(c.x - br * 0.5f, c.y - br * 0.25f), ImVec2(c.x + br * 0.5f, c.y - br * 0.25f), IM_COL32(255, 255, 255, 255), 1.5f);
+            dl->AddLine(ImVec2(c.x - br * 0.5f, c.y + br * 0.3f), ImVec2(c.x + br * 0.5f, c.y + br * 0.3f), IM_COL32(255, 255, 255, 255), 1.5f);
+        }
+        else if (kind == 3) dl->AddQuadFilled(ImVec2(c.x, c.y - br * 1.15f), ImVec2(c.x + br * 1.15f, c.y), ImVec2(c.x, c.y + br * 1.15f), ImVec2(c.x - br * 1.15f, c.y), IM_COL32(220, 50, 50, 255));   // a logpoint: a diamond
+        else if (kind == 4) dl->AddCircle(c, br, IM_COL32(150, 150, 155, 255), 0, 1.5f);   // off: a grey ring
         else if (hoverGutter) dl->AddCircle(c, lineH * 0.32f, IM_COL32(220, 50, 50, 140));
         if (line == gutter.Current) {
             const float ax = winPos.x + lineH * 0.15f;

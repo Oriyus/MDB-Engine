@@ -22,6 +22,10 @@ public:
     struct Gutter {
         std::function<bool(int)> HasBreakpoint;
         std::function<void(int)> ToggleBreakpoint;
+        // optional: how a breakpoint looks (1 plain, 2 with a condition / hit count, 3 a logpoint, 4 off) and a right-click
+        // on the gutter (edit the line's breakpoint)
+        std::function<int(int)> BreakpointKind;
+        std::function<void(int)> EditBreakpoint;
         int Current = 0;                         // the paused line (an arrow and a band), 0 = none
     };
     // Colours of the token kinds (the scheme)

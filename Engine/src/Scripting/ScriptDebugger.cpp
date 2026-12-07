@@ -138,16 +138,167 @@ namespace Engine {
             return out;
         }
 
+
+        // Pushes a read-only scope of a frame: its upvalues then locals, other names read from the function's _ENV
+        // (conditions and logpoint messages; nothing written back)
+        void PushScope(lua_State* L, lua_Debug* ar) {
+            lua_getinfo(L, "f", ar);
+            const int fn = lua_gettop(L);
+            lua_newtable(L);
+            const int scope = fn + 1;
+            int envUp = 0;
+            for (int i = 1;; i++) {
+                const char* name = lua_getupvalue(L, fn, i);
+                if (!name) break;
+                if (std::strcmp(name, "_ENV") == 0) { envUp = i; lua_pop(L, 1); continue; }
+                if (name[0]) lua_setfield(L, scope, name);
+                else lua_pop(L, 1);
+            }
+            for (const auto& [name, n] : LocalNames(L, ar)) { lua_getlocal(L, ar, n); lua_setfield(L, scope, name.c_str()); }
+            lua_newtable(L);
+            if (envUp) lua_getupvalue(L, fn, envUp); else lua_pushglobaltable(L);
+            lua_setfield(L, -2, "__index");
+            lua_setmetatable(L, scope);
+            lua_remove(L, fn);
+        }
+
+        // "return <expr>" with _ENV = the scope at `scope`: true + its value pushed, or false + the error
+        bool EvalExpr(lua_State* L, int scope, const std::string& expr, std::string& err) {
+            const std::string chunk = "return " + expr;
+            if (luaL_loadbuffer(L, chunk.data(), chunk.size(), "=breakpoint") != LUA_OK || (lua_pushvalue(L, scope), lua_setupvalue(L, -2, 1), lua_pcall(L, 0, 1, 0) != LUA_OK)) {
+                err = lua_tostring(L, -1) ? lua_tostring(L, -1) : "error";
+                lua_pop(L, 1);
+                return false;
+            }
+            return true;
+        }
+
+        // The value on top as text (removed): strings as they are, others through tostring
+        std::string PopText(lua_State* L) {
+            std::string s;
+            if (lua_type(L, -1) == LUA_TSTRING) s = lua_tostring(L, -1);
+            else {
+                lua_pushcfunction(L, SafeToString);
+                lua_pushvalue(L, -2);
+                if (lua_pcall(L, 1, 1, 0) == LUA_OK && lua_tostring(L, -1)) s = lua_tostring(L, -1);
+                else s = "?";
+                lua_pop(L, 1);
+            }
+            lua_pop(L, 1);
+            return s;
+        }
+
+        // A logpoint message: {expr} parts worked out in the frame's scope ({{ and }} are braces)
+        std::string Interpolate(lua_State* L, lua_Debug* ar, const std::string& msg) {
+            const int top = lua_gettop(L);
+            PushScope(L, ar);
+            const int scope = top + 1;
+            std::string out;
+            for (size_t i = 0; i < msg.size(); i++) {
+                const char c = msg[i];
+                if ((c == '{' || c == '}') && i + 1 < msg.size() && msg[i + 1] == c) { out += c; i++; continue; }
+                if (c != '{') { out += c; continue; }
+                int depth = 1;
+                size_t j = i + 1;
+                for (; j < msg.size(); j++) { if (msg[j] == '{') depth++; else if (msg[j] == '}' && --depth == 0) break; }
+                if (j >= msg.size()) { out += msg.substr(i); break; }
+                std::string err;
+                if (EvalExpr(L, scope, msg.substr(i + 1, j - i - 1), err)) out += PopText(L);
+                else out += "{error: " + err + "}";
+                i = j;
+            }
+            lua_settop(L, top);
+            return out;
+        }
         // ---- the `debugger` Lua table
         ScriptDebugger& D() { return ScriptDebugger::Get(); }
 
+        const char* ModeName(HitMode m) { return m == HitMode::Equal ? "==" : m == HitMode::AtLeast ? ">=" : m == HitMode::Every ? "%" : ""; }
+
+        // Fields of a breakpoint into the table on top
+        void PushSettingsFields(lua_State* L, const std::string& src, int line) {
+            const BreakpointSettings* s = D().Settings(src, line);
+            lua_pushlstring(L, src.data(), src.size()); lua_setfield(L, -2, "source");
+            lua_pushinteger(L, line); lua_setfield(L, -2, "line");
+            if (!s) return;
+            if (!s->Condition.empty()) { lua_pushstring(L, s->Condition.c_str()); lua_setfield(L, -2, "condition"); }
+            if (s->Mode != HitMode::Off) {
+                lua_pushinteger(L, s->HitCount); lua_setfield(L, -2, "hit_count");
+                lua_pushstring(L, ModeName(s->Mode)); lua_setfield(L, -2, "hit_mode");
+            }
+            if (!s->Log.empty()) { lua_pushstring(L, s->Log.c_str()); lua_setfield(L, -2, "log"); }
+            lua_pushboolean(L, s->Enabled); lua_setfield(L, -2, "enabled");
+            lua_pushinteger(L, D().BreakpointHits(src, line)); lua_setfield(L, -2, "hits");
+        }
+
+        // set_breakpoint(source, line [, on | { condition, hit_count, hit_mode = "==" | ">=" | "%", log, enabled }])
         int L_SetBreakpoint(lua_State* L) {
             const char* src = luaL_checkstring(L, 1);
             const lua_Integer line = luaL_checkinteger(L, 2);
-            const bool on = lua_isnone(L, 3) || lua_toboolean(L, 3);
             if (line < 1) return luaL_error(L, "debugger.set_breakpoint: line %d", (int)line);
-            D().SetBreakpoint(src, (int)line, on);
+            if (!lua_istable(L, 3)) {
+                const bool on = lua_isnone(L, 3) || lua_toboolean(L, 3);
+                D().SetBreakpoint(src, (int)line, on);
+                return 0;
+            }
+            // read and check everything before any C++ object exists (a Lua error is a longjmp)
+            static const char* keys[] = { "condition", "hit_count", "hit_mode", "log", "enabled" };
+            lua_pushnil(L);
+            while (lua_next(L, 3)) {
+                lua_pop(L, 1);
+                const char* k = lua_type(L, -1) == LUA_TSTRING ? lua_tostring(L, -1) : nullptr;
+                if (!k || std::none_of(std::begin(keys), std::end(keys), [&](const char* x) { return std::strcmp(x, k) == 0; }))
+                    return luaL_error(L, "debugger.set_breakpoint: unknown option '%s' (condition, hit_count, hit_mode, log, enabled)", k ? k : "?");
+            }
+            lua_getfield(L, 3, "condition");
+            lua_getfield(L, 3, "hit_count");
+            lua_getfield(L, 3, "hit_mode");
+            lua_getfield(L, 3, "log");
+            lua_getfield(L, 3, "enabled");
+            const char* cond = luaL_optstring(L, -5, "");
+            const lua_Integer count = luaL_optinteger(L, -4, 0);
+            const char* mode = luaL_optstring(L, -3, "");
+            const char* log = luaL_optstring(L, -2, "");
+            const bool enabled = lua_isnil(L, -1) || lua_toboolean(L, -1);
+            HitMode m = HitMode::Off;
+            if (std::strcmp(mode, "==") == 0) m = HitMode::Equal;
+            else if (std::strcmp(mode, ">=") == 0) m = HitMode::AtLeast;
+            else if (std::strcmp(mode, "%") == 0) m = HitMode::Every;
+            else if (mode[0]) return luaL_error(L, "debugger.set_breakpoint: hit_mode '%s' (\"==\", \">=\" or \"%%\")", mode);
+            if (m == HitMode::Off && count > 0) m = HitMode::Equal;   // a count alone: break on that hit
+            if (m != HitMode::Off && count < 1) return luaL_error(L, "debugger.set_breakpoint: hit_count must be 1 or more");
+            {
+                BreakpointSettings s;
+                s.Condition = cond;
+                s.Mode = m;
+                s.HitCount = (int)count;
+                s.Log = log;
+                s.Enabled = enabled;
+                D().SetBreakpointSettings(src, (int)line, s);
+            }
             return 0;
+        }
+        // breakpoint(source, line) -> { source, line, condition, hit_count, hit_mode, log, enabled, hits } or nil
+        int L_Breakpoint(lua_State* L) {
+            const char* src = luaL_checkstring(L, 1);
+            const lua_Integer line = luaL_checkinteger(L, 2);
+            if (!D().Settings(src, (int)line)) { lua_pushnil(L); return 1; }
+            lua_createtable(L, 0, 8);
+            PushSettingsFields(L, src, (int)line);
+            return 1;
+        }
+        // logpoints() -> { { source, line, text }... } the last messages, oldest first
+        int L_Logpoints(lua_State* L) {
+            const auto& lines = D().LogpointLines();
+            lua_createtable(L, (int)lines.size(), 0);
+            for (size_t i = 0; i < lines.size(); i++) {
+                lua_createtable(L, 0, 3);
+                lua_pushstring(L, lines[i].Source.c_str()); lua_setfield(L, -2, "source");
+                lua_pushinteger(L, lines[i].Line); lua_setfield(L, -2, "line");
+                lua_pushstring(L, lines[i].Text.c_str()); lua_setfield(L, -2, "text");
+                lua_rawseti(L, -2, (lua_Integer)i + 1);
+            }
+            return 1;
         }
         int L_HasBreakpoint(lua_State* L) {
             const char* src = luaL_checkstring(L, 1);
@@ -159,9 +310,8 @@ namespace Engine {
             lua_createtable(L, (int)D().Breakpoints().size(), 0);
             int i = 1;
             for (const auto& [src, line] : D().Breakpoints()) {
-                lua_createtable(L, 0, 2);
-                lua_pushlstring(L, src.data(), src.size()); lua_setfield(L, -2, "source");
-                lua_pushinteger(L, line); lua_setfield(L, -2, "line");
+                lua_createtable(L, 0, 8);
+                PushSettingsFields(L, src, line);
                 lua_rawseti(L, -2, i++);
             }
             return 1;
@@ -257,6 +407,8 @@ namespace Engine {
         m_EngineDir = norm(engineDir);
         m_Names.clear();
         m_Hits = 0;
+        m_BreakpointHits.clear();   // hit counts are per Play
+        m_LogLines.clear();
         m_Step = DebugAction::Continue;
         m_PauseAsked = false;
         m_InBreak = false;
@@ -266,6 +418,7 @@ namespace Engine {
             { "set_breakpoint", L_SetBreakpoint }, { "has_breakpoint", L_HasBreakpoint }, { "breakpoints", L_Breakpoints },
             { "clear_breakpoints", L_ClearBreakpoints }, { "break_on_error", L_BreakOnError }, { "pause", L_Pause },
             { "hits", L_Hits }, { "set_handler", L_SetHandler }, { "break_here", L_BreakHere }, { "source", L_Source },
+            { "breakpoint", L_Breakpoint }, { "logpoints", L_Logpoints },
             { nullptr, nullptr } };
         luaL_newlib(L, lib);
         lua_setglobal(L, "debugger");
@@ -319,7 +472,7 @@ namespace Engine {
         const auto key = std::make_pair(source, line);
         if (on == (m_Breakpoints.count(key) != 0)) return;
         if (on) m_Breakpoints.insert(key);
-        else m_Breakpoints.erase(key);
+        else { m_Breakpoints.erase(key); m_Settings.erase(key); m_BreakpointHits.erase(key); }
         m_LineCount.clear();
         for (const auto& [s, l] : m_Breakpoints) {
             if ((int)m_LineCount.size() <= l) m_LineCount.resize(l + 1, 0);
@@ -334,6 +487,8 @@ namespace Engine {
 
     void ScriptDebugger::ClearBreakpoints() {
         m_Breakpoints.clear();
+        m_Settings.clear();
+        m_BreakpointHits.clear();
         m_LineCount.clear();
         UpdateHook();
     }
@@ -370,7 +525,58 @@ namespace Engine {
         lua_Debug ar;
         if (!lua_getstack(L, 0, &ar)) return;
         lua_getinfo(L, "S", &ar);
-        if (m_Breakpoints.count({ SourceName(ar.source), line })) Break(L, "breakpoint");
+        const auto key = std::make_pair(SourceName(ar.source), line);
+        if (!m_Breakpoints.count(key)) return;
+        const auto it = m_Settings.find(key);
+        if (it == m_Settings.end()) { m_BreakpointHits[key]++; Break(L, "breakpoint"); return; }
+        const BreakpointSettings s = it->second;   // a copy: the code it runs could change the settings
+        if (!s.Enabled) return;
+        // the condition: only a true value counts; one that fails breaks with its error (as in other debuggers)
+        std::string label;
+        if (!s.Condition.empty()) {
+            const int top = lua_gettop(L);
+            PushScope(L, &ar);
+            std::string err;
+            bool truthy = false;
+            if (EvalExpr(L, top + 1, s.Condition, err)) truthy = lua_toboolean(L, -1) != 0;
+            else label = "condition error: " + err;
+            lua_settop(L, top);
+            if (label.empty() && !truthy) return;
+        }
+        const int hits = ++m_BreakpointHits[key];
+        if (label.empty()) {
+            const int n = std::max(s.HitCount, 1);
+            if (s.Mode == HitMode::Equal && hits != n) return;
+            if (s.Mode == HitMode::AtLeast && hits < n) return;
+            if (s.Mode == HitMode::Every && hits % n != 0) return;
+            if (!s.Log.empty()) {   // a logpoint: a Console line, no break
+                const std::string text = Interpolate(L, &ar, s.Log);
+                ENGINE_INFO("[logpoint] {}:{}: {}", key.first, line, text);
+                m_LogLines.push_back({ key.first, line, text });
+                if (m_LogLines.size() > 200) m_LogLines.erase(m_LogLines.begin());
+                return;
+            }
+        }
+        Break(L, "breakpoint", {}, label);
+    }
+
+    void ScriptDebugger::SetBreakpointSettings(const std::string& source, int line, const BreakpointSettings& s) {
+        if (line < 1) return;
+        SetBreakpoint(source, line, true);
+        if (s == BreakpointSettings{}) m_Settings.erase({ source, line });
+        else m_Settings[{ source, line }] = s;
+    }
+
+    const BreakpointSettings* ScriptDebugger::Settings(const std::string& source, int line) const {
+        if (!m_Breakpoints.count({ source, line })) return nullptr;
+        static const BreakpointSettings kPlain;
+        const auto it = m_Settings.find({ source, line });
+        return it == m_Settings.end() ? &kPlain : &it->second;
+    }
+
+    int ScriptDebugger::BreakpointHits(const std::string& source, int line) const {
+        const auto it = m_BreakpointHits.find({ source, line });
+        return it == m_BreakpointHits.end() ? 0 : it->second;
     }
 
     void ScriptDebugger::Break(lua_State* L, const std::string& reason, const std::string& error, const std::string& label) {

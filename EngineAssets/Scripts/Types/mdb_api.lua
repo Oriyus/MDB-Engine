@@ -93,10 +93,20 @@ function log(...) end
 --- The script debugger (Script Editor window): breakpoints and breaks from code.
 ---@class mdb.debugger
 debugger = {}
+--- Sets (or with false removes) a breakpoint; a table sets what it does: { condition = \
+--- hit_mode = \
 ---@param source string
 ---@param line integer
----@param on? boolean
+---@param on? boolean|{ condition: string?, hit_count: integer?, hit_mode: string?, log: string?, enabled: boolean? }
 function debugger.set_breakpoint(source, line, on) end
+--- A breakpoint's settings and hits this Play, or nil
+---@param source string
+---@param line integer
+---@return { source: string, line: integer, condition: string?, hit_count: integer?, hit_mode: string?, log: string?, enabled: boolean, hits: integer }?
+function debugger.breakpoint(source, line) end
+--- The last logpoint messages, oldest first
+---@return { source: string, line: integer, text: string }[]
+function debugger.logpoints() end
 ---@param source string
 ---@param line integer
 ---@return boolean

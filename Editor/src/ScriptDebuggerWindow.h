@@ -42,6 +42,10 @@ private:
     void DrawVars(Engine::DebugBreak& b, const std::vector<Engine::DebugVar>& vars, int depth);
     void DrawAskModal();
     void HookApi();                            // loads the API definitions and gives the editor its completion
+    // Breakpoint settings (right-click a breakpoint in the gutter or the Breakpoints list): condition, hit count, logpoint
+    void BeginEditBreakpoint(const std::string& source, int line);
+    void DrawBreakpointPopup();
+    static std::string Describe(const std::string& source, int line);   // "if x > 2, hit 3, log ..." ("" = plain)
     void Refresh(Engine::DebugBreak& b);       // locals / upvalues / watches of the chosen frame, again
     void Act(Engine::DebugAction a) { m_Action = a; m_HasAction = true; }
     std::string PathOf(const std::string& source) const;
@@ -53,6 +57,10 @@ private:
     std::string m_File;                        // the source shown ("Scripts/x.lua", "Engine/Scripts/Lib/x.lua")
     CodeEditor m_Editor;
     LuaApi m_Api;
+    std::string m_BpSource;
+    int m_BpLine = 0, m_BpMode = 0, m_BpCount = 1;
+    char m_BpCondition[256] = {}, m_BpLog[256] = {};
+    bool m_BpEnabled = true, m_BpOpen = false, m_BpFocus = false;
     bool m_ApiHooked = false;
     long long m_Stamp = 0;
     double m_LastCheck = 0.0;
