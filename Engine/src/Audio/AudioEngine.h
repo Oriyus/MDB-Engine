@@ -85,6 +85,16 @@ namespace Engine {
     };
     struct MusicEvent { std::string Name, Track; int Bar = 0; };   // music_started / music_bar / music_ended
 
+    // A sound that started (TakeStarted): what subtitles and sound captions follow. Recorded even without an audio device.
+    struct AudioStarted {
+        std::string Clip;                          // as asked for (Assets-relative)
+        AudioBus Bus = AudioBus::SFX;
+        bool Spatial = false;                      // 3D: at Position (an entity source: its place when it started)
+        glm::vec3 Position{ 0.0f };
+        float Reach = 40.0f;                       // its max distance (heard no further)
+        entt::entity Entity = entt::null;          // a source (null: a one-shot)
+    };
+
     // Sound through miniaudio. Two kinds:
     //  - one-shots: Play / PlayAt, fire and forget (coin pickups, impacts). Cleaned up when done.
     //  - sources: one per entity with an AudioSourceComponent, kept in step with it by Update()
@@ -176,6 +186,11 @@ namespace Engine {
         bool PlayStinger(const std::string& path, MusicSync sync, float volume = 1.0f, std::string* error = nullptr);
         MusicState GetMusicState() const;
         std::vector<MusicEvent> TakeMusicEvents();
+
+        // Sounds started since the last call (one-shots, sources started), oldest first; at most 256 kept
+        std::vector<AudioStarted> TakeStarted();
+        glm::vec3 ListenerPosition() const;
+        glm::vec3 ListenerForward() const;
 
         uint32_t VoiceCount() const;            // sounds currently alive (one-shots + sources)
         uint32_t VoiceCount(AudioBus bus) const;

@@ -24,6 +24,19 @@ uniform vec3  u_ShadowTint, u_HighlightTint;
 uniform float u_Vignette;
 uniform float u_Grain, u_GrainSeed;
 uniform float u_Chromatic;   // 0..1 (camera effects)
+uniform int   u_ColorVision;          // accessibility: 0 off, 1 protanopia, 2 deuteranopia, 3 tritanopia
+uniform float u_ColorVisionStrength;  // 0..1
+uniform int   u_ColorVisionSimulate;  // 1 = show what that eye sees (a preview), 0 = correct for it (daltonize)
+
+// Colour vision deficiency as seen, on linear RGB (Machado, Oliveira and Fernandes 2009, severity 1). GLSL matrices
+// are built column by column, so the rows of the paper's matrices are transposed here.
+vec3 SimulateCVD(int kind, vec3 c) {
+    mat3 m;
+    if (kind == 1)      m = transpose(mat3( 0.152286, 1.052583, -0.204868,   0.114503, 0.786281, 0.099216,  -0.003882, -0.048116, 1.051998));
+    else if (kind == 2) m = transpose(mat3( 0.367322, 0.860646, -0.227968,   0.280085, 0.672501, 0.047413,  -0.011820,  0.042940, 0.968881));
+    else                m = transpose(mat3( 1.255528,-0.076749, -0.178779,  -0.078411, 0.930809, 0.147602,   0.004733,  0.691367, 0.303900));
+    return m * c;
+}
 
 const vec3 kLuma = vec3(0.2126, 0.7152, 0.0722);
 
@@ -66,6 +79,21 @@ void main() {
     mapped *= mix(u_ShadowTint, u_HighlightTint, smoothstep(0.0, 0.6, luma));
     vec2 fromCentre = (v_UV - 0.5) * vec2(1.0, 0.8);
     mapped *= 1.0 - u_Vignette * smoothstep(0.25, 0.85, length(fromCentre) * 1.6);
+
+    // Colour vision (on the linear picture): simulate it, or daltonize: the difference the eye loses (picture - as
+    // seen) is added back into the channels it can still tell apart (red / green confusions into blue and green
+    // brightness; blue / yellow ones into red and green)
+    if (u_ColorVision > 0) {
+        vec3 c = clamp(mapped, 0.0, 1.0);
+        vec3 seen = SimulateCVD(u_ColorVision, c);
+        if (u_ColorVisionSimulate == 1) mapped = mix(c, seen, u_ColorVisionStrength);
+        else {
+            vec3 err = c - seen;
+            vec3 shift = u_ColorVision == 3 ? vec3(err.r + 0.7 * err.b, err.g + 0.7 * err.b, 0.0)
+                                            : vec3(0.0, err.g + 0.7 * err.r, err.b + 0.7 * err.r);
+            mapped = clamp(c + shift * u_ColorVisionStrength, 0.0, 1.0);
+        }
+    }
 
     if (u_Gamma == 1) mapped = pow(max(mapped, vec3(0.0)), vec3(1.0 / 2.2));
 

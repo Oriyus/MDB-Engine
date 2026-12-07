@@ -220,6 +220,9 @@ namespace Engine {
         // is left for ui.back(). The focus ring shows only after a navigation input (or when the pad was used
         // last) and hides when the pointer moves. A panel that appears takes the focus (its default widget).
         void SetNav(const UINavInput& n) { m_NavIn = n; }    // before BeginFrame
+        // Accessibility: panels open and close at once (no slide / pop / fade)
+        void SetReduceMotion(bool on) { m_ReduceMotion = on; }
+        bool ReduceMotion() const { return m_ReduceMotion; }
         bool NavVisible() const { return m_NavVisible; }
         bool NavFocusedLast() const { return m_NavVisible && !m_LastId.empty() && m_LastId == m_NavId; }  // the widget just placed
         bool ConsumeBack();                      // ui.back(): Back was pressed this frame and nothing used it yet
@@ -443,6 +446,7 @@ namespace Engine {
         std::string NavMove(int dx, int dy) const;
 
         UINavInput m_NavIn, m_NavPrev;
+        bool m_ReduceMotion = false;
         float m_NavRepeat[4] = {};               // up, down, left, right: time to the next repeat
         std::vector<NavItem> m_NavItems, m_PrevNavItems;
         std::string m_NavId;                     // the focused widget

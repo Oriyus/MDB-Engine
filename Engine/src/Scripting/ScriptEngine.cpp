@@ -40,6 +40,7 @@
 #include "Core/SettingsFile.h"
 #include "Core/Log.h"
 #include "Core/CrashHandler.h"
+#include "Runtime/Subtitles.h"
 
 #define SOL_ALL_SAFETIES_ON 1
 #define SOL_PRINT_ERRORS 0          // errors are reported through the engine log instead
@@ -299,6 +300,9 @@ namespace Engine {
         std::vector<uint8_t> ScreenCache;
         int ScreenCacheW = 0, ScreenCacheH = 0;
         uint64_t ScreenCacheFrame = ~0ull;
+        Subtitles Subs;                                   // subtitles and sound captions (Runtime/Subtitles)
+        AccessibilitySettings Access;                     // the player's (kept across Start / Stop: the app sets it)
+        uint32_t AccessRevision = 0;
         float HangBefore = -1.0f;                         // crash.hang_seconds: the watchdog's limit before a script changed it (Stop puts it back)
         float RealTime = 0.0f, RealDt = 0.0f;             // unscaled: since Play, and this frame
         float TimeScale = 1.0f;                           // scene.time_scale
@@ -2272,6 +2276,102 @@ namespace Engine {
                 }
                 return CrashHandler::HangSeconds();
             });
+        }
+        // Subtitles and sound captions (Runtime/Subtitles): lines shown by scripts, and those the sounds' cues in
+        // Data/subtitles.json queue; the app draws what the player's settings allow
+        {
+            sol::table subs = lua.create_named_table("subtitles");
+            auto lineTable = [this](const SubtitleLine& l) {
+                sol::table t = Lua->create_table();
+                t["id"] = l.Id; t["text"] = l.Text; t["speaker"] = l.Speaker; t["caption"] = l.Caption;
+                t["age"] = l.Age; t["duration"] = l.Duration; t["delay"] = l.Delay; t["sound"] = l.Sound;
+                t["side"] = l.Side == -1 ? "left" : l.Side == 1 ? "right" : l.Side == 2 ? "behind" : "front";
+                if (l.HasColor) t["color"] = l.Color;
+                if (l.Spatial) t["position"] = l.Position;
+                return t;
+            };
+            // subtitles.show(text, { speaker, duration, delay, color, caption, position }) -> id
+            subs.set_function("show", [this](const std::string& text, sol::optional<sol::table> opts) {
+                SubtitleLine l;
+                Localization& loc = Localization::Get();
+                l.Text = loc.Expand(text);
+                l.Duration = 0.0f;
+                if (opts) for (const auto& [k, v] : *opts) {
+                    const std::string key = k.is<std::string>() ? k.as<std::string>() : std::string("?");
+                    if (key == "speaker") l.Speaker = loc.Expand(v.as<std::string>());
+                    else if (key == "duration") l.Duration = std::max(v.as<float>(), 0.0f);
+                    else if (key == "delay") l.Delay = std::max(v.as<float>(), 0.0f);
+                    else if (key == "color") { l.Color = v.as<glm::vec3>(); l.HasColor = true; }
+                    else if (key == "caption") l.Caption = v.as<bool>();
+                    else if (key == "position") { l.Position = v.as<glm::vec3>(); l.Spatial = true; }
+                    else throw std::runtime_error("subtitles.show: unknown key '" + key + "' (speaker, duration, delay, color, caption, position)");
+                }
+                return Subs.Show(std::move(l));
+            });
+            subs.set_function("hide", [this](uint32_t id) { return Subs.Hide(id); });
+            subs.set_function("clear", [this]() { Subs.Clear(); });
+            // lines(): what the player sees now (by the settings), oldest first; lines(true): every line, waiting ones too
+            subs.set_function("lines", [this, lineTable](sol::optional<bool> all) {
+                sol::table out = Lua->create_table();
+                int i = 1;
+                if (all.value_or(false)) for (const SubtitleLine& l : Subs.All()) out[i++] = lineTable(l);
+                else for (const SubtitleLine& l : Subs.Visible(Access)) out[i++] = lineTable(l);
+                return out;
+            });
+            subs.set_function("cues", [this](const std::string& sound) {   // that sound's cues in Data/subtitles.json
+                sol::table out = Lua->create_table();
+                int i = 1;
+                if (const auto* cues = Subs.CuesFor(sound))
+                    for (const SubtitleCue& c : *cues)
+                        out[i++] = Lua->create_table_with("at", c.At, "duration", c.Duration, "text", c.Text, "speaker", c.Speaker, "caption", c.Caption);
+                return out;
+            });
+            subs.set_function("duration", [](const std::string& text) { return SubtitleAutoDuration(text); });   // the automatic one
+        }
+        // The player's accessibility settings: accessibility.get() / accessibility.set{ ... } (sends accessibility_changed)
+        {
+            sol::table acc = lua.create_named_table("accessibility");
+            auto toTable = [this](const AccessibilitySettings& a) {
+                sol::table r = Lua->create_table();
+                r["subtitles"] = a.Subtitles; r["captions"] = a.Captions; r["speaker_names"] = a.SpeakerNames;
+                r["speaker_colors"] = a.SpeakerColors; r["caption_direction"] = a.CaptionDirection;
+                r["subtitle_size"] = a.SubtitleSize; r["subtitle_background"] = a.SubtitleBackground;
+                r["color_vision"] = ColorVisionName(a.ColorVision); r["color_vision_strength"] = a.ColorVisionStrength;
+                r["reduce_motion"] = a.ReduceMotion;
+                return r;
+            };
+            acc.set_function("get", [this, toTable]() { return toTable(Access); });
+            acc.set_function("set", [this, toTable](const sol::table& t) {
+                AccessibilitySettings a = Access;
+                for (const auto& [k, v] : t) {
+                    const std::string key = k.is<std::string>() ? k.as<std::string>() : std::string("?");
+                    if (key == "subtitles") a.Subtitles = v.as<bool>();
+                    else if (key == "captions") a.Captions = v.as<bool>();
+                    else if (key == "speaker_names") a.SpeakerNames = v.as<bool>();
+                    else if (key == "speaker_colors") a.SpeakerColors = v.as<bool>();
+                    else if (key == "caption_direction") a.CaptionDirection = v.as<bool>();
+                    else if (key == "subtitle_size") a.SubtitleSize = std::clamp(v.as<float>(), 0.75f, 2.0f);
+                    else if (key == "subtitle_background") a.SubtitleBackground = std::clamp(v.as<float>(), 0.0f, 1.0f);
+                    else if (key == "color_vision") {
+                        const int cv = ColorVisionFromName(v.as<std::string>());
+                        if (cv < 0) throw std::runtime_error("accessibility.set: color_vision is off, protanopia, deuteranopia or tritanopia");
+                        a.ColorVision = cv;
+                    }
+                    else if (key == "color_vision_strength") a.ColorVisionStrength = std::clamp(v.as<float>(), 0.0f, 1.0f);
+                    else if (key == "reduce_motion") a.ReduceMotion = v.as<bool>();
+                    else throw std::runtime_error("accessibility.set: unknown key '" + key + "' (subtitles, captions, speaker_names, "
+                        "speaker_colors, caption_direction, subtitle_size, subtitle_background, color_vision, color_vision_strength, reduce_motion)");
+                }
+                if (!(a == Access)) {
+                    Access = a;
+                    AccessRevision++;
+                    UIC.SetReduceMotion(a.ReduceMotion);
+                    if (Events.size() < 1024) Events.push_back({ "accessibility_changed", FromJson(AccessibilityToJson(a, true)) });
+                }
+                return toTable(Access);
+            });
+            acc.set_function("reduce_motion", [this]() { return Access.ReduceMotion; });   // the one scripts ask most (camera shake)
+            acc.set_function("color_visions", [this]() { return Lua->create_table_with(1, "off", 2, "protanopia", 3, "deuteranopia", 4, "tritanopia"); });
         }
         // Camera effects (Scene::CameraFx): depth of field, motion blur, chromatic aberration, sharpening. Sets what the
         // table gives, returns every setting plus `focus` (the focus distance used last frame: auto focus's, read back)
@@ -7982,6 +8082,9 @@ namespace Engine {
         m.UIWarned = false;
         m.Errors.clear();
         Localization::Get().Ensure(m.AssetDir);   // string tables (re-read when changed; the language stays)
+        m.Subs.SetAssetDir(m.AssetDir);            // Data/subtitles.json
+        m.Subs.Clear();
+        if (m.Audio) m.Audio->TakeStarted();       // (sounds of before Play)
         m.Lua = std::make_unique<sol::state>();
         m.BindApi();
         // the script debugger (breakpoints, stepping; Scripting/ScriptDebugger) and its error handler, which every
@@ -8073,6 +8176,10 @@ namespace Engine {
         m.PtrClicked = raw.PtrDown && !m.PtrDown && raw.PtrInside;   // pressed this frame, over the view
         m.PtrX = raw.PtrX; m.PtrY = raw.PtrY; m.PtrInside = raw.PtrInside; m.PtrDown = raw.PtrDown;
         m.PtrWheel = raw.Wheel; m.PtrRightDown = raw.PtrRight;
+        // Subtitles: sounds started since last frame queue their cues (Data/subtitles.json); lines age
+        if (m.Audio) for (const AudioStarted& s : m.Audio->TakeStarted()) m.Subs.OnSound(s, m.Audio->ListenerPosition());
+        m.Subs.Update(dt, m.Audio ? m.Audio->ListenerPosition() : glm::vec3(0.0f), m.Audio ? m.Audio->ListenerForward() : glm::vec3(0, 0, -1));
+        m.UIC.SetReduceMotion(m.Access.ReduceMotion);
         m.UI.clear();               // a paused game keeps showing the last frame's UI (and decals)
         scene.Decals.clear();       // decal.draw is per frame too
         if (m.Fog) m.Fog->BeginFrame();   // fog.reveal is per frame too
@@ -8250,6 +8357,7 @@ namespace Engine {
         Impl& m = *m_Impl;
         if (!m.Lua) return;
         if (m.HangBefore >= 0.0f) { CrashHandler::SetHangSeconds(m.HangBefore); m.HangBefore = -1.0f; }
+        m.Subs.Clear();
         ScriptDebugger::Get().Detach(m.Lua->lua_state());
         m.ActiveScene = &scene;
         // (test peers stay through a level change, so a test can go on with them in the next level)
@@ -8870,3 +8978,18 @@ namespace Engine {
     }
 
 } // namespace Engine
+
+namespace Engine {
+    const AccessibilitySettings& ScriptEngine::Accessibility() const { return m_Impl->Access; }
+    uint32_t ScriptEngine::AccessibilityRevision() const { return m_Impl->AccessRevision; }
+    Subtitles& ScriptEngine::GetSubtitles() { return m_Impl->Subs; }
+    std::vector<SubtitleLine> ScriptEngine::SubtitleLines() const { return m_Impl->Subs.Visible(m_Impl->Access); }
+    void ScriptEngine::SetAccessibility(const AccessibilitySettings& s, bool notify) {
+        Impl& m = *m_Impl;
+        if (s == m.Access) return;
+        m.Access = s;
+        m.AccessRevision++;
+        m.UIC.SetReduceMotion(s.ReduceMotion);
+        if (notify && m.Lua) EmitEvent("accessibility_changed", AccessibilityToJson(s, true));
+    }
+}

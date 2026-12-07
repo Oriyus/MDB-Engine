@@ -89,6 +89,12 @@ namespace Engine {
     void DrawLoadingScreen(ImDrawList* drawList, const UIFonts& fonts, const struct LoadingScreen& screen, float alpha,
         float progress, const ImVec2& origin, const ImVec2& size, UITextureCache* textures);
 
+    // Subtitles and sound captions (Runtime/Subtitles: the lines Subtitles::Visible gives) at the bottom middle of the
+    // rectangle, newest at the bottom, in boxes as the player's settings say (size, background, speaker names and
+    // colours, arrows for 3D sounds to the side or behind). Faded in and out over a fifth of a second.
+    void DrawSubtitles(ImDrawList* drawList, const UIFonts& fonts, const std::vector<struct SubtitleLine>& lines,
+        const struct AccessibilitySettings& settings, const ImVec2& origin, const ImVec2& size);
+
     // Hit test for a button laid out like ui.button (x, y, w, h in 0..1 of the rectangle)
     bool UIButtonHovered(const ScriptUIItem& button, const ImVec2& origin, const ImVec2& size, const ImVec2& mouse);
 

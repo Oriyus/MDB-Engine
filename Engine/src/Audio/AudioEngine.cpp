@@ -23,6 +23,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
+#include <utility>
 
 namespace Engine {
 
@@ -287,6 +288,12 @@ namespace Engine {
         float LayerFade = 1.0f;                     // seconds a layer takes to come in or go
         std::vector<MusicEvent> MusicEvents;
         glm::vec3 Listener{ 0.0f };
+        glm::vec3 ListenerFwd{ 0.0f, 0.0f, -1.0f };
+        std::vector<AudioStarted> Started;                 // TakeStarted
+        void NoteStart(const std::string& clip, AudioBus bus, bool spatial, const glm::vec3& pos, float reach, entt::entity e) {
+            if (Started.size() >= 256) Started.erase(Started.begin());
+            Started.push_back({ clip, bus, spatial, pos, reach, e });
+        }
         bool Ready = false;
         bool Paused = false;
         AudioMix Mix;
@@ -879,6 +886,7 @@ namespace Engine {
 
     void AudioEngine::Play(const std::string& clip, float volume, float pitch, AudioBus bus) {
         Impl& I = *m_Impl;
+        I.NoteStart(clip, bus, false, glm::vec3(0.0f), 0.0f, entt::null);
         I.ReapOneShots();
         if (I.OneShots.size() >= kMaxOneShots) return;
         if (auto v = I.Load(clip, false, bus)) I.StartOneShot(std::move(v), volume, pitch);
@@ -886,6 +894,7 @@ namespace Engine {
 
     void AudioEngine::PlayAt(const std::string& clip, const glm::vec3& position, float volume, float pitch, AudioBus bus) {
         Impl& I = *m_Impl;
+        I.NoteStart(clip, bus, true, position, 40.0f, entt::null);
         I.ReapOneShots();
         if (I.OneShots.size() >= kMaxOneShots) return;
         if (auto v = I.Load(clip, true, bus)) {
@@ -900,7 +909,16 @@ namespace Engine {
 
     void AudioEngine::Update(Scene& scene, float dt) {
         Impl& I = *m_Impl;
-        if (!I.Ready) return;
+        if (!I.Ready) {                  // no device: still note what was asked to start (subtitles)
+            auto& r = scene.Registry();
+            for (entt::entity e : I.PendingPlay)
+                if (r.valid(e) && r.all_of<AudioSourceComponent>(e)) {
+                    const AudioSourceComponent& a = r.get<AudioSourceComponent>(e);
+                    I.NoteStart(a.Clip, ValidBus(a.Bus), a.Spatial, glm::vec3(scene.GetWorldMatrix(e)[3]), a.MaxDistance, e);
+                }
+            I.PendingPlay.clear();
+            return;
+        }
         I.ReapOneShots();
         auto& reg = scene.Registry();
         I.UpdateReverb(scene, dt);
@@ -941,8 +959,8 @@ namespace Engine {
                 ma_sound_set_volume(&src.V->Sound, std::max(a.Volume, 0.0f) * g);
             }
             I.SetSend(*src.V, a.Spatial ? a.Reverb : 0.0f);
-            if (fresh && (a.PlayOnStart || I.PendingPlay.count(e))) ma_sound_start(&src.V->Sound);
-            else if (I.PendingPlay.count(e)) { ma_sound_seek_to_pcm_frame(&src.V->Sound, 0); ma_sound_start(&src.V->Sound); }
+            if (fresh && (a.PlayOnStart || I.PendingPlay.count(e))) { ma_sound_start(&src.V->Sound); I.NoteStart(a.Clip, bus, a.Spatial, pos, a.MaxDistance, e); }
+            else if (I.PendingPlay.count(e)) { ma_sound_seek_to_pcm_frame(&src.V->Sound, 0); ma_sound_start(&src.V->Sound); I.NoteStart(a.Clip, bus, a.Spatial, pos, a.MaxDistance, e); }
             else if (resume) ma_sound_start(&src.V->Sound);
         }
         I.PendingPlay.clear();
@@ -1007,8 +1025,9 @@ namespace Engine {
     bool AudioEngine::IsPaused() const { return m_Impl->Paused; }
 
     void AudioEngine::SetListener(const glm::vec3& position, const glm::vec3& forward, const glm::vec3& up) {
-        if (!m_Impl->Ready) return;
         m_Impl->Listener = position;
+        m_Impl->ListenerFwd = forward;
+        if (!m_Impl->Ready) return;
         ma_engine_listener_set_position(&m_Impl->Engine, 0, position.x, position.y, position.z);
         ma_engine_listener_set_direction(&m_Impl->Engine, 0, forward.x, forward.y, forward.z);
         ma_engine_listener_set_world_up(&m_Impl->Engine, 0, up.x, up.y, up.z);
@@ -1232,3 +1251,9 @@ namespace Engine {
     }
 
 } // namespace Engine
+
+namespace Engine {
+    std::vector<AudioStarted> AudioEngine::TakeStarted() { return std::exchange(m_Impl->Started, {}); }
+    glm::vec3 AudioEngine::ListenerPosition() const { return m_Impl->Listener; }
+    glm::vec3 AudioEngine::ListenerForward() const { return m_Impl->ListenerFwd; }
+}

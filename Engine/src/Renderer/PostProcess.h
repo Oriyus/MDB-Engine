@@ -36,6 +36,11 @@ namespace Engine {
         // From the scene's camera effects (Scene::CameraFx), set by SceneRenderer each frame; not saved with these
         float Chromatic = 0.0f;               // 0..1: colour fringes towards the edges (tonemap.frag)
         float Sharpen = 0.0f;                 // 0..1: contrast-adaptive sharpening after the tone map (sharpen.frag)
+        // Colour vision (accessibility, from SceneRenderer::ColorVision...): 1 protanopia, 2 deuteranopia, 3 tritanopia;
+        // corrected (daltonized: what the eye can't tell apart is moved into what it can) or simulated (a preview)
+        int ColorVision = 0;
+        float ColorVisionStrength = 1.0f;
+        bool ColorVisionSimulate = false;
     };
 
     // Turns an HDR texture into a displayable 8-bit one

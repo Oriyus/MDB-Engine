@@ -24,6 +24,9 @@ namespace Engine {
     class InputMap;
     class QuestLog;
     struct ResourceRegistry;
+    class Subtitles;
+    struct SubtitleLine;
+    struct AccessibilitySettings;
 
     // What saves.* and level.* reach (GameSession implements it)
     class ScriptHost {
@@ -552,6 +555,14 @@ namespace Engine {
         void SetHost(ScriptHost* host);            // for saves.* and level.*
         void SetVideo(VideoHost* video);           // for video.* (null: video.available() is false)
         void SetSettingsFile(const std::string& file);   // the player's settings file, for prefs.* (read now)
+        // Accessibility (Runtime/Subtitles.h): the player's settings, kept across Start / Stop. The app loads / saves
+        // them and applies the render side; scripts read and change them (accessibility.*), which sends the event
+        // "accessibility_changed" (also when the app changes them with notify).
+        const AccessibilitySettings& Accessibility() const;
+        void SetAccessibility(const AccessibilitySettings& s, bool notify = true);
+        uint32_t AccessibilityRevision() const;     // goes up with every change
+        std::vector<SubtitleLine> SubtitleLines() const;   // what to draw now (DrawSubtitles), by the settings
+        Subtitles& GetSubtitles();
 
         // Script state for a save game: { "game": {...}, "shared": {...}, "scripts": { "<uid>": on_save(self) } }.
         // include: which entities' scripts to ask (by uid; null = all). Errors in on_save are reported and skipped.

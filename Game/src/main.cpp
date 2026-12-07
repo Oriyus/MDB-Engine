@@ -42,6 +42,7 @@
 #include "Runtime/GameUI.h"
 #include "Runtime/UILayout.h"
 #include "Runtime/Localization.h"
+#include "Runtime/Subtitles.h"
 #include "Core/SettingsFile.h"
 #include "Audio/AudioEngine.h"
 
@@ -203,6 +204,9 @@ public:
             if (Engine::ReadSettingsSection(m_Cfg.SettingsFile, "rumble", r) && r.is_boolean()) Engine::Rumble::SetEnabled(r.get<bool>());
             m_SavedRumble = Engine::Rumble::Enabled();
         }
+        // ... and accessibility (subtitles, colour vision, reduced motion: settings.json "accessibility")
+        LoadAccessibility(m_Cfg.SettingsFile, m_SavedAccess);
+        m_Session->Scripts().SetAccessibility(m_SavedAccess, false);
         m_Video = m_SavedVideo = m_Cfg.Video;   // ... and video (the window already opened with it)
         // ... and the language (before any script starts): the player's choice, else the system's if the game has it,
         // else the project's default (Runtime/Localization). MDB_LANGUAGE=<code> overrides (tests, screen captures).
@@ -254,7 +258,10 @@ public:
         if (const char* page = std::getenv("MDB_PAUSE_MENU")) {
             const std::string p = page;
             m_Paused = true;
-            if (p == "audio" || p == "controls") { m_MenuPage = MenuPage::Settings; m_SettingsTab = p == "controls" ? 1 : 0; }
+            if (p == "audio" || p == "controls" || p == "accessibility") {
+                m_MenuPage = MenuPage::Settings;
+                m_SettingsTab = p == "controls" ? 1 : p == "accessibility" ? 2 : 0;
+            }
         }
         LOG_INFO("Playing {} (saves in {})", m_Cfg.Scene, m_Cfg.SaveDir);
     }
@@ -383,6 +390,13 @@ public:
             view = &m_FallbackCamera;
         }
         m_Session->SetListener(*view);
+        {   // the player's accessibility settings on the renderer and the menu
+            const AccessibilitySettings& acc = m_Session->Scripts().Accessibility();
+            m_Renderer->ReduceMotion = acc.ReduceMotion;
+            m_Renderer->ColorVision = acc.ColorVision;
+            m_Renderer->ColorVisionStrength = acc.ColorVisionStrength;
+            m_Menu.SetReduceMotion(acc.ReduceMotion);
+        }
         m_Renderer->Render(m_Scene, *view, w, h);
         // Test hook MDB_FLICKER=<folder>: measure frame-to-frame change (FlickerMeter), then close
         if (!m_FlickerChecked) {
@@ -415,6 +429,7 @@ public:
         // The rendered frame fills the window (GL textures are bottom-up, so flip V)
         dl->AddImage((ImTextureID)(intptr_t)m_Renderer->GetOutput(), ImVec2(0, 0), size, ImVec2(0, 1), ImVec2(1, 0));
         DrawScriptUI(dl, m_Fonts, m_Session->Scripts().UIItems(), ImVec2(0, 0), size, &m_UITextures);
+        DrawSubtitles(dl, m_Fonts, m_Session->Scripts().SubtitleLines(), m_Session->Scripts().Accessibility(), ImVec2(0, 0), size);
         {
             float x, y, h;                 // the IME's candidates by the focused field's caret (window pixels)
             if (!m_Paused && m_Session->Scripts().ImeCaret(x, y, h)) Input::SetImeCaret(true, x * size.x, y * size.y, h * size.y);
@@ -487,6 +502,7 @@ public:
         SaveLanguage();
         SaveVideo();
         SaveRumble();
+        SaveAccess();
 #ifdef __EMSCRIPTEN__
         EM_ASM({ if (Module.gameEnded) Module.gameEnded(); });   // the page writes the saves back and says so
 #endif
@@ -571,13 +587,14 @@ public:
         po.AnimTime = 0.12f;
         m_Menu.BeginPanel("settings", po);
         m_Menu.Label(Tr("menu.settings", "Settings"), MenuLabel(44.0f));
-        std::vector<std::string> tabs = { Tr("menu.audio", "Audio"), Tr("menu.controls", "Controls") };
+        std::vector<std::string> tabs = { Tr("menu.audio", "Audio"), Tr("menu.controls", "Controls"), Tr("menu.accessibility", "Accessibility") };
         const bool languages = Engine::Localization::Get().Languages().size() > 1;   // a Language tab when there is a choice
         if (languages) tabs.push_back(Tr("menu.language", "Language"));
         m_SettingsTab = std::min(m_Menu.Tabs("settings_tab", tabs, m_SettingsTab), (int)tabs.size() - 1);
         m_Menu.Space(6.0f);
         if (m_SettingsTab == 1) DrawControlsTab();
-        else if (m_SettingsTab == 2) DrawLanguageTab();
+        else if (m_SettingsTab == 2) DrawAccessibilityTab();
+        else if (m_SettingsTab == 3) DrawLanguageTab();
         else DrawAudioTab();
 
         m_Menu.Space(6.0f);
@@ -612,6 +629,63 @@ public:
                 m_Session->Scripts().EmitEvent("language_changed", { { "language", code }, { "previous", before } });
             }
         }
+    }
+
+    // Accessibility: subtitles and sound captions (shown, size, background, speaker names), colour vision (a filter
+    // correcting the picture for protanopia / deuteranopia / tritanopia) and reduced motion. Applies at once (scripts
+    // get "accessibility_changed"); saved with the other settings (settings.json "accessibility")
+    void DrawAccessibilityTab() {
+        using namespace Engine;
+        AccessibilitySettings a = m_Session->Scripts().Accessibility();
+        bool changed = false;
+        auto rowLabel = [&](const std::string& text) {
+            UITextOptions t;
+            t.Size = 20.0f; t.Width = 250.0f; t.Align = 2; t.Bold = true;
+            m_Menu.Label(text, t);
+        };
+        auto toggle = [&](const char* id, const std::string& label, bool& v) {
+            m_Menu.BeginRow(14.0f);
+            rowLabel(label);
+            UIButtonOptions b;
+            b.Id = id; b.W = 140.0f; b.H = 34.0f; b.Size = 19.0f;
+            b.HasColor = !v; b.Color = glm::vec3(0.22f, 0.22f, 0.26f);
+            if (m_Menu.Button(v ? Tr("menu.on", "On") : Tr("menu.off", "Off"), b)) { v = !v; changed = true; }
+            m_Menu.EndRow();
+        };
+        auto slider = [&](const char* id, const std::string& label, float& v, float lo, float hi, const char* fmt, float mul) {
+            m_Menu.BeginRow(14.0f);
+            rowLabel(label);
+            UISliderOptions s;
+            s.W = 300.0f; s.H = 26.0f; s.Min = lo; s.Max = hi;
+            char text[32];
+            std::snprintf(text, sizeof text, fmt, v * mul);
+            s.Text = text;
+            const UISliderResult r = m_Menu.Slider(id, v, s);
+            if (r.Changed) { v = r.Value; changed = true; }
+            m_Menu.EndRow();
+        };
+        m_Menu.BeginScroll("accessibility", 330.0f);
+        toggle("acc_subtitles", Tr("menu.subtitles", "Subtitles"), a.Subtitles);
+        toggle("acc_captions", Tr("menu.captions", "Sound captions"), a.Captions);
+        toggle("acc_names", Tr("menu.speaker_names", "Speaker names"), a.SpeakerNames);
+        toggle("acc_direction", Tr("menu.caption_direction", "Show where sounds are"), a.CaptionDirection);
+        slider("acc_size", Tr("menu.subtitle_size", "Subtitle size"), a.SubtitleSize, 0.75f, 2.0f, "%.0f%%", 100.0f);
+        slider("acc_bg", Tr("menu.subtitle_background", "Subtitle background"), a.SubtitleBackground, 0.0f, 1.0f, "%.0f%%", 100.0f);
+        {   // colour vision: a button cycling the filters
+            m_Menu.BeginRow(14.0f);
+            rowLabel(Tr("menu.color_vision", "Colour filter"));
+            const char* keys[] = { "menu.color_off", "menu.protanopia", "menu.deuteranopia", "menu.tritanopia" };
+            const char* names[] = { "Off", "Protanopia (red)", "Deuteranopia (green)", "Tritanopia (blue)" };
+            UIButtonOptions b;
+            b.Id = "acc_color"; b.W = 300.0f; b.H = 34.0f; b.Size = 19.0f;
+            if (m_Menu.Button(Tr(keys[a.ColorVision], names[a.ColorVision]), b)) { a.ColorVision = (a.ColorVision + 1) % 4; changed = true; }
+            m_Menu.EndRow();
+        }
+        if (a.ColorVision > 0)
+            slider("acc_cvs", Tr("menu.color_strength", "Filter strength"), a.ColorVisionStrength, 0.0f, 1.0f, "%.0f%%", 100.0f);
+        toggle("acc_motion", Tr("menu.reduce_motion", "Reduce motion"), a.ReduceMotion);
+        m_Menu.EndScroll();
+        if (changed) m_Session->Scripts().SetAccessibility(a);
     }
 
     void SaveLanguage() {
@@ -820,6 +894,13 @@ public:
         SaveInput();
         SaveLanguage();
         SaveRumble();
+        SaveAccess();
+    }
+
+    void SaveAccess() {
+        if (!m_Session) return;
+        const Engine::AccessibilitySettings& a = m_Session->Scripts().Accessibility();
+        if (!(a == m_SavedAccess) && Engine::SaveAccessibility(m_Cfg.SettingsFile, a)) m_SavedAccess = a;
     }
 
     void SaveRumble() {
@@ -882,8 +963,9 @@ private:
     struct LevelLook { bool AO = true, Bloom = true, Shadows = true, Fog = false; float Exposure = 1.0f; };
     LevelLook m_LevelLook;                   // the level's own render switches, before the player's video settings
     bool m_SavedRumble = true;                                // the vibration setting as in the file
+    Engine::AccessibilitySettings m_SavedAccess;              // the accessibility settings as in the file
     nlohmann::json m_SavedInput = nlohmann::json::object();   // the same for the binding overrides
-    int m_SettingsTab = 0;                   // Audio, Controls, Language (when the game has more than one)
+    int m_SettingsTab = 0;                   // Audio, Controls, Accessibility, Language (when the game has more than one)
     std::string m_SavedLanguage, m_ChosenLanguage;   // the settings file's "language" ("" = none: the system's), and the menu's choice
     Engine::InputCapture m_Capture;          // Controls: waiting for the key / button to bind
     std::string m_CaptureAction;

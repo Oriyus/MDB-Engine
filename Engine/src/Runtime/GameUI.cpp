@@ -4,6 +4,7 @@
 #include "Core/Log.h"
 #include "Runtime/Localization.h"
 #include "Runtime/TextShaping.h"
+#include "Runtime/Subtitles.h"
 #include "Core/Project.h"
 #include <glad/glad.h>
 #include <cmath>
@@ -490,6 +491,59 @@ namespace Engine {
             const ImVec2 b0(origin.x + pad, y), b1(end.x - pad, y + h);
             dl->AddRectFilled(b0, b1, col(1, 1, 1, 0.15f), h * 0.5f);
             dl->AddRectFilled(b0, ImVec2(b0.x + (b1.x - b0.x) * std::clamp(progress, 0.0f, 1.0f), b1.y), col(0.95f, 0.8f, 0.4f, 1.0f), h * 0.5f);
+        }
+    }
+
+    void DrawSubtitles(ImDrawList* dl, const UIFonts& fonts, const std::vector<SubtitleLine>& lines,
+        const AccessibilitySettings& s, const ImVec2& origin, const ImVec2& size) {
+        if (lines.empty() || size.x <= 0.0f || size.y <= 0.0f) return;
+        ImFont* font = fonts.Regular ? fonts.Regular : ImGui::GetFont();
+        ImFont* bold = fonts.Bold ? fonts.Bold : font;
+        const float scale = size.y / 720.0f;
+        const float px = 24.0f * scale * std::clamp(s.SubtitleSize, 0.75f, 2.0f);
+        const float padX = px * 0.55f, padY = px * 0.22f, gap = px * 0.25f;
+        const float wrap = size.x * 0.7f;
+        float bottom = origin.y + size.y - 48.0f * scale;
+        // newest at the bottom: lay them out from the last one up
+        for (int i = (int)lines.size() - 1; i >= 0; i--) {
+            const SubtitleLine& l = lines[i];
+            const float fade = std::clamp(std::min(l.Age, l.Duration - l.Age) / 0.2f, 0.0f, 1.0f);
+            if (fade <= 0.0f) continue;
+            std::string speaker = s.SpeakerNames && !l.Speaker.empty() ? l.Speaker + ": " : std::string();
+            std::string text = l.Text;
+            if (TextShaping::HasRtl(text)) text = TextShaping::Visual(text);
+            if (TextShaping::HasRtl(speaker)) speaker = TextShaping::Visual(speaker);
+            const glm::vec3 c = (s.SpeakerColors && l.HasColor) ? l.Color : glm::vec3(1.0f);
+            const ImU32 nameCol = ImGui::ColorConvertFloat4ToU32(ImVec4(c.r, c.g, c.b, fade));
+            const ImU32 textCol = ImGui::ColorConvertFloat4ToU32(l.Caption ? ImVec4(0.85f, 0.88f, 0.92f, fade) : ImVec4(1, 1, 1, fade));
+            // The speaker's name goes first on the first row: wrap the text after it (the name never wraps)
+            const float nameW = speaker.empty() ? 0.0f : bold->CalcTextSizeA(px, FLT_MAX, 0.0f, speaker.c_str()).x;
+            const ImVec2 ts = font->CalcTextSizeA(px, FLT_MAX, std::max(wrap - nameW, px * 4.0f), text.c_str());
+            const float arrow = (s.CaptionDirection && l.Side != 0) ? px * 0.9f : 0.0f;
+            const float w = nameW + ts.x + arrow * 2.0f, h = std::max(ts.y, px);
+            const float x0 = origin.x + (size.x - w) * 0.5f - padX, y0 = bottom - h - padY * 2.0f;
+            if (s.SubtitleBackground > 0.0f)
+                dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x0 + w + padX * 2.0f, bottom),
+                    ImGui::ColorConvertFloat4ToU32(ImVec4(0.0f, 0.0f, 0.0f, std::clamp(s.SubtitleBackground, 0.0f, 1.0f) * fade)), px * 0.2f);
+            const ImU32 shadow = ImGui::ColorConvertFloat4ToU32(ImVec4(0, 0, 0, fade * (1.0f - s.SubtitleBackground * 0.6f)));
+            float x = x0 + padX + arrow;
+            const float y = y0 + padY;
+            if (!speaker.empty()) {
+                dl->AddText(bold, px, ImVec2(x + 1.5f * scale, y + 1.5f * scale), shadow, speaker.c_str());
+                dl->AddText(bold, px, ImVec2(x, y), nameCol, speaker.c_str());
+                x += nameW;
+            }
+            const float tw = std::max(wrap - nameW, px * 4.0f);
+            dl->AddText(font, px, ImVec2(x + 1.5f * scale, y + 1.5f * scale), shadow, text.c_str(), nullptr, tw);
+            dl->AddText(font, px, ImVec2(x, y), textCol, text.c_str(), nullptr, tw);
+            if (arrow > 0.0f) {          // where a 3D sound is: a triangle on that side (both sides = behind)
+                const float cy = y + px * 0.55f, a = px * 0.32f;
+                const ImU32 ac = ImGui::ColorConvertFloat4ToU32(ImVec4(1.0f, 0.85f, 0.4f, fade));
+                const float lx = x0 + padX + arrow * 0.45f, rx = x0 + padX + w - arrow * 0.45f;
+                if (l.Side == -1 || l.Side == 2) dl->AddTriangleFilled(ImVec2(lx - a, cy), ImVec2(lx + a * 0.7f, cy - a), ImVec2(lx + a * 0.7f, cy + a), ac);
+                if (l.Side == 1 || l.Side == 2) dl->AddTriangleFilled(ImVec2(rx + a, cy), ImVec2(rx - a * 0.7f, cy - a), ImVec2(rx - a * 0.7f, cy + a), ac);
+            }
+            bottom = y0 - gap;
         }
     }
 

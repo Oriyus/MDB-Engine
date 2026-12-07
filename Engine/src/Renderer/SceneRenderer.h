@@ -80,6 +80,13 @@ namespace Engine {
         // Depth of field and motion blur (Scene::CameraFx). The game leaves it on; the editor turns it on while looking
         // through the game camera, or in its own view with Viewport > View > Camera Effects.
         bool CameraEffectsOn = true;
+        // Accessibility (the player's settings, set by the app each frame). ReduceMotion: no motion blur, chromatic
+        // aberration or film grain. ColorVision 1..3 (protanopia, deuteranopia, tritanopia): the tone map corrects the
+        // picture for it, or with ColorVisionSimulate shows what that eye sees (the editor's preview).
+        bool ReduceMotion = false;
+        int ColorVision = 0;
+        float ColorVisionStrength = 1.0f;
+        bool ColorVisionSimulate = false;
         // Editor ground grid on y = 0 (1 / 10 / 100 m lines, red X and blue Z axes), over the final image and hidden
         // behind the scene. The editor sets it; the game never does.
         bool ShowGrid = false;

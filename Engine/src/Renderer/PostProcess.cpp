@@ -88,6 +88,9 @@ namespace Engine {
         shader.SetFloat("u_Grain", std::max(s.Grain, 0.0f));
         shader.SetFloat("u_GrainSeed", (float)(m_Frame++ % 997));     // a new pattern every frame
         shader.SetFloat("u_Chromatic", std::clamp(s.Chromatic, 0.0f, 1.0f));
+        shader.SetInt("u_ColorVision", std::clamp(s.ColorVision, 0, 3));
+        shader.SetFloat("u_ColorVisionStrength", std::clamp(s.ColorVisionStrength, 0.0f, 1.0f));
+        shader.SetInt("u_ColorVisionSimulate", s.ColorVisionSimulate ? 1 : 0);
 
         glBindTextureUnit(0, hdr);
         glBindTextureUnit(1, ao);       // 0 simply unbinds when the effect is off

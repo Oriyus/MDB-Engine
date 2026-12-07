@@ -1104,6 +1104,46 @@ function on_event(self, name, data) if name == "music_bar" then log("bar " .. da
 <p>Example level: <code>Scenes/audio.json</code> (<code>Scripts/audio_tour.lua</code> walks the camera through a stone hall and a cave with a bubbling cauldron: the cauldron is heard round the doorway from the hall, both rooms' reverbs are heard in the doorway, and the music rises with a stinger as you step into the cave).</p>
 </section>
 
+<section class="doc" data-group="Engine" id="engine-subtitles">
+<h2>Subtitles and accessibility</h2>
+<p><b>Subtitles and sound captions</b> come from one optional file, <code>Assets/Data/subtitles.json</code>. It gives each sound its lines. Whenever that sound starts (a script's <code>audio.play</code>, an Audio Source, an animation's sound event, a sequence's audio track), its lines are shown at their times:</p>
+<pre><code>{ "speakers": { "Narrator": { "color": [1.0, 0.85, 0.45], "name": "{@sub.narrator}" } },
+  "sounds": {
+    "Sounds/win.wav": [ { "at": 0, "text": "[a short fanfare]" },
+                        { "at": 0.4, "text": "{@sub.win}", "speaker": "Narrator", "duration": 3 } ],
+    "Sounds/coin.wav": "[coin chimes]" } }</code></pre>
+<table>
+<tr><th>Key</th><th>Meaning</th></tr>
+<tr><td><code>at</code></td><td>seconds after the sound starts</td></tr>
+<tr><td><code>duration</code></td><td>seconds on screen; left out = by its length (about 15 characters a second, at least 1.5 s)</td></tr>
+<tr><td><code>speaker</code></td><td>a name shown before the line, in the speaker's colour</td></tr>
+<tr><td><code>caption</code></td><td>a sound caption, not speech. A plain string is one, and so is a line starting with <code>[</code> that has no speaker</td></tr>
+</table>
+<p>Text and speaker names may use <code>{@key}</code> (string tables). The same caption already on screen is renewed, not stacked (footsteps); a 3D sound further away than its reach shows nothing. At most three lines show, newest at the bottom; the file is re-read when it changes. Build Game always ships it. (Its sound names are keys, so renaming a sound in the Assets panel doesn't update them yet.)</p>
+<p><b>The player's accessibility settings</b> (the Game's Settings &gt; <b>Accessibility</b> tab; the editor's Play &gt; Accessibility; saved in settings.json as <code>accessibility</code>):</p>
+<table>
+<tr><th>Setting</th><th>What it does</th></tr>
+<tr><td>Subtitles / Sound captions</td><td>show speech (on by default) and sound captions (off by default)</td></tr>
+<tr><td>Speaker names, Show where sounds are</td><td>the "Narrator:" prefix; arrows to the side of a caption whose 3D sound is to the left, right or (both arrows) behind</td></tr>
+<tr><td>Subtitle size, background</td><td>75% to 200%; the box behind the text, from none to solid</td></tr>
+<tr><td>Colour filter</td><td>corrects the picture for <b>protanopia, deuteranopia or tritanopia</b> (daltonizing: the difference that eye loses is moved into colours it can tell apart), with a strength. The scene only: the game's own UI keeps its colours.</td></tr>
+<tr><td>Reduce motion</td><td>no motion blur, chromatic aberration or film grain, and UI panels open and close at once. Scripts check <code>accessibility.reduce_motion()</code> before shaking the camera.</td></tr>
+</table>
+<p>In the editor, Viewport &gt; Debug &gt; <b>Color Vision</b> shows the view as a colour-blind player sees it (Machado et al. 2009), to check that nothing important is told by red against green alone.</p>
+<pre><code class="lua">local id = subtitles.show("Mind the goblins.", { speaker = "Sage", duration = 3, color = vec3(0.6, 0.85, 1) })
+subtitles.show("[distant thunder]", { caption = true, position = storm.position })   -- an arrow if it's to the side
+subtitles.hide(id); subtitles.clear()
+subtitles.lines()          -- what the player sees now: { id, text, speaker, caption, age, duration, side, color, position }
+subtitles.lines(true)      -- every line, waiting ones and those the settings hide too
+subtitles.cues("Sounds/win.wav")    -- that sound's lines in the file
+
+local a = accessibility.get()       -- subtitles, captions, speaker_names, speaker_colors, caption_direction,
+                                    -- subtitle_size, subtitle_background, color_vision, color_vision_strength, reduce_motion
+accessibility.set{ captions = true, color_vision = "deuteranopia" }   -- sends "accessibility_changed" to every script
+if not accessibility.reduce_motion() then shake_camera(0.3) end</code></pre>
+<div class="note">Not yet: subtitles for music, voice lines inside dialogue files (the dialogue box shows its own text), a text-to-speech reader, remapping the UI's colours, UI scaling.</div>
+</section>
+
 <section class="doc" data-group="Engine" id="engine-navigation">
 <h2>Navigation (NavGrid)</h2>
 <p>A <b>layered walkability grid</b> baked from static physics bodies. One grid serves both free movement (exploring) and grid movement (turn-based combat).</p>
@@ -1401,7 +1441,7 @@ function on_event(self, name, data) if name == "stream_loaded" then log(data.sce
 <tr><td><code>--quit-after s</code></td><td>Close after s seconds (tests)</td></tr>
 <tr><td><code>MDB_TEST_SCRIPT=Scripts/x.lua</code> (environment)</td><td>Adds an entity "Test" running that script, as in the editor: the Lua tests run in the Game too, and in the web build with <code>?MDB_TEST_SCRIPT=Scripts/x.lua&amp;scene=x.json</code> (pack the tests: Examples excludes <code>*_test.lua</code> from shipped games)</td></tr>
 </table>
-<p>Keys: <b>Esc</b> (or the gamepad's <b>Start</b>) pause menu (Resume / Settings / Restart / Quit; R and Q work too; Settings has an Audio tab, a volume slider and mute per bus, and a Controls tab to rebind every action for keyboard / mouse and gamepad; Esc or B goes back), <b>F11</b> or <b>Alt+Enter</b> full screen, <b>F3</b> the profiler overlay. Release builds have no console window. File › Build Game (or the <code>package_game</code> target, for Examples) builds a ready-to-zip folder.</p>
+<p>Keys: <b>Esc</b> (or the gamepad's <b>Start</b>) pause menu (Resume / Settings / Restart / Quit; R and Q work too; Settings has an Audio tab, a volume slider and mute per bus, a Controls tab to rebind every action for keyboard / mouse and gamepad, and an <a href="#engine-subtitles">Accessibility</a> tab (subtitles, sound captions, colour filter, reduced motion); Esc or B goes back), <b>F11</b> or <b>Alt+Enter</b> full screen, <b>F3</b> the profiler overlay. Release builds have no console window. File › Build Game (or the <code>package_game</code> target, for Examples) builds a ready-to-zip folder.</p>
 </section>
 
 <section class="doc" data-group="Engine" id="engine-database">
@@ -1488,6 +1528,7 @@ crash.hang_seconds(5)   -- the watchdog's limit (until Stop in the editor)</code
 <tr><td><code>ssr_test.lua</code></td><td>Screen-space reflections: settings (defaults, set, clamped, wrong keys) and the lit pass tracing them while on and only then (7; <code>MDB_SCENE=demo.json</code>)</td></tr>
 <tr><td><code>camera_fx_test.lua</code></td><td>Camera effects: settings (defaults, clamped, wrong keys), depth of field blurring and keeping a wall sharp, auto focus, motion blur while turning and not when still, sharpening, chromatic aberration off the middle only (18; <code>MDB_SCENE=demo.json</code>)</td></tr>
 <tr><td><code>crash_test.lua</code></td><td>Crash reports without crashing: a report on request (reason, context lines, a named stack, the last log lines, the dump), one hang report per hang of the main thread, the folder keeping the newest 10 (13; <code>MDB_SCENE=demo.json MDB_CRASH_DIR=<tr><td><code>camera_fx_test.lua</code></td><td>Camera effects: settings (defaults, clamped, wrong keys), depth of field blurring and keeping a wall sharp, auto focus, motion blur while turning and not when still, sharpening, chromatic aberration off the middle only (18; <code>MDB_SCENE=demo.json</code>)</td></tr>lt;folder<tr><td><code>camera_fx_test.lua</code></td><td>Camera effects: settings (defaults, clamped, wrong keys), depth of field blurring and keeping a wall sharp, auto focus, motion blur while turning and not when still, sharpening, chromatic aberration off the middle only (18; <code>MDB_SCENE=demo.json</code>)</td></tr>gt;</code>). Real crashes: <code>Tools/crash_test.ps1</code></td></tr>
+<tr><td><code>subtitle_test.lua</code></td><td>Subtitles and accessibility: the settings (defaults, clamping, unknown keys, the event), a script's line and its duration, Data/subtitles.json cues (a caption hidden until captions are on, renewed instead of stacked, a narrator line after its delay with {@key} expanded and its colour), 3D captions (side, too far), reduced motion (no motion blur, panels at once), the colour filter on a red wall (24; <code>MDB_SCENE=demo.json</code>)</td></tr>
 <tr><td><code>reverb_test.lua</code></td><td>Reverb zones: no room sound outside, the zone's settings inside (eased), half in the middle of the blend band, a smaller zone winning inside a bigger one, its echo, a scaled zone, fading out when removed; the send playing while a 3D source plays in a zone and not for a source with reverb send 0; settings, clamps and errors (17; <code>MDB_SCENE=demo.json</code>)</td></tr>
 <tr><td><code>sound_path_test.lua</code></td><td>Sound round corners (heard round a wall's end: the corner, the longer path, placed towards it, less muffled; <code>around = false</code>; no way round; walls gone) and several reverbs at once (two rooms from a gap, each with its own share and settings, the blend kept for <code>audio.reverb()</code>, a left room ringing out then freeing its slot, at most four) (19; <code>MDB_SCENE=demo.json</code>)</td></tr>
 <tr><td><code>vehicle_sound_test.lua</code></td><td>Vehicle sounds: idle pitch and volume, silent tyres standing, pitch and volume with throttle and rpm, no squeal accelerating, a squeal in a handbrake turn, a car without sounds, settings and errors (11; <code>MDB_SCENE=demo.json</code>)</td></tr>

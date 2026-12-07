@@ -6,6 +6,7 @@
 #include "Renderer/ReflectionProbes.h"
 #include "Core/Log.h"
 #include "Core/CrashHandler.h"
+#include "Runtime/Subtitles.h"
 #include "Core/SplashScreen.h"
 #include "Core/EntryPoint.h"
 #include "Renderer/Shader.h"
@@ -137,6 +138,11 @@ public:
         {   // crash and hang reports: %APPDATA%/MDB Engine/Crashes (Core/CrashHandler); one the last run left is shown
             const std::string app = EnvVar("APPDATA");
             if (!app.empty()) CrashHandler::SetReportDir((std::filesystem::path(app) / "MDB Engine" / "Crashes").generic_string());
+            if (!app.empty()) {        // Play > Accessibility (the editor's own copy of the player's settings; not in tests)
+                m_AccessibilityFile = (std::filesystem::path(app) / "MDB Engine" / "accessibility.json").generic_string();
+                Engine::AccessibilitySettings acc;
+                if (!std::getenv("MDB_TEST_SCRIPT") && Engine::LoadAccessibility(m_AccessibilityFile, acc)) m_Session->Scripts().SetAccessibility(acc, false);
+            }
             m_PreviousCrash = CrashHandler::PreviousCrash();
             if (!m_PreviousCrash.empty()) {
                 LOG_WARN("The editor stopped unexpectedly last time; the report is {}", m_PreviousCrash);
@@ -812,6 +818,15 @@ public:
         m_Renderer->XRay = m_WireXRay;
         m_Renderer->ShowGrid = m_ShowGrid && !m_ViewingGame;   // the game camera shows the game as it is
         m_Renderer->CameraEffectsOn = m_ViewingGame || m_EditCameraFx;   // depth of field / motion blur: the game camera, or asked for
+        {   // accessibility: the player's colour filter and reduced motion while playing (Play > Accessibility), or a
+            // preview of how a colour-blind eye sees the view (Viewport > Debug > Color Vision)
+            const Engine::AccessibilitySettings& acc = m_Session->Scripts().Accessibility();
+            const bool playing = m_PlayState != PlayState::Edit;
+            m_Renderer->ColorVisionSimulate = m_SimulateColorVision > 0;
+            m_Renderer->ColorVision = m_SimulateColorVision > 0 ? m_SimulateColorVision : (playing ? acc.ColorVision : 0);
+            m_Renderer->ColorVisionStrength = m_SimulateColorVision > 0 ? 1.0f : acc.ColorVisionStrength;
+            m_Renderer->ReduceMotion = playing && acc.ReduceMotion;
+        }
         m_Renderer->LightVolumeAutoRebake = m_PlayState == PlayState::Edit;   // editing the level re-bakes light volumes
         m_Renderer->Highlight.clear();
         if (!m_PendingHide.empty()) {           // MDB_HIDE: names separated by commas (every entity of each name)
@@ -3609,6 +3624,28 @@ private:
                     ImGui::EndMenu();
                 }
                 if (langs.empty()) ImGui::SetItemTooltip("Add string tables in Assets/Localization (en.json, de.json...) to translate the game.");
+            }
+            if (ImGui::BeginMenu("Accessibility")) {   // the player's settings, as the Game's Settings > Accessibility
+                Engine::AccessibilitySettings a = m_Session->Scripts().Accessibility();
+                ImGui::MenuItem("Subtitles", nullptr, &a.Subtitles);
+                ImGui::MenuItem("Sound Captions", nullptr, &a.Captions);
+                ImGui::MenuItem("Speaker Names", nullptr, &a.SpeakerNames);
+                ImGui::MenuItem("Show Where Sounds Are", nullptr, &a.CaptionDirection);
+                ImGui::SetNextItemWidth(160.0f);
+                ImGui::SliderFloat("Subtitle size", &a.SubtitleSize, 0.75f, 2.0f, "%.2f");
+                ImGui::SetNextItemWidth(160.0f);
+                ImGui::SliderFloat("Background", &a.SubtitleBackground, 0.0f, 1.0f, "%.2f");
+                ImGui::Separator();
+                const char* cv[] = { "No Colour Filter", "Correct for Protanopia", "Correct for Deuteranopia", "Correct for Tritanopia" };
+                for (int i = 0; i < 4; i++) if (ImGui::MenuItem(cv[i], nullptr, a.ColorVision == i)) a.ColorVision = i;
+                ImGui::MenuItem("Reduce Motion", nullptr, &a.ReduceMotion);
+                ImGui::SetItemTooltip("No motion blur, chromatic aberration, film grain or UI panel animations;\n"
+                    "scripts read accessibility.reduce_motion() for camera shake and the like");
+                if (!(a == m_Session->Scripts().Accessibility())) {
+                    m_Session->Scripts().SetAccessibility(a, playing);
+                    if (!m_AccessibilityFile.empty()) Engine::SaveAccessibility(m_AccessibilityFile, a);
+                }
+                ImGui::EndMenu();
             }
             ImGui::Separator();
             ImGui::TextDisabled("T throws a ball while playing");
@@ -6939,6 +6976,13 @@ private:
                 ImGui::MenuItem("Motion Vectors", nullptr, &m_Renderer->ShowMotionVectors);
                 ImGui::SetItemTooltip("How far each pixel moved since the last frame (red = sideways, green = up/down;\n"
                     "black = still). Needs TAA on and the Rendered view.");
+                if (ImGui::BeginMenu("Color Vision")) {
+                    const char* names[] = { "Normal", "Protanopia (no red cones)", "Deuteranopia (no green cones)", "Tritanopia (no blue cones)" };
+                    for (int i = 0; i < 4; i++) if (ImGui::MenuItem(names[i], nullptr, m_SimulateColorVision == i)) m_SimulateColorVision = i;
+                    ImGui::EndMenu();
+                }
+                ImGui::SetItemTooltip("See the view as a colour-blind player would (Machado 2009): check that what matters\n"
+                    "doesn't rely on red against green alone. Not saved.");
                 ImGui::EndMenu();
             }
             if (ImGui::BeginMenu("Camera")) {
@@ -7040,7 +7084,10 @@ private:
         if (!m_ViewingGame) DrawDecalBoxes(origin, size);
         if (!m_ViewingGame && m_ShowNavGrid && m_PlayState != PlayState::Edit) DrawNavGrid(origin, size);
         if (m_PlayState != PlayState::Edit)   // kept while paused: the scripts did not run again
+        {
             DrawScriptUI(ImGui::GetWindowDrawList(), m_GameFonts, m_Session->Scripts().UIItems(), origin, size, &m_UITextures);
+            Engine::DrawSubtitles(ImGui::GetWindowDrawList(), m_GameFonts, m_Session->Scripts().SubtitleLines(), m_Session->Scripts().Accessibility(), origin, size);
+        }
         {
             float x, y, h;                    // the IME's candidates by a script text field's caret (window pixels)
             const ImVec2 base = ImGui::GetMainViewport()->Pos;
@@ -9540,6 +9587,8 @@ private:
     std::string m_SceneFile = "scene.json";      // in Assets/Scenes
     std::string m_PreviousCrash;                 // a crash / hang report the last run left ("" = none)
     bool m_OpenCrashNotice = false;
+    int m_SimulateColorVision = 0;               // Viewport > Debug > Color Vision (0 = normal)
+    std::string m_AccessibilityFile;             // %APPDATA%/MDB Engine/accessibility.json: Play > Accessibility
     std::string m_HistoryFor;                    // the scene file the undo history belongs to ("" = none: built, new)
     bool m_StageStudioLight = true;              // prefab mode: Scene::StudioLight on (the prefab bar's checkbox)
     int m_FocusAssetsLater = 0;                  // MDB_ASSETS_FOLDER: bring the Assets tab to the front a few frames in

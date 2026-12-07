@@ -699,7 +699,7 @@ namespace Engine {
         // Camera effects (depth of field, motion blur) on the Rendered view; motion blur wants the motion vectors
         // written even without TAA
         const bool camFx = rendered && CameraEffectsOn && !(taa && ShowMotionVectors);
-        const bool writeVelocity = taa || (camFx && scene.CameraFx.MotionBlur);
+        const bool writeVelocity = taa || (camFx && scene.CameraFx.MotionBlur && !ReduceMotion);
         // AO on the opaque scene (not in wireframe, nor the plain motion-vector debug view)
         const bool aoOn = Post.AOEnabled && !wireframe && !(taa && ShowMotionVectors);
         const bool aoDebug = aoOn && Post.AODebug && rendered;   // Debug > Ambient Occlusion Only: the tone map shows the buffer
@@ -1162,7 +1162,9 @@ namespace Engine {
             f.Near = camera.GetNear();
             f.Far = camera.GetFar();
             f.Dt = std::max(scene.WindTime - scene.WindTimePrev, 0.0f);
-            sceneColor = I.CamFx->Apply(scene.CameraFx, f);
+            Scene::CameraEffectSettings fx = scene.CameraFx;
+            if (ReduceMotion) fx.MotionBlur = false;     // accessibility
+            sceneColor = I.CamFx->Apply(fx, f);
             scene.CameraFxFocus = I.CamFx->FocusNow();
             if (I.CamFx->RanDepthOfField()) RenderStats::DepthOfField = 1;
             if (I.CamFx->RanMotionBlur()) RenderStats::MotionBlur = 1;
@@ -1213,6 +1215,10 @@ namespace Engine {
         const bool lens = rendered && !(taa && ShowMotionVectors);
         post.Chromatic = lens ? scene.CameraFx.ChromaticAberration : 0.0f;
         post.Sharpen = lens ? scene.CameraFx.Sharpen : 0.0f;
+        if (ReduceMotion) { post.Chromatic = 0.0f; post.Grain = 0.0f; }
+        post.ColorVision = ColorVision;
+        post.ColorVisionStrength = ColorVisionStrength;
+        post.ColorVisionSimulate = ColorVisionSimulate;
         I.Final->Resize(width, height);
         I.Final->Apply(sceneColor, aoTex, bloomTex, *I.Post, post);
         I.Final->ApplyFinal(*I.FXAA, *I.Sharpen, post.FXAA && !taa, post.Sharpen);

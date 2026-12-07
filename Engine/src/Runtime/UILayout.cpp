@@ -868,7 +868,7 @@ namespace Engine {
             PanelAnim& a = m_PanelAnims[id];
             if (!m_PrevAnimDrawn.count(id)) a.T = 0.0f;   // appearing: from the start
             m_AnimDrawn.insert(id);
-            const float step = o.AnimTime > 0.0f ? m_Dt / o.AnimTime : 1.0f;
+            const float step = (o.AnimTime > 0.0f && !m_ReduceMotion) ? m_Dt / o.AnimTime : 1.0f;   // reduced motion: at once
             a.T = std::clamp(a.T + (o.Open ? step : -step), 0.0f, 1.0f);
             float e = 1.0f;
             const std::string ease = !o.Ease.empty() ? o.Ease : (o.Anim == "pop" ? "back" : "out");
