@@ -77,6 +77,9 @@ namespace Engine {
         float OutlineWidth = 2.0f;                      // pixels
 
         bool ShowMotionVectors = false;                 // debug view of the TAA motion vectors (not saved)
+        // Depth of field and motion blur (Scene::CameraFx). The game leaves it on; the editor turns it on while looking
+        // through the game camera, or in its own view with Viewport > View > Camera Effects.
+        bool CameraEffectsOn = true;
         // Editor ground grid on y = 0 (1 / 10 / 100 m lines, red X and blue Z axes), over the final image and hidden
         // behind the scene. The editor sets it; the game never does.
         bool ShowGrid = false;

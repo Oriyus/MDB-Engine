@@ -32,6 +32,10 @@ namespace Engine {
         glm::vec3 HighlightTint{ 1.0f };      // ... and into the bright parts ("teal and orange": cool shadows, warm lights)
         float Vignette = 0.0f;                // 0..1: darker towards the corners
         float Grain = 0.0f;                   // film grain, about 0.02 is visible
+
+        // From the scene's camera effects (Scene::CameraFx), set by SceneRenderer each frame; not saved with these
+        float Chromatic = 0.0f;               // 0..1: colour fringes towards the edges (tonemap.frag)
+        float Sharpen = 0.0f;                 // 0..1: contrast-adaptive sharpening after the tone map (sharpen.frag)
     };
 
     // Turns an HDR texture into a displayable 8-bit one
@@ -47,8 +51,9 @@ namespace Engine {
         void Apply(uint32_t hdrTexture, uint32_t aoTexture, uint32_t bloomTexture,
             Shader& shader, const PostSettings& settings);
 
-        // Runs after Apply(). When disabled, GetOutput() keeps returning the unsmoothed image.
-        void ApplyFXAA(Shader& shader, bool enabled);
+        // Runs after Apply(): FXAA (when enabled), then sharpening (when sharpen > 0), each into the other target.
+        // GetOutput() is the last one written.
+        void ApplyFinal(Shader& fxaa, Shader& sharpen, bool useFXAA, float sharpenAmount);
 
         uint32_t GetOutput() const { return m_UseAA ? m_AATex : m_Tex; }
         uint32_t GetOutputFramebuffer() const { return m_UseAA ? m_AAFBO : m_FBO; }   // to draw overlays onto the result

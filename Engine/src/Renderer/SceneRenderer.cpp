@@ -14,6 +14,7 @@
 #include "Renderer/FoliageRenderer.h"
 #include "Renderer/VolumetricFog.h"
 #include "Renderer/VolumetricClouds.h"
+#include "Renderer/CameraEffects.h"
 #include "Renderer/GpuTimer.h"
 #include "Renderer/Camera.h"
 #include "Renderer/Framebuffer.h"
@@ -147,6 +148,8 @@ namespace Engine {
         std::unique_ptr<Shader> VolFogMarch, VolFogComposite;   // volfog.frag (half resolution), volfog_composite.frag
         std::unique_ptr<VolumetricFog> FogPass;
         std::unique_ptr<VolumetricClouds> Clouds;            // volumetric clouds and their shadow map (Scene::Sky)
+        std::unique_ptr<CameraEffects> CamFx;                // depth of field and motion blur (Scene::CameraFx)
+        std::unique_ptr<Shader> Sharpen;                     // contrast-adaptive sharpening after the tone map
         Environment::PhysicalSky CloudSky;                   // this frame's physical sky (the clouds' light)
         VolumetricClouds::Frame CloudFrame;
         std::chrono::steady_clock::time_point WindClock = std::chrono::steady_clock::now();   // advances Scene::WindTime
@@ -551,6 +554,7 @@ namespace Engine {
         I.VolFogComposite = rarely(I.ShaderPath("tonemap.vert"), I.ShaderPath("volfog_composite.frag"));
         I.FogPass = std::make_unique<VolumetricFog>();
         I.Clouds = std::make_unique<VolumetricClouds>(I.EngineDir + "Shaders/");
+        I.CamFx = std::make_unique<CameraEffects>(I.EngineDir + "Shaders/");
         I.FogShader = rarely(I.ShaderPath("tonemap.vert"), I.ShaderPath("fog.frag"));
         I.Post = std::make_unique<Shader>(I.ShaderPath("tonemap.vert"), I.ShaderPath("tonemap.frag"));
         I.SSAOShader = std::make_unique<Shader>(I.ShaderPath("tonemap.vert"), I.ShaderPath("ssao.frag"));
@@ -559,6 +563,7 @@ namespace Engine {
         I.BloomDown = std::make_unique<Shader>(I.ShaderPath("tonemap.vert"), I.ShaderPath("bloom_down.frag"));
         I.BloomUp = std::make_unique<Shader>(I.ShaderPath("tonemap.vert"), I.ShaderPath("bloom_up.frag"));
         I.FXAA = std::make_unique<Shader>(I.ShaderPath("tonemap.vert"), I.ShaderPath("fxaa.frag"));
+        I.Sharpen = std::make_unique<Shader>(I.ShaderPath("tonemap.vert"), I.ShaderPath("sharpen.frag"));
         I.Wire = rarely(I.ShaderPath("lit.vert"), I.ShaderPath("wire.frag"));
         I.SelectMask = rarely(I.ShaderPath("lit.vert"), I.ShaderPath("select_mask.frag"));
         I.Outline = rarely(I.ShaderPath("tonemap.vert"), I.ShaderPath("outline.frag"));
@@ -691,6 +696,10 @@ namespace Engine {
         }
         else I.HistoryValid = false;                          // starts fresh when TAA comes back
         const glm::mat4 curViewProj = camera.GetUnjitteredViewProjection();
+        // Camera effects (depth of field, motion blur) on the Rendered view; motion blur wants the motion vectors
+        // written even without TAA
+        const bool camFx = rendered && CameraEffectsOn && !(taa && ShowMotionVectors);
+        const bool writeVelocity = taa || (camFx && scene.CameraFx.MotionBlur);
         // AO on the opaque scene (not in wireframe, nor the plain motion-vector debug view)
         const bool aoOn = Post.AOEnabled && !wireframe && !(taa && ShowMotionVectors);
         const bool aoDebug = aoOn && Post.AODebug && rendered;   // Debug > Ambient Occlusion Only: the tone map shows the buffer
@@ -940,7 +949,7 @@ namespace Engine {
                 I.Shadows.ScreenSize = glm::vec2((float)I.HDR->GetWidth(), (float)I.HDR->GetHeight());
                 I.Gpu.Mark("SSAO");
             }
-            if (taa) I.HDR->SetVelocityWrites(true);
+            if (writeVelocity) I.HDR->SetVelocityWrites(true);
             if (ssr) {
                 const auto& r = scene.Reflections;
                 I.Shadows.SSRColor = I.HistoryTex[I.HistoryIndex];
@@ -969,7 +978,7 @@ namespace Engine {
             I.Gpu.Mark("grass");
             I.Shadows.ContactDepth = 0;                    // not for glass, decals or fog
             I.Shadows.AOMap = 0;
-            if (taa) I.HDR->SetVelocityWrites(false);
+            if (writeVelocity) I.HDR->SetVelocityWrites(false);
             if (prepass) {
                 glDepthFunc(GL_LESS);
                 glDepthMask(GL_TRUE);
@@ -1134,7 +1143,31 @@ namespace Engine {
         uint32_t sceneColor = I.HDR->GetColorAttachment();
         if (taa) { PROFILE_SCOPE("TAA resolve"); sceneColor = I.ResolveTAA(view, curViewProj, width, height, 0.1f, ShowMotionVectors); }
         I.Gpu.Mark("TAA resolve");
+        const glm::mat4 prevViewProj = I.PrevViewProj;
         I.PrevViewProj = curViewProj;
+
+        // Depth of field and motion blur on the resolved HDR picture (before bloom, so blurred lights still glow)
+        scene.CameraFxFocus = scene.CameraFx.FocusDistance;
+        if (camFx) {
+            PROFILE_SCOPE("Camera effects");
+            CameraEffects::Frame f;
+            f.Color = sceneColor;
+            f.Depth = I.HDR->GetDepthAttachment();
+            f.Velocity = writeVelocity ? I.HDR->GetVelocityAttachment() : 0;
+            f.Width = width;
+            f.Height = height;
+            f.InvViewProj = glm::inverse(view.GetViewProjection());
+            f.CurViewProj = curViewProj;
+            f.PrevViewProj = prevViewProj;
+            f.Near = camera.GetNear();
+            f.Far = camera.GetFar();
+            f.Dt = std::max(scene.WindTime - scene.WindTimePrev, 0.0f);
+            sceneColor = I.CamFx->Apply(scene.CameraFx, f);
+            scene.CameraFxFocus = I.CamFx->FocusNow();
+            if (I.CamFx->RanDepthOfField()) RenderStats::DepthOfField = 1;
+            if (I.CamFx->RanMotionBlur()) RenderStats::MotionBlur = 1;
+            I.Gpu.Mark("camera effects");
+        }
 
         // The outline mask is drawn without jitter (unlike the scene), so the outline itself doesn't wobble
         const bool outline = !I.Draws->Selected.empty();
@@ -1176,10 +1209,14 @@ namespace Engine {
         }
 
         // 4) AO + bloom + exposure + tone map + gamma into an 8-bit texture, then FXAA (when TAA is off)
+        // (chromatic aberration in the tone map, sharpening after it: lens and finish, so the Rendered view only)
+        const bool lens = rendered && !(taa && ShowMotionVectors);
+        post.Chromatic = lens ? scene.CameraFx.ChromaticAberration : 0.0f;
+        post.Sharpen = lens ? scene.CameraFx.Sharpen : 0.0f;
         I.Final->Resize(width, height);
         I.Final->Apply(sceneColor, aoTex, bloomTex, *I.Post, post);
-        I.Final->ApplyFXAA(*I.FXAA, post.FXAA && !taa);
-        I.Gpu.Mark("tone map, grading, FXAA");
+        I.Final->ApplyFinal(*I.FXAA, *I.Sharpen, post.FXAA && !taa, post.Sharpen);
+        I.Gpu.Mark("tone map, grading, FXAA, sharpen");
 
         // 5) The editor's grid and the selection outline over the finished picture (exact colours: after the tone map
         // and grading; the outline goes on top of the grid)
@@ -1191,6 +1228,7 @@ namespace Engine {
     void SceneRenderer::ResetTemporalHistory() {
         if (m_Impl->Occlusion) m_Impl->Occlusion->Reset();   // a camera cut: last frame's depth says nothing
         m_Impl->Clouds->ResetHistory();
+        m_Impl->CamFx->ResetFocus();
         m_Impl->HistoryValid = false;
         m_Impl->HasPrevViewProj = false;     // and no camera motion is read into the first frame
     }
@@ -1284,6 +1322,8 @@ namespace Engine {
         if (I.Still) I.Still->Reload();
         I.GpuSim->Reload();
         I.Clouds->Reload();
+        I.CamFx->Reload();
+        I.Sharpen->Reload();
     }
 
     void SceneRenderer::RequestEnvironment(const std::string& hdrFile) {

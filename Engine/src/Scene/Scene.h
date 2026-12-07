@@ -202,7 +202,27 @@ namespace Engine {
             float Thickness = 0.4f;     // metres: how far behind the depth seen a ray still counts as a hit
             bool operator==(const ReflectionSettings&) const = default;
         } Reflections;
-        SkySettings Sky;                   // the physical sky and the time of day (Scene/Sky.h; "sky" settings section)
+        // Camera effects ("cameraEffects" settings section, Renderer/CameraEffects; the defaults change nothing).
+        // Depth of field and motion blur run on the HDR picture after TAA (the editor shows them through the game
+        // camera, or in its own view with Viewport > View > Camera Effects); chromatic aberration in the tone map;
+        // sharpening on the finished picture.
+        struct CameraEffectSettings {
+            bool DepthOfField = false;
+            float FocusDistance = 10.0f;    // metres to what is sharp
+            float FocusRange = 2.0f;        // metres either side of it that stay sharp
+            float BlurSize = 10.0f;         // the largest blur radius (far away), pixels at 1080 lines
+            float NearBlur = 1.0f;          // 0..1: blur in front of the focus (0 = only behind it)
+            bool AutoFocus = false;         // focus on what is in the middle of the view (eased)
+            float AutoFocusSpeed = 3.0f;    // how fast it follows (per second)
+            bool MotionBlur = false;
+            float Shutter = 0.5f;           // share of a frame the shutter is open (0.5 = 180 degrees)
+            float MaxBlur = 32.0f;          // the longest streak, pixels at 1080 lines
+            float ChromaticAberration = 0.0f;   // 0..1: colour fringes towards the edges
+            float Sharpen = 0.0f;           // 0..1: contrast-adaptive sharpening of the finished picture
+            bool operator==(const CameraEffectSettings&) const = default;
+        } CameraFx;
+        float CameraFxFocus = 0.0f;        // runtime: the focus distance used last frame (auto focus: read back a few frames late)
+        SkySettings Sky;                  // the physical sky and the time of day (Scene/Sky.h; "sky" settings section)
         // Baked lighting (Renderer/Lightmap; "lightmaps" settings section): File = the scene's bake (Assets path, "" = none),
         // used when Enabled; the rest are the next bake's settings. Lightmaps = the file loaded (SceneRenderer::Render loads
         // it when File changes: EnsureLightmaps).

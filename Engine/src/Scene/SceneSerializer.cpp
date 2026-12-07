@@ -244,6 +244,23 @@ namespace Engine {
             if (const auto& r = m_Scene.Reflections; !(r == Scene::ReflectionSettings{}))
                 root["settings"]["ssr"] = { { "enabled", r.Enabled },{ "intensity", r.Intensity },{ "maxDistance", r.MaxDistance },
                                             { "maxRoughness", r.MaxRoughness },{ "thickness", r.Thickness } };
+            if (const auto& c = m_Scene.CameraFx; !(c == Scene::CameraEffectSettings{})) {
+                const Scene::CameraEffectSettings d;
+                json& j = root["settings"]["cameraEffects"];
+                j = json::object();
+                if (c.DepthOfField != d.DepthOfField) j["depthOfField"] = c.DepthOfField;
+                if (c.FocusDistance != d.FocusDistance) j["focusDistance"] = c.FocusDistance;
+                if (c.FocusRange != d.FocusRange) j["focusRange"] = c.FocusRange;
+                if (c.BlurSize != d.BlurSize) j["blurSize"] = c.BlurSize;
+                if (c.NearBlur != d.NearBlur) j["nearBlur"] = c.NearBlur;
+                if (c.AutoFocus != d.AutoFocus) j["autoFocus"] = c.AutoFocus;
+                if (c.AutoFocusSpeed != d.AutoFocusSpeed) j["autoFocusSpeed"] = c.AutoFocusSpeed;
+                if (c.MotionBlur != d.MotionBlur) j["motionBlur"] = c.MotionBlur;
+                if (c.Shutter != d.Shutter) j["shutter"] = c.Shutter;
+                if (c.MaxBlur != d.MaxBlur) j["maxBlur"] = c.MaxBlur;
+                if (c.ChromaticAberration != d.ChromaticAberration) j["chromaticAberration"] = c.ChromaticAberration;
+                if (c.Sharpen != d.Sharpen) j["sharpen"] = c.Sharpen;
+            }
         }
 
         std::ofstream file(path);
@@ -326,6 +343,7 @@ namespace Engine {
         Scene::WindSettings wind = m_Scene.Wind;
         Scene::LodSettings lod;                         // a scene without the section: the default
         Scene::ReflectionSettings ssr;                  // the same
+        Scene::CameraEffectSettings camFx;              // the same
         SkySettings sky;                                // the same
         Scene::MapSettings map;                         // the same
         Scene::LightmapSettings lightmaps;              // the same
@@ -394,6 +412,21 @@ namespace Engine {
                     ssr.MaxRoughness = std::clamp(it->value("maxRoughness", ssr.MaxRoughness), 0.05f, 1.0f);
                     ssr.Thickness = std::clamp(it->value("thickness", ssr.Thickness), 0.01f, 10.0f);
                 }
+                if (auto it = root["settings"].find("cameraEffects"); it != root["settings"].end() && it->is_object()) {
+                    auto& c = camFx;
+                    c.DepthOfField = it->value("depthOfField", c.DepthOfField);
+                    c.FocusDistance = std::clamp(it->value("focusDistance", c.FocusDistance), 0.05f, 10000.0f);
+                    c.FocusRange = std::clamp(it->value("focusRange", c.FocusRange), 0.0f, 1000.0f);
+                    c.BlurSize = std::clamp(it->value("blurSize", c.BlurSize), 0.0f, 64.0f);
+                    c.NearBlur = std::clamp(it->value("nearBlur", c.NearBlur), 0.0f, 1.0f);
+                    c.AutoFocus = it->value("autoFocus", c.AutoFocus);
+                    c.AutoFocusSpeed = std::clamp(it->value("autoFocusSpeed", c.AutoFocusSpeed), 0.0f, 100.0f);
+                    c.MotionBlur = it->value("motionBlur", c.MotionBlur);
+                    c.Shutter = std::clamp(it->value("shutter", c.Shutter), 0.0f, 2.0f);
+                    c.MaxBlur = std::clamp(it->value("maxBlur", c.MaxBlur), 0.0f, 128.0f);
+                    c.ChromaticAberration = std::clamp(it->value("chromaticAberration", c.ChromaticAberration), 0.0f, 1.0f);
+                    c.Sharpen = std::clamp(it->value("sharpen", c.Sharpen), 0.0f, 1.0f);
+                }
             }
         }
         catch (const std::exception& ex) {
@@ -412,6 +445,7 @@ namespace Engine {
             m_Scene.Wind = wind;
             m_Scene.Lod = lod;
             m_Scene.Reflections = ssr;
+            m_Scene.CameraFx = camFx;
             m_Scene.Sky = sky;
             map.Revision = m_Scene.Map.Revision + 1;      // a new level: its picture loads fresh
             m_Scene.Map = map;

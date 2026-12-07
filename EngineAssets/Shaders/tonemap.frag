@@ -23,6 +23,7 @@ uniform float u_Saturation;
 uniform vec3  u_ShadowTint, u_HighlightTint;
 uniform float u_Vignette;
 uniform float u_Grain, u_GrainSeed;
+uniform float u_Chromatic;   // 0..1 (camera effects)
 
 const vec3 kLuma = vec3(0.2126, 0.7152, 0.0722);
 
@@ -37,9 +38,17 @@ void main() {
         return;
     }
 
+    // Chromatic aberration: red and blue taken a little outwards / inwards, growing with the distance from the centre
+    // (squared, as a lens does); bloom follows, so glows fringe too
+    vec2 off = (v_UV - 0.5) * length(v_UV - 0.5) * u_Chromatic * 0.03;
     vec3 hdr = texture(u_Scene, v_UV).rgb;
+    if (u_Chromatic > 0.0) { hdr.r = texture(u_Scene, v_UV + off).r; hdr.b = texture(u_Scene, v_UV - off).b; }
     if (u_UseAO == 1)    hdr *= mix(1.0, texture(u_AO, v_UV).r, u_AOStrength);
-    if (u_UseBloom == 1) hdr += texture(u_Bloom, v_UV).rgb * u_BloomIntensity;
+    if (u_UseBloom == 1) {
+        vec3 glow = texture(u_Bloom, v_UV).rgb;
+        if (u_Chromatic > 0.0) { glow.r = texture(u_Bloom, v_UV + off).r; glow.b = texture(u_Bloom, v_UV - off).b; }
+        hdr += glow * u_BloomIntensity;
+    }
     hdr *= u_Exposure;
 
     // ---- colour grading, part 1: on the scene's light, before the tone map (so it rolls off, never clips)

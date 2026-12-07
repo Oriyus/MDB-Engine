@@ -798,6 +798,7 @@ public:
         m_Renderer->Mode = m_ViewingGame ? ViewMode::Rendered : m_ViewMode;
         m_Renderer->XRay = m_WireXRay;
         m_Renderer->ShowGrid = m_ShowGrid && !m_ViewingGame;   // the game camera shows the game as it is
+        m_Renderer->CameraEffectsOn = m_ViewingGame || m_EditCameraFx;   // depth of field / motion blur: the game camera, or asked for
         m_Renderer->LightVolumeAutoRebake = m_PlayState == PlayState::Edit;   // editing the level re-bakes light volumes
         m_Renderer->Highlight.clear();
         if (!m_PendingHide.empty()) {           // MDB_HIDE: names separated by commas (every entity of each name)
@@ -1841,6 +1842,7 @@ public:
         m_PlaySettings = GatherSettings();   // put back on Stop if a level change replaced them
         m_PlayMix = m_Session->Audio().GetMix();   // scripts' audio.set_volume lasts until Stop
         m_PlaySky = m_Scene.Sky;                   // the clock runs during Play (and scripts may change the sky): Stop puts it back
+        m_PlayCameraFx = m_Scene.CameraFx;         // scripts may change the camera effects (scene.camera_effects): likewise
         m_Session->Scripts().SetInputOverrides(nlohmann::json::object());   // every Play starts from input.json (input.set_bindings lasts one Play)
         m_PlayState = PlayState::Play;
     }
@@ -1849,6 +1851,7 @@ public:
         if (m_PlayState == PlayState::Edit) return;
         m_Session->Audio().SetMix(m_PlayMix);
         m_Scene.Sky = m_PlaySky;
+        m_Scene.CameraFx = m_PlayCameraFx;
         m_Selection.clear();
         m_Selected = m_Scene.Restore(m_Snapshot, m_SnapshotSelected);
         m_Snapshot.clear();
@@ -4252,6 +4255,42 @@ private:
             ImGui::EndDisabled();
             if (r.Enabled && !m_Renderer->Post.TAA) ImGui::TextColored(ImVec4(1.0f, 0.7f, 0.3f, 1.0f), "Turn TAA on (Post Processing)");
         }
+        if (ImGui::CollapsingHeader("Camera Effects")) {
+            auto& c = m_Scene.CameraFx;
+            ImGui::PushID("camfx");
+            if (!m_ViewingGame && !m_EditCameraFx && (c.DepthOfField || c.MotionBlur))
+                ImGui::TextWrapped("Depth of field and motion blur show through the game camera, or here with Viewport > View > Camera Effects.");
+            ImGui::Checkbox("Depth of field", &c.DepthOfField);
+            ImGui::BeginDisabled(!c.DepthOfField);
+            ImGui::Checkbox("Auto focus", &c.AutoFocus);
+            ImGui::SetItemTooltip("Focus on what is in the middle of the view, eased");
+            if (c.AutoFocus) {
+                ImGui::SliderFloat("Focus speed", &c.AutoFocusSpeed, 0.1f, 20.0f, "%.1f /s", ImGuiSliderFlags_Logarithmic);
+                ImGui::Text("Focused at %.2f m", m_Scene.CameraFxFocus);
+            }
+            else ImGui::DragFloat("Focus distance", &c.FocusDistance, 0.05f, 0.05f, 10000.0f, "%.2f m", ImGuiSliderFlags_Logarithmic);
+            ImGui::DragFloat("Focus range", &c.FocusRange, 0.05f, 0.0f, 1000.0f, "%.2f m");
+            ImGui::SetItemTooltip("Metres either side of the focus that stay sharp");
+            ImGui::SliderFloat("Blur size", &c.BlurSize, 0.0f, 64.0f, "%.1f px");
+            ImGui::SetItemTooltip("The largest blur radius (far away), in pixels at 1080 lines");
+            ImGui::SliderFloat("Near blur", &c.NearBlur, 0.0f, 1.0f);
+            ImGui::SetItemTooltip("How much what is in front of the focus blurs (0 = only behind it)");
+            ImGui::EndDisabled();
+            ImGui::Separator();
+            ImGui::Checkbox("Motion blur", &c.MotionBlur);
+            ImGui::BeginDisabled(!c.MotionBlur);
+            ImGui::SliderFloat("Shutter", &c.Shutter, 0.05f, 1.0f);
+            ImGui::SetItemTooltip("Share of a frame the shutter is open: 0.5 = a 180 degree shutter");
+            ImGui::SliderFloat("Longest streak", &c.MaxBlur, 1.0f, 128.0f, "%.0f px");
+            ImGui::EndDisabled();
+            ImGui::Separator();
+            ImGui::SliderFloat("Chromatic aberration", &c.ChromaticAberration, 0.0f, 1.0f);
+            ImGui::SetItemTooltip("Red and blue fringes towards the edges of the picture");
+            ImGui::SliderFloat("Sharpen", &c.Sharpen, 0.0f, 1.0f);
+            ImGui::SetItemTooltip("Contrast-adaptive sharpening of the finished picture (TAA softens it a little)");
+            if (ImGui::Button("Reset")) c = Engine::Scene::CameraEffectSettings{};
+            ImGui::PopID();
+        }
         if (ImGui::CollapsingHeader("Baked Lighting")) {
             auto& l = m_Scene.Lightmap;
             auto& b = m_Scene.LightmapBake;
@@ -4583,6 +4622,7 @@ private:
         m_Renderer->VolFog = Engine::VolumetricFogSettings{};   // a new scene has no fog (not the last scene's)
         m_Scene.Lod = Engine::Scene::LodSettings{};             // nor its level-of-detail scale
         m_Scene.Reflections = Engine::Scene::ReflectionSettings{};
+        m_Scene.CameraFx = Engine::Scene::CameraEffectSettings{};
         m_Scene.Sky = Engine::SkySettings{};
         m_Scene.Map = Engine::Scene::MapSettings{};
         m_Scene.Music = Engine::Scene::MusicSettings{};
@@ -6823,6 +6863,8 @@ private:
             if (ImGui::BeginMenu("View")) {
                 ImGui::MenuItem("Grid", nullptr, &m_ShowGrid);
                 ImGui::SetItemTooltip("The ground grid on y = 0: 1 m lines, 10 m and 100 m lines further out,\nthe X axis in red and the Z axis in blue (editor only, never rendered)");
+                ImGui::MenuItem("Camera Effects", nullptr, &m_EditCameraFx);
+                ImGui::SetItemTooltip("Depth of field and motion blur (Scene Settings > Camera Effects) in the editor's own view too.\nThrough the game camera they are always on.");
                 ImGui::MenuItem("Axis Gizmo", nullptr, &m_ShowAxisGizmo);
                 ImGui::SetItemTooltip("The world axes in the lower left corner; click one to look along it");
                 ImGui::MenuItem("Stats", nullptr, &m_ShowStatsOverlay);
@@ -9481,6 +9523,7 @@ private:
     Engine::SceneSnapshot m_Snapshot;
     Engine::SceneSettings m_PlaySettings;    // the render settings when Play started
     Engine::SkySettings m_PlaySky;           // the sky when Play started
+    Engine::Scene::CameraEffectSettings m_PlayCameraFx;   // the camera effects when Play started
     Engine::AudioMix m_PlayMix;              // the mix when Play started: Stop puts it back (scripts may change it)
     Engine::AudioMix m_SavedMix;             // what audio.json holds: saved on quit if the editor mix differs
     int  m_SnapshotSelected = -1;
@@ -9519,6 +9562,7 @@ private:
     bool  m_ShowStatsOverlay = true, m_ShowFrustums = true, m_ShowControls = false;
     bool  m_ShowShadowAtlas = false;          // Viewport > Debug > Shadow Atlas
     bool  m_ShowGrid = true;              // Viewport > View > Grid: the ground grid (SceneRenderer::ShowGrid)
+    bool  m_EditCameraFx = false;         // Viewport > View > Camera Effects: depth of field / motion blur in the editor view
     bool  m_ShowAxisGizmo = true;         // Viewport > View > Axis Gizmo: the world axes in the lower left corner
     bool  m_ShowLightGizmos = true;       // Viewport > View > Light Gizmos: sun arrows and point-light bulbs
     bool  m_ShowGrassBlockers = true;     // Viewport > View > Grass Blockers: their outlines

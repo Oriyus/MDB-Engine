@@ -87,6 +87,7 @@ namespace Engine {
         shader.SetFloat("u_Vignette", std::clamp(s.Vignette, 0.0f, 1.0f));
         shader.SetFloat("u_Grain", std::max(s.Grain, 0.0f));
         shader.SetFloat("u_GrainSeed", (float)(m_Frame++ % 997));     // a new pattern every frame
+        shader.SetFloat("u_Chromatic", std::clamp(s.Chromatic, 0.0f, 1.0f));
 
         glBindTextureUnit(0, hdr);
         glBindTextureUnit(1, ao);       // 0 simply unbinds when the effect is off
@@ -100,22 +101,31 @@ namespace Engine {
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
     }
 
-    void PostProcess::ApplyFXAA(Shader& shader, bool enabled) {
-        m_UseAA = enabled;
-        if (!enabled) return;
+    void PostProcess::ApplyFinal(Shader& fxaa, Shader& sharpen, bool useFXAA, float sharpenAmount) {
+        m_UseAA = false;
+        const bool doSharpen = sharpenAmount > 0.001f;
+        if (!useFXAA && !doSharpen) return;
 
-        glBindFramebuffer(GL_FRAMEBUFFER, m_AAFBO);
         glViewport(0, 0, (GLsizei)m_Width, (GLsizei)m_Height);
         glDisable(GL_DEPTH_TEST);
         glDisable(GL_CULL_FACE);
-
-        shader.Bind();
-        shader.SetInt("u_Src", 0);
-        glBindTextureUnit(0, m_Tex);          // read the tone-mapped image, write to the other target
         glBindVertexArray(m_VAO);
-        glDrawArrays(GL_TRIANGLES, 0, 3);
+        auto pass = [&](Shader& shader) {      // read the current output, write the other target
+            glBindFramebuffer(GL_FRAMEBUFFER, m_UseAA ? m_FBO : m_AAFBO);
+            shader.Bind();
+            shader.SetInt("u_Src", 0);
+            glBindTextureUnit(0, m_UseAA ? m_AATex : m_Tex);
+            glDrawArrays(GL_TRIANGLES, 0, 3);
+            m_UseAA = !m_UseAA;
+        };
+        if (useFXAA) pass(fxaa);
+        if (doSharpen) {
+            sharpen.Bind();
+            sharpen.SetFloat("u_Sharpen", std::min(sharpenAmount, 1.0f));
+            pass(sharpen);
+        }
+        glBindTextureUnit(0, 0);
         glBindVertexArray(0);
-
         glEnable(GL_DEPTH_TEST);
         glEnable(GL_CULL_FACE);
         glBindFramebuffer(GL_FRAMEBUFFER, 0);

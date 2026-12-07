@@ -318,6 +318,27 @@ e.Add&lt;RigidBodyComponent&gt;().Type = BodyType::Static;</code></pre>
 <div class="note"><b>If the picture looks washed out,</b> look at the volumetric fog first. Fog adds light over everything, so a near-white fog colour, strong sun shafts or sky light turn every shadow grey. Lower those (and the density), then use Exposure and Contrast. With a low sun behind the scene, check a view that looks away from the sun too: it is mostly shade, and too much contrast makes it black.</div>
 </section>
 
+
+<section class="doc" data-group="Engine" id="engine-camera-effects">
+<h2>Camera effects</h2>
+<p>Scene Settings &gt; <b>Camera Effects</b> adds what a real camera does to the picture. Everything is off by default and saved with the level (the <code>cameraEffects</code> section of the scene's settings). Depth of field and motion blur show through the game camera; in the editor's own view, turn them on with Viewport &gt; View &gt; <b>Camera Effects</b> (motion blur while orbiting is tiring to look at).</p>
+<table>
+<tr><th>Setting</th><th>What it does</th></tr>
+<tr><td>Depth of field</td><td>Sharp at <b>Focus distance</b> &plusmn; <b>Focus range</b> metres; behind that the blur grows towards <b>Blur size</b> (pixels at 1080 lines) far away, and in front of it it grows faster, by <b>Near blur</b> (0 = only the background blurs). Out-of-focus things in front spread over sharp ones behind them, as through a lens; sharp things don't bleed into a blurred background.</td></tr>
+<tr><td>Auto focus</td><td>Focuses on what is in the middle of the view, easing at <b>Focus speed</b>. Near things count most, so a figure in front of a far wall is the one in focus.</td></tr>
+<tr><td>Motion blur</td><td>Each pixel is smeared along its own motion while the <b>Shutter</b> is open (a share of the frame: 0.5 = a 180 degree shutter), at most the <b>Longest streak</b>. Moving objects blur with their own motion, and the rest with the camera's; a still object in front of a moving background keeps its edge. A still view isn't touched.</td></tr>
+<tr><td>Chromatic aberration</td><td>Red and blue fringes that grow towards the edges of the picture.</td></tr>
+<tr><td>Sharpen</td><td>Contrast-adaptive sharpening of the finished picture (TAA softens it a little). It sharpens less where there is already strong contrast, so edges don't ring.</td></tr>
+</table>
+<pre><code class="lua">scene.camera_effects{ depth_of_field = true, auto_focus = true, blur_size = 12, near_blur = 0.5 }
+scene.camera_effects{ motion_blur = true, shutter = 0.5, max_blur = 32, chromatic_aberration = 0.3, sharpen = 0.4 }
+scene.camera_effects{ focus_distance = 3, focus_range = 0.5 }   -- a cutscene pulling focus
+local c = scene.camera_effects()        -- every setting, plus c.focus = the distance in focus last frame
+scene.render_stats().depth_of_field     -- true when it ran last frame (motion_blur likewise)</code></pre>
+<p>Keys: <code>depth_of_field, focus_distance, focus_range, blur_size, near_blur, auto_focus, auto_focus_speed, motion_blur, shutter, max_blur, chromatic_aberration, sharpen</code>; any other key is an error. A script's changes last until Stop in the editor; the game reads the level's settings again when it enters the level.</p>
+<div class="note">How it works: depth of field and motion blur run on the HDR picture right after TAA, before bloom (so blurred lights still glow). Depth of field works out a circle of confusion per pixel from the depth, gathers a 48-tap disc at half resolution and mixes it back by that circle; auto focus is eased on the GPU. Motion blur gathers 12 taps along each pixel's motion vector (or the camera's motion, from the depth), weighted by depth after McGuire et al. Chromatic aberration is in the tone map; sharpening is a pass after it, sharing FXAA's target. Everything on costs about 0.5 ms of GPU time on the village (RTX 2060, 1600 x 900). Not yet: blur spreading past a moving object's own outline (each pixel blurs along its own motion), bokeh shapes other than a disc, focus set per camera or keyed in the Sequencer.</div>
+</section>
+
 <section class="doc" data-group="Engine" id="engine-volfog">
 <h2>Volumetric fog</h2>
 <p>Off by default; each scene keeps its own setting (a scene without one has no fog). Scene Settings &gt; <b>Volumetric Fog</b> fills the air with fog that is lit by the scene: the sun shines through it, and wherever the sun is blocked (behind a house, a tree) the fog stays dark, so you see <b>light shafts</b>. The sky lights it from all around, and point lights glow in it. It is saved with the level (the <code>volumetricFog</code> section of the scene's settings).</p>
@@ -377,9 +398,10 @@ e.Add&lt;RigidBodyComponent&gt;().Type = BodyType::Static;</code></pre>
   <li><b>Depth pre-pass</b>: the solid scene and the grass are drawn once without lighting, so the lighting below runs once per pixel instead of once per overlapping leaf or grass blade.</li>
   <li><b>Scene</b> into an HDR framebuffer (colour, entity-ID for click picking, motion vectors, depth): the solid scene and the grass with PBR shading, then <b>SSAO</b> multiplied into them, then the sky, <b>decals</b> (projected from a copy of the depth), see-through surfaces back to front, volumetric fog and particles.</li>
   <li><b>Temporal anti-aliasing</b>: the frame, drawn shifted by a sub-pixel amount, is blended with the frames before it.</li>
+  <li><b>Camera effects</b> (when on): depth of field and motion blur.</li>
   <li><b>Bloom</b>.</li>
-  <li><b>Post</b>: bloom, exposure, tone mapping (ACES by default), colour grading, gamma.</li>
-  <li><b>FXAA</b> (only when TAA is off). The result is a texture shown by the app.</li>
+  <li><b>Post</b>: bloom, chromatic aberration, exposure, tone mapping (ACES by default), colour grading, gamma.</li>
+  <li><b>FXAA</b> (only when TAA is off), then sharpening (when on). The result is a texture shown by the app.</li>
 </ol>
 <p>Every scene draw is instanced: per-object data lives in a storage buffer; objects that share geometry, textures and alpha state are drawn with one call.</p>
 </section>
@@ -1443,6 +1465,7 @@ function on_event(self, name, data) if name == "stream_loaded" then log(data.sce
 <tr><td><code>prefab_nest_test.lua</code></td><td>Nested prefabs: a house nesting two doors, overrides inside nested parts, door edits reaching every house, apply from a nested part, loops refused, three levels (21; <code>MDB_SCENE=demo.json</code>; writes <code>Prefabs/_test</code>)</td></tr>
 <tr><td><code>rumble_test.lua</code></td><td>Gamepad rumble: the strongest effect per motor, effects ending on time, stopping one or all, the setting off, wrong arguments (13; <code>MDB_SCENE=demo.json</code>)</td></tr>
 <tr><td><code>ssr_test.lua</code></td><td>Screen-space reflections: settings (defaults, set, clamped, wrong keys) and the lit pass tracing them while on and only then (7; <code>MDB_SCENE=demo.json</code>)</td></tr>
+<tr><td><code>camera_fx_test.lua</code></td><td>Camera effects: settings (defaults, clamped, wrong keys), depth of field blurring and keeping a wall sharp, auto focus, motion blur while turning and not when still, sharpening, chromatic aberration off the middle only (18; <code>MDB_SCENE=demo.json</code>)</td></tr>
 <tr><td><code>reverb_test.lua</code></td><td>Reverb zones: no room sound outside, the zone's settings inside (eased), half in the middle of the blend band, a smaller zone winning inside a bigger one, its echo, a scaled zone, fading out when removed; the send playing while a 3D source plays in a zone and not for a source with reverb send 0; settings, clamps and errors (17; <code>MDB_SCENE=demo.json</code>)</td></tr>
 <tr><td><code>sound_path_test.lua</code></td><td>Sound round corners (heard round a wall's end: the corner, the longer path, placed towards it, less muffled; <code>around = false</code>; no way round; walls gone) and several reverbs at once (two rooms from a gap, each with its own share and settings, the blend kept for <code>audio.reverb()</code>, a left room ringing out then freeing its slot, at most four) (19; <code>MDB_SCENE=demo.json</code>)</td></tr>
 <tr><td><code>vehicle_sound_test.lua</code></td><td>Vehicle sounds: idle pitch and volume, silent tyres standing, pitch and volume with throttle and rpm, no squeal accelerating, a squeal in a handbrake turn, a car without sounds, settings and errors (11; <code>MDB_SCENE=demo.json</code>)</td></tr>

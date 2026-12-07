@@ -294,6 +294,10 @@ namespace Engine {
         Scene* ActiveScene = nullptr;
         float Time = 0.0f;                                // game time (scaled)
         float FrameDt = 0.0f;                             // this frame's (scaled) dt
+        uint64_t UpdateCount = 0;                         // ScriptEngine::Update calls (screen_color caches its pixels per frame)
+        std::vector<uint8_t> ScreenCache;
+        int ScreenCacheW = 0, ScreenCacheH = 0;
+        uint64_t ScreenCacheFrame = ~0ull;
         float RealTime = 0.0f, RealDt = 0.0f;             // unscaled: since Play, and this frame
         float TimeScale = 1.0f;                           // scene.time_scale
         float HitStopLeft = 0.0f, HitStopScale = 1.0f;    // scene.hitstop: real seconds left, and its speed
@@ -2210,7 +2214,7 @@ namespace Engine {
                 "occlusion_tested", c.OcclusionTested, "occlusion_culled", c.OcclusionCulled,
                 "occlusion_phase0", c.OcclusionPhase0, "occlusion_phase1", c.OcclusionPhase1,
                 "shadow_casters_tested", c.ShadowCastersTested, "shadow_casters_culled", c.ShadowCastersCulled,
-                "screen_reflections", c.ScreenReflections != 0,
+                "screen_reflections", c.ScreenReflections != 0, "depth_of_field", c.DepthOfField != 0, "motion_blur", c.MotionBlur != 0,
                 "gpu_scene_parts", c.GpuSceneParts, "gpu_scene_drawn", c.GpuSceneDrawn, "gpu_scene_casters", c.GpuSceneCasters);
         });
         // Screen-space reflections (Scene::Reflections): sets what the table gives (enabled, intensity, max_distance,
@@ -2232,8 +2236,40 @@ namespace Engine {
             return L.create_table_with("enabled", r.Enabled, "intensity", r.Intensity, "max_distance", r.MaxDistance,
                                        "max_roughness", r.MaxRoughness, "thickness", r.Thickness);
         });
+        // Camera effects (Scene::CameraFx): depth of field, motion blur, chromatic aberration, sharpening. Sets what the
+        // table gives, returns every setting plus `focus` (the focus distance used last frame: auto focus's, read back)
+        scene.set_function("camera_effects", [this](sol::optional<sol::table> t, sol::this_state s) {
+            auto& c = ActiveScene->CameraFx;
+            if (t) {
+                for (const auto& [k, v] : *t) {
+                    const std::string key = k.is<std::string>() ? k.as<std::string>() : std::string("?");
+                    if (key == "depth_of_field") c.DepthOfField = v.as<bool>();
+                    else if (key == "focus_distance") c.FocusDistance = std::clamp(v.as<float>(), 0.05f, 10000.0f);
+                    else if (key == "focus_range") c.FocusRange = std::clamp(v.as<float>(), 0.0f, 1000.0f);
+                    else if (key == "blur_size") c.BlurSize = std::clamp(v.as<float>(), 0.0f, 64.0f);
+                    else if (key == "near_blur") c.NearBlur = std::clamp(v.as<float>(), 0.0f, 1.0f);
+                    else if (key == "auto_focus") c.AutoFocus = v.as<bool>();
+                    else if (key == "auto_focus_speed") c.AutoFocusSpeed = std::clamp(v.as<float>(), 0.0f, 100.0f);
+                    else if (key == "motion_blur") c.MotionBlur = v.as<bool>();
+                    else if (key == "shutter") c.Shutter = std::clamp(v.as<float>(), 0.0f, 2.0f);
+                    else if (key == "max_blur") c.MaxBlur = std::clamp(v.as<float>(), 0.0f, 128.0f);
+                    else if (key == "chromatic_aberration") c.ChromaticAberration = std::clamp(v.as<float>(), 0.0f, 1.0f);
+                    else if (key == "sharpen") c.Sharpen = std::clamp(v.as<float>(), 0.0f, 1.0f);
+                    else throw std::runtime_error("scene.camera_effects: unknown key '" + key + "' (depth_of_field, focus_distance, focus_range, "
+                        "blur_size, near_blur, auto_focus, auto_focus_speed, motion_blur, shutter, max_blur, chromatic_aberration, sharpen)");
+                }
+            }
+            sol::state_view L(s);
+            sol::table r = L.create_table();
+            r["depth_of_field"] = c.DepthOfField; r["focus_distance"] = c.FocusDistance; r["focus_range"] = c.FocusRange;
+            r["blur_size"] = c.BlurSize; r["near_blur"] = c.NearBlur; r["auto_focus"] = c.AutoFocus;
+            r["auto_focus_speed"] = c.AutoFocusSpeed; r["motion_blur"] = c.MotionBlur; r["shutter"] = c.Shutter;
+            r["max_blur"] = c.MaxBlur; r["chromatic_aberration"] = c.ChromaticAberration; r["sharpen"] = c.Sharpen;
+            r["focus"] = ActiveScene->CameraFxFocus;
+            return r;
+        });
         // The physical sky and the time of day (Scene::Sky): sets what the table gives, returns every setting
-        scene.set_function("sky", [this](sol::optional<sol::table> t, sol::this_state s) {
+        scene.set_function("sky",[this](sol::optional<sol::table> t, sol::this_state s) {
             auto& k = ActiveScene->Sky;
             if (t) {
                 for (const auto& [kk, v] : *t) {
@@ -4702,9 +4738,14 @@ namespace Engine {
         // Tests: the mean colour (0..1, display values) of the last finished picture round (u, v) (0..1, top left),
         // over a square size wide (share of the width, default 0.02); nil if the app gives no picture
         scene.set_function("screen_color", [this](float u, float v, sol::optional<float> size) -> sol::optional<glm::vec3> {
-            std::vector<uint8_t> px;
-            int w = 0, h = 0;
-            if (!Host || !Host->ScreenPixels(px, w, h)) return sol::nullopt;
+            if (ScreenCacheFrame != UpdateCount) {       // read back once a frame, however many points are asked for
+                ScreenCacheFrame = UpdateCount;
+                ScreenCacheW = ScreenCacheH = 0;
+                if (!Host || !Host->ScreenPixels(ScreenCache, ScreenCacheW, ScreenCacheH)) ScreenCacheW = ScreenCacheH = 0;
+            }
+            if (ScreenCacheW <= 0 || ScreenCacheH <= 0) return sol::nullopt;
+            const std::vector<uint8_t>& px = ScreenCache;
+            const int w = ScreenCacheW, h = ScreenCacheH;
             const int half = std::max(0, (int)(size.value_or(0.02f) * w * 0.5f));
             const int cx = std::clamp((int)(u * w), 0, w - 1), cy = std::clamp((int)((1.0f - v) * h), 0, h - 1);
             glm::dvec3 sum(0.0);
@@ -7980,6 +8021,7 @@ namespace Engine {
         m.ActiveScene = &scene;
         m.Time += dt;
         m.FrameDt = dt;
+        m.UpdateCount++;
         for (auto& p : m.TestPeers) {       // net.test_peer: the second peer takes its frame too
             p->S->Update(dt);
             for (NetEvent& e : p->S->TakeEvents()) if (p->Events.size() < 4096) p->Events.push_back(std::move(e));

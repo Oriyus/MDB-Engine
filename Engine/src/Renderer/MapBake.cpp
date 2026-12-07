@@ -41,12 +41,16 @@ namespace Engine {
         const bool grid = r.ShowGrid, fogOfWar = r.ShowFog;
         const auto mode = r.Mode;
         const SkySettings sky = scene.Sky;
+        const Scene::CameraEffectSettings camFx = scene.CameraFx;
+        const bool camFxOn = r.CameraEffectsOn;
         r.Post.TAA = false; r.Post.Vignette = 0.0f; r.Post.Grain = 0.0f;
         r.VolFog.Enabled = false;
         r.Highlight.clear(); r.ShowGrid = false; r.ShowFog = false;
         r.Mode = SceneRenderer::ViewMode::Rendered;
         r.Shadows().SunCascades = true; r.Shadows().CascadeCount = 1; r.Shadows().ShadowDistance = H + 50.0f; r.Shadows().SunCacheFrom = 4;
         scene.Sky.VolumetricClouds = false;
+        scene.CameraFx = Scene::CameraEffectSettings{};          // no blur, fringes or sharpening on a map
+        r.CameraEffectsOn = false;
         for (int i = 0; i < 2; i++) r.Render(scene, cam, (uint32_t)pixels, (uint32_t)pixels);   // the second: caches and lazy things settled
 
         std::vector<uint8_t> rgba;
@@ -75,6 +79,8 @@ namespace Engine {
         r.Post = post; r.VolFog = fog; r.Shadows() = shadows; r.Highlight = highlight;
         r.ShowGrid = grid; r.ShowFog = fogOfWar; r.Mode = mode;
         scene.Sky = sky;
+        scene.CameraFx = camFx;
+        r.CameraEffectsOn = camFxOn;
         r.ResetTemporalHistory();
         if (!read) return "couldn't read the picture back";
 
