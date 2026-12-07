@@ -66,7 +66,7 @@ local steps = {
     function() ui.simulate_pointer(center("centred")) end,
     function()
         check("a centred button clicks where it's drawn", centred_clicks == 1, centred_clicks)
-        ui.simulate_pointer()
+        ui.simulate_pointer(0.02, 0.98)   -- away from every panel (the real mouse could be over one)
     end,
     function() end,
     -- layout
