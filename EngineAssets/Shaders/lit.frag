@@ -907,6 +907,7 @@ void main() {
     vec3 N = Ng;
     if (u_UseNormalMap == 1) {
         vec3 m = texture(u_NormalMap, uv).xyz * 2.0 - 1.0;
+        m.z = sqrt(max(1.0 - dot(m.xy, m.xy), 0.0));        // rebuilt from X and Y: BC5 normal maps keep only those
         m.xy *= v_Surface.w;                                 // the material's normal strength
         N = PerturbNormal(Ng, v_WorldPos, v_TexCoord, m);
     }

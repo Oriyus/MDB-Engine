@@ -5,6 +5,8 @@
 #include "Scene/SceneSerializer.h"
 
 #include <algorithm>
+#include <nlohmann/json.hpp>
+#include <set>
 #include <unordered_map>
 
 using namespace Engine;
@@ -101,6 +103,35 @@ namespace {
 
 } // namespace
 
+// "Change Post Processing" / "Change Sky, Shadows": the settings sections that differ (top-level keys of the block)
+static std::string SettingsLabel(const std::string& before, const std::string& after) {
+    const nlohmann::json a = nlohmann::json::parse(before, nullptr, false), b = nlohmann::json::parse(after, nullptr, false);
+    if (!a.is_object() || !b.is_object()) return "Change Scene Settings";
+    static const std::pair<const char*, const char*> kNames[] = {
+        { "environment", "Environment" }, { "post", "Post Processing" }, { "shadows", "Shadows" }, { "ao", "Ambient Occlusion" },
+        { "bloom", "Bloom" }, { "volumetricFog", "Volumetric Fog" }, { "physics", "Gravity" }, { "wind", "Wind" },
+        { "lod", "Levels of Detail" }, { "sky", "Sky" }, { "map", "Minimap" }, { "lightmaps", "Baked Lighting" },
+        { "music", "Music" }, { "ssr", "Screen-Space Reflections" }, { "cameraEffects", "Camera Effects" } };
+    std::string out;
+    std::set<std::string> keys;
+    for (auto& [k, v] : a.items()) keys.insert(k);
+    for (auto& [k, v] : b.items()) keys.insert(k);
+    for (const std::string& k : keys) {
+        if (a.contains(k) && b.contains(k) && a[k] == b[k]) continue;
+        std::string name = k;
+        for (const auto& [key, n] : kNames) if (k == key) name = n;
+        out += (out.empty() ? "" : ", ") + name;
+    }
+    return out.empty() ? "Change Scene Settings" : "Change " + out;
+}
+
+void EditorHistory::PutSettings(size_t from, size_t to) {
+    if (!ApplySettings || to >= m_States.size()) return;
+    const std::string& want = m_States[to].Settings;
+    if (want.empty() || (from < m_States.size() && m_States[from].Settings == want)) return;
+    ApplySettings(want);
+}
+
 std::string EditorHistory::MakeKey(Scene& scene, const ResourceRegistry& res) {
     return Join(::Describe(scene, res));
 }
@@ -112,6 +143,7 @@ void EditorHistory::Reset(Scene& scene, entt::entity selected, const ResourceReg
     s.Snapshot = scene.Capture(entt::null, unused);
     s.Selected = IndexOf(scene, selected);
     s.Key = MakeKey(scene, res);
+    if (SettingsKey) s.Settings = SettingsKey();
     m_States.push_back(std::move(s));
     m_Index = 0;
     m_Saved = 0;
@@ -126,13 +158,17 @@ bool EditorHistory::Track(Scene& scene, entt::entity selected, const ResourceReg
         m_States[m_Index].Key = std::move(key);
         return false;
     }
-    if (key == m_States[m_Index].Key) {
+    std::string settings = SettingsKey ? SettingsKey() : std::string();
+    const bool sameSettings = settings == m_States[m_Index].Settings || m_States[m_Index].Settings.empty();
+    if (m_States[m_Index].Settings.empty()) m_States[m_Index].Settings = settings;   // read without them: these are its
+    if (key == m_States[m_Index].Key && sameSettings) {
         m_States[m_Index].Selected = IndexOf(scene, selected);   // keep the latest selection for this state
         return false;
     }
 
     // Describe the step against the current state (re-derived from its snapshot)
     std::string label = givenLabel;
+    if (label.empty() && key == m_States[m_Index].Key) label = SettingsLabel(m_States[m_Index].Settings, settings);
     if (label.empty()) {
         Scene before;
         before.Restore(m_States[m_Index].Snapshot, -1);
@@ -148,6 +184,7 @@ bool EditorHistory::Track(Scene& scene, entt::entity selected, const ResourceReg
     s.Selected = IndexOf(scene, selected);
     s.Key = std::move(key);
     s.Label = std::move(label);
+    s.Settings = std::move(settings);
     m_States.push_back(std::move(s));
     m_Index++;
 
@@ -165,6 +202,7 @@ const std::string& EditorHistory::RedoLabel() const { return CanRedo() ? m_State
 entt::entity EditorHistory::Undo(Scene& scene, const ResourceRegistry* res) {
     if (!CanUndo()) return entt::null;
     m_Index--;
+    PutSettings(m_Index + 1, m_Index);
     const entt::entity e = scene.Restore(m_States[m_Index].Snapshot, m_States[m_Index].Selected);   // its selection, as it was
     if (m_States[m_Index].Key.empty() && res) m_States[m_Index].Key = MakeKey(scene, *res);   // a state read from a file
     return e;
@@ -173,6 +211,7 @@ entt::entity EditorHistory::Undo(Scene& scene, const ResourceRegistry* res) {
 entt::entity EditorHistory::Redo(Scene& scene, const ResourceRegistry* res) {
     if (!CanRedo()) return entt::null;
     m_Index++;
+    PutSettings(m_Index - 1, m_Index);
     const entt::entity e = scene.Restore(m_States[m_Index].Snapshot, m_States[m_Index].Selected);
     if (m_States[m_Index].Key.empty() && res) m_States[m_Index].Key = MakeKey(scene, *res);
     return e;
@@ -225,11 +264,17 @@ bool EditorHistory::WriteFile(const std::string& path, const std::string& sceneN
     j["saved"] = (int64_t)m_Saved;
     nlohmann::json states = nlohmann::json::array();
     std::map<uint64_t, std::string> prev;
+    std::string prevSettings;
     for (size_t i = 0; i < m_States.size(); i++) {
         uint64_t sel = 0;
         const auto& now = StateEntities(m_States[i], res, sel);
         nlohmann::json s;
         s["label"] = m_States[i].Label;
+        if (!m_States[i].Settings.empty() && m_States[i].Settings != prevSettings) {
+            nlohmann::json js = nlohmann::json::parse(m_States[i].Settings, nullptr, false);
+            if (!js.is_discarded()) s["settings"] = std::move(js);
+            prevSettings = m_States[i].Settings;
+        }
         if (sel) s["selected"] = std::to_string(sel);
         nlohmann::json ents = nlohmann::json::array(), removed = nlohmann::json::array();
         std::map<uint64_t, std::string> cur;
@@ -284,6 +329,7 @@ bool EditorHistory::ReadFile(const std::string& path, const std::string& fileHas
     std::vector<State> out;
     try {
         Scene built;
+        std::string settings;                      // carried forward: written only when they changed
         for (size_t i = 0; i < states.size(); i++) {
             const auto& s = states[i];
             for (const auto& e : s.at("entities")) ApplyEntityState(built, e, res);
@@ -313,6 +359,8 @@ bool EditorHistory::ReadFile(const std::string& path, const std::string& fileHas
             });
             st.Selected = -1;
             if (selId) for (size_t k = 0; k < st.Snapshot.size(); k++) if (st.Snapshot[k].ID == selId) st.Selected = (int)k;
+            if (auto js = s.find("settings"); js != s.end() && js->is_object()) settings = js->dump();
+            st.Settings = settings;
             st.Label = s.value("label", std::string());
             st.Texts = std::move(texts);           // the next WriteFile needn't work them out again
             st.SelectedId = selId;
@@ -326,6 +374,7 @@ bool EditorHistory::ReadFile(const std::string& path, const std::string& fileHas
     out[saved].Snapshot = scene.Capture(entt::null, unused);
     out[saved].Key = MakeKey(scene, res);
     out[saved].Selected = IndexOf(scene, selected);
+    if (SettingsKey) out[saved].Settings = SettingsKey();   // the scene as loaded
     m_States = std::move(out);
     m_Index = (size_t)saved;
     m_Saved = saved;

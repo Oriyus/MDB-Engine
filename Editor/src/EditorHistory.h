@@ -28,7 +28,13 @@ public:
         // WriteFile's text of every entity (id, EntityState), made once per state
         mutable std::shared_ptr<const std::vector<std::pair<uint64_t, std::string>>> Texts;
         mutable uint64_t SelectedId = 0;
+        std::string Settings;       // the scene settings as text (SettingsKey), "" = not tracked
     };
+
+    // Scene settings are part of each state when these are set: SettingsKey gives them as text (the scene file's
+    // settings block without the editor camera), ApplySettings puts a state's back (Undo / Redo)
+    std::function<std::string()> SettingsKey;
+    std::function<void(const std::string&)> ApplySettings;
 
     // Forget everything; `scene` becomes the only state. Counts as saved.
     void Reset(Engine::Scene& scene, entt::entity selected, const Engine::ResourceRegistry& res);
@@ -72,6 +78,7 @@ public:
     static std::string MakeKey(Engine::Scene& scene, const Engine::ResourceRegistry& res);
 
 private:
+    void PutSettings(size_t from, size_t to);       // Undo / Redo: state `to`'s settings, if they differ from `from`'s
     std::vector<State> m_States;
     size_t m_Index = 0;              // the state the scene is in
     long   m_Saved = 0;              // index of the saved state, -1 if it was dropped from the list

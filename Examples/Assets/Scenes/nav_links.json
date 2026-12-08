@@ -289,7 +289,78 @@
      0,
      0
     ],
-    "kind": "jump"
+    "kind": "jump",
+    "cost": 12
+   }
+  },
+  {
+   "id": 7305000000000000020,
+   "name": "Drawbridge",
+   "transform": {
+    "position": [
+     -2.2,
+     0,
+     3
+    ],
+    "rotation": [
+     0,
+     0,
+     0
+    ],
+    "scale": [
+     1,
+     1,
+     1
+    ]
+   },
+   "navLink": {
+    "end": [
+     4.4,
+     0,
+     0
+    ],
+    "kind": "walk",
+    "enabled": false,
+    "door": true,
+    "autoOpen": true,
+    "openDelay": 1.2,
+    "holdOpen": 1.5
+   }
+  },
+  {
+   "id": 7305000000000000021,
+   "name": "Drawbridge Deck",
+   "transform": {
+    "position": [
+     0,
+     1.6,
+     3
+    ],
+    "rotation": [
+     0,
+     0,
+     1.4
+    ],
+    "scale": [
+     4.4,
+     0.12,
+     1.4
+    ]
+   },
+   "meshRenderer": {
+    "localOffset": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1],
+    "geometry": "cube",
+    "overrides": {
+     "color": [
+      0.5,
+      0.34,
+      0.2
+     ],
+     "roughness": 0.85
+    }
+   },
+   "script": {
+    "path": "Scripts/drawbridge.lua"
    }
   },
   {

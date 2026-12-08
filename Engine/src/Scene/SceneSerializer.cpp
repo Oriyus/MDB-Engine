@@ -153,6 +153,214 @@ namespace Engine {
 
     } // namespace
 
+    SceneSections SceneSections::From(const Scene& scene) {
+        SceneSections s;
+        s.Ambient = scene.AmbientIntensity;
+        s.Wind = scene.Wind;
+        s.Lod = scene.Lod;
+        s.Reflections = scene.Reflections;
+        s.CameraFx = scene.CameraFx;
+        s.Sky = scene.Sky;
+        s.Map = scene.Map;
+        s.Lightmap = scene.Lightmap;
+        s.Music = scene.Music;
+        return s;
+    }
+
+    void SceneSections::ApplyTo(Scene& scene) const {
+        scene.AmbientIntensity = Ambient;
+        scene.Wind = Wind;
+        scene.Lod = Lod;
+        scene.Reflections = Reflections;
+        scene.CameraFx = CameraFx;
+        scene.Sky = Sky;
+        Scene::MapSettings map = Map;
+        const Scene::MapSettings& old = scene.Map;
+        const bool sameMap = map.Image == old.Image && map.Center == old.Center && map.Size == old.Size;
+        map.Revision = sameMap ? old.Revision : old.Revision + 1;
+        scene.Map = map;
+        scene.Lightmap = Lightmap;
+        scene.Music = Music;
+    }
+
+    json SceneSerializer::SettingsToJson(const SceneSettings& settings, const SceneSections& sc) {
+        json out = WriteSettings(settings, sc.Ambient);
+        out["wind"] = { { "direction", sc.Wind.Direction },{ "speed", sc.Wind.Speed },{ "strength", sc.Wind.Strength } };
+        if (sc.Lod.DistanceScale != 1.0f) out["lod"]["distanceScale"] = sc.Lod.DistanceScale;
+        if (sc.Lod.TerrainError != 1.0f) out["lod"]["terrainError"] = sc.Lod.TerrainError;
+        if (!sc.Lod.TerrainMorph) out["lod"]["terrainMorph"] = false;
+        if (const auto& s = sc.Sky; !(s == SkySettings{})) {
+            const SkySettings d;
+            json& j = out["sky"];
+            auto put = [&](const char* key, float v, float dv) { if (v != dv) j[key] = v; };
+            if (s.Physical) j["physical"] = true;
+            put("haze", s.Haze, d.Haze); put("exposure", s.Exposure, d.Exposure); put("sunSize", s.SunSize, d.SunSize);
+            put("clouds", s.Clouds, d.Clouds); put("cloudDensity", s.CloudDensity, d.CloudDensity); put("cloudSpeed", s.CloudSpeed, d.CloudSpeed);
+            if (!s.Stars) j["stars"] = false;
+            if (s.VolumetricClouds) j["volumetricClouds"] = true;
+            put("cloudBottom", s.CloudBottom, d.CloudBottom); put("cloudThickness", s.CloudThickness, d.CloudThickness);
+            put("cloudScale", s.CloudScale, d.CloudScale); put("cloudShadows", s.CloudShadows, d.CloudShadows);
+            if (s.TimeOfDay) j["timeOfDay"] = true;
+            put("hour", s.Hour, d.Hour); put("dayMinutes", s.DayMinutes, d.DayMinutes); put("latitude", s.Latitude, d.Latitude);
+            put("dayOfYear", s.DayOfYear, d.DayOfYear); put("north", s.North, d.North);
+            put("sunIntensity", s.SunIntensity, d.SunIntensity); put("moonIntensity", s.MoonIntensity, d.MoonIntensity);
+            if (j.is_null()) j = json::object();
+        }
+        if (const auto& m = sc.Map; m.Size > 0.0f) {
+            json& jm = out["map"];
+            jm = { { "image", m.Image }, { "center", { m.Center.x, m.Center.y } }, { "size", m.Size } };
+            if (m.Fog) jm["fog"] = true;
+            if (m.Reveal != Scene::MapSettings{}.Reveal) jm["reveal"] = m.Reveal;
+        }
+        if (const auto& l = sc.Lightmap; !(l == Scene::LightmapSettings{})) {
+            const Scene::LightmapSettings d;
+            json& j = out["lightmaps"];
+            j = json::object();
+            if (!l.File.empty()) j["file"] = l.File;
+            if (!l.Enabled) j["enabled"] = false;
+            if (l.TexelsPerMetre != d.TexelsPerMetre) j["texelsPerMetre"] = l.TexelsPerMetre;
+            if (l.Samples != d.Samples) j["samples"] = l.Samples;
+            if (l.Bounces != d.Bounces) j["bounces"] = l.Bounces;
+            if (l.PageSize != d.PageSize) j["pageSize"] = l.PageSize;
+        }
+        if (const auto& mu = sc.Music; !mu.Track.empty()) {
+            json& j = out["music"];
+            j = { { "track", mu.Track } };
+            if (mu.Intensity != 0.0f) j["intensity"] = mu.Intensity;
+            if (mu.Fade != Scene::MusicSettings{}.Fade) j["fade"] = mu.Fade;
+        }
+        if (const auto& r = sc.Reflections; !(r == Scene::ReflectionSettings{}))
+            out["ssr"] = { { "enabled", r.Enabled },{ "intensity", r.Intensity },{ "maxDistance", r.MaxDistance },
+                           { "maxRoughness", r.MaxRoughness },{ "thickness", r.Thickness } };
+        if (const auto& c = sc.CameraFx; !(c == Scene::CameraEffectSettings{})) {
+            const Scene::CameraEffectSettings d;
+            json& j = out["cameraEffects"];
+            j = json::object();
+            if (c.DepthOfField != d.DepthOfField) j["depthOfField"] = c.DepthOfField;
+            if (c.FocusDistance != d.FocusDistance) j["focusDistance"] = c.FocusDistance;
+            if (c.FocusRange != d.FocusRange) j["focusRange"] = c.FocusRange;
+            if (c.BlurSize != d.BlurSize) j["blurSize"] = c.BlurSize;
+            if (c.NearBlur != d.NearBlur) j["nearBlur"] = c.NearBlur;
+            if (c.AutoFocus != d.AutoFocus) j["autoFocus"] = c.AutoFocus;
+            if (c.AutoFocusSpeed != d.AutoFocusSpeed) j["autoFocusSpeed"] = c.AutoFocusSpeed;
+            if (c.MotionBlur != d.MotionBlur) j["motionBlur"] = c.MotionBlur;
+            if (c.Shutter != d.Shutter) j["shutter"] = c.Shutter;
+            if (c.MaxBlur != d.MaxBlur) j["maxBlur"] = c.MaxBlur;
+            if (c.ChromaticAberration != d.ChromaticAberration) j["chromaticAberration"] = c.ChromaticAberration;
+            if (c.Sharpen != d.Sharpen) j["sharpen"] = c.Sharpen;
+        }
+        return out;
+    }
+
+    bool SceneSerializer::SettingsFromJson(const json& settingsJson, SceneSettings& outSettings, SceneSections& out, std::string* error) {
+        SceneSettings parsedSettings = outSettings;
+        float ambient = out.Ambient;
+        Scene::WindSettings wind = out.Wind;
+        Scene::LodSettings lod;                         // a block without the section: the default
+        Scene::ReflectionSettings ssr;                  // the same
+        Scene::CameraEffectSettings camFx;              // the same
+        SkySettings sky;                                // the same
+        Scene::MapSettings map;                         // the same
+        Scene::LightmapSettings lightmaps;              // the same
+        Scene::MusicSettings music;                     // the same
+        try {
+            const json& root = settingsJson;
+            ReadSettings(root, parsedSettings, ambient);
+            if (auto it = root.find("wind"); it != root.end() && it->is_object()) {
+                wind.Direction = it->value("direction", wind.Direction);
+                wind.Speed = it->value("speed", wind.Speed);
+                wind.Strength = it->value("strength", wind.Strength);
+            }
+            if (auto it = root.find("lod"); it != root.end() && it->is_object()) {
+                lod.DistanceScale = std::max(it->value("distanceScale", lod.DistanceScale), 0.01f);
+                lod.TerrainError = std::max(it->value("terrainError", lod.TerrainError), 0.0f);
+                lod.TerrainMorph = it->value("terrainMorph", true);
+            }
+            if (auto it = root.find("sky"); it != root.end() && it->is_object()) {
+                const json& j = *it;
+                sky.Physical = j.value("physical", sky.Physical);
+                sky.Haze = std::clamp(j.value("haze", sky.Haze), 0.0f, 20.0f);
+                sky.Exposure = std::max(j.value("exposure", sky.Exposure), 0.0f);
+                sky.SunSize = std::clamp(j.value("sunSize", sky.SunSize), 0.05f, 20.0f);
+                sky.Clouds = std::clamp(j.value("clouds", sky.Clouds), 0.0f, 1.0f);
+                sky.CloudDensity = std::clamp(j.value("cloudDensity", sky.CloudDensity), 0.0f, 2.0f);
+                sky.CloudSpeed = j.value("cloudSpeed", sky.CloudSpeed);
+                sky.Stars = j.value("stars", sky.Stars);
+                sky.VolumetricClouds = j.value("volumetricClouds", sky.VolumetricClouds);
+                sky.CloudBottom = std::clamp(j.value("cloudBottom", sky.CloudBottom), 0.0f, 20000.0f);
+                sky.CloudThickness = std::clamp(j.value("cloudThickness", sky.CloudThickness), 50.0f, 10000.0f);
+                sky.CloudScale = std::clamp(j.value("cloudScale", sky.CloudScale), 0.1f, 10.0f);
+                sky.CloudShadows = std::clamp(j.value("cloudShadows", sky.CloudShadows), 0.0f, 1.0f);
+                sky.TimeOfDay = j.value("timeOfDay", sky.TimeOfDay);
+                sky.Hour = std::clamp(j.value("hour", sky.Hour), 0.0f, 24.0f);
+                sky.DayMinutes = std::max(j.value("dayMinutes", sky.DayMinutes), 0.0f);
+                sky.Latitude = std::clamp(j.value("latitude", sky.Latitude), -90.0f, 90.0f);
+                sky.DayOfYear = std::clamp(j.value("dayOfYear", sky.DayOfYear), 1.0f, 366.0f);
+                sky.North = j.value("north", sky.North);
+                sky.SunIntensity = std::max(j.value("sunIntensity", sky.SunIntensity), 0.0f);
+                sky.MoonIntensity = std::max(j.value("moonIntensity", sky.MoonIntensity), 0.0f);
+            }
+            if (auto it = root.find("map"); it != root.end() && it->is_object()) {
+                map.Image = it->value("image", std::string());
+                if (auto c = it->find("center"); c != it->end() && c->is_array() && c->size() == 2) map.Center = glm::vec2((*c)[0].get<float>(), (*c)[1].get<float>());
+                map.Size = std::max(it->value("size", 0.0f), 0.0f);
+                map.Fog = it->value("fog", false);
+                map.Reveal = std::clamp(it->value("reveal", map.Reveal), 1.0f, 10000.0f);
+            }
+            if (auto it = root.find("lightmaps"); it != root.end() && it->is_object()) {
+                lightmaps.File = it->value("file", std::string());
+                lightmaps.Enabled = it->value("enabled", true);
+                lightmaps.TexelsPerMetre = std::clamp(it->value("texelsPerMetre", lightmaps.TexelsPerMetre), 0.25f, 128.0f);
+                lightmaps.Samples = std::clamp(it->value("samples", lightmaps.Samples), 1, 8192);
+                lightmaps.Bounces = std::clamp(it->value("bounces", lightmaps.Bounces), 0, 8);
+                lightmaps.PageSize = std::clamp(it->value("pageSize", lightmaps.PageSize), 128, 4096);
+            }
+            if (auto it = root.find("music"); it != root.end() && it->is_object()) {
+                music.Track = it->value("track", std::string());
+                music.Intensity = std::clamp(it->value("intensity", 0.0f), 0.0f, 1.0f);
+                music.Fade = std::clamp(it->value("fade", music.Fade), 0.0f, 30.0f);
+            }
+            if (auto it = root.find("ssr"); it != root.end() && it->is_object()) {
+                ssr.Enabled = it->value("enabled", ssr.Enabled);
+                ssr.Intensity = std::clamp(it->value("intensity", ssr.Intensity), 0.0f, 1.0f);
+                ssr.MaxDistance = std::clamp(it->value("maxDistance", ssr.MaxDistance), 0.5f, 500.0f);
+                ssr.MaxRoughness = std::clamp(it->value("maxRoughness", ssr.MaxRoughness), 0.05f, 1.0f);
+                ssr.Thickness = std::clamp(it->value("thickness", ssr.Thickness), 0.01f, 10.0f);
+            }
+            if (auto it = root.find("cameraEffects"); it != root.end() && it->is_object()) {
+                auto& c = camFx;
+                c.DepthOfField = it->value("depthOfField", c.DepthOfField);
+                c.FocusDistance = std::clamp(it->value("focusDistance", c.FocusDistance), 0.05f, 10000.0f);
+                c.FocusRange = std::clamp(it->value("focusRange", c.FocusRange), 0.0f, 1000.0f);
+                c.BlurSize = std::clamp(it->value("blurSize", c.BlurSize), 0.0f, 64.0f);
+                c.NearBlur = std::clamp(it->value("nearBlur", c.NearBlur), 0.0f, 1.0f);
+                c.AutoFocus = it->value("autoFocus", c.AutoFocus);
+                c.AutoFocusSpeed = std::clamp(it->value("autoFocusSpeed", c.AutoFocusSpeed), 0.0f, 100.0f);
+                c.MotionBlur = it->value("motionBlur", c.MotionBlur);
+                c.Shutter = std::clamp(it->value("shutter", c.Shutter), 0.0f, 2.0f);
+                c.MaxBlur = std::clamp(it->value("maxBlur", c.MaxBlur), 0.0f, 128.0f);
+                c.ChromaticAberration = std::clamp(it->value("chromaticAberration", c.ChromaticAberration), 0.0f, 1.0f);
+                c.Sharpen = std::clamp(it->value("sharpen", c.Sharpen), 0.0f, 1.0f);
+            }
+        }
+        catch (const std::exception& ex) {
+            if (error) *error = ex.what();
+            return false;
+        }
+        outSettings = parsedSettings;
+        out.Ambient = ambient;
+        out.Wind = wind;
+        out.Lod = lod;
+        out.Reflections = ssr;
+        out.CameraFx = camFx;
+        out.Sky = sky;
+        map.Revision = out.Map.Revision;
+        out.Map = map;
+        out.Lightmap = lightmaps;
+        out.Music = music;
+        return true;
+    }
+
     bool SceneSerializer::Save(const std::string& path, const SceneSettings* settings) const {
         json entities = json::array();
 
@@ -196,71 +404,7 @@ namespace Engine {
 
         json root = { { "version", 3 },{ "entities", entities } };
         if (settings) {
-            root["settings"] = WriteSettings(*settings, m_Scene.AmbientIntensity);
-            root["settings"]["wind"] = { { "direction", m_Scene.Wind.Direction },{ "speed", m_Scene.Wind.Speed },{ "strength", m_Scene.Wind.Strength } };
-            if (m_Scene.Lod.DistanceScale != 1.0f) root["settings"]["lod"]["distanceScale"] = m_Scene.Lod.DistanceScale;
-            if (m_Scene.Lod.TerrainError != 1.0f) root["settings"]["lod"]["terrainError"] = m_Scene.Lod.TerrainError;
-            if (!m_Scene.Lod.TerrainMorph) root["settings"]["lod"]["terrainMorph"] = false;
-            if (const auto& s = m_Scene.Sky; !(s == SkySettings{})) {
-                const SkySettings d;
-                json& j = root["settings"]["sky"];
-                auto put = [&](const char* key, float v, float dv) { if (v != dv) j[key] = v; };
-                if (s.Physical) j["physical"] = true;
-                put("haze", s.Haze, d.Haze); put("exposure", s.Exposure, d.Exposure); put("sunSize", s.SunSize, d.SunSize);
-                put("clouds", s.Clouds, d.Clouds); put("cloudDensity", s.CloudDensity, d.CloudDensity); put("cloudSpeed", s.CloudSpeed, d.CloudSpeed);
-                if (!s.Stars) j["stars"] = false;
-                if (s.VolumetricClouds) j["volumetricClouds"] = true;
-                put("cloudBottom", s.CloudBottom, d.CloudBottom); put("cloudThickness", s.CloudThickness, d.CloudThickness);
-                put("cloudScale", s.CloudScale, d.CloudScale); put("cloudShadows", s.CloudShadows, d.CloudShadows);
-                if (s.TimeOfDay) j["timeOfDay"] = true;
-                put("hour", s.Hour, d.Hour); put("dayMinutes", s.DayMinutes, d.DayMinutes); put("latitude", s.Latitude, d.Latitude);
-                put("dayOfYear", s.DayOfYear, d.DayOfYear); put("north", s.North, d.North);
-                put("sunIntensity", s.SunIntensity, d.SunIntensity); put("moonIntensity", s.MoonIntensity, d.MoonIntensity);
-                if (j.is_null()) j = json::object();
-            }
-            if (const auto& m = m_Scene.Map; m.Size > 0.0f) {
-                json& jm = root["settings"]["map"];
-                jm = { { "image", m.Image }, { "center", { m.Center.x, m.Center.y } }, { "size", m.Size } };
-                if (m.Fog) jm["fog"] = true;
-                if (m.Reveal != Scene::MapSettings{}.Reveal) jm["reveal"] = m.Reveal;
-            }
-            if (const auto& l = m_Scene.Lightmap; !(l == Scene::LightmapSettings{})) {
-                const Scene::LightmapSettings d;
-                json& j = root["settings"]["lightmaps"];
-                j = json::object();
-                if (!l.File.empty()) j["file"] = l.File;
-                if (!l.Enabled) j["enabled"] = false;
-                if (l.TexelsPerMetre != d.TexelsPerMetre) j["texelsPerMetre"] = l.TexelsPerMetre;
-                if (l.Samples != d.Samples) j["samples"] = l.Samples;
-                if (l.Bounces != d.Bounces) j["bounces"] = l.Bounces;
-                if (l.PageSize != d.PageSize) j["pageSize"] = l.PageSize;
-            }
-            if (const auto& mu = m_Scene.Music; !mu.Track.empty()) {
-                json& j = root["settings"]["music"];
-                j = { { "track", mu.Track } };
-                if (mu.Intensity != 0.0f) j["intensity"] = mu.Intensity;
-                if (mu.Fade != Scene::MusicSettings{}.Fade) j["fade"] = mu.Fade;
-            }
-            if (const auto& r = m_Scene.Reflections; !(r == Scene::ReflectionSettings{}))
-                root["settings"]["ssr"] = { { "enabled", r.Enabled },{ "intensity", r.Intensity },{ "maxDistance", r.MaxDistance },
-                                            { "maxRoughness", r.MaxRoughness },{ "thickness", r.Thickness } };
-            if (const auto& c = m_Scene.CameraFx; !(c == Scene::CameraEffectSettings{})) {
-                const Scene::CameraEffectSettings d;
-                json& j = root["settings"]["cameraEffects"];
-                j = json::object();
-                if (c.DepthOfField != d.DepthOfField) j["depthOfField"] = c.DepthOfField;
-                if (c.FocusDistance != d.FocusDistance) j["focusDistance"] = c.FocusDistance;
-                if (c.FocusRange != d.FocusRange) j["focusRange"] = c.FocusRange;
-                if (c.BlurSize != d.BlurSize) j["blurSize"] = c.BlurSize;
-                if (c.NearBlur != d.NearBlur) j["nearBlur"] = c.NearBlur;
-                if (c.AutoFocus != d.AutoFocus) j["autoFocus"] = c.AutoFocus;
-                if (c.AutoFocusSpeed != d.AutoFocusSpeed) j["autoFocusSpeed"] = c.AutoFocusSpeed;
-                if (c.MotionBlur != d.MotionBlur) j["motionBlur"] = c.MotionBlur;
-                if (c.Shutter != d.Shutter) j["shutter"] = c.Shutter;
-                if (c.MaxBlur != d.MaxBlur) j["maxBlur"] = c.MaxBlur;
-                if (c.ChromaticAberration != d.ChromaticAberration) j["chromaticAberration"] = c.ChromaticAberration;
-                if (c.Sharpen != d.Sharpen) j["sharpen"] = c.Sharpen;
-            }
+            root["settings"] = SettingsToJson(*settings, SceneSections::From(m_Scene));
         }
 
         std::ofstream file(path);
@@ -339,99 +483,13 @@ namespace Engine {
 
         // Settings parse into copies too, so a bad value leaves everything as it was
         SceneSettings parsedSettings = settings ? *settings : SceneSettings{};
-        float ambient = m_Scene.AmbientIntensity;
-        Scene::WindSettings wind = m_Scene.Wind;
-        Scene::LodSettings lod;                         // a scene without the section: the default
-        Scene::ReflectionSettings ssr;                  // the same
-        Scene::CameraEffectSettings camFx;              // the same
-        SkySettings sky;                                // the same
-        Scene::MapSettings map;                         // the same
-        Scene::LightmapSettings lightmaps;              // the same
-        Scene::MusicSettings music;                     // the same
-        try {
-            if (root.contains("settings")) {
-                ReadSettings(root["settings"], parsedSettings, ambient);
-                if (auto it = root["settings"].find("wind"); it != root["settings"].end() && it->is_object()) {
-                    wind.Direction = it->value("direction", wind.Direction);
-                    wind.Speed = it->value("speed", wind.Speed);
-                    wind.Strength = it->value("strength", wind.Strength);
-                }
-                if (auto it = root["settings"].find("lod"); it != root["settings"].end() && it->is_object()) {
-                    lod.DistanceScale = std::max(it->value("distanceScale", lod.DistanceScale), 0.01f);
-                    lod.TerrainError = std::max(it->value("terrainError", lod.TerrainError), 0.0f);
-                    lod.TerrainMorph = it->value("terrainMorph", true);
-                }
-                if (auto it = root["settings"].find("sky"); it != root["settings"].end() && it->is_object()) {
-                    const json& j = *it;
-                    sky.Physical = j.value("physical", sky.Physical);
-                    sky.Haze = std::clamp(j.value("haze", sky.Haze), 0.0f, 20.0f);
-                    sky.Exposure = std::max(j.value("exposure", sky.Exposure), 0.0f);
-                    sky.SunSize = std::clamp(j.value("sunSize", sky.SunSize), 0.05f, 20.0f);
-                    sky.Clouds = std::clamp(j.value("clouds", sky.Clouds), 0.0f, 1.0f);
-                    sky.CloudDensity = std::clamp(j.value("cloudDensity", sky.CloudDensity), 0.0f, 2.0f);
-                    sky.CloudSpeed = j.value("cloudSpeed", sky.CloudSpeed);
-                    sky.Stars = j.value("stars", sky.Stars);
-                    sky.VolumetricClouds = j.value("volumetricClouds", sky.VolumetricClouds);
-                    sky.CloudBottom = std::clamp(j.value("cloudBottom", sky.CloudBottom), 0.0f, 20000.0f);
-                    sky.CloudThickness = std::clamp(j.value("cloudThickness", sky.CloudThickness), 50.0f, 10000.0f);
-                    sky.CloudScale = std::clamp(j.value("cloudScale", sky.CloudScale), 0.1f, 10.0f);
-                    sky.CloudShadows = std::clamp(j.value("cloudShadows", sky.CloudShadows), 0.0f, 1.0f);
-                    sky.TimeOfDay = j.value("timeOfDay", sky.TimeOfDay);
-                    sky.Hour = std::clamp(j.value("hour", sky.Hour), 0.0f, 24.0f);
-                    sky.DayMinutes = std::max(j.value("dayMinutes", sky.DayMinutes), 0.0f);
-                    sky.Latitude = std::clamp(j.value("latitude", sky.Latitude), -90.0f, 90.0f);
-                    sky.DayOfYear = std::clamp(j.value("dayOfYear", sky.DayOfYear), 1.0f, 366.0f);
-                    sky.North = j.value("north", sky.North);
-                    sky.SunIntensity = std::max(j.value("sunIntensity", sky.SunIntensity), 0.0f);
-                    sky.MoonIntensity = std::max(j.value("moonIntensity", sky.MoonIntensity), 0.0f);
-                }
-                if (auto it = root["settings"].find("map"); it != root["settings"].end() && it->is_object()) {
-                    map.Image = it->value("image", std::string());
-                    if (auto c = it->find("center"); c != it->end() && c->is_array() && c->size() == 2) map.Center = glm::vec2((*c)[0].get<float>(), (*c)[1].get<float>());
-                    map.Size = std::max(it->value("size", 0.0f), 0.0f);
-                    map.Fog = it->value("fog", false);
-                    map.Reveal = std::clamp(it->value("reveal", map.Reveal), 1.0f, 10000.0f);
-                }
-                if (auto it = root["settings"].find("lightmaps"); it != root["settings"].end() && it->is_object()) {
-                    lightmaps.File = it->value("file", std::string());
-                    lightmaps.Enabled = it->value("enabled", true);
-                    lightmaps.TexelsPerMetre = std::clamp(it->value("texelsPerMetre", lightmaps.TexelsPerMetre), 0.25f, 128.0f);
-                    lightmaps.Samples = std::clamp(it->value("samples", lightmaps.Samples), 1, 8192);
-                    lightmaps.Bounces = std::clamp(it->value("bounces", lightmaps.Bounces), 0, 8);
-                    lightmaps.PageSize = std::clamp(it->value("pageSize", lightmaps.PageSize), 128, 4096);
-                }
-                if (auto it = root["settings"].find("music"); it != root["settings"].end() && it->is_object()) {
-                    music.Track = it->value("track", std::string());
-                    music.Intensity = std::clamp(it->value("intensity", 0.0f), 0.0f, 1.0f);
-                    music.Fade = std::clamp(it->value("fade", music.Fade), 0.0f, 30.0f);
-                }
-                if (auto it = root["settings"].find("ssr"); it != root["settings"].end() && it->is_object()) {
-                    ssr.Enabled = it->value("enabled", ssr.Enabled);
-                    ssr.Intensity = std::clamp(it->value("intensity", ssr.Intensity), 0.0f, 1.0f);
-                    ssr.MaxDistance = std::clamp(it->value("maxDistance", ssr.MaxDistance), 0.5f, 500.0f);
-                    ssr.MaxRoughness = std::clamp(it->value("maxRoughness", ssr.MaxRoughness), 0.05f, 1.0f);
-                    ssr.Thickness = std::clamp(it->value("thickness", ssr.Thickness), 0.01f, 10.0f);
-                }
-                if (auto it = root["settings"].find("cameraEffects"); it != root["settings"].end() && it->is_object()) {
-                    auto& c = camFx;
-                    c.DepthOfField = it->value("depthOfField", c.DepthOfField);
-                    c.FocusDistance = std::clamp(it->value("focusDistance", c.FocusDistance), 0.05f, 10000.0f);
-                    c.FocusRange = std::clamp(it->value("focusRange", c.FocusRange), 0.0f, 1000.0f);
-                    c.BlurSize = std::clamp(it->value("blurSize", c.BlurSize), 0.0f, 64.0f);
-                    c.NearBlur = std::clamp(it->value("nearBlur", c.NearBlur), 0.0f, 1.0f);
-                    c.AutoFocus = it->value("autoFocus", c.AutoFocus);
-                    c.AutoFocusSpeed = std::clamp(it->value("autoFocusSpeed", c.AutoFocusSpeed), 0.0f, 100.0f);
-                    c.MotionBlur = it->value("motionBlur", c.MotionBlur);
-                    c.Shutter = std::clamp(it->value("shutter", c.Shutter), 0.0f, 2.0f);
-                    c.MaxBlur = std::clamp(it->value("maxBlur", c.MaxBlur), 0.0f, 128.0f);
-                    c.ChromaticAberration = std::clamp(it->value("chromaticAberration", c.ChromaticAberration), 0.0f, 1.0f);
-                    c.Sharpen = std::clamp(it->value("sharpen", c.Sharpen), 0.0f, 1.0f);
-                }
+        SceneSections sections = SceneSections::From(m_Scene);
+        if (root.contains("settings")) {
+            std::string why;
+            if (!SettingsFromJson(root["settings"], parsedSettings, sections, &why)) {
+                ENGINE_ERROR("Scene settings are malformed: {}", why);
+                return false;
             }
-        }
-        catch (const std::exception& ex) {
-            ENGINE_ERROR("Scene settings are malformed: {}", ex.what());
-            return false;
         }
 
         // Success: clear the live scene and copy the entities across
@@ -441,16 +499,8 @@ namespace Engine {
 
 
         if (root.contains("settings")) {
-            m_Scene.AmbientIntensity = ambient;
-            m_Scene.Wind = wind;
-            m_Scene.Lod = lod;
-            m_Scene.Reflections = ssr;
-            m_Scene.CameraFx = camFx;
-            m_Scene.Sky = sky;
-            map.Revision = m_Scene.Map.Revision + 1;      // a new level: its picture loads fresh
-            m_Scene.Map = map;
-            m_Scene.Lightmap = lightmaps;
-            m_Scene.Music = music;
+            sections.ApplyTo(m_Scene);
+            m_Scene.Map.Revision++;                       // a new level: its picture loads fresh
             if (settings) *settings = parsedSettings;
         }
 

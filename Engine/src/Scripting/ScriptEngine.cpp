@@ -15,6 +15,8 @@
 #include "Renderer/Model.h"
 #include "Scene/Ragdoll.h"
 #include "Renderer/RenderStats.h"
+#include "Renderer/Texture.h"
+#include "Renderer/TextureCompress.h"
 #include "Renderer/Impostor.h"
 #include "Renderer/LightClusters.h"
 #include "Renderer/OcclusionCulling.h"
@@ -283,6 +285,19 @@ namespace Engine {
         NavSettings NavConfig;                            // the last nav.bake settings (lazy bakes use them)
         std::unordered_map<uint32_t, float> NavUnits;     // nav.add_unit: entities counted as units for unit avoidance (radius)
         void SyncNavLinks();                              // the scene's NavLinkComponents into the grid (when they changed)
+        // Door links (NavLinkComponent::Door): walkers waiting this frame, auto-opening and closing, open / closed events
+        struct DoorState {
+            float AskedAt = -1.0f;                        // NavClock when a walker asked an auto-open door to open
+            float LastUse = -1e9f;                        // a walker waiting at or crossing it
+            bool AutoOpened = false;                      // opened by itself (so it closes by itself)
+            bool WasOpen = false, Seen = false;           // for the events
+            int Waiting = 0, WaitingNow = 0;              // walkers waiting this frame / last frame
+        };
+        std::unordered_map<entt::entity, DoorState> Doors;
+        float NavClock = 0.0f;
+        void DoorWaiting(entt::entity link);              // a walker waits at it (asks it to open if it opens itself)
+        void DoorUsed(entt::entity link);                 // a walker crosses it (keeps an auto-opened door open)
+        void UpdateDoors(float dt);
         // Cells other units stand on (characters, living NPCs, nav.add_unit ones; not `self` nor its subtree), or the
         // given list of entities / points
         void UnitCells(entt::entity self, const sol::object& list, float radius, std::vector<int>& out);
@@ -347,6 +362,9 @@ namespace Engine {
                 float Stuck = 0.0f; glm::vec3 LastPos{ 0.0f };
                 // crossing a nav link: from -> to over HopTime seconds (an arc for jumps and drops; teleports at once)
                 bool Hopping = false; float HopT = 0.0f, HopTime = 0.0f, HopHeight = 0.0f; glm::vec3 HopFrom{ 0.0f }, HopTo{ 0.0f };
+                // at a closed door link: waiting for it to open (WaitLink = its entity, Waited seconds so far)
+                entt::entity WaitLink = entt::null; int WaitIndex = -1; float Waited = 0.0f;
+                entt::entity HopLink = entt::null;
             };
             std::unordered_map<int, Move> Moves;
         };
@@ -1564,7 +1582,7 @@ namespace Engine {
                 if (opts) {
                     for (auto& [k, v] : *opts) {
                         const std::string key = k.is<std::string>() ? k.as<std::string>() : std::string("?");
-                        static const char* known[] = { "to", "end", "bidirectional", "cost", "kind", "enabled" };
+                        static const char* known[] = { "to", "end", "bidirectional", "cost", "kind", "enabled", "door", "auto_open", "open_delay", "hold_open" };
                         if (std::find_if(std::begin(known), std::end(known), [&](const char* x) { return key == x; }) == std::end(known))
                             throw std::runtime_error("add_nav_link: unknown key '" + key + "'");
                     }
@@ -1575,6 +1593,11 @@ namespace Engine {
                     n.Cost = std::max(opts->get<sol::optional<float>>("cost").value_or(0.0f), 0.0f);
                     n.Kind = opts->get<sol::optional<std::string>>("kind").value_or(n.Kind);
                     n.Enabled = opts->get<sol::optional<bool>>("enabled").value_or(true);
+                    n.Door = opts->get<sol::optional<bool>>("door").value_or(false);
+                    n.AutoOpen = opts->get<sol::optional<bool>>("auto_open").value_or(false);
+                    n.OpenDelay = std::max(opts->get<sol::optional<float>>("open_delay").value_or(0.5f), 0.0f);
+                    n.HoldOpen = std::max(opts->get<sol::optional<float>>("hold_open").value_or(2.0f), 0.0f);
+                    if (n.AutoOpen) n.Door = true;
                 }
                 e.Owner->Registry().emplace_or_replace<NavLinkComponent>(e.Handle, n);
                 return NavLinkRef{ e };
@@ -2222,6 +2245,21 @@ namespace Engine {
         // Forget generated levels of detail and impostor atlases: asked for again, they come from Library's caches (tests)
         scene.set_function("clear_generated", [this]() {
             if (Resources.ClearGenerated) Resources.ClearGenerated();
+        });
+        // How a texture is stored: "bc5" (a normal map), "bc7", "rgba8" (or still being compressed: "compressing"), nil = no such
+        // texture. name as scene files give it ("texture:x.png", "normal:x.png", "checker").
+        scene.set_function("texture_format", [this](const std::string& name) -> sol::optional<std::string> {
+            auto t = Resources.FindTexture ? Resources.FindTexture(name) : nullptr;
+            if (!t || t->GetID() == 0) return sol::nullopt;
+            if (t->IsCompressing()) return std::string("compressing");
+            return std::string(t->IsBC5() ? "bc5" : t->IsCompressed() ? "bc7" : "rgba8");
+        });
+        // The texture cache (Library/TextureCache): { entries, bytes, limit (bytes, 0 = none), pruned (removed this run) };
+        // a number sets the limit in MB first (tests; it lasts the run)
+        scene.set_function("texture_cache", [this](sol::optional<double> limitMb) {
+            if (limitMb) TextureCompress::SetCacheLimit((uint64_t)(std::max(*limitMb, 0.0) * 1048576.0));
+            const TextureCompress::CacheStats s = TextureCompress::GetCacheStats();
+            return Lua->create_table_with("entries", (int)s.Entries, "bytes", (double)s.Bytes, "limit", (double)s.Limit, "pruned", (int)s.Pruned);
         });
         scene.set_function("render_stats", [this]() {
             const auto& c = RenderStats::LastFrame;
@@ -3170,6 +3208,9 @@ namespace Engine {
             const AudioBus b = LuaAudioBus(bus);
             return Audio && Audio->IsBusMuted(b);
         });
+        // The game pause as the audio sees it, and a test hook that pauses it (until simulate_pause(false) or Stop)
+        audio.set_function("paused", [this]() { return Audio && Audio->IsPaused(); });
+        audio.set_function("simulate_pause", [this](bool on) { if (Audio) Audio->SetTestPaused(on); });
         audio.set_function("buses", [](sol::this_state ts) {
             sol::state_view L(ts);
             sol::table out = L.create_table();
@@ -4319,7 +4360,25 @@ namespace Engine {
                 [](const NavLinkRef& n, const std::string& v) { n.E.Get<NavLinkComponent>().Kind = v; }),
             "enabled", sol::property(
                 [](const NavLinkRef& n) { return n.E.Get<NavLinkComponent>().Enabled; },
-                [](const NavLinkRef& n, bool v) { n.E.Get<NavLinkComponent>().Enabled = v; }));
+                [](const NavLinkRef& n, bool v) { n.E.Get<NavLinkComponent>().Enabled = v; }),
+            // doors: a closed door stays in paths (walkers wait at it); auto_open = a walker arriving asks it to open
+            "door", sol::property(
+                [](const NavLinkRef& n) { return n.E.Get<NavLinkComponent>().Door; },
+                [](const NavLinkRef& n, bool v) { n.E.Get<NavLinkComponent>().Door = v; }),
+            "auto_open", sol::property(
+                [](const NavLinkRef& n) { return n.E.Get<NavLinkComponent>().AutoOpen; },
+                [](const NavLinkRef& n, bool v) { auto& c = n.E.Get<NavLinkComponent>(); c.AutoOpen = v; if (v) c.Door = true; }),
+            "open_delay", sol::property(
+                [](const NavLinkRef& n) { return n.E.Get<NavLinkComponent>().OpenDelay; },
+                [](const NavLinkRef& n, float v) { n.E.Get<NavLinkComponent>().OpenDelay = std::max(v, 0.0f); }),
+            "hold_open", sol::property(
+                [](const NavLinkRef& n) { return n.E.Get<NavLinkComponent>().HoldOpen; },
+                [](const NavLinkRef& n, float v) { n.E.Get<NavLinkComponent>().HoldOpen = std::max(v, 0.0f); }),
+            "open", sol::readonly_property([](const NavLinkRef& n) -> bool { return n.E.Get<NavLinkComponent>().Enabled; }),
+            // walkers waiting at it now (BT move_to agents and request_open callers this frame)
+            "waiting", sol::readonly_property([this](const NavLinkRef& n) -> int { n.E.Get<NavLinkComponent>(); auto it = Doors.find(n.E.Handle); return it == Doors.end() ? 0 : it->second.WaitingNow; }),
+            // request_open(): as a walker arriving: an auto_open door opens open_delay seconds later; true if it is open now
+            "request_open", [this](const NavLinkRef& n) -> bool { n.E.Get<NavLinkComponent>(); DoorWaiting(n.E.Handle); return n.E.Get<NavLinkComponent>().Enabled; });
 #define MDB_WATER_FLOAT(name, field, lo, hi) \
             name, sol::property([](const WaterRef& w) { return w.E.Get<WaterComponent>().field; }, \
                                 [](const WaterRef& w, float x) { w.E.Get<WaterComponent>().field = std::clamp(x, lo, hi); })
@@ -4791,7 +4850,7 @@ namespace Engine {
             for (size_t i = 0; i < n; i++) { h ^= b[i]; h *= 1099511628211ull; }
         };
         for (auto [e, link] : ActiveScene->Registry().view<NavLinkComponent>().each()) {
-            if (!link.Enabled) continue;
+            if (!link.Enabled && !link.Door) continue;       // a closed door stays (walkers wait at it)
             const glm::mat4 w = ActiveScene->GetWorldMatrix(e);
             NavLinkDef d;
             d.A = glm::vec3(w[3]);
@@ -4800,11 +4859,54 @@ namespace Engine {
             d.Cost = link.Cost;
             d.Kind = link.Kind;
             d.Entity = (uint32_t)entt::to_integral(e);
-            mix(&d.A, sizeof d.A); mix(&d.B, sizeof d.B); mix(&d.Both, 1); mix(&d.Cost, 4); mix(&d.Entity, 4);
+            d.Open = link.Enabled;
+            mix(&d.A, sizeof d.A); mix(&d.B, sizeof d.B); mix(&d.Both, 1); mix(&d.Cost, 4); mix(&d.Entity, 4); mix(&d.Open, 1);
             mix(d.Kind.data(), d.Kind.size());
             links.push_back(std::move(d));
         }
         if (h != Nav->LinksHash()) Nav->SetLinks(std::move(links), h);
+    }
+
+    void ScriptEngine::Impl::DoorWaiting(entt::entity link) {
+        auto* c = ActiveScene->Registry().try_get<NavLinkComponent>(link);
+        if (!c) return;
+        DoorState& d = Doors[link];
+        d.Waiting++;
+        d.LastUse = NavClock;
+        if (c->Door && c->AutoOpen && !c->Enabled && d.AskedAt < 0.0f) d.AskedAt = NavClock;
+    }
+
+    void ScriptEngine::Impl::DoorUsed(entt::entity link) {
+        if (!ActiveScene->Registry().all_of<NavLinkComponent>(link)) return;
+        Doors[link].LastUse = NavClock;
+    }
+
+    void ScriptEngine::Impl::UpdateDoors(float dt) {
+        NavClock += dt;
+        auto& reg = ActiveScene->Registry();
+        for (auto it = Doors.begin(); it != Doors.end();)          // links gone
+            if (!reg.valid(it->first) || !reg.all_of<NavLinkComponent>(it->first)) it = Doors.erase(it); else ++it;
+        for (auto [e, c] : reg.view<NavLinkComponent>().each()) {
+            if (!c.Door && !Doors.count(e)) continue;
+            DoorState& d = Doors[e];
+            bool byItself = false;
+            if (c.Door && c.AutoOpen && !c.Enabled && d.AskedAt >= 0.0f && NavClock >= d.AskedAt + c.OpenDelay) {
+                c.Enabled = true;
+                d.AutoOpened = true;
+                d.LastUse = NavClock;
+                byItself = true;
+            }
+            if (c.Enabled) d.AskedAt = -1.0f;
+            if (c.Enabled && d.AutoOpened && d.Waiting == 0 && NavClock > d.LastUse + c.HoldOpen) { c.Enabled = false; byItself = true; }
+            if (!c.Enabled) d.AutoOpened = false;
+            if (d.Seen && c.Enabled != d.WasOpen)                   // whoever changed it (this, a script, the editor)
+                Events.push_back({ c.Enabled ? "nav_link_opened" : "nav_link_closed",
+                                   sol::make_object(*Lua, Lua->create_table_with("link", MakeEntity(e), "auto", byItself, "kind", c.Kind)) });
+            d.Seen = true;
+            d.WasOpen = c.Enabled;
+            d.WaitingNow = d.Waiting;
+            d.Waiting = 0;
+        }
     }
 
     bool ScriptEngine::Impl::UnitAvoidance(const sol::table& t, std::vector<int>& cells, float& cost) {
@@ -5208,6 +5310,7 @@ namespace Engine {
                 o.Closest = t.get<sol::optional<bool>>("closest").value_or(o.Closest);
                 o.MaxCost = t.get<sol::optional<float>>("max_cost").value_or(o.MaxCost);
                 o.Links = t.get<sol::optional<bool>>("links").value_or(true);
+                o.ClosedLinks = t.get<sol::optional<bool>>("closed_links").value_or(false);   // through closed doors (to wait at them)
             }
             std::vector<int> avoid;
             if (opts && UnitAvoidance(*opts, avoid, o.AvoidCost)) o.AvoidCells = &avoid;
@@ -5224,6 +5327,7 @@ namespace Engine {
                 const bool rev = path.Links[i].Reverse;
                 sol::table t = Lua->create_table_with("index", path.Links[i].Point + 1, "kind", l.Def.Kind, "cost", l.Cost,
                     "reverse", rev, "from", path.Points[path.Links[i].Point], "to", path.Points[path.Links[i].Point + 1]);
+                t["open"] = l.Def.Open;
                 const entt::entity owner = (entt::entity)l.Def.Entity;
                 if (ActiveScene->Registry().valid(owner)) t["entity"] = MakeEntity(owner);
                 links[i + 1] = t;
@@ -5294,6 +5398,7 @@ namespace Engine {
             for (const NavGrid::Link& l : Nav->Links()) {
                 sol::table t = Lua->create_table_with("kind", l.Def.Kind, "from", l.Def.A, "to", l.Def.B, "bidirectional", l.Def.Both,
                     "cost", l.Cost, "connected", l.CellA >= 0 && l.CellB >= 0);
+                t["open"] = l.Def.Open;
                 if (l.CellA >= 0) t["from_cell"] = l.CellA;
                 if (l.CellB >= 0) t["to_cell"] = l.CellB;
                 const entt::entity owner = (entt::entity)l.Def.Entity;
@@ -8256,6 +8361,8 @@ namespace Engine {
         m.NavTried = false;
         m.NavConfig = NavSettings{};
         m.NavUnits.clear();
+        m.Doors.clear();
+        m.NavClock = 0.0f;
         m.UIC.Reset();
         m.UIC.SetDirection("auto");
         m.SimPreeditOn = false;
@@ -8403,6 +8510,7 @@ namespace Engine {
         }
 
         m.UpdateBehaviors(scene, dt);   // after on_update (scripts set the blackboard), before sequences
+        m.UpdateDoors(dt);              // door links: open when asked (after the walkers asked), close when unused
         m.UpdateSequences(scene, dt);   // after on_update: a cutscene wins over scripts moving the same things
         m.UpdateQuests(dt);         // play time, check objectives (their events go out with the rest)
         if (m.Audio)                // music_started / music_bar / music_ended (seen by the audio engine's last update)
@@ -8876,35 +8984,84 @@ namespace Engine {
                     if (character) M.Physics->SetCharacterMove(H, glm::vec3(0.0f));
                     TurnTowards(flat(mv.HopTo - mv.HopFrom), 540.0f * dt);
                     S().SetWorldPosition(H, p);
-                    if (s >= 1.0f) { mv.Hopping = false; mv.Next++; mv.LastPos = p; mv.Stuck = 0.0f; mv.Repath = 0.0f; }
+                    if (mv.HopLink != entt::null) M.DoorUsed(mv.HopLink);
+                    if (s >= 1.0f) { mv.Hopping = false; mv.HopLink = entt::null; mv.Next++; mv.LastPos = p; mv.Stuck = 0.0f; mv.Repath = 0.0f; }
                     return BTStatus::Running;
                 }
                 mv.Hopping = false;
+                // cross the nav link whose start was just reached (Next = where it lands); a closed door: wait for it
+                auto startHop = [&](int linkIndex) {
+                    const NavGrid::Link& link = M.Nav->Links()[linkIndex];
+                    const entt::entity owner = (entt::entity)link.Def.Entity;
+                    const auto* door = reg.valid(owner) ? reg.try_get<NavLinkComponent>(owner) : nullptr;
+                    if (door && !door->Enabled) {
+                        if (mv.WaitLink != owner) { mv.WaitLink = owner; mv.WaitIndex = linkIndex; mv.Waited = 0.0f; }
+                        M.DoorWaiting(owner);
+                        if (character) M.Physics->SetCharacterMove(H, glm::vec3(0.0f));
+                        SetAnimParam(n.AnimParam, 0.0f);
+                        return;
+                    }
+                    mv.WaitLink = entt::null;
+                    mv.WaitIndex = -1;
+                    const std::string& kind = link.Def.Kind;
+                    mv.Hopping = true;
+                    mv.HopLink = door ? owner : entt::null;
+                    if (door) M.DoorUsed(owner);
+                    mv.HopT = 0.0f;
+                    mv.HopFrom = pos;
+                    mv.HopTo = mv.Path.Points[mv.Next] + glm::vec3(0.0f, mv.Offset, 0.0f);
+                    const float dist = glm::length(mv.HopTo - mv.HopFrom);
+                    mv.HopTime = kind == "teleport" ? 0.0f : std::max(dist / std::max(n.Speed, 0.1f), 0.25f);
+                    mv.HopHeight = (kind == "jump" || kind == "drop") ? 0.25f * dist + std::max(mv.HopTo.y - mv.HopFrom.y, 0.0f) : 0.0f;
+                    SetAnimParam(n.AnimParam, n.Speed);
+                };
+                if (mv.WaitLink != entt::null && !first) {          // waiting at a closed door
+                    if (!reg.valid(mv.WaitLink) || !reg.all_of<NavLinkComponent>(mv.WaitLink) || !M.Nav
+                        || mv.WaitIndex < 0 || mv.WaitIndex >= (int)M.Nav->Links().size()
+                        || M.Nav->Links()[mv.WaitIndex].Def.Entity != (uint32_t)entt::to_integral(mv.WaitLink)) {
+                        mv.WaitLink = entt::null;                   // the link went away: walk on (a new path)
+                        mv.Repath = 0.0f;
+                    }
+                    else {
+                        mv.Waited += dt;
+                        if (mv.Waited > n.Wait) { mv.WaitLink = entt::null; StopMove(n, index); return BTStatus::Failure; }
+                        startHop(mv.WaitIndex);
+                        mv.LastPos = pos;
+                        mv.Stuck = 0.0f;
+                        return BTStatus::Running;
+                    }
+                }
+                mv.WaitLink = entt::null;
                 mv.Repath -= dt;
                 if (first || mv.Path.Points.size() < 2 || mv.Repath <= 0.0f || glm::length(flat(goal - mv.Goal)) > std::max(n.Radius, 0.5f)) {
-                    // a path over the nav grid (a straight line without one), again every second or when the goal moves
+                    // a path over the nav grid (a straight line without one), again every second (half a second when
+                    // avoiding units) or when the goal moves; closed doors count (it waits at them) unless wait is 0
                     mv.Path = NavPath();
-                    if (M.EnsureNav() && M.Nav) M.Nav->FindPath(pos, goal, NavPathOptions{}, mv.Path);
+                    if (M.EnsureNav() && M.Nav) {
+                        NavPathOptions o;
+                        o.ClosedLinks = n.Wait > 0.0f;
+                        std::vector<int> avoid;
+                        if (n.AvoidUnits > 0.0f) {
+                            M.UnitCells(H, sol::make_object(*M.Lua, sol::lua_nil), 0.4f, avoid);
+                            std::sort(avoid.begin(), avoid.end());
+                            avoid.erase(std::unique(avoid.begin(), avoid.end()), avoid.end());
+                            o.AvoidCells = &avoid;
+                            o.AvoidCost = n.AvoidUnits;
+                        }
+                        M.Nav->FindPath(pos, goal, o, mv.Path);
+                    }
                     if (mv.Path.Points.size() < 2) { mv.Path.Points = { pos, goal }; mv.Offset = 0.0f; }
                     else mv.Offset = pos.y - mv.Path.Points.front().y;   // the origin's height above the floor
                     mv.Next = 1;
                     mv.Goal = goal;
-                    mv.Repath = 1.0f;
+                    mv.Repath = n.AvoidUnits > 0.0f ? 0.5f : 1.0f;
                     if (first) { mv.LastPos = pos; mv.Stuck = 0.0f; }
                 }
                 while (mv.Next + 1 < mv.Path.Points.size() && glm::length(flat(mv.Path.Points[mv.Next] - pos)) < 0.15f) {
                     mv.Next++;
                     for (const NavPathLink& l : mv.Path.Links)          // reached a nav link's start: cross it
                         if ((size_t)l.Point + 1 == mv.Next && M.Nav && l.Link < (int)M.Nav->Links().size()) {
-                            const std::string& kind = M.Nav->Links()[l.Link].Def.Kind;
-                            mv.Hopping = true;
-                            mv.HopT = 0.0f;
-                            mv.HopFrom = pos;
-                            mv.HopTo = mv.Path.Points[mv.Next] + glm::vec3(0.0f, mv.Offset, 0.0f);
-                            const float dist = glm::length(mv.HopTo - mv.HopFrom);
-                            mv.HopTime = kind == "teleport" ? 0.0f : std::max(dist / std::max(n.Speed, 0.1f), 0.25f);
-                            mv.HopHeight = (kind == "jump" || kind == "drop") ? 0.25f * dist + std::max(mv.HopTo.y - mv.HopFrom.y, 0.0f) : 0.0f;
-                            SetAnimParam(n.AnimParam, n.Speed);
+                            startHop(l.Link);
                             return BTStatus::Running;
                         }
                 }

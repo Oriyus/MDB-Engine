@@ -28,11 +28,14 @@ namespace Engine {
         struct Image {
             uint32_t Width = 0, Height = 0;
             bool SRGB = true;
+            bool BC5 = false;                        // two channels (a normal map's X and Y), else BC7
             std::vector<Level> Levels;               // level 0 first, down to 1 x 1
         };
 
         bool Enabled();                              // cache entries are used (desktop; the web if it has BC7)
         bool CanEncode();                            // new images are compressed and cached (desktop only)
+        // BC5 entries can be used (desktop; the web if it has EXT_texture_compression_rgtc): normal maps
+        bool HasBC5();
         // New images are compressed on a worker thread (desktop; MDB_TEXTURE_BACKGROUND=0 turns it off): the texture
         // is drawn as RGBA8 meanwhile and swaps to BC7 when the blocks are ready (Texture2D)
         bool Background();
@@ -54,7 +57,10 @@ namespace Engine {
         // threads: at most that many (0 = one per hardware thread)
         std::vector<uint8_t> EncodeBC7(const uint8_t* rgba, uint32_t width, uint32_t height, bool perceptual, size_t threads = 0);
         // Every level (as BuildMips gives them, or any chain halving down to 1 x 1)
-        Image Encode(const std::vector<std::vector<uint8_t>>& levels, uint32_t width, uint32_t height, bool srgb, size_t threads = 0);
+        // bc5: a normal map, R and G kept (BC5, the same size as BC7 but each channel on its own: smoother normals),
+        // B and alpha dropped (shaders rebuild Z from X and Y)
+        Image Encode(const std::vector<std::vector<uint8_t>>& levels, uint32_t width, uint32_t height, bool srgb, size_t threads = 0, bool bc5 = false);
+        std::vector<uint8_t> EncodeBC5(const uint8_t* rgba, uint32_t width, uint32_t height, size_t threads = 0);
 
         // Cache entries by name ("<hash in hex>" or "<hash>-a<cutoff>"). Load is false when missing or unreadable.
         bool Load(const std::string& name, Image& out);
@@ -64,7 +70,15 @@ namespace Engine {
         std::string HashName(uint64_t hash);
         // The cache key of an image file's (or embedded image's) bytes as Texture2D uses it (encoder version and sRGB in it)
         uint64_t ContentKey(const void* data, size_t size, bool srgb);
-        void ContentKeys(const void* data, size_t size, uint64_t& srgbKey, uint64_t& linearKey);   // both, one pass
+        void ContentKeys(const void* data, size_t size, uint64_t& srgbKey, uint64_t& linearKey, uint64_t* normalKey = nullptr);
+        uint64_t NormalKey(const void* data, size_t size);   // the key of an image file used as a normal map (BC5)
+
+        // The cache's size limit: when the folder holds more, the entries used least recently go (a load marks an entry
+        // used by its file time). Default 4096 MB, MDB_TEXTURE_CACHE_MB, 0 = no limit. Checked when the folder is first
+        // read and after each new entry.
+        void SetCacheLimit(uint64_t bytes);
+        struct CacheStats { size_t Entries = 0; uint64_t Bytes = 0, Limit = 0; size_t Pruned = 0; };   // Pruned: removed this run
+        CacheStats GetCacheStats();   // both, one pass
         // Every cache entry made from this key ("<hash>" and "<hash>-a..."), file names without folder or extension
         std::vector<std::string> EntriesFor(const std::string& hashName);
 

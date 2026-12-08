@@ -254,16 +254,17 @@ namespace Engine {
         }
 
         std::unordered_map<std::string, std::shared_ptr<Texture2D>> cache;
-        auto loadTexture = [&](const aiString& texPath, bool srgb) -> std::shared_ptr<Texture2D> {
+        auto loadTexture = [&](const aiString& texPath, bool srgb, bool normalMap = false) -> std::shared_ptr<Texture2D> {
             const std::string file = texPath.C_Str();
-            const std::string key = file + (srgb ? "|srgb" : "|linear");   // same file, different decode
+            const std::string use = normalMap ? "|normal" : srgb ? "|srgb" : "|linear";   // same file, different decode / compression
+            const std::string key = file + use;
             auto it = cache.find(key);
             if (it != cache.end()) return it->second;
 
             // Shared across models: the same file, or the same embedded image bytes, is one GPU texture
             // (every piece of a kit carries the same textures)
-            auto shared = [srgb](const std::string& id, auto create) -> std::shared_ptr<Texture2D> {
-                auto& slot = SharedTextures()[id + (srgb ? "|srgb" : "|linear")];
+            auto shared = [&use](const std::string& id, auto create) -> std::shared_ptr<Texture2D> {
+                auto& slot = SharedTextures()[id + use];
                 if (auto t = slot.lock()) return t;
                 auto t = create();
                 slot = t;
@@ -274,7 +275,7 @@ namespace Engine {
                 if (emb->mHeight == 0) {
                     const std::string_view bytes(reinterpret_cast<const char*>(emb->pcData), emb->mWidth);
                     tex = shared("mem:" + std::to_string(std::hash<std::string_view>{}(bytes)) + ":" + std::to_string(bytes.size()), [&] {
-                        return Texture2D::FromMemory(reinterpret_cast<const uint8_t*>(emb->pcData), emb->mWidth, srgb);
+                        return Texture2D::FromMemory(reinterpret_cast<const uint8_t*>(emb->pcData), emb->mWidth, srgb, true, normalMap);
                         });
                 }
                 else
@@ -289,7 +290,7 @@ namespace Engine {
                     std::error_code ec;
                     const long long stamp = (long long)fs::last_write_time(p, ec).time_since_epoch().count();     // an edited file loads again
                     tex = shared("file:" + fs::weakly_canonical(p, ec).string() + ":" + std::to_string(stamp), [&] {
-                        return std::make_shared<Texture2D>(p.string(), srgb);
+                        return std::make_shared<Texture2D>(p.string(), srgb, true, normalMap);
                         });
                 }
                 else ENGINE_WARN("Texture not found for model '{}': {}", path, file);
@@ -346,7 +347,7 @@ namespace Engine {
                 m.Albedo = loadTexture(tp, true);
 
             if (am->GetTexture(aiTextureType_NORMALS, 0, &tp) == AI_SUCCESS)
-                m.Normal = loadTexture(tp, false);
+                m.Normal = loadTexture(tp, false, true);   // BC5
 
             // Only the glTF layout (G = roughness, B = metallic) is understood
             if (linearColors &&

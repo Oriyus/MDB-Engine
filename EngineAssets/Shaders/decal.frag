@@ -91,6 +91,7 @@ void main() {
     float relief = 1.0;
     if (u_UseNormal == 1 && d.Extra.y > 0.0 && cover > 0.002) {
         vec3 tn = texture(u_NormalMap, tuv).xyz * 2.0 - 1.0;
+        tn.z = sqrt(max(1.0 - dot(tn.xy, tn.xy), 0.0));     // rebuilt from X and Y (BC5 normal maps)
         tn.xy *= d.Extra.y;
         // tangent frame on the surface: +X along the box's X, green = up the image = the box's -Z
         vec3 bx = normalize(vec3(d.Model[0])), bz = -normalize(vec3(d.Model[2]));

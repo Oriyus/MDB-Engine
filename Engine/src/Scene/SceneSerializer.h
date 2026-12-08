@@ -82,8 +82,29 @@ namespace Engine {
         float CameraFocusDistance = 6.0f;
     };
 
+    // The scene's own settings sections (kept on Scene, not in SceneSettings): taken from a scene, put back into one
+    struct SceneSections {
+        float Ambient = 1.0f;
+        Scene::WindSettings Wind;
+        Scene::LodSettings Lod;
+        Scene::ReflectionSettings Reflections;
+        Scene::CameraEffectSettings CameraFx;
+        SkySettings Sky;
+        Scene::MapSettings Map;
+        Scene::LightmapSettings Lightmap;
+        Scene::MusicSettings Music;
+        static SceneSections From(const Scene& scene);
+        void ApplyTo(Scene& scene) const;            // the map picture reloads only if it changed (Map.Revision)
+    };
+
     class SceneSerializer {
     public:
+        // A scene file's "settings" block: the SceneSettings plus the scene's sections. FromJson reads into the
+        // values given (sections the block lacks: SceneSettings keeps them, the scene's go to their defaults, wind
+        // and ambient keep theirs); false (and both untouched) on a bad value. Used by Save / Load and the editor's undo.
+        static nlohmann::json SettingsToJson(const SceneSettings& s, const SceneSections& sections);
+        static bool SettingsFromJson(const nlohmann::json& j, SceneSettings& s, SceneSections& sections, std::string* error = nullptr);
+
         // prefabs: resolves prefab links on Load and lets Save store unmodified instances as links.
         // Without it, instances are saved with full copies and links in files load as empty entities.
         SceneSerializer(Scene& scene, ResourceRegistry resources, PrefabLibrary* prefabs = nullptr)

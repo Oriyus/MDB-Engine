@@ -47,6 +47,7 @@ namespace Engine {
         float Occlusion = 0.0f;               // eased share blocked x strength
         AudioSourcePath Path;                 // the way it is heard (round a corner or straight)
         glm::vec3 HeardOffset{ 0.0f };        // eased: where it is heard minus where it is
+        ma_uint64 StartAt = 0;                // a stinger: when it was scheduled to start (moved by a pause)
         float Probe = 0.0f;                   // seconds to the next search for a way round
         ~Voice() {
             if (Initialized) ma_sound_uninit(&Sound);
@@ -296,6 +297,8 @@ namespace Engine {
         }
         bool Ready = false;
         bool Paused = false;
+        bool AppPaused = false, TestPaused = false; // SetPaused (the app) / SetTestPaused (scripts' audio.simulate_pause): either pauses
+        ma_uint64 PauseAt = 0;                      // engine time the pause began: the music clock stands there while paused
         AudioMix Mix;
         uint32_t Revision = 0;
 
@@ -665,7 +668,27 @@ namespace Engine {
             return true;
         }
 
-        ma_uint64 Now() const { return ma_engine_get_time_in_pcm_frames(&Engine); }
+        // The music clock: engine time, standing still while paused (fades, beats and scheduled starts wait for the game)
+        ma_uint64 Now() const { return Paused ? PauseAt : ma_engine_get_time_in_pcm_frames(&Engine); }
+
+        // After a pause of d frames: every scheduled music time moves on by d (the engine clock ran meanwhile)
+        void ShiftMusic(ma_uint64 d) {
+            if (d == 0) return;
+            auto shift = [&](MusicTrack& m) {
+                const bool waiting = m.StartAt > PauseAt;   // not begun when the pause came (a begun one plays on from its place)
+                if (waiting) m.StartAt += d;
+                m.FadeAt += d;                            // a fade in progress goes on from where it stood
+                for (auto& v : m.Voices) {
+                    if (!v) continue;
+                    if (waiting) ma_sound_set_start_time_in_pcm_frames(&v->Sound, m.StartAt);
+                    if (m.Stopping) ma_sound_set_stop_time_in_pcm_frames(&v->Sound, m.FadeAt + m.FadeLen + 1);
+                }
+            };
+            if (Music) shift(*Music);
+            for (auto& m : MusicFading) shift(*m);
+            for (auto& v : OneShots)
+                if (v->StartAt > PauseAt) { v->StartAt += d; ma_sound_set_start_time_in_pcm_frames(&v->Sound, v->StartAt); }
+        }
         double Rate() const { return (double)ma_engine_get_sample_rate(&Engine); }
 
         // The engine time of the next beat / bar / loop end of the current track (now if none or Now)
@@ -1002,13 +1025,27 @@ namespace Engine {
             I.IntensityRate = 0.0f;
             I.LayerFade = 1.0f;
         }
+        I.TestPaused = false;
         SetPaused(false);
     }
 
     // A stopped group node doesn't pull its sounds, so they hold their place until it starts again
     void AudioEngine::SetPaused(bool paused) {
+        m_Impl->AppPaused = paused;
+        ApplyPause(paused || m_Impl->TestPaused);
+    }
+
+    void AudioEngine::SetTestPaused(bool paused) {
+        m_Impl->TestPaused = paused;
+        ApplyPause(paused || m_Impl->AppPaused);
+    }
+
+    void AudioEngine::ApplyPause(bool paused) {
         Impl& I = *m_Impl;
         if (!I.Ready || paused == I.Paused) return;
+        const ma_uint64 engineNow = ma_engine_get_time_in_pcm_frames(&I.Engine);
+        if (paused) I.PauseAt = engineNow;
+        else I.ShiftMusic(engineNow > I.PauseAt ? engineNow - I.PauseAt : 0);   // before Paused changes (PauseAt = where it stood)
         I.Paused = paused;
         for (int i = 0; i < kAudioBusCount; i++) {
             if ((AudioBus)i == AudioBus::UI) continue;
@@ -1199,7 +1236,8 @@ namespace Engine {
         auto v = I.Load(path, false, AudioBus::Music);
         if (!v) { if (error) *error = "can't load '" + path + "'"; return false; }
         ma_sound_set_volume(&v->Sound, std::max(volume, 0.0f));
-        ma_sound_set_start_time_in_pcm_frames(&v->Sound, I.Boundary(sync));
+        v->StartAt = I.Boundary(sync);
+        ma_sound_set_start_time_in_pcm_frames(&v->Sound, v->StartAt);
         ma_sound_start(&v->Sound);
         I.OneShots.push_back(std::move(v));
         return true;

@@ -6,8 +6,11 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <nlohmann/json.hpp>
+#include <sstream>
 
 namespace fs = std::filesystem;
 
@@ -86,6 +89,7 @@ AssetBrowser::AssetBrowser(std::string assetDir) : m_AssetDir(std::move(assetDir
     std::replace(p.begin(), p.end(), '\\', '/');
     const size_t slash = p.rfind('/');
     m_ProjectDir = slash == std::string::npos ? std::string() : p.substr(0, slash + 1);
+    LoadUndoFile();
 }
 
 AssetBrowser::Kind AssetBrowser::KindOf(const std::string& path) {
@@ -688,6 +692,7 @@ void AssetBrowser::FinishMove() {
                    : FolderOf(m.From) == FolderOf(m.To) ? "Rename " + NameOf(m.From) : "Move " + NameOf(m.From);
         PushUndo(std::move(undo));
         if (!m_Redoing) m_RedoMoves.clear();
+        SaveUndoFile();
     }
     else m_Status = errors.empty() ? "Nothing was moved" : errors.front();
     m_ForceScan = true;
@@ -697,6 +702,7 @@ void AssetBrowser::FinishMove() {
 void AssetBrowser::PushUndo(AssetRefs::Undo u) {
     m_UndoMoves.push_back(std::move(u));
     if (m_UndoMoves.size() > 20) m_UndoMoves.erase(m_UndoMoves.begin());
+    SaveUndoFile();
 }
 
 bool AssetBrowser::UndoMove(std::string& why) {
@@ -733,6 +739,7 @@ bool AssetBrowser::UndoMove(std::string& why) {
              + (notes.empty() ? std::string() : " (" + std::to_string(notes.size()) + " note(s): see the Console)");
     LOG_INFO("Assets: {}", m_Status);
     m_ForceScan = true;
+    SaveUndoFile();
     return true;
 }
 
@@ -744,6 +751,7 @@ bool AssetBrowser::RedoMove(std::string& why) {
     const bool ok = MoveNow(r.Moves, r.MoveFiles, why);   // planned again: the files may have changed since
     m_Redoing = false;
     if (!ok) m_RedoMoves.push_back(r);
+    else SaveUndoFile();
     return ok;
 }
 
@@ -892,4 +900,105 @@ void AssetBrowser::DrawMissingWindow() {
     }
     ImGui::EndChild();
     ImGui::End();
+}
+
+// ------------------------------------------------------------------ undo across restarts
+// <project>/Library/AssetUndo.json = { version 1, undo: [ { label, moveFiles, moves [[from, to]], files [{ rel, before, after }],
+// idKind, idFrom, idTo } ], redo: [ { label, moveFiles, moves } ] }. Written after every change of either list (temp + rename),
+// read when the panel is made. A step whose texts aren't UTF-8 (or are over 8 MB together) is left out of the file.
+std::string AssetBrowser::UndoFilePath() const {
+    return m_ProjectDir.empty() ? std::string() : m_ProjectDir + "Library/AssetUndo.json";
+}
+
+void AssetBrowser::SaveUndoFile() const {
+    if (!PersistUndo()) return;
+    const std::string path = UndoFilePath();
+    if (path.empty()) return;
+    std::error_code ec;
+    if (m_UndoMoves.empty() && m_RedoMoves.empty()) { fs::remove(fs::u8path(path), ec); return; }
+    auto movesJson = [](const std::vector<AssetRefs::Move>& moves) {
+        nlohmann::json a = nlohmann::json::array();
+        for (const auto& m : moves) a.push_back({ m.From, m.To });
+        return a;
+    };
+    nlohmann::json undo = nlohmann::json::array(), redo = nlohmann::json::array();
+    for (const auto& u : m_UndoMoves) {
+        size_t bytes = 0;
+        for (const auto& f : u.Files) bytes += f.Before.size() + f.After.size();
+        if (bytes > (8u << 20)) continue;
+        nlohmann::json s = { { "label", u.Label }, { "moveFiles", u.MoveFiles }, { "moves", movesJson(u.Moves) } };
+        nlohmann::json files = nlohmann::json::array();
+        for (const auto& f : u.Files) files.push_back({ { "rel", f.Rel }, { "before", f.Before }, { "after", f.After } });
+        s["files"] = std::move(files);
+        if (!u.IdKind.empty()) { s["idKind"] = u.IdKind; s["idFrom"] = u.IdFrom; s["idTo"] = u.IdTo; }
+        try { (void)s.dump(); } catch (const std::exception&) { continue; }   // not UTF-8 text
+        undo.push_back(std::move(s));
+    }
+    for (const auto& r : m_RedoMoves)
+        redo.push_back({ { "label", r.Label }, { "moveFiles", r.MoveFiles }, { "moves", movesJson(r.Moves) } });
+    const nlohmann::json j = { { "version", 1 }, { "undo", std::move(undo) }, { "redo", std::move(redo) } };
+    std::string text;
+    try { text = j.dump(); } catch (const std::exception&) { return; }
+    const fs::path p = fs::u8path(path), tmp = fs::u8path(path + ".tmp");
+    fs::create_directories(p.parent_path(), ec);
+    {
+        std::ofstream f(tmp, std::ios::binary);
+        if (!f) return;
+        f << text;
+        if (!f) { f.close(); fs::remove(tmp, ec); return; }
+    }
+    fs::rename(tmp, p, ec);
+    if (ec) fs::remove(tmp, ec);
+}
+
+void AssetBrowser::LoadUndoFile() {
+    if (!PersistUndo()) return;
+    const std::string path = UndoFilePath();
+    if (path.empty()) return;
+    std::ifstream f(fs::u8path(path), std::ios::binary);
+    if (!f) return;
+    std::stringstream ss;
+    ss << f.rdbuf();
+    const nlohmann::json j = nlohmann::json::parse(ss.str(), nullptr, false);
+    if (!j.is_object() || j.value("version", 0) != 1) { LOG_WARN("Assets: {} doesn't read: undo starts empty", path); return; }
+    try {
+        auto readMoves = [](const nlohmann::json& a) {
+            std::vector<AssetRefs::Move> moves;
+            for (const auto& m : a) moves.push_back({ m.at(0).get<std::string>(), m.at(1).get<std::string>() });
+            return moves;
+        };
+        std::vector<AssetRefs::Undo> undo;
+        std::vector<RedoMove_> redo;
+        for (const auto& s : j.at("undo")) {
+            AssetRefs::Undo u;
+            u.Label = s.value("label", std::string());
+            u.MoveFiles = s.value("moveFiles", true);
+            u.Moves = readMoves(s.at("moves"));
+            for (const auto& fj : s.at("files"))
+                u.Files.push_back({ fj.at("rel").get<std::string>(), fj.at("before").get<std::string>(), fj.at("after").get<std::string>() });
+            u.IdKind = s.value("idKind", std::string());
+            u.IdFrom = s.value("idFrom", std::string());
+            u.IdTo = s.value("idTo", std::string());
+            undo.push_back(std::move(u));
+        }
+        for (const auto& s : j.at("redo"))
+            redo.push_back({ readMoves(s.at("moves")), s.value("moveFiles", true), s.value("label", std::string()) });
+        m_UndoMoves = std::move(undo);
+        m_RedoMoves = std::move(redo);
+        if (!m_UndoMoves.empty() || !m_RedoMoves.empty())
+            LOG_INFO("Assets: {} undo / {} redo step(s) kept from last time", m_UndoMoves.size(), m_RedoMoves.size());
+    }
+    catch (const std::exception& e) { LOG_WARN("Assets: {} doesn't read ({}): undo starts empty", path, e.what()); }
+}
+
+void AssetBrowser::ReloadUndoFile() {
+    m_UndoMoves.clear();
+    m_RedoMoves.clear();
+    LoadUndoFile();
+}
+
+bool AssetBrowser::PersistUndo() {
+    auto env = [](const char* name) { const char* v = std::getenv(name); return std::string(v ? v : ""); };
+    if (env("MDB_KEEP_HISTORY") == "0") return false;
+    return env("MDB_TEST_SCRIPT").empty() || env("MDB_ASSET_UNDO_TEST") == "1";
 }

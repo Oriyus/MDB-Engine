@@ -72,6 +72,8 @@ void mdbgl_TextureStorage3D(GLuint tex, GLsizei levels, GLenum format, GLsizei w
 void mdbgl_TextureSubImage2D(GLuint tex, GLint level, GLint x, GLint y, GLsizei w, GLsizei h, GLenum format, GLenum type, const void* pixels);
 void mdbgl_CompressedTextureSubImage2D(GLuint tex, GLint level, GLint x, GLint y, GLsizei w, GLsizei h, GLenum format, GLsizei size, const void* data);
 int mdbgl_HasBPTC();   // EXT_texture_compression_bptc is there (and now enabled)
+int mdbgl_HasRGTC();   // EXT_texture_compression_rgtc (BC5 normal maps) is there (and now enabled)
+#define GL_COMPRESSED_RG_RGTC2 0x8DBD
 void mdbgl_TextureSubImage3D(GLuint tex, GLint level, GLint x, GLint y, GLint z, GLsizei w, GLsizei h, GLsizei d, GLenum format, GLenum type, const void* pixels);
 void mdbgl_TextureParameteri(GLuint tex, GLenum pname, GLint v);
 void mdbgl_TextureParameterf(GLuint tex, GLenum pname, GLfloat v);

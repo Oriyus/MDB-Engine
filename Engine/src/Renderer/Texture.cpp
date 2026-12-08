@@ -55,7 +55,7 @@ namespace Engine {
 
     uint64_t Texture2D::KeyFor(const void* data, size_t size, bool srgb) { return TextureCompress::ContentKey(data, size, srgb); }
 
-    Texture2D::Texture2D(const std::string& path, bool srgb, bool compress) {
+    Texture2D::Texture2D(const std::string& path, bool srgb, bool compress, bool normalMap) {
         LoadTimer timer;
         std::vector<uint8_t> bytes;
         if (std::string pre; AssetPrefetch::TakeFile(path, pre)) bytes.assign(pre.begin(), pre.end());   // read ahead by a level load
@@ -64,10 +64,12 @@ namespace Engine {
             if (f) bytes.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
         }
         if (bytes.empty()) { ENGINE_ERROR("Failed to load texture: {}", path); return; }
+        m_Normal = normalMap;
+        if (normalMap) srgb = false;
         m_Label = std::filesystem::u8path(path).filename().string();
         m_SRGB = srgb;
         if (compress && TextureCompress::Enabled()) {
-            m_Hash = KeyFor(bytes.data(), bytes.size(), srgb);
+            m_Hash = normalMap ? TextureCompress::NormalKey(bytes.data(), bytes.size()) : KeyFor(bytes.data(), bytes.size(), srgb);
             if (CreateFromCache(m_Hash)) return;             // no decoding at all
         }
         stbi_set_flip_vertically_on_load(true);   // OpenGL's origin is bottom-left
@@ -83,14 +85,16 @@ namespace Engine {
         stbi_image_free(data);
     }
 
-    Texture2D::Texture2D(uint32_t width, uint32_t height, const uint8_t* rgbaPixels, bool srgb, bool compress)
+    Texture2D::Texture2D(uint32_t width, uint32_t height, const uint8_t* rgbaPixels, bool srgb, bool compress, bool normalMap)
         : m_Width(width), m_Height(height) {
         LoadTimer timer;
+        m_Normal = normalMap;
+        if (normalMap) srgb = false;
         m_SRGB = srgb;
         uint64_t hash = 0;
         if (compress && TextureCompress::Enabled()) {
             const uint32_t dims[2] = { width, height };
-            hash = TextureCompress::Hash(dims, sizeof(dims), KeyFor(rgbaPixels, size_t(width) * height * 4, srgb));
+            hash = TextureCompress::Hash(dims, sizeof(dims), KeyFor(rgbaPixels, size_t(width) * height * 4, srgb) ^ (normalMap ? 0x9E3779B97F4A7C15ull : 0));
             m_Hash = hash;
             if (CreateFromCache(hash)) return;
         }
@@ -127,14 +131,16 @@ namespace Engine {
         m_ID = id;
         m_Levels = (uint32_t)img.Levels.size();
         m_PendingCompress = false;
+        m_BC5 = img.BC5;
         ApplyParams(m_ID);
         SetBytes(TextureCompress::ByteSize(img), true);
     }
 
     void Texture2D::CompressAndSave(const std::vector<std::vector<uint8_t>>& levels, const std::string& name) const {
         const auto start = std::chrono::steady_clock::now();
-        const TextureCompress::Image img = TextureCompress::Encode(levels, m_Width, m_Height, m_SRGB);
-        ENGINE_INFO("Compressed {} ({}x{}) to BC7 in {:.0f} ms{}", m_Label, m_Width, m_Height,
+        const bool bc5 = m_Normal && TextureCompress::HasBC5();
+        const TextureCompress::Image img = TextureCompress::Encode(levels, m_Width, m_Height, m_SRGB, 0, bc5);
+        ENGINE_INFO("Compressed {} ({}x{}) to {} in {:.0f} ms{}", m_Label, m_Width, m_Height, bc5 ? "BC5" : "BC7",
             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count(),
             m_Hash && !TextureCompress::CacheDir().empty() ? " (cached)" : "");
         UseCompressed(img);
@@ -155,11 +161,12 @@ namespace Engine {
         job->Name = name;
         m_Job = job;
         const uint32_t w = m_Width, h = m_Height;
+        const bool bc5 = m_Normal && TextureCompress::HasBC5();
         const bool srgb = m_SRGB, save = m_Hash != 0;
-        TextureCompress::RunInBackground([job, levels = std::move(levels), buildMips, w, h, srgb, save]() mutable {
+        TextureCompress::RunInBackground([job, levels = std::move(levels), buildMips, w, h, srgb, save, bc5]() mutable {
             const auto start = std::chrono::steady_clock::now();
             if (buildMips) levels = TextureCompress::BuildMips(levels[0].data(), w, h, srgb);
-            job->Result = TextureCompress::Encode(levels, w, h, srgb, threads);
+            job->Result = TextureCompress::Encode(levels, w, h, srgb, threads, bc5);
             job->Ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
             if (save) TextureCompress::Save(job->Name, job->Result);
             job->Done.store(true, std::memory_order_release);
@@ -171,7 +178,7 @@ namespace Engine {
         const std::shared_ptr<Job> job = std::move(m_Job);
         m_Job.reset();
         LoadTimer timer;
-        ENGINE_INFO("Compressed {} ({}x{}) to BC7 in {:.0f} ms (worker thread){}", m_Label, m_Width, m_Height, job->Ms,
+        ENGINE_INFO("Compressed {} ({}x{}) to {} in {:.0f} ms (worker thread){}", m_Label, m_Width, m_Height, job->Result.BC5 ? "BC5" : "BC7", job->Ms,
             m_Hash && !TextureCompress::CacheDir().empty() ? " (cached)" : "");
         UseCompressed(job->Result);
     }
@@ -396,13 +403,15 @@ namespace Engine {
         glBindTextureUnit(slot, GetID());
     }
 
-    std::shared_ptr<Texture2D> Texture2D::FromMemory(const uint8_t* data, size_t size, bool srgb, bool compress) {
+    std::shared_ptr<Texture2D> Texture2D::FromMemory(const uint8_t* data, size_t size, bool srgb, bool compress, bool normalMap) {
         LoadTimer timer;
         auto tex = std::shared_ptr<Texture2D>(new Texture2D());   // private ctor, so no make_shared
         tex->m_Label = "embedded";
+        tex->m_Normal = normalMap;
+        if (normalMap) srgb = false;
         tex->m_SRGB = srgb;
         if (compress && TextureCompress::Enabled()) {
-            tex->m_Hash = KeyFor(data, size, srgb);
+            tex->m_Hash = normalMap ? TextureCompress::NormalKey(data, size) : KeyFor(data, size, srgb);
             if (tex->CreateFromCache(tex->m_Hash)) return tex;
         }
         stbi_set_flip_vertically_on_load(true);

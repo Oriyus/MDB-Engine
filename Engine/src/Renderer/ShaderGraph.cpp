@@ -518,7 +518,8 @@ vec2 sg_voronoi(vec2 p) {
 }
 float sg_checker(vec2 p) { vec2 c = floor(p); return mod(c.x + c.y, 2.0); }
 vec2 sg_rotate(vec2 uv, vec2 c, float a) { float s = sin(a), k = cos(a); uv -= c; return vec2(k * uv.x - s * uv.y, s * uv.x + k * uv.y) + c; }
-vec3 sg_unpackNormal(vec4 t, float s) { vec3 n = t.xyz * 2.0 - 1.0; n.xy *= s; return normalize(n); }
+vec3 sg_normalTap(vec4 t) { vec3 n = t.xyz * 2.0 - 1.0; n.z = sqrt(max(1.0 - dot(n.xy, n.xy), 0.0)); return n; }   // Z rebuilt (BC5 keeps X, Y)
+vec3 sg_unpackNormal(vec4 t, float s) { vec3 n = sg_normalTap(t); n.xy *= s; return normalize(n); }
 vec3 sg_normalBlend(vec3 a, vec3 b) { return normalize(vec3(a.xy + b.xy, a.z * b.z)); }
 vec3 sg_hue(vec3 c, float h) {
     const vec3 k = vec3(0.57735); float a = h * 6.28318;
@@ -600,9 +601,9 @@ vec4 sg_triplanar(sampler2D t, vec3 p, vec3 n, float scale, float sharp) {
 vec3 sg_triplanarNormal(sampler2D t, vec3 p, vec3 n, float scale, float sharp, float s) {
     vec3 N = normalize(n);
     vec3 w = pow(abs(N), vec3(sharp)); w /= (w.x + w.y + w.z + 1e-5);
-    vec3 tx = texture(t, p.zy * scale).xyz * 2.0 - 1.0; tx.xy *= s;
-    vec3 ty = texture(t, p.xz * scale).xyz * 2.0 - 1.0; ty.xy *= s;
-    vec3 tz = texture(t, p.xy * scale).xyz * 2.0 - 1.0; tz.xy *= s;
+    vec3 tx = sg_normalTap(texture(t, p.zy * scale)); tx.xy *= s;
+    vec3 ty = sg_normalTap(texture(t, p.xz * scale)); ty.xy *= s;
+    vec3 tz = sg_normalTap(texture(t, p.xy * scale)); tz.xy *= s;
     tx = vec3(tx.xy + N.zy, abs(tx.z) * N.x);
     ty = vec3(ty.xy + N.xz, abs(ty.z) * N.y);
     tz = vec3(tz.xy + N.xy, abs(tz.z) * N.z);

@@ -363,9 +363,10 @@ std::vector<std::string> GameBuilder::CachedTextures(const Engine::Project& proj
     };
     auto addBytes = [&](const char* data, size_t size) {
         bool any = false;
-        for (bool srgb : { true, false })
-            for (const std::string& e : Engine::TextureCompress::EntriesFor(Engine::TextureCompress::HashName(
-                     Engine::TextureCompress::ContentKey(data, size, srgb)))) {
+        uint64_t keys[3];
+        Engine::TextureCompress::ContentKeys(data, size, keys[0], keys[1], &keys[2]);   // colour, data, normal map (BC5)
+        for (uint64_t key : keys)
+            for (const std::string& e : Engine::TextureCompress::EntriesFor(Engine::TextureCompress::HashName(key))) {
                 any = true;
                 if (seen.insert(e).second) out.push_back(e);
             }

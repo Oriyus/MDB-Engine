@@ -157,25 +157,39 @@ function vec3:cross(b) end
 -- ---------------------------------------------------------------- Mesh
 
 ---@class Mesh
+---@field color vec3 Per-object overrides of the material's values (MeshOverrides): reading gives the override, else the first part's material value; clear_overrides() puts the material's back
 ---@field emissive vec3
 ---@field metallic number
 ---@field roughness number
+---@field opacity number opacity below 1 on an opaque mesh makes it see-through (alpha_mode "blend")
 ---@field alpha_mode string
 ---@field alpha_cutoff number
+---@field static boolean static: merged with other static parts of the same material when Play starts (set it before Play)
 ---@field wind number
 ---@field specular any (read only)
 ---@field double_sided boolean
 ---@field cast_shadows boolean
 ---@field unlit any (read only)
 ---@field geometry string
+---@field lods table Levels of detail: { { geometry = name, distance = metres }, ... } (a copy; assign a whole list)
 ---@field cull_distance number
 ---@field impostor_distance number
 ---@field impostor any (read only)
+---@field material string Material files ("Materials/x.mat"): material = the first part's (setting it gives every part that one), materials = one per part (a copy; assign a whole list, "" = the part's own values)
 ---@field materials table
 ---@field lod integer (read only)
 local Mesh = {}
 
 function Mesh:clear_overrides() end
+
+--- Simplified levels made from the model file: { levels = 3, ratio = 0.5 } (each keeps `ratio` of the
+--- triangles of the one before); returns the new lods list
+---@param spec? any
+function Mesh:generate_lods(spec) end
+
+--- Triangles of a level (0 = the main geometry, default; 1.. = Lods)
+---@param level? integer
+function Mesh:triangles(level) end
 
 -- ---------------------------------------------------------------- Light
 
@@ -226,6 +240,7 @@ local Light = {}
 ---@field avoid_horizon number
 ---@field avoid_yield number
 ---@field steer any (read only)
+---@field swim boolean water: swim (on / off), swim_depth (m of water over the feet), swim_speed (x the move); read-only swimming, water_depth, water (the entity or nil)
 ---@field swim_depth number
 ---@field swim_speed number
 ---@field swimming any (read only)
@@ -239,6 +254,11 @@ function Character:move(v) end
 ---@param speed number
 function Character:jump(speed) end
 
+--- Crouch / stand up: a new height (and radius) with the feet kept where they are. False if there is no room.
+---@param height number
+---@param radius? number
+function Character:set_size(height, radius) end
+
 -- ---------------------------------------------------------------- Body
 
 ---@class Body
@@ -248,9 +268,11 @@ function Character:jump(speed) end
 ---@field trigger any (read only)
 ---@field lock_rotation any (read only)
 ---@field nav_obstacle any (read only)
----@field detect_static any (read only) a trigger also reports kinematic / static bodies (add_body{ trigger = true, detect_kinematic, detect_static })
+---@field detect_kinematic any (read only) a trigger also reports kinematic / static bodies (add_body{ trigger = true, detect_kinematic, detect_static })
+---@field detect_static any (read only)
 ---@field buoyancy number
----@field water Entity (read only) how much of its box is under water (0..1) and which water (nil when dry); last physics step
+---@field submerged boolean (read only) how much of its box is under water (0..1) and which water (nil when dry); last physics step
+---@field water Entity (read only)
 ---@field mass any (read only)
 local Body = {}
 
@@ -273,7 +295,9 @@ function Body:add_impulse(i) end
 ---@field forward vec3 (read only) e.forward, e.right, e.up                              world-space directions (read-only)
 ---@field right vec3 (read only) e.forward, e.right, e.up                              world-space directions (read-only)
 ---@field up vec3 (read only) e.forward, e.right, e.up                              world-space directions (read-only)
+---@field world_position vec3 e.world_position                      read/write, world space
 ---@field parent Entity e.parent (entity or nil, settable: keeps the world placement), e:children()
+---@field parent_bone string the bone of the parent's animated model this entity rides (nil / "": none). Its local transform stays what it is at the model's rest pose; the bone's move from rest carries it.
 ---@field mesh Mesh (read only) e.mesh   -> nil or { color, emissive, metallic, roughness (per-object overrides of the material's values: reading gives the override, else the first part's material; clear_overrides() removes them), geometry ("cube" "sphere" ...), opacity (0..1; below 1 makes an opaque mesh "blend"), alpha_mode ("opaque" "cutout" "blend"), alpha_cutoff, cast_shadows, static (merged when Play starts; read-only in effect during Play), wind (sway in the scene's wind: 0 still, 1 a tree), double_sided (back faces drawn too), specular, unlit (read only: the material's), lods (levels of detail: a list of { geometry, distance }, nearest first; reading gives a copy, assign a whole list to change them), cull_distance (metres; 0 = drawn at any distance), lod (read only: the level drawn last frame, 0 = geometry, #lods + 1 = beyond cull_distance), material ("Materials/x.mat", "" = none; setting it gives every part that file), materials (one path per part, "" = the model's own or the Default; a copy, assign a whole list); a missing file is an error }
 ---@field light Light (read only) e.light  -> nil or { color, intensity, shadows, range (metres, 0 = automatic), reach (read only: the range in use), radius (its size, m: softer shadows, wider highlights), contact_shadows (bool), shape ("sphere" / "tube" / "rect": area lights; a tube runs along local X, a rect is local X by Y shining along -Z), width, height (m, before scale), spot_angle (the cone's full angle in degrees, along local -Z; 0 = a point light), spot_blend (0..1: the soft edge), cookie (an image under Assets the light shines through, "Textures/x.png"; "" = none; spots project it along the cone, points wrap it round as a 2:1 panorama centred on local -Z; its top follows local +Y), cookie_columns / cookie_rows (a flipbook grid, left to right, top row first), cookie_fps (0 = hold cookie_frame), cookie_frame, profile (an IES file, "Lights/x.ies": brightness by direction, 0 degrees along local -Z; "" = none) }
 ---@field character Character (read only) e.character -> nil or a character controller (CharacterControllerComponent: walks, steps, slopes, platforms) { move(v)   the wanted sideways velocity, m/s, world (y ignored); kept until changed: set it every frame wanted    (read) that velocity jump(speed) -> bool   leave the ground upwards at speed m/s; false (nothing) unless grounded velocity  (read) what it moved with last step; (write) a launch / knock-up: an upward y lasts until it lands, the sideways part becomes the wanted move grounded, on_steep_ground (sliding down ground steeper than max_slope), ground_normal, ground_velocity (a moving platform's), ground_point, ground_entity (nil in the air) set_size(height [, radius]) -> bool   crouch / stand: the feet stay; false if there is no room radius, height, center (read); max_slope (degrees), step_height, stick_down, mass, push_strength (newtons), gravity_scale, pushable (other characters push it, by mass; read / write) avoid (steer the wanted move round other characters), avoid_priority (0..1: two avoiders share the steering by it; 1 = others make way), avoid_horizon (seconds ahead it looks), avoid_yield (m/s it steps aside at when standing and about to be walked into; 0 = never); steer (read) the sideways velocity it was given last step (= the move unless avoiding: face this way) } Teleport by setting e.position. Gravity is applied for you; physics never turns it.
@@ -293,6 +317,7 @@ function Body:add_impulse(i) end
 ---@field nav_link NavLink (read only)
 ---@field ragdoll Ragdoll (read only) e.ragdoll -> nil or a ragdoll on the bones of its skinned model (RagdollComponent) { active      true: the bodies take over from the animated pose (moving on as the bones moved); false: fades back to the animation over blend_out seconds, from where it lies (the entity's origin follows the root part onto the ground while active; its own body or character is left out) stop([seconds])                    active = false (fading over seconds if given) add_impulse(impulse [, bone [, point]])   N*s on the part holding bone (at a world point), on the part nearest point when bone is nil, or spread over every part; applied in the next fixed step hitboxes    while not active, parts follow the animation for raycasts / overlaps (hit.bone) mass (kg, all parts), friction, joint_friction (N*m: 0 limp), blend_out (seconds), parts       a copy: { { bone, shape ("capsule", "box", "sphere"), radius, length (0 = to the next part), mass (a share), swing (degrees), twist = { min, max }, strength }, ... }; assign a list to replace them fit() -> n  parts fitted to the skeleton again read only: weight (1 simulated .. 0 animated), simulated, velocity (m/s, the mean of its parts) powered (read every fixed step while active): motor       0..1: joint motors turn each part towards the animated pose relative to its parent (0 = limp) motor_frequency  Hz (default 10) hold        0..1: springs pull every part towards where the animation has it in the world (hit reactions: knocked about, then back). While hold > 0 the entity keeps its own body / character and its place, and the parts never touch them; hold 0 falls as before set_strength(bone, s) / strength(bone)   x motor and hold for one part (0 = that limb goes limp) read only: held, pose_error (m: mean distance of the parts from the animated posture, relative to the root part, wherever it lies), place_error (m: from where the animation has them in the world), body_forward / body_up (the entity's +Z / +Y as the root part carries them; nil unless simulated), heading (yaw in radians facing body_forward on the ground, or body_up when forward points up / down: turn the entity to it before a get-up clip) }
 ---@field camera Camera (read only) e.camera -> nil or { fov, primary, small_objects, grass_distance } e:add_camera{ fov=60, near, far, primary=true, small_objects=0, grass_distance=1 } small_objects: parts smaller on screen than this share of the view height are not drawn (0 = off, 0.01 = 1%); grass_distance multiplies every grass field's draw distance (0 = no grass)
+---@field visible boolean Turn so local -Z (forward) points at target. `up` defaults to world up. Shown or hidden (runtime, not saved): the entity and every mesh below it; hidden ones cast no shadow. Reading it says whether the entity's own mesh (or, without one, its first child's) is shown. e.visible   shown or hidden (runtime, not saved): the entity and every mesh below it; hidden ones cast no shadow fog.is_visible(pos), fog.is_explored(pos)   (true when fog is off); hide units in the fog with e.visible
 ---@field particles ParticleEmitter (read only) e.particles -> nil or { emitting, rate, emission, gravity_scale, start_color, end_color (vec3), count, burst([n]), clear(), preset(name) }   presets: Fire Smoke Sparks Magic Dust Embers
 ---@field animator Animator (read only) on_anim_event(self, name, clip)         an Animator event fired (see e.animator), or "end" of a non-looping clip e.animator -> nil or { clip (set = cross-fade), speed, loop, playing, time, blend_time, root_motion, root_bone, play(name [, blend_seconds]), stop(), duration([name]), clips(), bones(), add_event(clip, time, name), clear_events([clip]), events(), set_layer(n, { clip, mask = bone name, weight, speed, loop, additive }), layer(n), layer_weight(n, weight [, fade_seconds]), remove_layer(n), layer_count(), set_ik(n, { type = "look"|"limb", bone, target = vec3 or entity, offset, weight, max_angle, chain, pole }), ik_weight(n, w), remove_ik(n), ik_count(), ik(n) -> { type, bone, target = world point, entity, offset, weight, max_angle, chain, pole }, set_feet{ enabled, bones = { names }, pelvis, weight, ray_up, ray_down, max_pelvis_drop, align_slope, max_slope, smoothing, body_pitch, body_roll, max_body_tilt } (foot placement: feet on uneven ground; body_* tilt the body with the slope), feet() -> those keys + lift / ground / normal per foot, pelvis_drop, fade, pitch, roll, bone_position(name) -> world vec3 or nil (after layers and IK), bone_forward(name) -> the world direction it faces (at rest: the entity's +Z) } Layers play another clip over the base one on a bone and everything below it (mask "" = all). An additive layer adds its clip's motion (relative to its first frame) instead of replacing the pose. root_motion: the root bone's sideways travel in the base clip moves the entity (no body, or kinematic). IK "look" turns bone (a head) and chain-1 parents towards the target, at most max_angle from the way the entity faces (+Z); "limb" bends bone's parent and grandparent so bone reaches the target. Events fire on_anim_event(self, name, clip) when playback crosses their time; a non-looping clip also fires "end". An event named "sound:Sounds/x.wav" plays that sound at the entity instead.
 ---@field audio AudioSource (read only) e.audio -> nil or { clip, volume, pitch, loop, bus, playing, play(), stop() }
@@ -312,6 +337,29 @@ function Entity:children() end
 ---@param opts? table
 function Entity:add_character(opts) end
 
+--- add_joint{ type = "hinge", connected = other (nil: the world), anchor, axis, connected_anchor,
+--- limits = { min, max }, motor = "velocity", target, force, friction, spring, damping,
+--- break_force, collide_connected }
+--- e:add_joint{ type = "hinge", connected = entity, anchor, axis, connected_anchor, limits = { min, max },
+--- motor = "velocity", target, force, friction, spring, damping, break_force, collide_connected }
+---@param opts? table
+function Entity:add_joint(opts) end
+
+--- add_vehicle{ wheels = { {...}, ... }, max_steer, engine_torque, max_rpm, brake_torque, handbrake_torque,
+--- grip, anti_roll, max_tilt } on an entity with a dynamic Rigid Body
+---@param opts? table
+function Entity:add_vehicle(opts) end
+
+--- add_trail{ time, width, end_width, color, end_color, alpha, end_alpha, emission, min_distance, texture, additive,
+--- align = "camera" | "local", emitting }: unknown keys are errors
+---@param opts? table
+function Entity:add_trail(opts) end
+
+--- add_cloth{ shape = "cloth"|"ball", width, height, segments, mass, stiffness, bend, damping, friction, pressure,
+--- thickness, wind, gravity_scale, tear, pin = "none"|"top"|"top_corners"|"corners"|"left" } (a Mesh Renderer too)
+---@param opts? table
+function Entity:add_cloth(opts) end
+
 ---@param opts? table
 function Entity:add_probe(opts) end
 
@@ -320,6 +368,22 @@ function Entity:add_light_volume(opts) end
 
 ---@param opts? table
 function Entity:add_decal(opts) end
+
+--- e:add_water{ width, length, depth, density, drag, angular_drag, current, follow_material, wave_direction,
+--- wavelength, wave_height, wave_speed, caustics, caustic_size, caustic_speed, splashes,
+--- splash_speed, splash_sound } (unknown keys are errors)
+---@param opts? table
+function Entity:add_water(opts) end
+
+--- e:add_spline{ points = { vec3, ... } (the entity's space), closed } (unknown keys are errors)
+---@param opts? table
+function Entity:add_spline(opts) end
+
+--- e:add_road{ kind = "road" | "river", width, lift, conform, step, uv_length, falloff, depth, flow, material }:
+--- also a spline if it has none, a Mesh Renderer (material: the given one, else Materials/road.mat or, for a
+--- river, Materials/water.mat) and, for a river, Water (so it floats things). Unknown keys / kinds are errors.
+---@param opts? table
+function Entity:add_road(opts) end
 
 ---@param opts? table
 function Entity:add_reverb_zone(opts) end
@@ -330,6 +394,16 @@ function Entity:add_map_marker(opts) end
 ---@param opts? table
 function Entity:add_nav_link(opts) end
 
+--- add_ragdoll{ mass, friction, joint_friction, blend_out, hitboxes, active, motor, motor_frequency, hold,
+--- parts = { { bone, ... }, ... } }:
+--- without parts they are fitted to the skeleton. Needs a skinned model; adds an Animator if there is none.
+--- e:add_ragdoll{ mass, friction, joint_friction, blend_out, hitboxes, active, motor, motor_frequency, hold,
+--- parts = { ... } }   without parts they are
+--- fitted to the skeleton; needs a skinned model, adds an Animator if there is none. An NPC with a ragdoll
+--- goes limp when it dies (and stays: RemoveOnDeath is not applied)
+---@param opts? table
+function Entity:add_ragdoll(opts) end
+
 --- e.camera -> nil or { fov, primary, small_objects, grass_distance }
 --- e:add_camera{ fov=60, near, far, primary=true, small_objects=0, grass_distance=1 }
 --- small_objects: parts smaller on screen than this share of the view height are not drawn (0 = off,
@@ -337,11 +411,23 @@ function Entity:add_nav_link(opts) end
 ---@param opts? table
 function Entity:add_camera(opts) end
 
+--- A hit flash: the entity and every mesh below it glow `color` and fade back over `seconds`
+--- e:flash([color = white [, seconds = 0.25 [, strength = 3]]])   a hit flash on the entity and every mesh below it
+---@param color? vec3
+---@param seconds? number
+---@param strength? number
+function Entity:flash(color, seconds, strength) end
+
 --- e:look_at(target [, up]) and e.forward... work in world space
 --- e:look_at(target [, up])               turn local -Z (forward) towards a point
 ---@param target vec3
 ---@param up? vec3
 function Entity:look_at(target, up) end
+
+--- add_particles("Fire") or add_particles{ preset = "Fire", rate, burst, texture, additive, emitting }
+--- e:add_particles("Fire") or e:add_particles{ preset, rate, burst, emitting, additive, texture = "texture:Textures/x.png" }
+---@param opts any
+function Entity:add_particles(opts) end
 
 --- e:add_animator{ clip, speed=1, loop=true, blend=0.25, graph = "AnimGraphs/x.json" }   needs a Mesh Renderer with an animated model
 ---@param opts? table
@@ -377,6 +463,12 @@ function Entity:add_mesh(opts) end
 ---@param opts? table
 function Entity:add_body(opts) end
 
+--- An extra shape for the rigid body above this entity (a compound collider)
+--- e:add_collider{ shape="box"|"sphere"|"capsule"|"convex"|"mesh", size, center }   an extra shape for the
+--- rigid body above this entity (compound collider). Capsule size = vec3(diameter, height, 0)
+---@param opts? table
+function Entity:add_collider(opts) end
+
 --- e:add_light{ color=vec3, intensity, shadows, range, radius, contact_shadows, shape, width, height, spot_angle, spot_blend, cookie, cookie_columns, cookie_rows,
 --- cookie_fps, cookie_frame, profile }
 ---@param opts? table
@@ -410,8 +502,10 @@ function Entity:add_behavior(opts) end
 ---@field softness number
 ---@field emission number
 ---@field gravity_scale number
+---@field start_color vec3 colours: rgb (sRGB-style, like the pickers) + a separate alpha
 ---@field end_color vec3
----@field count integer (read only)
+---@field count integer (read only) a GPU emitter's: as read back, a few frames late
+---@field lowest number (read only) the height of its lowest live particle (world; GPU emitters: read back a few frames late), nil with none
 ---@field gpu boolean
 ---@field max_particles integer
 ---@field turbulence number
@@ -423,6 +517,10 @@ function Entity:add_behavior(opts) end
 ---@field sort boolean
 ---@field on_gpu boolean (read only)
 local ParticleEmitter = {}
+
+--- tests: the last sorted GPU draw read back: { count, back_to_front, farthest, nearest } (nil: not sorted)
+---@return any
+function ParticleEmitter:gpu_order() end
 
 ---@param n? integer
 function ParticleEmitter:burst(n) end
@@ -444,6 +542,7 @@ function ParticleEmitter:preset(name) end
 ---@field align string
 ---@field texture string
 ---@field points integer (read only)
+---@field length any (read only) its length along the recorded points (metres, from the entity back)
 local Trail = {}
 
 function Trail:clear() end
@@ -456,11 +555,23 @@ function Trail:clear() end
 ---@field loop boolean
 ---@field playing boolean
 ---@field time number
+---@field root_motion boolean root motion: the root bone's sideways movement moves the entity (root_bone "" = automatic)
 ---@field root_bone string
 ---@field blend_time number
+---@field graph string
 local Animator = {}
 
+--- play(name [, blend seconds]): cross-fade to a clip and make sure it runs
+---@param clip string
+---@param blend? number
+function Animator:play(clip, blend) end
+
 function Animator:stop() end
+
+--- set(name, number or bool), get(name) -> number (bools and triggers 0 / 1), trigger(name), reset_trigger(name)
+---@param name string
+---@param v any
+function Animator:set(name, v) end
 
 ---@param name string
 ---@return number
@@ -471,6 +582,14 @@ function Animator:trigger(name) end
 
 ---@param name string
 function Animator:reset_trigger(name) end
+
+--- state([layer = 1]) -> the current state's name ("" without a graph); state_path([layer]) -> the same down
+--- through machine states ("Combat/Attack"); state_time([layer]) -> seconds in the layer's state;
+--- phase([layer]) -> 0..1 through it (a machine: through its current state); in_transition([layer]) ->
+--- cross-fading into it, or inside a machine it is in; exited([layer]) -> the innermost machine it is in
+--- has gone to Exit
+---@param layer? integer
+function Animator:state(layer) end
 
 ---@param layer? integer
 function Animator:state_path(layer) end
@@ -487,12 +606,36 @@ function Animator:phase(layer) end
 ---@param layer? integer
 function Animator:in_transition(layer) end
 
+--- blend_weights([layer = 1]) -> { [clip] = weight } of the current state with the parameters now
+--- (a clip state: its clip at 1; summed when a blend uses a clip twice; empty without a graph)
+---@param layer? integer
+function Animator:blend_weights(layer) end
+
+--- play_state(name [, layer = 1, blend = 0.2]): go to a state now, whatever the transitions say; a path
+--- "Combat/Attack" goes into the machine Combat (unless already in it) and there to Attack
+---@param name string
+---@param layer? integer
+---@param blend? number
+function Animator:play_state(name, layer, blend) end
+
+--- weight, max_angle (degrees), chain, pole = vec3 (entity space) }) creates or changes one
+--- (chain: the `chain` bones above `bone` bend so it reaches the target, each at most max_angle off the animation)
+---@param n integer
+---@param opts table
+function Animator:set_ik(n, opts) end
+
 ---@param n integer
 ---@param w number
 function Animator:ik_weight(n, w) end
 
 ---@param n integer
 function Animator:remove_ik(n) end
+
+--- max_pelvis_drop, align_slope, max_slope (degrees), smoothing, body_pitch, body_roll, max_body_tilt } changes the keys given (bones replaces
+--- the list; enabled defaults to true when bones are given). feet() -> those keys plus, per foot,
+--- lift (m from the origin), ground (true when its ray hit) and normal, and pelvis_drop, fade, pitch, roll (the body's tilt now, degrees).
+---@param opts table
+function Animator:set_feet(opts) end
 
 function Animator:feet() end
 
@@ -502,10 +645,35 @@ function Animator:ik_count() end
 ---@return any
 function Animator:ik(n) end
 
+--- the world direction a bone faces (at rest: where the entity faces); nil if no such bone
+---@param bone string
+---@return vec3
+function Animator:bone_forward(bone) end
+
+--- where a bone is now, in world space (after layers and IK); nil if there is no such bone
+---@param bone string
+---@return vec3
+function Animator:bone_position(bone) end
+
+---@param clip string
+---@param time number
+---@param name string
+function Animator:add_event(clip, time, name) end
+
 ---@param clip? string
 function Animator:clear_events(clip) end
 
 function Animator:events() end
+
+---@param n integer
+---@param opts table
+function Animator:set_layer(n, opts) end
+
+--- layer_weight(n, weight [, seconds]): set it now, or fade to it over that many seconds
+---@param n integer
+---@param w number
+---@param seconds? number
+function Animator:layer_weight(n, w, seconds) end
 
 ---@param n integer
 ---@return any
@@ -515,6 +683,16 @@ function Animator:layer(n) end
 function Animator:remove_layer(n) end
 
 function Animator:layer_count() end
+
+--- the skeleton's bone (node) names, for layer masks
+function Animator:bones() end
+
+--- clip length in seconds (0 if unknown); no argument: the current clip
+---@param clip? string
+function Animator:duration(clip) end
+
+--- the clip names the entity's model has
+function Animator:clips() end
 
 -- ---------------------------------------------------------------- AudioSource
 
@@ -527,7 +705,7 @@ function Animator:layer_count() end
 ---@field occlusion number
 ---@field reverb number
 ---@field around boolean
----@field occluded any (read only)
+---@field occluded any (read only) how muffled it is now, 0..1
 ---@field playing boolean (read only)
 local AudioSource = {}
 
@@ -552,6 +730,7 @@ local Camera = {}
 ---@field anchor vec3
 ---@field connected_anchor vec3
 ---@field axis vec3
+---@field limits table { min, max } (degrees for a hinge, metres otherwise), or nil for none
 ---@field motor string
 ---@field motor_target number
 ---@field motor_force number
@@ -561,10 +740,12 @@ local Camera = {}
 ---@field break_force number
 ---@field collide_connected boolean
 ---@field broken boolean
----@field angle any (read only) What the physics world says (last fixed step); 0 / false until Play builds it
+---@field active any (read only) What the physics world says (last fixed step); 0 / false until Play builds it
+---@field angle any (read only)
 ---@field position any (read only)
 ---@field length any (read only)
 ---@field force any (read only)
+---@field axes table six-axis: { move_x = "locked" | "free" | { min, max }, ... } (setting merges the axes given)
 ---@field offset any (read only)
 ---@field turn any (read only)
 local Joint = {}
@@ -588,6 +769,12 @@ local Joint = {}
 ---@field max any (read only)
 local Cloth = {}
 
+--- tear out the triangles round a world point (next step), e.g. a blade or a shot; false if not simulated
+---@param p vec3
+---@param r? number
+function Cloth:tear_at(p, r) end
+
+--- 1-based, world
 ---@param i integer
 ---@return vec3
 function Cloth:vertex(i) end
@@ -600,13 +787,15 @@ function Cloth:add_impulse(imp) end
 ---@class Vehicle
 ---@field engine_sound string
 ---@field skid_sound string
+---@field engine_pitch boolean (read only) what its sounds play at now: engine pitch and volume, the tyres' volume (0 without sounds / not driving)
 ---@field engine_level boolean (read only)
 ---@field skid_level boolean (read only)
+---@field wheels table a copy of the wheels ({ position, radius, ... }); assign a list to replace them
 ---@field active any (read only)
 ---@field speed any (read only)
 ---@field rpm any (read only)
 ---@field gear any (read only)
----@field grounded any (read only)
+---@field grounded any (read only) how many wheels touch the ground
 local Vehicle = {}
 
 ---@param i integer
@@ -632,7 +821,7 @@ function Vehicle:ground(i) end
 --- entity's +Z / +Y as the root part carries them; nil unless simulated) and heading (the yaw, radians like
 --- e.rotation.y, that faces body_forward along the ground, or body_up when forward points up or down)
 ---@class Ragdoll
----@field active boolean Reflection probes: the box, its blend, and bake() for a new capture (the scene as it is now; the next frame) Balance (live): balance, balance_limit; read-only balanced, balance_error (m). get_up{ front, back, blend, loop }. e.ragdoll: settings (changes rebuild hitboxes at once; a simulated ragdoll takes them the next time it starts), active (true starts it from the animated pose; false fades back to the animation over blend_out seconds), stop([seconds]), add_impulse(impulse [, bone [, point]]), fit() (parts from the skeleton again), and the read-only weight (1 simulated .. 0 animated), simulated, velocity (m/s, the mean of its parts). Powered (live): motor, motor_frequency, hold, set_strength(bone, s) / strength(bone); read-only held (simulated with hold > 0), pose_error (m: the posture, relative to the root part) / place_error (m: in the world), body_forward / body_up (the entity's +Z / +Y as the root part carries them; nil unless simulated) and heading (the yaw, radians like e.rotation.y, that faces body_forward along the ground, or body_up when forward points up or down)
+---@field active boolean
 ---@field motor number
 ---@field motor_frequency number
 ---@field hold number
@@ -641,6 +830,7 @@ function Vehicle:ground(i) end
 ---@field buoyancy number
 ---@field balanced boolean (read only)
 ---@field balance_error any (read only)
+---@field stepping boolean Stepping (live, with balance): stepping, step_trigger, step_length, step_time, step_height; read-only steps (taken since it was built), step_foot (the bone of the foot in the air, or nil), planted (feet held where steps put them), feet (the foot bones)
 ---@field step_trigger number
 ---@field step_length number
 ---@field step_time number
@@ -666,6 +856,15 @@ function Vehicle:ground(i) end
 ---@field velocity any (read only)
 local Ragdoll = {}
 
+--- Full-body IK (powered ragdolls): reach(bone, point | entity [, { weight = 0..1, chain = "limb" | "body" | n,
+--- offset = vec3 (with an entity) }]) keeps bringing that part there (one goal per bone; again replaces it);
+--- release([bone]) drops one / all; goals() lists them; part_position(bone) -> where the part's body is and
+--- where the drive wants it (nil unless simulated)
+---@param bone string
+---@param target any
+---@param opts? table
+function Ragdoll:reach(bone, target, opts) end
+
 ---@param bone? string
 function Ragdoll:release(bone) end
 
@@ -674,6 +873,14 @@ function Ragdoll:goals() end
 ---@param bone string
 ---@return any, any
 function Ragdoll:part_position(bone) end
+
+--- get_up{ front = clip or state, back = clip or state, blend = seconds, loop = false }: stop the ragdoll, turn
+--- the entity to face the way the body lies (heading), and play the clip for how it lies ("back": its up
+--- points down; else "front"; one missing = the other), as a graph state if the animator runs a graph.
+--- Returns "front" / "back" (nil when not simulated). The bodies fade into the clip over blend (blend_out).
+---@param opts? table
+---@return any
+function Ragdoll:get_up(opts) end
 
 ---@param bone string
 ---@param s number
@@ -735,7 +942,17 @@ local MapMarker = {}
 ---@field cost number
 ---@field kind string
 ---@field enabled boolean
+---@field door boolean doors: a closed door stays in paths (walkers wait at it); auto_open = a walker arriving asks it to open
+---@field auto_open boolean
+---@field open_delay number
+---@field hold_open number
+---@field open boolean (read only)
+---@field waiting integer (read only) walkers waiting at it now (BT move_to agents and request_open callers this frame)
 local NavLink = {}
+
+--- request_open(): as a walker arriving: an auto_open door opens open_delay seconds later; true if it is open now
+---@return boolean
+function NavLink:request_open() end
 
 -- ---------------------------------------------------------------- Water
 
@@ -841,6 +1058,13 @@ function ReflectionProbe:bake() end
 ---@field invalid any (read only)
 local LightProbeVolume = {}
 
+--- the baked light at a world point for a surface facing `normal` (default up), as lit.frag reads it; nil
+--- outside the box or before a bake. inside(pos): is the grid point nearest pos inside geometry?
+---@param pos vec3
+---@param normal? vec3
+---@return vec3
+function LightProbeVolume:sample(pos, normal) end
+
 ---@param pos vec3
 ---@return boolean
 function LightProbeVolume:inside(pos) end
@@ -854,8 +1078,6 @@ function LightProbeVolume:bake() end
 ---@class NetTestPeer
 local NetTestPeer = {}
 
---- A second peer in this process (tests and tools): a real client over loopback UDP, driven by the script.
---- It is updated each frame before on_update; its events (incl. the engine's $ messages) wait in events().
 function NetTestPeer:status() end
 
 function NetTestPeer:id() end
@@ -890,6 +1112,11 @@ function NetTestPeer:despawn(who) end
 ---@param reason? string
 function NetTestPeer:leave(reason) end
 
+--- a test peer hosting: send everyone to a level as GameSession's level.change does
+---@param scene string
+---@param entry? string
+function NetTestPeer:level(scene, entry) end
+
 ---@param share number
 function NetTestPeer:simulate_loss(share) end
 
@@ -919,6 +1146,10 @@ function Npc:set(s, v) end
 ---@param d number
 function Npc:add(s, d) end
 
+--- damage: off the death stat (health); returns true if this killed it
+---@param amount number
+function Npc:damage(amount) end
+
 ---@param amount number
 function Npc:heal(amount) end
 
@@ -945,11 +1176,34 @@ function Npc:equip(item) end
 ---@return boolean, any
 function Npc:unequip(item) end
 
+--- the item equipped in a slot, or nil
+---@param slot string
+---@return any
+function Npc:equipped(slot) end
+
 ---@param item string
 ---@return boolean, any
 function Npc:use(item) end
 
+--- an item's effects of one trigger on this NPC, without it carrying the item (a weapon's "hit")
+---@param item string
+---@param when? string
+function Npc:apply(item, when) end
+
+--- a running effect: +amount to a stat for `seconds` (nil or 0: for good), or per second with over_time
+---@param stat string
+---@param amount number
+---@param seconds? number
+---@param overTime? boolean
+function Npc:add_effect(stat, amount, seconds, overTime) end
+
 function Npc:effects() end
+
+--- take n of an item out of its inventory and put it on the ground next to it; the pickup entity
+---@param item string
+---@param count? integer
+---@return any
+function Npc:drop(item, count) end
 
 -- ---------------------------------------------------------------- BehaviorTree
 
@@ -970,8 +1224,15 @@ function BehaviorTree:get(key) end
 ---@param v any
 function BehaviorTree:set(key, v) end
 
+--- the open nodes, root first: their names (or kind names when unnamed)
+function BehaviorTree:active() end
+
 ---@param name string
 function BehaviorTree:running(name) end
+
+--- the last result of the first node of that name: "idle" / "running" / "success" / "failure"
+---@param name string
+function BehaviorTree:node_status(name) end
 
 function BehaviorTree:restart() end
 
@@ -1055,6 +1316,17 @@ function scene.impostors() end
 
 --- Forget generated levels of detail and impostor atlases: asked for again, they come from Library's caches (tests)
 function scene.clear_generated() end
+
+--- How a texture is stored: "bc5" (a normal map), "bc7", "rgba8" (or still being compressed: "compressing"), nil = no such
+--- texture. name as scene files give it ("texture:x.png", "normal:x.png", "checker").
+---@param name string
+---@return string
+function scene.texture_format(name) end
+
+--- The texture cache (Library/TextureCache): { entries, bytes, limit (bytes, 0 = none), pruned (removed this run) };
+--- a number sets the limit in MB first (tests; it lasts the run)
+---@param limitMb? number
+function scene.texture_cache(limitMb) end
 
 --- scene.render_stats() -> { draw_calls, triangles, instances, culled, shadow_skipped, particles, decals, static_batches, static_merged, foliage, lod_reduced, lod_culled, terrain_lod_reduced (terrain chunks drawn coarser),
 --- lights, lights_visible, lights_per_cluster,   (point lights: all, those the camera's view reaches, the most in one cluster)
@@ -1774,6 +2046,12 @@ function audio.set_muted(bus, m) end
 ---@param bus string
 ---@return boolean
 function audio.muted(bus) end
+
+--- The game pause as the audio sees it, and a test hook that pauses it (until simulate_pause(false) or Stop)
+function audio.paused() end
+
+---@param on boolean
+function audio.simulate_pause(on) end
 
 --- audio.buses() -> { "sfx", "music", ... }, audio.voices([bus]) -> sounds alive (all, or on that bus)
 function audio.buses() end

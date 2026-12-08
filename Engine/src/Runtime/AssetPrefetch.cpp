@@ -172,10 +172,11 @@ namespace Engine::AssetPrefetch {
                                 if (sc->mMaterials[m]->GetTexture((aiTextureType)t, k, &str) != AI_SUCCESS) continue;
                                 if (const aiTexture* emb = sc->GetEmbeddedTexture(str.C_Str())) {
                                     if (cache && emb->mHeight == 0) {
-                                        uint64_t a, b;
-                                        TextureCompress::ContentKeys(emb->pcData, emb->mWidth, a, b);
+                                        uint64_t a, b, n;
+                                        TextureCompress::ContentKeys(emb->pcData, emb->mWidth, a, b, &n);
                                         found_keys.push_back(a);
                                         found_keys.push_back(b);
+                                        found_keys.push_back(n);
                                     }
                                     continue;
                                 }
@@ -210,11 +211,12 @@ namespace Engine::AssetPrefetch {
                 if (ReadAll(files[i], bytes)) {
                     const bool image = i < images.size();
                     if (image && cache) {
-                        uint64_t a, b;
-                        TextureCompress::ContentKeys(bytes.data(), bytes.size(), a, b);
+                        uint64_t a, b, n;
+                        TextureCompress::ContentKeys(bytes.data(), bytes.size(), a, b, &n);
                         std::lock_guard<std::mutex> lock(local);
                         keys.insert(a);
                         keys.insert(b);
+                        keys.insert(n);
                     }
                     std::lock_guard<std::mutex> lock(g_Mutex);
                     job.Files[Key(files[i])] = std::move(bytes);

@@ -890,7 +890,15 @@ namespace Engine {
         bool Bidirectional = true;
         float Cost = 0.0f;                    // in steps (1 = a cell); 0 = the distance in cells
         std::string Kind = "jump";
-        bool Enabled = true;
+        bool Enabled = true;                  // open; a closed link is left out of paths, unless it is a Door
+        // A door: while closed it stays in the grid, and walkers (the BT move_to) path through it and wait at its start
+        // until it opens. AutoOpen: a walker arriving asks it to open; it opens OpenDelay seconds later and closes again
+        // HoldOpen seconds after the last walker crossed (only if it opened itself). Scripts animate it from the
+        // nav_link_opened / nav_link_closed events. JSON door, autoOpen, openDelay, holdOpen (only when a door).
+        bool Door = false;
+        bool AutoOpen = false;
+        float OpenDelay = 0.5f;
+        float HoldOpen = 2.0f;
     };
 
     // A map marker: shows the entity on the minimap and / or as a floating icon over it on screen (drawn by scripts:

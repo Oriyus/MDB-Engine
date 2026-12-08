@@ -520,8 +520,10 @@ namespace Engine {
                 for (int k = 0; k < (int)m_Links.size(); k++) {
                     const Link& l = m_Links[k];
                     if (l.CellA < 0 || l.CellB < 0) continue;
-                    if (l.CellA == c) step(l.CellB, l.Cost, k * 2);
-                    else if (l.CellB == c && l.Def.Both) step(l.CellA, l.Cost, k * 2 + 1);
+                    if (!l.Def.Open && !o.ClosedLinks) continue;
+                    const float lc = l.Cost + (l.Def.Open ? 0.0f : std::max(o.ClosedCost, 0.0f));
+                    if (l.CellA == c) step(l.CellB, lc, k * 2);
+                    else if (l.CellB == c && l.Def.Both) step(l.CellA, lc, k * 2 + 1);
                 }
         }
         if (!found && !o.Closest) return false;
@@ -701,6 +703,7 @@ namespace Engine {
             if (useLinks && m_HasLink[c])
                 for (const Link& l : m_Links) {
                     if (l.CellA < 0 || l.CellB < 0) continue;
+                    if (!l.Def.Open) continue;          // closed doors: not this turn
                     if (l.CellA == c) step(l.CellB, l.Cost);
                     else if (l.CellB == c && l.Def.Both) step(l.CellA, l.Cost);
                 }

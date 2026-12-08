@@ -455,14 +455,18 @@ namespace Engine {
         r.TextureName = [this](const std::shared_ptr<Texture2D>& t) -> std::string {
             if (t && t == m_Checker) return "checker";
             for (const auto& [path, tex] : m_Textures) if (tex && t == tex) return "texture:" + path;
-            for (const auto& [key, tex] : m_DataTextures)        // linear maps from a file (not flipped or packed ones)
-                if (tex && t == tex && key.find('|') == std::string::npos) return "normal:" + key;
+            for (const auto& [key, tex] : m_DataTextures) {      // linear maps from a file (not flipped or packed ones)
+                if (!tex || t != tex) continue;
+                if (key.find('|') == std::string::npos) return "normal:" + key;
+                if (key.size() > 7 && key.compare(key.size() - 7, 7, "|normal") == 0 && key.find('|') == key.size() - 7)
+                    return "normal:" + key.substr(0, key.size() - 7);   // loaded as a normal map (BC5)
+            }
             return "";
         };
         r.FindTexture = [this](const std::string& n) -> std::shared_ptr<Texture2D> {
             if (n == "checker") return m_Checker;
             if (n.rfind("texture:", 0) == 0) return LoadTexture(n.substr(8));
-            if (n.rfind("normal:", 0) == 0) return LoadDataTexture(n.substr(7));   // linear (normal maps for decals)
+            if (n.rfind("normal:", 0) == 0) return LoadDataTexture(n.substr(7), false, true);   // linear (normal maps for decals: BC5)
             return nullptr;
         };
         r.LoadTerrain = [this](const std::string& path) { return LoadTerrain(path); };
@@ -482,7 +486,7 @@ namespace Engine {
             if (m_Model) out.insert(m_EngineDir + "Models/BoomBox.glb");
             for (const auto& [path, m] : m_Models) out.insert(m_AssetDir + path);    // failed ones too: not retried
             for (const auto& [path, t] : m_Textures) if (t) out.insert(m_AssetDir + path);
-            for (const auto& [path, t] : m_DataTextures) if (t) out.insert(m_AssetDir + path);
+            for (const auto& [key, t] : m_DataTextures) if (t) out.insert(m_AssetDir + key.substr(0, key.find('|')));   // the file (not "|normal" etc.)
             return out;
         };
         return r;

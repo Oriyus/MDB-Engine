@@ -197,6 +197,12 @@ EM_JS(int, mdbgl_js_HasBPTC, (), {
     return GLctx.mdbBPTC ? 1 : 0;
 });
 int mdbgl_HasBPTC() { return mdbgl_js_HasBPTC(); }
+// ---- EXT_texture_compression_rgtc (BC5 normal maps): the same; without it a BC5 cache entry is skipped (RGBA8)
+EM_JS(int, mdbgl_js_HasRGTC, (), {
+    if (GLctx.mdbRGTC === undefined) GLctx.mdbRGTC = GLctx.getExtension('EXT_texture_compression_rgtc') || null;
+    return GLctx.mdbRGTC ? 1 : 0;
+});
+int mdbgl_HasRGTC() { return mdbgl_js_HasRGTC(); }
 
 int mdbgl_StorageUnit(GLuint binding) {
     // Units the web renderer leaves free (contact depth 1, terrain surface maps 14..17, the shadow atlas 18 / 19,

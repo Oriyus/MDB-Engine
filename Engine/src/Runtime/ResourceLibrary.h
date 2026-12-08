@@ -115,7 +115,7 @@ namespace Engine {
         std::string GraphPreviewMaterial(const std::string& graphPath);
         // A linear image for material data (normal, metal / roughness maps), optionally with green flipped
         // (DirectX normal maps); cached. Null if it can't be read.
-        std::shared_ptr<Texture2D> LoadDataTexture(const std::string& path, bool flipGreen = false);
+        std::shared_ptr<Texture2D> LoadDataTexture(const std::string& path, bool flipGreen = false, bool normalMap = false);   // normalMap: BC5
         // Grey roughness and metallic maps (either may be empty) packed into glTF's G / B layout; cached
         std::shared_ptr<Texture2D> PackMetalRough(const std::string& roughness, const std::string& metallic);
         // A normal map (or flat, without one) with the height map (grey, white = high) in its alpha: parallax occlusion mapping

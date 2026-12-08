@@ -32,6 +32,10 @@ namespace Engine {
         // can't be entered at all when AvoidCost <= 0. The start cell never counts; a blocked goal with Closest ends nearest it.
         const std::vector<int>* AvoidCells = nullptr;
         float AvoidCost = 4.0f;
+        // Closed door links (NavLinkDef::Open false): left out, unless ClosedLinks; then they cost ClosedCost more (a
+        // walker waits at them: the BT move_to does)
+        bool ClosedLinks = false;
+        float ClosedCost = 2.0f;
     };
 
     // A nav link: a way between two places the grid doesn't connect (a jump across a gap, a ladder, a drop, a teleport).
@@ -43,6 +47,7 @@ namespace Engine {
         float Cost = 0.0f;              // in steps; 0 = the distance in cells
         std::string Kind = "jump";      // what scripts play to cross it
         uint32_t Entity = 0xffffffffu;  // the owner (entt integral), for scripts
+        bool Open = true;               // a closed door: FindPath uses it only with NavPathOptions::ClosedLinks
     };
 
     struct NavPathLink {

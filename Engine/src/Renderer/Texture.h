@@ -21,11 +21,12 @@ namespace Engine {
     class Texture2D {
     public:
         // Decode a PNG/JPG/etc. held in memory (used for textures embedded in model files)
-        static std::shared_ptr<Texture2D> FromMemory(const uint8_t* data, size_t size, bool srgb = true, bool compress = true);
+        static std::shared_ptr<Texture2D> FromMemory(const uint8_t* data, size_t size, bool srgb = true, bool compress = true, bool normalMap = false);
 
         // Load from an image file (png, jpg, tga, bmp)
-        explicit Texture2D(const std::string& path, bool srgb = true, bool compress = true);
-        Texture2D(uint32_t width, uint32_t height, const uint8_t* rgbaPixels, bool srgb = true, bool compress = false);
+        // normalMap: a tangent-space normal map (linear): compressed to BC5 (X and Y; shaders rebuild Z), its own cache key
+        explicit Texture2D(const std::string& path, bool srgb = true, bool compress = true, bool normalMap = false);
+        Texture2D(uint32_t width, uint32_t height, const uint8_t* rgbaPixels, bool srgb = true, bool compress = false, bool normalMap = false);
         ~Texture2D();
 
         Texture2D(const Texture2D&) = delete;
@@ -41,6 +42,8 @@ namespace Engine {
         bool IsCompressed() const { return m_Compressed; }
         bool IsCompressing() const { return m_Job != nullptr; }   // RGBA8 for now: BC7 blocks being made on the worker
         bool IsSRGB() const { return m_SRGB; }
+        bool IsNormalMap() const { return m_Normal; }   // made as a normal map (BC5 when compressed)
+        bool IsBC5() const { if (m_Job) Poll(); return m_BC5; }   // compressed as BC5 (a normal map), else BC7 if IsCompressed
         uint64_t ContentHash() const { return m_Hash; }   // what it was made from (file or pixels; 0 = not known): cache keys
         const std::string& Label() const { return m_Label; }   // the file name, "embedded" or "generated"
         // An RGBA8 copy of level `level` (decoded by the driver if compressed), rows bottom first
@@ -83,6 +86,8 @@ namespace Engine {
         uint32_t m_Width = 0, m_Height = 0;
         mutable uint32_t m_Levels = 1;
         bool m_SRGB = true;
+        bool m_Normal = false;
+        mutable bool m_BC5 = false;
         mutable bool m_Compressed = false;
         mutable bool m_PendingCompress = false;        // RGBA8 for now: compress once the alpha use is known
         uint64_t m_Hash = 0;                           // content key for the cache

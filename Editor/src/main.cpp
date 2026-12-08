@@ -558,6 +558,7 @@ public:
         if (auto te = EnvVar("MDB_TERRAIN_LOD_ERROR"); !te.empty()) m_Scene.Lod.TerrainError = std::max(0.0f, std::strtof(te.c_str(), nullptr));
         if (EnvVar("MDB_SHADOW_ATLAS") == "1") m_ShowShadowAtlas = true;                    // Viewport > Debug > Shadow Atlas
         if (auto p = EnvVar("MDB_PREVIEW_ASSET"); !p.empty()) m_Preview.SetAsset(p);   // the Inspector's model preview
+        HookHistory();
         m_History.Reset(m_Scene, m_Selected, m_Resources->Registry());
         if (EnvVar("MDB_PREFAB_STAGE_TEST") == "1") RunPrefabStageTest();   // before Play (Scripts/prefab_stage_test.lua)
         if (EnvVar("MDB_SEQUENCE_EDITOR_TEST") == "1") RunSequencerSelfTest();   // (Scripts/sequence_record_test.lua)
@@ -2135,6 +2136,26 @@ public:
         return s;
     }
 
+    // Scene settings are part of undo: each state keeps the settings block (SceneSerializer::SettingsToJson, the scene's
+    // sections too) without the editor camera; undo puts them back (not the camera). Prefab stages' histories don't.
+    void HookHistory() {
+        m_History.SettingsKey = [this] {
+            nlohmann::json j = Engine::SceneSerializer::SettingsToJson(GatherSettings(), Engine::SceneSections::From(m_Scene));
+            j.erase("camera");
+            return j.dump();
+        };
+        m_History.ApplySettings = [this](const std::string& text) {
+            const nlohmann::json j = nlohmann::json::parse(text, nullptr, false);
+            if (!j.is_object()) return;
+            Engine::SceneSettings s = GatherSettings();
+            Engine::SceneSections sec = Engine::SceneSections::From(m_Scene);
+            std::string why;
+            if (!Engine::SceneSerializer::SettingsFromJson(j, s, sec, &why)) { LOG_WARN("Undo: the scene settings don't read back ({})", why); return; }
+            sec.ApplyTo(m_Scene);
+            ApplyRenderSettings(s);
+        };
+    }
+
     // The renderer's part and gravity, not the editor camera (used when Play ends after a level change)
     void ApplyRenderSettings(const Engine::SceneSettings& s) {
         m_Renderer->ApplySettings(s);
@@ -2656,7 +2677,7 @@ public:
             if (nav && nav->IsBaked())
                 for (const NavGrid::Link& l : nav->Links())
                     if (l.Def.Entity == (uint32_t)entt::to_integral(e)) broken = l.CellA < 0 || l.CellB < 0;
-            ImU32 col = !n.Enabled ? IM_COL32(150, 150, 150, 120) : broken ? IM_COL32(255, 80, 70, 230)
+            ImU32 col = !n.Enabled && n.Door ? IM_COL32(240, 160, 60, 220) : !n.Enabled ? IM_COL32(150, 150, 150, 120) : broken ? IM_COL32(255, 80, 70, 230)
                 : selected ? IM_COL32(90, 230, 255, 255) : IM_COL32(60, 190, 230, 170);
             const float lift = 0.3f + 0.2f * glm::length(b - a);
             constexpr int kSteps = 16;
@@ -6469,6 +6490,36 @@ private:
             }());
         }
         LOG_INFO("history_test: written in {:.0f} ms, read in {:.0f} ms", writeMs, readMs);
+        // Scene settings are part of the states (the editor's hooks): a settings-only step, undone and redone, and kept in the file
+        {
+            const float exp0 = m_Renderer->Post.Exposure, haze0 = m_Scene.Sky.Haze;
+            EditorHistory s;
+            s.SettingsKey = m_History.SettingsKey;
+            s.ApplySettings = m_History.ApplySettings;
+            s.Reset(m_Scene, entt::null, res);
+            m_Renderer->Post.Exposure = exp0 + 0.75f;
+            m_Scene.Sky.Haze = haze0 + 2.0f;
+            check("a settings change is a step", s.Track(m_Scene, entt::null, res) && s.Size() == 2);
+            check("named after the sections", s.UndoLabel() == "Change Post Processing, Sky", s.UndoLabel());
+            s.MarkSaved();
+            s.Undo(m_Scene, &res);
+            check("undo puts the settings back", m_Renderer->Post.Exposure == exp0 && m_Scene.Sky.Haze == haze0,
+                std::to_string(m_Renderer->Post.Exposure) + " / " + std::to_string(m_Scene.Sky.Haze));
+            check("undone settings don't count as a new step", !s.Track(m_Scene, entt::null, res) && s.CanRedo());
+            s.Redo(m_Scene, &res);
+            check("redo applies them again", m_Renderer->Post.Exposure == exp0 + 0.75f && m_Scene.Sky.Haze == haze0 + 2.0f);
+            std::string w;
+            const bool wroteS = s.WriteFile(path, "_history_self_test.json", "cccc", res, &w);
+            EditorHistory t;
+            t.SettingsKey = m_History.SettingsKey;
+            t.ApplySettings = m_History.ApplySettings;
+            t.Reset(m_Scene, entt::null, res);
+            const bool readS = wroteS && t.ReadFile(path, "cccc", m_Scene, entt::null, res, &w);
+            if (readS) t.Undo(m_Scene, &res);
+            check("settings steps survive a restart", readS && t.UndoLabel().empty() && m_Renderer->Post.Exposure == exp0 && m_Scene.Sky.Haze == haze0, w);
+            m_Renderer->Post.Exposure = exp0;
+            m_Scene.Sky.Haze = haze0;
+        }
         std::error_code ec;
         std::filesystem::remove(std::filesystem::u8path(path), ec);
         // The editor as it was: the box gone, its own history fresh
@@ -6689,6 +6740,21 @@ private:
               "editor: redone (" + why + ")");
         m_Assets.UndoMove(why);
 
+        // Undo kept across restarts (Library/AssetUndo.json; MDB_ASSET_UNDO_TEST=1 turns it on in a test run): the user's
+        // own file kept aside and put back at the end
+        const fs::path undoFile = fs::u8path(root + "Library/AssetUndo.json");
+        const bool hadUndoFile = fs::exists(undoFile);
+        const std::string undoFileText = hadUndoFile ? read(undoFile) : std::string();
+        check(AssetBrowser::PersistUndo(), "editor: asset undo is kept in a file");
+        check(m_Assets.MoveNow({ { "_refactor_test/a.mat", "_refactor_test/c.mat" } }, true, why) && fs::exists(undoFile),
+              "editor: a move writes the undo file (" + why + ")");
+        m_Assets.ReloadUndoFile();                 // as the next start finds it
+        check(m_Assets.UndoLabel() == "Rename a.mat", "editor: the step read back from the file (" + m_Assets.UndoLabel() + ")");
+        check(m_Assets.UndoMove(why) && fs::exists(dir / "a.mat") && !fs::exists(dir / "c.mat") && slot() == "_refactor_test/a.mat",
+              "editor: undone from the file, the scene's path back (" + why + ")");
+        m_Assets.ReloadUndoFile();
+        check(m_Assets.RedoLabel() == "Rename a.mat", "editor: the redo step kept too (" + m_Assets.RedoLabel() + ")");
+
         RenameIdEverywhere("item", "refactor_probe", "refactor_found");
         check(item() == "refactor_found", "editor: an item id rename reaches the open scene");
         check(read(dir / "loot.json").find("\"refactor_found\"") != std::string::npos, "editor: and a prefab file");
@@ -6702,6 +6768,8 @@ private:
         check(item() == "refactor_probe", "editor: and in the open scene (" + item() + ")");
 
         // clean up: the probe, the scratch folder, the undo steps
+        if (hadUndoFile) std::ofstream(undoFile, std::ios::binary) << undoFileText; else fs::remove(undoFile, ec);
+        m_Assets.ReloadUndoFile();
         if (Engine::Entity p = find()) m_Scene.DestroyEntity(p);
         ClearSelection();
         fs::remove_all(dir, ec);
@@ -8685,7 +8753,19 @@ private:
         if (e.Has<NavLinkComponent>() && ImGui::CollapsingHeader("Nav Link", ImGuiTreeNodeFlags_DefaultOpen)) {
             auto& n = e.Get<NavLinkComponent>();
             ImGui::PushID("navlink");
-            ImGui::Checkbox("Enabled", &n.Enabled);
+            ImGui::Checkbox(n.Door ? "Open" : "Enabled", &n.Enabled);
+            ImGui::SameLine();
+            ImGui::Checkbox("Door", &n.Door);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("A closed door stays in paths: walkers (behaviour tree move_to) wait at it until it opens");
+            if (n.Door) {
+                ImGui::Checkbox("Opens by itself", &n.AutoOpen);
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("A walker arriving asks it to open; it closes again once nobody uses it.\nScripts animate it from the nav_link_opened / nav_link_closed events.");
+                if (n.AutoOpen) {
+                    if (ImGui::DragFloat("Opening takes", &n.OpenDelay, 0.05f, 0.0f, 60.0f, "%.2f s")) n.OpenDelay = std::max(n.OpenDelay, 0.0f);
+                    if (ImGui::DragFloat("Stays open", &n.HoldOpen, 0.05f, 0.0f, 600.0f, "%.2f s")) n.HoldOpen = std::max(n.HoldOpen, 0.0f);
+                    if (ImGui::IsItemHovered()) ImGui::SetTooltip("After the last walker crossed or stopped waiting");
+                }
+            }
             ImGui::DragFloat3("End", &n.End.x, 0.05f);
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Where it lands, in this entity's space (it starts at the entity)");
             ImGui::Checkbox("Both ways", &n.Bidirectional);

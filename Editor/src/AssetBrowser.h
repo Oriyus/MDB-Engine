@@ -65,10 +65,19 @@ public:
     bool UndoMove(std::string& why);
     bool RedoMove(std::string& why);
     void PushUndo(AssetRefs::Undo u);
+    // The steps are kept in <project>/Library/AssetUndo.json across restarts: off with MDB_KEEP_HISTORY=0 (as the scene's)
+    // and in test runs (MDB_TEST_SCRIPT) unless MDB_ASSET_UNDO_TEST=1
+    static bool PersistUndo();
+    void ReloadUndoFile();                          // drop the lists and read the file again (tests)
+    size_t UndoCount() const { return m_UndoMoves.size(); }
+    size_t RedoCount() const { return m_RedoMoves.size(); }
     // A list of references (file:line, text, -> new text), a click shows the file in the panel
     void DrawUseList(const std::vector<AssetRefs::Use>& uses, bool showNew, const char* id);
 
 private:
+    std::string UndoFilePath() const;
+    void SaveUndoFile() const;
+    void LoadUndoFile();
     std::vector<AssetRefs::Undo> m_UndoMoves;
     struct RedoMove_ { std::vector<AssetRefs::Move> Moves; bool MoveFiles = true; std::string Label; };
     std::vector<RedoMove_> m_RedoMoves;

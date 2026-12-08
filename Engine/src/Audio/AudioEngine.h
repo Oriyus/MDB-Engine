@@ -136,7 +136,10 @@ namespace Engine {
         bool IsSourcePlaying(entt::entity e) const;
 
         void StopAll(bool music = true);        // every one-shot and source (call on Stop); music = the music too
-        void SetPaused(bool paused);            // freeze / resume everything but the UI bus (game pause)
+        // Freeze / resume everything but the UI bus (game pause). The music clock stands still meanwhile: beats, bars, fades
+        // and starts scheduled on them carry on after the pause where they were.
+        void SetPaused(bool paused);
+        void SetTestPaused(bool paused);        // a second reason (scripts' test hook audio.simulate_pause): paused if either is
         bool IsPaused() const;
 
         void SetListener(const glm::vec3& position, const glm::vec3& forward, const glm::vec3& up);
@@ -196,6 +199,7 @@ namespace Engine {
         uint32_t VoiceCount(AudioBus bus) const;
 
     private:
+        void ApplyPause(bool paused);
         struct Impl;                            // keeps miniaudio.h out of everything else
         std::unique_ptr<Impl> m_Impl;
     };

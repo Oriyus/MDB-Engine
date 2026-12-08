@@ -125,16 +125,16 @@ namespace Engine {
         }
     }
 
-    std::shared_ptr<Texture2D> ResourceLibrary::LoadDataTexture(const std::string& path, bool flipGreen) {
+    std::shared_ptr<Texture2D> ResourceLibrary::LoadDataTexture(const std::string& path, bool flipGreen, bool normalMap) {
         if (path.empty()) return nullptr;
-        const std::string key = path + (flipGreen ? "|flipY" : "");
+        const std::string key = path + (flipGreen ? "|flipY" : "") + (normalMap ? "|normal" : "");
         if (auto it = m_DataTextures.find(key); it != m_DataTextures.end()) return it->second;
         std::shared_ptr<Texture2D> tex;
         if (!flipGreen) {
             // Straight from the file: cached by its bytes (a cache hit skips decoding; Build Game ships the entry)
             std::error_code ec;
             if (std::filesystem::exists(std::filesystem::u8path(m_AssetDir + path), ec)) {
-                tex = std::make_shared<Texture2D>(m_AssetDir + path, false, true);
+                tex = std::make_shared<Texture2D>(m_AssetDir + path, false, true, normalMap);   // a normal map: BC5
                 if (tex->GetID() == 0) tex = nullptr;
                 else tex->DropPixels();                   // data, never alpha-tested
             }
@@ -146,7 +146,7 @@ namespace Engine {
         if (ReadImage(m_AssetDir + path, w, h, px)) {
             if (flipGreen)                                // DirectX style: green points down the image
                 for (size_t i = 1; i < px.size(); i += 4) px[i] = (uint8_t)(255 - px[i]);
-            tex = std::make_shared<Texture2D>((uint32_t)w, (uint32_t)h, px.data(), false, true);   // compressed (BC7)
+            tex = std::make_shared<Texture2D>((uint32_t)w, (uint32_t)h, px.data(), false, true, normalMap);   // compressed (BC7, or BC5 for a normal map)
             tex->DropPixels();                            // data, never alpha-tested
         }
         else ENGINE_WARN("Material map {}: can't read it ({})", path, stbi_failure_reason());
@@ -188,7 +188,7 @@ namespace Engine {
     }
 
     std::shared_ptr<Texture2D> ResourceLibrary::PackNormalHeight(const std::string& normal, bool flipGreen, const std::string& height) {
-        if (height.empty()) return LoadDataTexture(normal, flipGreen);
+        if (height.empty()) return LoadDataTexture(normal, flipGreen, true);
         const std::string key = "nh|" + normal + (flipGreen ? "|flipY|" : "|") + height;
         if (auto it = m_DataTextures.find(key); it != m_DataTextures.end()) return it->second;
         int wn = 0, hn = 0, wh = 0, hh = 0;
@@ -197,7 +197,7 @@ namespace Engine {
         if (!normal.empty() && !haveN) ENGINE_WARN("Material map {}: can't read it ({})", normal, stbi_failure_reason());
         if (!ReadImage(m_AssetDir + height, wh, hh, ph)) {
             ENGINE_WARN("Material map {}: can't read it ({})", height, stbi_failure_reason());
-            return m_DataTextures[key] = LoadDataTexture(normal, flipGreen);
+            return m_DataTextures[key] = LoadDataTexture(normal, flipGreen, true);
         }
         const int W = std::max(haveN ? wn : 0, wh), H = std::max(haveN ? hn : 0, hh);
         std::vector<uint8_t> out(size_t(W) * H * 4);
@@ -306,7 +306,7 @@ namespace Engine {
             s.Normal = PackNormalHeight(d.NormalMap, d.NormalFlipY, d.HeightMap);
             s.Parallax = s.Normal ? d.Parallax : 0.0f;
         }
-        else s.Normal = LoadDataTexture(d.NormalMap, d.NormalFlipY);
+        else s.Normal = LoadDataTexture(d.NormalMap, d.NormalFlipY, true);
         s.MetalRough = !d.MetalRoughMap.empty() ? LoadDataTexture(d.MetalRoughMap) : PackMetalRough(d.RoughnessMap, d.MetallicMap);
         s.Emissive = d.EmissiveMap.empty() ? nullptr : LoadTexture(d.EmissiveMap);
         s.Metallic = d.Metallic;

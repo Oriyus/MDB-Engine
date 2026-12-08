@@ -2,10 +2,11 @@
 -- checks run before Play (MDB_REFACTOR_TEST=1, RunRefactorSelfTest: AssetRefs::SelfTest on a scratch project in
 -- Library/refactor_test - a move undone with its references restored byte for byte, a file changed since keeping its
 -- edit, an undo refused while something is in the way, a folder, a relink, NPC and item id renames with their
--- mentions - then a move of a file the open scene uses, undone and redone, and an item id rename across the open scene,
+-- mentions - then a move of a file the open scene uses, undone and redone, kept in Library/AssetUndo.json and undone from
+-- it after reading it back, and an item id rename across the open scene,
 -- its undo states and a prefab file, undone) and log "refactor_test: PASS / FAIL" lines; this script then checks the
 -- scene came out clean and the game data is untouched.
--- Run unattended: MDB_SCENE=demo.json MDB_REFACTOR_TEST=1 MDB_AUTOPLAY=1 MDB_TEST_SCRIPT=Scripts/refactor_test.lua
+-- Run unattended: MDB_SCENE=demo.json MDB_REFACTOR_TEST=1 MDB_ASSET_UNDO_TEST=1 MDB_AUTOPLAY=1 MDB_TEST_SCRIPT=Scripts/refactor_test.lua
 -- Prints "refactor_test: PASS ..." / "FAIL ..." lines and a summary (of this script's checks; the editor's are counted
 -- in its own line, and any FAIL among them fails the run).
 

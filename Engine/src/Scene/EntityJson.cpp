@@ -366,6 +366,12 @@ namespace Engine {
             if (!n.Bidirectional) jn["bidirectional"] = false;
             if (n.Cost > 0.0f) jn["cost"] = n.Cost;
             if (!n.Enabled) jn["enabled"] = false;
+            if (n.Door) {
+                jn["door"] = true;
+                if (n.AutoOpen) jn["autoOpen"] = true;
+                if (n.OpenDelay != 0.5f) jn["openDelay"] = n.OpenDelay;
+                if (n.HoldOpen != 2.0f) jn["holdOpen"] = n.HoldOpen;
+            }
             j["navLink"] = jn;
         }
         if (e.Has<NetworkComponent>()) {
@@ -1002,6 +1008,10 @@ namespace Engine {
             n.Bidirectional = jn.value("bidirectional", true);
             n.Cost = std::max(jn.value("cost", 0.0f), 0.0f);
             n.Enabled = jn.value("enabled", true);
+            n.Door = jn.value("door", false);
+            n.AutoOpen = jn.value("autoOpen", false);
+            n.OpenDelay = std::max(jn.value("openDelay", 0.5f), 0.0f);
+            n.HoldOpen = std::max(jn.value("holdOpen", 2.0f), 0.0f);
             e.Add<NavLinkComponent>(n);
         }
         if (j.contains("water") && j["water"].is_object()) {

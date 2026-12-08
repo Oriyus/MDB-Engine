@@ -229,9 +229,10 @@ foreach ($m in [regex]::Matches($src, $pattern)) {
         # members: "name", value at the top level of the call
         $i = 0
         foreach ($part in (Split-Top $body $false)) {
-            $pt = $part.Trim()
+            # comment lines between members belong to the next one (its docs), not to its text
+            $pt = ((($part -split "`n") | Where-Object { -not $_.Trim().StartsWith('//') }) -join "`n").Trim()
             $at = $body.IndexOf($part, $i); if ($at -ge 0) { $i = $at + $part.Length }
-            if ($pt -match '^"(\w+)"$') { $pendingName = $Matches[1]; $pendingAt = $open + 1 + $at; continue }
+            if ($pt -match '^"(\w+)"$') { $pendingName = $Matches[1]; $pendingAt = $open + 1 + $at + [Math]::Max(0, $part.IndexOf($pt)); continue }
             if ($pendingName) {
                 $vat = $open + 1 + $at
                 $value = Parse-Value $src $vat $true
