@@ -31,6 +31,17 @@ namespace Engine {
     };
     static_assert(sizeof(InstanceData) == 272, "InstanceData must match the std430 layout in the shaders");
 
+    // An entity's blend shapes this frame (Scene.cpp SetMorph): up to 8 model targets with the most weight now or last
+    // frame, their weights and last frame's (motion vectors)
+    struct MorphDraw {
+        static constexpr int Max = 8;
+        int Count = 0;
+        int Targets[Max] = {};
+        float Weights[Max] = {}, Prev[Max] = {};
+        std::vector<float> Last, Cur;      // every target's weight, last build and this one
+        uint64_t Frame = 0;
+    };
+
     // A run of instances drawn with one instanced call: same geometry part, textures and alpha settings
     struct DrawBatch {
         const Renderable* Geometry = nullptr;
@@ -44,6 +55,7 @@ namespace Engine {
         bool DoubleSided = false;           // back faces drawn too (culling off for this batch)
         const std::vector<glm::mat4>* Bones = nullptr;   // skinned: this entity's bone palette (never shared)
         const std::vector<glm::mat4>* PrevBones = nullptr;   // skinned: its palette last frame (motion vectors; = Bones if new)
+        const MorphDraw* Morph = nullptr;   // blend shapes: this entity's weights (never shared)
         const TerrainMaterial* Terrain = nullptr;        // a terrain chunk: lit.frag blends its layers (null in shadow lists)
         const SGBinding* Graph = nullptr;         // a shader graph material: drawn with its program and values
 
@@ -55,7 +67,7 @@ namespace Engine {
             return Geometry == o.Geometry && Part == o.Part && Albedo == o.Albedo && Normal == o.Normal &&
                 MetalRough == o.MetalRough && Emissive == o.Emissive && Mode == o.Mode && Cutoff == o.Cutoff &&
                 DoubleSided == o.DoubleSided &&
-                Bones == o.Bones && Terrain == o.Terrain && Graph == o.Graph;
+                Bones == o.Bones && Morph == o.Morph && Terrain == o.Terrain && Graph == o.Graph;
         }
         bool operator<(const DrawBatch& o) const;   // groups equal states together
     };
@@ -167,6 +179,7 @@ namespace Engine {
         // count it was last seen at; entries unseen for two builds are dropped. Batches point at Prev (map nodes are stable).
         struct BoneHistory { std::vector<glm::mat4> Prev, Cur; uint64_t Frame = 0; };
         std::unordered_map<uint32_t, BoneHistory> Bones;
+        std::unordered_map<uint32_t, MorphDraw> Morphs;    // by entity (unordered_map: pointers stay valid)
         uint64_t BuildCount = 0;
         std::vector<std::vector<DrawBatch>> ShadowViews;    // the casters in each of Views
         std::vector<ShadowView> Views;      // this frame's shadow views (each point-light face, then the sun cascades)

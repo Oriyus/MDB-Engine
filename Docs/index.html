@@ -823,6 +823,31 @@ self.animator:layer_weight(1, 1, 0.6)                       -- fade in over 0.6 
 self.animator:set_ik(1, { type = "look", bone = "b_Head_05", target = player, max_angle = 75, chain = 2 })</code></pre>
 </section>
 
+<section class="doc" data-group="Engine" id="engine-blendshapes">
+<h2>Blend shapes</h2>
+<p>A model's <b>blend shapes</b> (glTF morph targets, FBX blend shapes: a face's smile, a jaw opening, a muscle bulging) move its vertices towards stored shapes by a weight each. A model with any is loaded like an animated one (its node tree kept; rigid parts follow their node), so it can have an Animator.</p>
+<ul>
+  <li><b>Targets are named across the model</b> (glTF <code>extras.targetNames</code>; unnamed ones become <code>Shape N</code>). One name is one target, whichever parts have it; each part keeps only the deltas it has.</li>
+  <li><b>Weight drawn</b> = what the animation gives (else the file's default weight) + the weight set on the Mesh Renderer (Inspector, scripts) + lip sync (<a href="#engine-lipsync">below</a>), clamped to 0..1. Set weights are saved with the entity (<code>"blendShapes": { "smile": 0.6 }</code>, only when set) and in prefab overrides.</li>
+  <li><b>Clips animate weights</b> (glTF <code>weights</code> channels): the base clip, cross-fades included, or the animation graph's leading clip. Layers don't animate weights.</li>
+  <li><b>On the GPU</b>: each part's deltas (position and normal) are in one storage buffer per model; each frame the 8 targets with the most weight are added in <code>lit.vert</code> / <code>shadow.vert</code> before skinning (<code>morph.glsl</code>), so shadows, the selection outline and motion vectors (last frame's weights) follow. Parts of a model with blend shapes are drawn one by one.</li>
+  <li>Inspector &gt; Mesh Renderer &gt; <b>Blend shapes</b>: a slider per target (the weight added; right-click = 0) and the weight drawn now.</li>
+</ul>
+<p>Example: <code>Models/MorphHead/morph_head.gltf</code> (made by <code>Tools/generate_morph_head.ps1</code>: targets open, wide, round, smile, puff, closed; clips Talk and Smile). Not yet: the web build (drawn without blend shapes), more than 8 targets at once on a part, weights on animation layers, levels of detail with blend shapes (generated levels are drawn without). See <a href="#script-blendshapes">Scripting › Blend shapes</a>.</p>
+</section>
+
+<section class="doc" data-group="Engine" id="engine-lipsync">
+<h2>Lip sync</h2>
+<p>A <b>Lip Sync</b> component (Add Component &gt; Lip Sync) moves a model's mouth blend shapes with a voice. It follows the Audio Source of the entity named in <i>Voice from</i> (empty: its own) while that plays, or a line a script starts (<code>lip_sync:speak(sound)</code>, <code>play_cues(cues)</code>).</p>
+<ul>
+  <li><b>Visemes</b> are the nine mouth shapes of Rhubarb Lip Sync (Preston Blair's set): A closed (M B P), B slightly open (most consonants), C open (EH AE), D wide open (AA), E rounded (AO ER), F puckered (UW W), G teeth on lip (F V), H tongue up (L), X rest.</li>
+  <li><b>Cues</b>: a sound's visemes come from <code>&lt;sound&gt;.lipsync.json</code> beside it, Rhubarb Lip Sync's JSON output (<code>rhubarb -f json -o hello.lipsync.json hello.wav</code>): <code>{ "mouthCues": [ { "start": 0.0, "end": 0.15, "value": "X" }, ... ] }</code>. Build Game ships it with the sound.</li>
+  <li><b>Without a cue file</b> (<i>Analyse sounds without cues</i>, on by default) they are worked out from the sound itself: 20 ms windows of loudness and brightness give rest, consonants, open, wide open and rounded shapes, and short gaps between sounds close the lips. No phonemes, but the mouth opens and closes with the voice.</li>
+  <li><b>Shapes</b>: each viseme sets blend shapes by name. The defaults look for common names (<code>open</code> / <code>jawOpen</code> / <code>mouthOpen</code>, <code>wide</code> / <code>mouthStretch</code>, <code>round</code> / <code>mouthFunnel</code>, <code>mouthPucker</code>, <code>closed</code> / <code>mouthClose</code>); Inspector &gt; Lip Sync &gt; Visemes sets your own per viseme. The weights ease over <i>Smoothing</i> seconds, are scaled by <i>Strength</i> and added to the blend shapes' (animation and set weights).</li>
+</ul>
+<p>Example: <code>Scenes/talking_head.json</code> (the morph head speaking <code>Sounds/Voice/hello.wav</code>, which has cues, and <code>murmur.wav</code>, which is analysed; made by <code>Tools/generate_voice_test.ps1</code>). Not yet: phoneme recognition (use Rhubarb for exact cues), blending towards the next shape ahead of time, voice lines in dialogue files driving it by themselves, moving a cue file along when its sound is renamed. See <a href="#script-lipsync">Scripting › Lip sync</a>.</p>
+</section>
+
 <section class="doc" data-group="Engine" id="engine-animgraph">
 <h2>Animation graphs</h2>
 <p>An <b>animation graph</b> (<code>Assets/AnimGraphs/&lt;name&gt;.json</code>, made in the <a href="#editor-animgraph">AnimGraph Editor</a>) is a set of state machines driven by parameters. Pick it as an Animator's <b>Graph</b> (Inspector) and it makes the pose instead of the Animator's clip; the Animator's own layers, IK, events and root motion still apply on top.</p>
@@ -1588,11 +1613,13 @@ crash.hang_seconds(5)   -- the watchdog's limit (until Stop in the editor)</code
 <tr><td><code>quest_timed_test.lua</code></td><td>Timed and branching objectives: a quest's time limit failing or completing it, optional and required objectives out of time, groups of alternatives with their branch's next quests, a group failing when every member is missed, time_left, the journal's clock and notices, and missed objectives, reasons and running timers kept by a save game (27; <code>MDB_SCENE=demo.json MDB_SAVE_DIR=&lt;folder&gt;</code>)</td></tr>
 <tr><td><code>anim_graph_test.lua</code></td><td>Animation graphs on a spawned fox: states, blend, conditions, triggers, Any State, exit time, play_state, an additive layer weight (17)</td></tr>
 <tr><td><code>blend2d_test.lua</code></td><td>2D blend spaces on a spawned fox (<code>AnimGraphs/fox_2d.json</code>): directional and cartesian weights against worked values, sums and smoothness over a sweep, the blended phase rate, <code>blend_weights</code> (15)</td></tr>
+<tr><td><code>blend_shape_test.lua</code></td><td>Blend shapes on <code>Models/MorphHead/morph_head.gltf</code>: names, weights set by script (clamped, removed at 0), unknown names, a clip's animated weights with a script weight added, a cross-fade, and the drawn outline moving with the jaw (15; <code>MDB_SCENE=demo.json</code>)</td></tr>
 <tr><td><code>sequence_sub_test.lua</code></td><td>Bezier eases (handles, overshoot, per value), sub-sequences seeked and played (start, speed, bindings, held end, looping, events named after the play), a sequence playing itself, a missing file (17, web too)</td></tr>
 <tr><td><code>sequence_record_test.lua</code></td><td>Curves per value (position in / out, rotation step, scale linear), recording a scripted mover, thinned, saved and played back within 7 mm, plus the Sequencer keying two objects and merging a recording (16 + 9; <code>MDB_SCENE=demo.json MDB_SEQUENCE_EDITOR_TEST=1</code>)</td></tr>
 <tr><td><code>sequence_test.lua</code></td><td>Sequences: a table sequence with a bound target, linear / smooth / curved paths, camera cuts and the camera put back, visibility, events, seek, pause, loop, stop, field of view, a file by name, a missing file (25; <code>MDB_SCENE=demo.json</code>)</td></tr>
 <tr><td><code>gpu_scene_test.lua</code></td><td>The GPU scene: still parts join, the lit pass and a lamp's shadow views draw them, a moved one goes back to the draw list, off hands everything back, on again they join again, the moved one waits (10; <code>MDB_SCENE=interiors.json</code>)</td></tr>
 <tr><td><code>lamp_static_test.lua</code></td><td>Still-lamp shadow caching: two still lamps kept, not redrawn; one redrawn every frame while something moves in its reach, once when a caster appears, is hidden, shown, stops or starts casting, or is destroyed there; movement out of reach redraws nothing; a swaying caster keeps a lamp on its interval (16, 1 on the web: no atlas there; <code>MDB_SCENE=demo.json</code>)</td></tr>
+<tr><td><code>lip_sync_test.lua</code></td><td>Lip sync on the morph head: a Rhubarb cue file, the analysis of a sound without one (silence, open and rounded vowels, a hiss, gaps closing the lips), default and script-set viseme shapes, play_cues easing the blend shapes, strength, speak, following another entity's Audio Source (29; <code>MDB_SCENE=demo.json</code>)</td></tr>
 <tr><td><code>lamp_cull_test.lua</code></td><td>Lamp shadows behind walls: a lamp behind a wall skipped, one in front drawn, moved into view drawn again, occlusion culling off skips nothing, wall gone = seen (7; <code>MDB_SCENE=demo.json</code>)</td></tr>
 <tr><td><code>lamp_caster_cull_test.lua</code></td><td>Shadow caster culling in a lamp's squares: a swaying lamp's casters behind a wall culled, in view kept, a still lamp drawn whole, wall gone kept, off tests nothing (6; <code>MDB_SCENE=demo.json</code>)</td></tr>
 <tr><td><code>light_volume_test.lua</code></td><td>Light probe volumes: baking a few points a frame, used once done, still ones not baked again, bake(), moving, re-gridding, saved bakes, removal, the Lua side (17; <code>MDB_SCENE=demo.json</code>)</td></tr>
@@ -2528,6 +2555,36 @@ a:play_state("Look", 1, 0.2)             -- go there now (layer, blend seconds),
 a:play_state("Move/Fast")                -- a path: into the machine Move (unless already in it), there to Fast (at its entry)
 function on_anim_event(self, name, state) if name == "enter" then log("now " .. state) end end</code></pre>
 <p>Setting a parameter the graph doesn't have, or playing a missing state, is an error.</p>
+</section>
+
+<section class="doc" data-group="Scripting" id="script-blendshapes">
+<h2>Blend shapes</h2>
+<pre><code class="lua">local m = self.mesh
+log(table.concat(m.blend_shapes, ", "))   -- the model's targets: open, wide, round, smile, ...
+m:set_blend_shape("smile", 0.6)            -- added to what the animation gives (saved with the entity; 0 removes it)
+log(m:blend_shape("smile"))                -- the weight drawn now (0..1)
+log(m:blend_shape_set("smile"))            -- the weight set (0.6)
+m:clear_blend_shapes()
+self:add_animator{ clip = "Talk" }         -- clips may animate the weights</code></pre>
+<p>An unknown name is an error. See <a href="#engine-blendshapes">Engine › Blend shapes</a>.</p>
+</section>
+
+<section class="doc" data-group="Scripting" id="script-lipsync">
+<h2>Lip sync</h2>
+<pre><code class="lua">local ls = self:add_lip_sync{ source = "", strength = 1, smoothing = 0.05, auto = true,
+                              visemes = { D = { open = 1, wide = 0.2 } } }   -- unknown keys / visemes are errors
+local seconds = ls:speak("Sounds/Voice/hello.wav", { volume = 1, bus = "voice" })   -- plays it at the entity
+ls:play_cues("Sounds/Voice/hello.lipsync.json")   -- or a cue list { { start = 0, ["end"] = 0.2, value = "D" }, ... }
+log(ls.viseme, ls.time, ls.speaking)              -- "D", seconds into the line, a line is followed
+log(ls:shapes("E").round)                         -- what a viseme sets on this model
+ls:stop()
+
+lipsync.cues("Sounds/Voice/hello.wav")            -- its .lipsync.json, else analysed (cues(sound, false): file only)
+lipsync.analyze("Sounds/Voice/murmur.wav")        -- always from the sound
+lipsync.viseme_at(cues, 0.4)                      -- "X" outside the cues
+lipsync.visemes()                                 -- { "A", ..., "H", "X" }
+lipsync.default_shapes("E")                       -- { ["open|jawOpen|..."] = 0.3, ["round|mouthFunnel|..."] = 0.5 }</code></pre>
+<p>See <a href="#engine-lipsync">Engine › Lip sync</a>.</p>
 </section>
 
 <section class="doc" data-group="Scripting" id="script-scene">

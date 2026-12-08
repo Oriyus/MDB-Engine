@@ -620,6 +620,26 @@ namespace Engine {
         }
     }
 
+    // The blend-shape weights the leading clip gives (cross-fading from another): an.MorphWeights, -1 = not animated
+    static void SampleMorphWeights(const Model& model, AnimatorComponent& an, int clip, float time, int fromClip, float fromTime, float fade) {
+        if (model.MorphCount() == 0 || (!model.ClipHasMorphs(clip) && !(fade < 1.0f && model.ClipHasMorphs(fromClip)))) {
+            an.MorphWeights.clear();
+            return;
+        }
+        an.MorphWeights.assign(model.MorphCount(), -1.0f);
+        model.SampleMorphs(clip, time, an.MorphWeights);
+        if (fade < 1.0f && model.ClipHasMorphs(fromClip)) {
+            static thread_local std::vector<float> from;
+            from.assign(model.MorphCount(), -1.0f);
+            model.SampleMorphs(fromClip, fromTime, from);
+            for (size_t i = 0; i < from.size(); i++) {
+                const float a = from[i] >= 0.0f ? from[i] : model.MorphDefault((int)i);
+                const float b = an.MorphWeights[i] >= 0.0f ? an.MorphWeights[i] : model.MorphDefault((int)i);
+                if (from[i] >= 0.0f || an.MorphWeights[i] >= 0.0f) an.MorphWeights[i] = glm::mix(a, b, fade);
+            }
+        }
+    }
+
     void Scene::UpdateAnimations(float dt) {
         static thread_local std::vector<Model::NodePose> pose, from, layer;   // reused: no allocations per frame
         static thread_local std::vector<uint8_t> mask;
@@ -637,6 +657,7 @@ namespace Engine {
                 AnimGraphBase gb;
                 EvaluateAnimGraph(an, *model, dt, pose, gb);
                 clip = gb.Clip; prevTime = gb.PrevTime; curTime = gb.Time; step = gb.Step; loop = gb.Loop;
+                SampleMorphWeights(*model, an, clip, curTime, -1, 0.0f, 1.0f);
             }
             else {
                 // A new clip: fade out of the old one
@@ -669,6 +690,7 @@ namespace Engine {
                     an.FadeFromTime = t;
                 }
                 model->SamplePose(clip, an.Time, pose);
+                SampleMorphWeights(*model, an, clip, an.Time, fromClip, an.FadeFromTime, an.Fade);
                 if (fromClip >= 0 && an.Fade < 1.0f) {
                     model->SamplePose(fromClip, an.FadeFromTime, from);
                     for (size_t i = 0; i < pose.size(); i++) {
@@ -857,6 +879,7 @@ namespace Engine {
         if (auto* c = m_Registry.try_get<BehaviorTreeComponent>(handle))     s.Behavior = *c;
         if (auto* c = m_Registry.try_get<LevelStreamComponent>(handle))      s.LevelStream = *c;
         if (auto* c = m_Registry.try_get<ReverbZoneComponent>(handle))       s.ReverbZone = *c;
+        if (auto* c = m_Registry.try_get<LipSyncComponent>(handle))          { s.LipSync = *c; s.LipSync->Weights.clear(); s.LipSync->Own = false; s.LipSync->Cues.reset(); }
         if (auto* c = m_Registry.try_get<WaterComponent>(handle))            s.Water = *c;
         if (auto* c = m_Registry.try_get<SplineComponent>(handle))           s.Spline = *c;
         if (auto* c = m_Registry.try_get<RoadComponent>(handle))             s.Road = *c;
@@ -906,6 +929,7 @@ namespace Engine {
         if (s.Behavior)         m_Registry.emplace<BehaviorTreeComponent>(e, *s.Behavior);
         if (s.LevelStream)      m_Registry.emplace<LevelStreamComponent>(e, *s.LevelStream);
         if (s.ReverbZone)       m_Registry.emplace<ReverbZoneComponent>(e, *s.ReverbZone);
+        if (s.LipSync)          m_Registry.emplace<LipSyncComponent>(e, *s.LipSync);
         if (s.Water)            m_Registry.emplace<WaterComponent>(e, *s.Water);
         if (s.Spline)           m_Registry.emplace<SplineComponent>(e, *s.Spline);
         if (s.Road)             m_Registry.emplace<RoadComponent>(e, *s.Road);
@@ -1308,7 +1332,12 @@ namespace Engine {
 
     // Whether a Mesh Renderer is drawn part by part (each submesh with its own material): with model materials or
     // material files. Otherwise it is one part (-1 = the whole renderable) in the component's own values.
-    static bool SplitParts(const MeshRendererComponent& mr) { return mr.UseModelMaterials || !mr.Materials.empty(); }
+    // A model with blend shapes is always drawn part by part: each part has its own deltas (Model::MorphPartOf)
+    static bool HasMorphs(const MeshRendererComponent& mr) {
+        const Model* m = dynamic_cast<const Model*>(mr.Geometry.get());
+        return m && m->MorphCount() > 0;
+    }
+    static bool SplitParts(const MeshRendererComponent& mr) { return mr.UseModelMaterials || !mr.Materials.empty() || HasMorphs(mr); }
     static uint32_t PartCount(const MeshRendererComponent& mr, const Renderable* geometry) {
         return SplitParts(mr) ? std::max(geometry->SubmeshCount(), 1u) : 1u;
     }
@@ -1550,6 +1579,36 @@ namespace Engine {
         void SetPrevBones(const std::vector<glm::mat4>*) {}
 #endif
 
+        // Blend shapes (lit.vert / shadow.vert): the targets of b.Morph this part has, as slots in its deltas
+        void SetMorph(Shader& shader, const DrawBatch& b) {
+#ifndef __EMSCRIPTEN__
+            const MorphDraw* m = b.Morph;
+            const Model* model = m && m->Count > 0 ? dynamic_cast<const Model*>(b.Geometry) : nullptr;
+            const Model::MorphPart* part = model && model->MorphBuffer() ? model->MorphPartOf(b.Part) : nullptr;
+            int n = 0;
+            glm::ivec4 slots[2]{ glm::ivec4(0), glm::ivec4(0) };
+            glm::vec4 w[2]{ glm::vec4(0.0f), glm::vec4(0.0f) }, p[2]{ glm::vec4(0.0f), glm::vec4(0.0f) };
+            if (part)
+                for (int k = 0; k < m->Count; k++) {
+                    const int s = part->Slot[m->Targets[k]];
+                    if (s < 0) continue;
+                    slots[n / 4][n % 4] = s; w[n / 4][n % 4] = m->Weights[k]; p[n / 4][n % 4] = m->Prev[k];
+                    n++;
+                }
+            shader.SetInt("u_MorphCount", n);
+            if (n == 0) return;
+            shader.SetInt("u_MorphBase", (int)part->Base);
+            shader.SetInt("u_MorphVerts", (int)part->Vertices);
+            shader.SetIVec4("u_MorphSlots[0]", slots[0]);
+            shader.SetIVec4("u_MorphSlots[1]", slots[1]);
+            shader.SetVec4Array("u_MorphWeights", w, 2);
+            if (shader.HasUniform("u_MorphPrev")) shader.SetVec4Array("u_MorphPrev", p, 2);   // (not in shadow programs)
+            glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 18, model->MorphBuffer());
+#else
+            (void)shader; (void)b;
+#endif
+        }
+
         // Face culling per batch: a double-sided batch turns it off, the next single-sided one back on. Leaves it
         // as it found it, and never turns on culling that was off (X-ray wireframe, grass).
         struct CullSwitch {
@@ -1675,6 +1734,24 @@ namespace Engine {
         if (!model || !model->IsSkinned()) return nullptr;
         const auto* an = m_Registry.try_get<AnimatorComponent>(e);
         return (an && !an->Palette.empty()) ? &an->Palette : &model->RestPalette();
+    }
+
+    bool Scene::BlendShapeWeights(entt::entity e, const MeshRendererComponent& mr, std::vector<float>& out) const {
+        out.clear();
+        const Model* model = dynamic_cast<const Model*>(mr.Geometry.get());
+        if (!model || model->MorphCount() == 0) return false;
+        const uint32_t n = model->MorphCount();
+        out.resize(n);
+        const auto* an = m_Registry.try_get<AnimatorComponent>(e);
+        const bool animated = an && an->MorphWeights.size() == n;
+        for (uint32_t i = 0; i < n; i++)
+            out[i] = animated && an->MorphWeights[i] >= 0.0f ? an->MorphWeights[i] : model->MorphDefault((int)i);
+        for (const auto& [name, w] : mr.BlendShapes)
+            if (const int i = model->FindMorph(name); i >= 0) out[i] += w;
+        if (const auto* ls = m_Registry.try_get<LipSyncComponent>(e); ls && ls->Weights.size() == n)   // lip sync on top
+            for (uint32_t i = 0; i < n; i++) out[i] += ls->Weights[i] * ls->Strength;
+        for (float& w : out) w = std::clamp(w, 0.0f, 1.0f);
+        return true;
     }
 
     constexpr float kSunBiasTexels = 3.0f;    // sun depth bias at the default SunBias, in shadow-map texels
@@ -2276,6 +2353,8 @@ namespace Engine {
         list.BuildCount++;
         for (auto it = list.Bones.begin(); it != list.Bones.end();)
             it = it->second.Frame + 1 < list.BuildCount ? list.Bones.erase(it) : std::next(it);
+        for (auto it = list.Morphs.begin(); it != list.Morphs.end();)
+            it = it->second.Frame + 1 < list.BuildCount ? list.Morphs.erase(it) : std::next(it);
 
         std::vector<ShadowTileGpu> atlasTiles;
         GatherPointLights(*this, camera, [&](const glm::vec3& c, const glm::vec3& e) { return frustum.Visible(c, e); },
@@ -2539,6 +2618,30 @@ namespace Engine {
                 h.Frame = list.BuildCount;
                 prevBones = &h.Prev;
             }
+            // Blend shapes: the 8 targets with the most weight now or last frame
+            const MorphDraw* morph = nullptr;
+            if (bones) {
+                static thread_local std::vector<float> weights;
+                if (BlendShapeWeights(entity, mr, weights)) {
+                    MorphDraw& md = list.Morphs[moveKey];
+                    const bool seen = md.Frame + 1 == list.BuildCount && md.Cur.size() == weights.size();
+                    md.Last = seen ? md.Cur : weights;
+                    md.Cur = weights;
+                    md.Frame = list.BuildCount;
+                    md.Count = 0;
+                    for (int t = 0; t < (int)weights.size(); t++) {
+                        const float w = std::max(md.Cur[t], md.Last[t]);
+                        if (w <= 0.0f) continue;
+                        int at = md.Count < MorphDraw::Max ? md.Count++ : MorphDraw::Max - 1;   // insertion, biggest first
+                        if (at == MorphDraw::Max - 1 && md.Count == MorphDraw::Max && std::max(md.Weights[at], md.Prev[at]) >= w) continue;
+                        while (at > 0 && std::max(md.Weights[at - 1], md.Prev[at - 1]) < w) {
+                            md.Targets[at] = md.Targets[at - 1]; md.Weights[at] = md.Weights[at - 1]; md.Prev[at] = md.Prev[at - 1]; at--;
+                        }
+                        md.Targets[at] = t; md.Weights[at] = md.Cur[t]; md.Prev[at] = md.Last[t];
+                    }
+                    morph = &md;
+                }
+            }
             // (A new level of detail changes the shadow's shape too.)
             const bool moving = bones || prevWorld != world || lodChanged;
             // Cached sun cascades: moving casters go in the overlay pass. So does one that stopped this frame or is new:
@@ -2627,6 +2730,7 @@ namespace Engine {
             for (uint32_t i = 0; i < parts; i++) {
                 PartBuild pb;
                 FillPart(mr, geometry, i, split, base, lodTint, windMin, windMax, bones, prevBones, pb, bones ? nullptr : &lightmap);
+                pb.State.Morph = pb.Shadow.Morph = morph;
                 if (pb.Inst.Normal[3].w > 1.5f) { list.Lightmapped++; RenderStats::LightmappedParts++; }
                 const SurfaceAlpha& s = pb.Alpha;
                 if (pb.Inst.Normal[3].z > 0.0f) { list.Parallax = true; RenderStats::ParallaxParts++; }
@@ -2895,6 +2999,7 @@ namespace Engine {
                     if (b.Albedo) b.Albedo->Bind(0);
                 }
                 SetBones(sh, b.Bones);
+                SetMorph(sh, b);
                 sh.SetInt("u_InstanceBase", (int)b.First);
                 DrawBatchGeometry(b, gpuCull);
             }
@@ -3305,6 +3410,7 @@ namespace Engine {
                 }
                 SetBones(shader, b.Bones);
                 SetPrevBones(b.PrevBones);
+                SetMorph(shader, b);
                 shader.SetInt("u_InstanceBase", (int)b.First);
                 DrawBatchGeometry(b, gpuCull);
             }

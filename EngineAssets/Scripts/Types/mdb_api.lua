@@ -175,6 +175,7 @@ function vec3:cross(b) end
 ---@field cull_distance number
 ---@field impostor_distance number
 ---@field impostor any (read only)
+---@field blend_shapes table (read only) Blend shapes (morph targets of the model): their names
 ---@field material string Material files ("Materials/x.mat"): material = the first part's (setting it gives every part that one), materials = one per part (a copy; assign a whole list, "" = the part's own values)
 ---@field materials table
 ---@field lod integer (read only)
@@ -190,6 +191,21 @@ function Mesh:generate_lods(spec) end
 --- Triangles of a level (0 = the main geometry, default; 1.. = Lods)
 ---@param level? integer
 function Mesh:triangles(level) end
+
+--- A blend shape's weight now (0..1: the animation's or the file's default, + what was set, + lip sync)
+---@param name string
+function Mesh:blend_shape(name) end
+
+--- Set the weight added to a blend shape (saved with the entity; 0 removes it)
+---@param name string
+---@param weight number
+function Mesh:set_blend_shape(name, weight) end
+
+--- The weight set on a blend shape (0 when none)
+---@param name string
+function Mesh:blend_shape_set(name) end
+
+function Mesh:clear_blend_shapes() end
 
 -- ---------------------------------------------------------------- Light
 
@@ -313,6 +329,7 @@ function Body:add_impulse(i) end
 ---@field spline Spline (read only)
 ---@field road Road (read only)
 ---@field reverb_zone ReverbZone (read only)
+---@field lip_sync LipSync (read only)
 ---@field map_marker MapMarker (read only)
 ---@field nav_link NavLink (read only)
 ---@field ragdoll Ragdoll (read only) e.ragdoll -> nil or a ragdoll on the bones of its skinned model (RagdollComponent) { active      true: the bodies take over from the animated pose (moving on as the bones moved); false: fades back to the animation over blend_out seconds, from where it lies (the entity's origin follows the root part onto the ground while active; its own body or character is left out) stop([seconds])                    active = false (fading over seconds if given) add_impulse(impulse [, bone [, point]])   N*s on the part holding bone (at a world point), on the part nearest point when bone is nil, or spread over every part; applied in the next fixed step hitboxes    while not active, parts follow the animation for raycasts / overlaps (hit.bone) mass (kg, all parts), friction, joint_friction (N*m: 0 limp), blend_out (seconds), parts       a copy: { { bone, shape ("capsule", "box", "sphere"), radius, length (0 = to the next part), mass (a share), swing (degrees), twist = { min, max }, strength }, ... }; assign a list to replace them fit() -> n  parts fitted to the skeleton again read only: weight (1 simulated .. 0 animated), simulated, velocity (m/s, the mean of its parts) powered (read every fixed step while active): motor       0..1: joint motors turn each part towards the animated pose relative to its parent (0 = limp) motor_frequency  Hz (default 10) hold        0..1: springs pull every part towards where the animation has it in the world (hit reactions: knocked about, then back). While hold > 0 the entity keeps its own body / character and its place, and the parts never touch them; hold 0 falls as before set_strength(bone, s) / strength(bone)   x motor and hold for one part (0 = that limb goes limp) read only: held, pose_error (m: mean distance of the parts from the animated posture, relative to the root part, wherever it lies), place_error (m: from where the animation has them in the world), body_forward / body_up (the entity's +Z / +Y as the root part carries them; nil unless simulated), heading (yaw in radians facing body_forward on the ground, or body_up when forward points up / down: turn the entity to it before a get-up clip) }
@@ -387,6 +404,10 @@ function Entity:add_road(opts) end
 
 ---@param opts? table
 function Entity:add_reverb_zone(opts) end
+
+--- add_lip_sync{ source = "Speaker", strength = 1, smoothing = 0.05, auto = true, visemes = { A = { closed = 1 } } }
+---@param opts? table
+function Entity:add_lip_sync(opts) end
 
 ---@param opts? table
 function Entity:add_map_marker(opts) end
@@ -1016,6 +1037,35 @@ function Road:vertex(i) end
 
 ---@param terrain? Entity
 function Road:carve(terrain) end
+
+-- ---------------------------------------------------------------- LipSync
+
+---@class LipSync
+---@field source string
+---@field strength number
+---@field smoothing number
+---@field auto boolean
+---@field visemes table the visemes' shapes set here (a copy; assign a whole table: { A = { closed = 1 } }); others use the defaults
+---@field viseme string (read only)
+---@field time any (read only)
+---@field speaking boolean (read only) a line is being followed
+local LipSync = {}
+
+--- the shapes a viseme sets on this model now: { shape = weight } (its own, else the defaults found on the model)
+---@param viseme string
+function LipSync:shapes(viseme) end
+
+--- speak(sound, { volume, bus = "voice" }): play the sound at the entity and move the mouth with it; returns the
+--- line's length in seconds (by its cues)
+---@param sound string
+---@param opts? table
+function LipSync:speak(sound, opts) end
+
+--- play_cues(cues | "path.lipsync.json"): move the mouth by cues without a sound
+---@param cues any
+function LipSync:play_cues(cues) end
+
+function LipSync:stop() end
 
 -- ---------------------------------------------------------------- ReverbZone
 
@@ -2074,6 +2124,31 @@ function water.at(p, above) end
 ---@param p vec3
 ---@return number
 function water.height(p) end
+
+-- ---------------------------------------------------------------- lipsync
+
+---@class mdb.lipsync
+lipsync = {}
+
+--- cues(sound [, analyze = true]): its .lipsync.json, else (analyze) cues from the sound itself; nil when none
+---@param sound string
+---@param analyze? boolean
+function lipsync.cues(sound, analyze) end
+
+--- analyze(sound): cues from the sound itself, even when it has a .lipsync.json
+---@param sound string
+function lipsync.analyze(sound) end
+
+--- the viseme at a time in a cue list ("X" outside them)
+---@param cues table
+---@param t number
+function lipsync.viseme_at(cues, t) end
+
+function lipsync.visemes() end
+
+--- the default shapes of a viseme: { "open|jawOpen|...": weight } (alternatives: the first a model has is used)
+---@param viseme string
+function lipsync.default_shapes(viseme) end
 
 -- ---------------------------------------------------------------- input
 

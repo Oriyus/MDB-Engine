@@ -61,6 +61,11 @@ namespace Engine {
             if (mr.CullDistance > 0.0f) j["meshRenderer"]["cullDistance"] = mr.CullDistance;
             if (mr.ImpostorDistance > 0.0f) j["meshRenderer"]["impostorDistance"] = mr.ImpostorDistance;
             if (mr.LightmapScale != 1.0f) j["meshRenderer"]["lightmapScale"] = mr.LightmapScale;
+            if (!mr.BlendShapes.empty()) {
+                nlohmann::json bs = nlohmann::json::object();
+                for (const auto& [name, w] : mr.BlendShapes) bs[name] = w;
+                j["meshRenderer"]["blendShapes"] = bs;
+            }
             {                                             // material files per part, likewise only when any is set
                 size_t n = mr.Materials.size();
                 while (n > 0 && mr.Materials[n - 1].Path.empty()) n--;
@@ -321,6 +326,25 @@ namespace Engine {
             json jl = { { "scene", l.Scene }, { "size", l.Size }, { "load", l.LoadDistance }, { "unload", l.UnloadDistance } };
             if (!l.Auto) jl["auto"] = false;
             j["levelStream"] = jl;
+        }
+        if (e.Has<LipSyncComponent>()) {
+            const auto& l = e.Get<LipSyncComponent>();
+            const LipSyncComponent d;
+            json jl = json::object();
+            if (!l.Source.empty()) jl["source"] = l.Source;
+            if (l.Strength != d.Strength) jl["strength"] = l.Strength;
+            if (l.Smoothing != d.Smoothing) jl["smoothing"] = l.Smoothing;
+            if (!l.Auto) jl["auto"] = false;
+            if (!l.Visemes.empty()) {
+                json jv = json::object();
+                for (const auto& v : l.Visemes) {
+                    json shapes = json::object();
+                    for (const auto& [name, w] : v.Shapes) shapes[name] = w;
+                    jv[std::string(1, v.Viseme)] = shapes;
+                }
+                jl["visemes"] = jv;
+            }
+            j["lipSync"] = jl;
         }
         if (e.Has<ReverbZoneComponent>()) {
             auto& r = e.Get<ReverbZoneComponent>();
@@ -601,6 +625,9 @@ namespace Engine {
             mr.CullDistance = std::max(jm.value("cullDistance", 0.0f), 0.0f);
             mr.ImpostorDistance = std::max(jm.value("impostorDistance", 0.0f), 0.0f);
             mr.LightmapScale = std::max(jm.value("lightmapScale", 1.0f), 0.0f);
+            mr.BlendShapes.clear();
+            if (auto it = jm.find("blendShapes"); it != jm.end() && it->is_object())
+                for (auto& [name, w] : it->items()) if (w.is_number()) mr.BlendShapes.emplace_back(name, w.get<float>());
             if (auto it = jm.find("materials"); it != jm.end() && it->is_array())
                 for (const auto& jp : *it) {
                     MaterialSlot slot;
@@ -1062,6 +1089,23 @@ namespace Engine {
             r.Flow = jr.value("flow", r.Flow);
             e.Add<RoadComponent>(r);
         }
+        if (j.contains("lipSync") && j["lipSync"].is_object()) {
+            const auto& jl = j["lipSync"];
+            LipSyncComponent l;
+            l.Source = jl.value("source", std::string());
+            l.Strength = std::clamp(jl.value("strength", l.Strength), 0.0f, 4.0f);
+            l.Smoothing = std::clamp(jl.value("smoothing", l.Smoothing), 0.0f, 1.0f);
+            l.Auto = jl.value("auto", true);
+            if (auto it = jl.find("visemes"); it != jl.end() && it->is_object())
+                for (auto& [key, shapes] : it->items()) {
+                    if (key.size() != 1 || !LipSync::IsViseme(key[0]) || !shapes.is_object()) continue;
+                    LipSyncViseme v;
+                    v.Viseme = key[0];
+                    for (auto& [name, w] : shapes.items()) if (w.is_number()) v.Shapes.emplace_back(name, w.get<float>());
+                    l.Visemes.push_back(std::move(v));
+                }
+            e.Add<LipSyncComponent>(l);
+        }
         if (j.contains("reverbZone") && j["reverbZone"].is_object()) {
             const auto& jr = j["reverbZone"];
             ReverbZoneComponent r;
@@ -1270,6 +1314,7 @@ namespace Engine {
         if (e.Has<BehaviorTreeComponent>())     e.Remove<BehaviorTreeComponent>();
         if (e.Has<LevelStreamComponent>())      e.Remove<LevelStreamComponent>();
         if (e.Has<ReverbZoneComponent>())       e.Remove<ReverbZoneComponent>();
+        if (e.Has<LipSyncComponent>())          e.Remove<LipSyncComponent>();
         if (e.Has<WaterComponent>())            e.Remove<WaterComponent>();
         if (e.Has<SplineComponent>())           e.Remove<SplineComponent>();
         if (e.Has<RoadComponent>())             e.Remove<RoadComponent>();

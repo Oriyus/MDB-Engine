@@ -3,6 +3,7 @@
 #include "Renderer/Texture.h"
 #include "Renderer/Material.h"
 #include "Audio/AudioMix.h"
+#include "Audio/LipSync.h"
 #include "Scene/Decal.h"
 
 #include <glm/glm.hpp>
@@ -222,6 +223,10 @@ namespace Engine {
         // Baked lighting (Renderer/Lightmap): a Static, opaque, unskinned part without levels of detail or wind gets a
         // lightmap when the scene's lighting is baked; this scales its texels per metre (0 = none: probes light it)
         float LightmapScale = 1.0f;
+        // Blend shapes (a model's morph targets, Model::MorphNames): weights set by hand or by scripts, by target name,
+        // added to what the animation gives (else the file's default weight) and clamped to 0..1 (Scene::BlendShapeWeights).
+        // JSON "blendShapes" { name: weight } only when set.
+        std::vector<std::pair<std::string, float>> BlendShapes;
     };
 
     // Levels of detail nearest first (after edits and loading); equal distances keep their order
@@ -789,6 +794,28 @@ namespace Engine {
         bool Around = true;
     };
 
+    // Lip sync (Audio/LipSync.h): moves the entity's mouth blend shapes with a voice. It follows the Audio Source of the
+    // entity named Source ("" = this one) while that plays, or a line started by script (lip_sync:speak / play_cues).
+    // A clip's visemes come from "<clip>.lipsync.json" beside it (Rhubarb Lip Sync's JSON), else from the sound itself
+    // (Auto). Each viseme (A..H, X) sets blend shapes: Visemes overrides LipSync::DefaultShapes for the ones it names.
+    // The weights (eased over Smoothing seconds, x Strength) are added to the blend shapes' (Scene::BlendShapeWeights).
+    // JSON "lipSync": { source, strength, smoothing, auto (only false), visemes { "A": { shape: weight } } only when set }.
+    struct LipSyncViseme { char Viseme = 'X'; std::vector<std::pair<std::string, float>> Shapes; };
+    struct LipSyncComponent {
+        std::string Source;
+        float Strength = 1.0f;
+        float Smoothing = 0.05f;
+        bool Auto = true;
+        std::vector<LipSyncViseme> Visemes;
+        // Runtime (not saved)
+        std::vector<float> Weights;       // per model target (Model::MorphNames), eased
+        char Viseme = 'X';                // shown now
+        bool Own = false;                 // a line started by script: its own clock
+        float Time = 0.0f;                // seconds into the line followed
+        std::string Sound;                // its clip ("" = cues given directly)
+        std::shared_ptr<const std::vector<LipSyncCue>> Cues;
+    };
+
     // A box (Size, local axes incl. scale, centred on the entity) of room sound: while the listener is inside, every 3D
     // sound sends to a reverb and echo with these settings (AudioSourceComponent::Reverb x Wet), fading out over
     // BlendDistance outside it. Zones inside zones: the smaller one wins where both reach. JSON "reverbZone":
@@ -1096,6 +1123,8 @@ namespace Engine {
         // Filled by Scene::UpdateAnimations, delivered by ScriptEngine::DispatchAnimationEvents.
         std::vector<std::pair<std::string, std::string>> Fired;
         std::vector<glm::mat4> Globals;   // each node in model space after IK (bone_position; empty: not posed)
+        // Blend-shape weights the animation gives, per model target (-1: not animated; empty: the clips animate none)
+        std::vector<float> MorphWeights;
     };
 
     // A Lua script driving this entity while playing (see Scripting/ScriptEngine.h).

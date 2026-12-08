@@ -1008,6 +1008,32 @@ namespace Engine {
         return it != m_Impl->Sources.end() && it->second.V && ma_sound_is_playing(&it->second.V->Sound);
     }
 
+    bool AudioEngine::SourceTime(entt::entity e, float& seconds) const {
+        auto it = m_Impl->Sources.find(e);
+        if (it == m_Impl->Sources.end() || !it->second.V || !ma_sound_is_playing(&it->second.V->Sound)) return false;
+        float cur = 0.0f;
+        if (ma_sound_get_cursor_in_seconds(&it->second.V->Sound, &cur) != MA_SUCCESS) return false;
+        seconds = cur;
+        return true;
+    }
+
+    bool AudioEngine::DecodeMono(const std::string& clip, uint32_t rate, std::vector<float>& out) const {
+        out.clear();
+        const std::string path = m_Impl->AssetDir + Localization::Get().AssetPath(clip);
+        ma_decoder_config cfg = ma_decoder_config_init(ma_format_f32, 1, rate);
+        ma_decoder dec;
+        if (ma_decoder_init_file(path.c_str(), &cfg, &dec) != MA_SUCCESS) return false;
+        float buf[4096];
+        for (;;) {
+            ma_uint64 read = 0;
+            if (ma_decoder_read_pcm_frames(&dec, buf, 4096, &read) != MA_SUCCESS || read == 0) break;
+            out.insert(out.end(), buf, buf + read);
+            if (read < 4096) break;
+        }
+        ma_decoder_uninit(&dec);
+        return !out.empty();
+    }
+
     void AudioEngine::StopAll(bool music) {
         Impl& I = *m_Impl;
         ClearEffects();

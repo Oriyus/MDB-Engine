@@ -881,6 +881,8 @@ UsedAssets FindUsedAssets(const std::string& projectDir, const std::string& asse
                     if (FolderOf(other) == folder && IsImageExtension(ExtOf(other))) add(other, rel + " (an image beside it)");
             }
         }
+        if (ext == ".wav" || ext == ".ogg" || ext == ".mp3" || ext == ".flac")
+            add(inFolder + stem + ".lipsync.json", rel + " (its lip sync cues)");
         auto kind = TextKind(ext);
         if (ext == ".glb") kind = FileKind::Gltf;
         if (!kind) continue;

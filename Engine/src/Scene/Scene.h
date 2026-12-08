@@ -56,6 +56,7 @@ namespace Engine {
         std::optional<BehaviorTreeComponent>        Behavior;
         std::optional<LevelStreamComponent>         LevelStream;
         std::optional<ReverbZoneComponent>          ReverbZone;
+        std::optional<LipSyncComponent>             LipSync;
         std::optional<WaterComponent>               Water;
         std::optional<SplineComponent>              Spline;
         std::optional<RoadComponent>                Road;
@@ -352,6 +353,9 @@ namespace Engine {
         std::function<int(entt::entity)> Grounded;
         // Where a bone of an animated model is now, in world space (after IK). NaN if unknown.
         glm::vec3 BonePosition(entt::entity e, const std::string& bone);
+        // A model's blend-shape weights now, per target (Model::MorphNames): the animation's (else the file's default) +
+        // the component's BlendShapes, clamped to 0..1. False (out empty): the geometry has no blend shapes.
+        bool BlendShapeWeights(entt::entity e, const MeshRendererComponent& mr, std::vector<float>& out) const;
 
         // Particle emitters (Scene/Particles.cpp): advance them by dt (spawn, move, expire), and build this
         // frame's draw lists for ParticleRenderer. The editor also runs UpdateParticles in Edit mode (a preview).

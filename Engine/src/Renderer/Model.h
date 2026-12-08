@@ -8,6 +8,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 struct aiScene;   // assimp (global namespace)
@@ -140,6 +141,23 @@ namespace Engine {
         // this for the files a <model name>.clips.json beside the model lists.
         int AddClipsFrom(const std::string& path, std::string* error = nullptr);
 
+        // ---- blend shapes (morph targets: glTF targets, FBX blend shapes). A model with any is loaded like an animated
+        // one (its node tree kept, rigid parts following their node). Targets are named across the whole model (one
+        // name = one target, whichever submeshes have it). Each part keeps the deltas of the targets it has, in one GL
+        // storage buffer per model: part data at Base, slot s of vertex v = Base + (s x Vertices + v) x 2 (position,
+        // normal; vec4s). lit.vert / shadow.vert add up to 8 of them before skinning (Scene.cpp SetMorph).
+        uint32_t MorphCount() const { return (uint32_t)m_MorphNames.size(); }
+        const std::vector<std::string>& MorphNames() const { return m_MorphNames; }
+        int FindMorph(const std::string& name) const;      // -1 if missing
+        float MorphDefault(int target) const { return target >= 0 && target < (int)m_MorphDefaults.size() ? m_MorphDefaults[target] : 0.0f; }
+        struct MorphPart { uint32_t Base = 0, Vertices = 0; std::vector<int> Slot; };   // Slot[target]: -1 = not in this part
+        const MorphPart* MorphPartOf(int32_t part) const;  // part -1: the only submesh; null when it has no targets
+        uint32_t MorphBuffer() const { return m_MorphBuffer ? *m_MorphBuffer : 0; }
+        // The weights a clip animates at `time` into `weights` (sized MorphCount; targets it doesn't animate are left as
+        // they are). False when the clip animates none.
+        bool SampleMorphs(int clip, float time, std::vector<float>& weights) const;
+        bool ClipHasMorphs(int clip) const { return clip >= 0 && clip < (int)m_Clips.size() && !m_Clips[clip].Morphs.empty(); }
+
     private:
         Model() = default;                 // a level of detail, filled by the file's Model
         std::vector<std::shared_ptr<Model>> m_Lods;
@@ -162,7 +180,9 @@ namespace Engine {
         bool m_VertexWind = false;
         glm::vec3 m_Min{ 0.0f }, m_Max{ 0.0f };
         void LoadSkinned(const aiScene* scene, VertexColorUse colors);
-        struct PendingSkinned { std::vector<SkinnedVertex> Vertices; std::vector<uint32_t> Indices; uint32_t Material = 0; };
+        // Morphs: per target the part has, (model target, 2 x vertices vec4: position delta, normal delta)
+        struct PendingSkinned { std::vector<SkinnedVertex> Vertices; std::vector<uint32_t> Indices; uint32_t Material = 0;
+                                std::vector<std::pair<int, std::vector<glm::vec4>>> Morphs; };
         void FinishSkinned(std::vector<PendingSkinned>& pending);   // rest pose, GPU meshes, bounds
         int AppendClips(const aiScene* scene, const std::function<int(const char*)>& nodeOf, bool skipExisting,
                         int* dropped = nullptr);
@@ -174,7 +194,15 @@ namespace Engine {
             std::vector<std::pair<float, glm::vec3>> T, S;
             std::vector<std::pair<float, glm::quat>> R;
         };
-        struct Clip { float Duration = 0.0f; std::vector<Channel> Channels; };
+        // A node's blend-shape weights over time: Weights[key x Targets.size() + j] for model target Targets[j]
+        struct MorphChannel { std::vector<int> Targets; std::vector<float> Times, Weights; };
+        struct Clip { float Duration = 0.0f; std::vector<Channel> Channels; std::vector<MorphChannel> Morphs; };
+        std::vector<std::string> m_MorphNames;
+        std::vector<float> m_MorphDefaults;
+        std::vector<MorphPart> m_MorphParts;                   // one per submesh (empty Slot: none)
+        std::shared_ptr<uint32_t> m_MorphBuffer;               // GL buffer (deleted with the last copy)
+        std::unordered_map<std::string, std::vector<int>> m_MorphNodes;   // node name -> its mesh's targets (morph channels)
+        int MorphTarget(const std::string& name, float def);  // find or add
         std::vector<SkeletonNode> m_Nodes;
         std::vector<Bone> m_Bones;
         std::vector<Clip> m_Clips;

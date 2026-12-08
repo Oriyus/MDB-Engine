@@ -109,6 +109,8 @@ vec4 ApplyWind(vec4 world, vec3 local, Instance inst, float windTime, vec4 wd) {
     return world;
 }
 
+#include "morph.glsl"
+
 #ifdef MDB_GRAPH_VERTEX
 // @GRAPH_CODE
 // A shader graph's Vertex Offset (world space, metres), at a given time (motion vectors use last frame's)
@@ -149,13 +151,14 @@ void main() {
     float morph = TerrainMorph();
     if (morph > 0.0) { pos.y += a_Morph.x * morph; nrm = normalize(nrm + a_MorphNormal * morph); }
     vec4 prevPos = pos;
+    ApplyMorphs(pos, prevPos, nrm);
     if (u_Skinned == 1) {
         mat4 skin = a_Weights.x * u_Bones[a_Bones.x] + a_Weights.y * u_Bones[a_Bones.y]
                   + a_Weights.z * u_Bones[a_Bones.z] + a_Weights.w * u_Bones[a_Bones.w];
 #ifndef MDB_WEB
         mat4 prevSkin = a_Weights.x * u_PrevBones[a_Bones.x] + a_Weights.y * u_PrevBones[a_Bones.y]
                       + a_Weights.z * u_PrevBones[a_Bones.z] + a_Weights.w * u_PrevBones[a_Bones.w];
-        prevPos = prevSkin * pos;
+        prevPos = prevSkin * prevPos;
 #endif
         pos = skin * pos;
 #ifdef MDB_WEB

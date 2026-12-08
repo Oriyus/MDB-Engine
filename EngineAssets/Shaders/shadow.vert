@@ -91,6 +91,8 @@ vec4 ApplyWind(vec4 world, vec3 local, Instance inst, vec4 wd) {
     return world;
 }
 
+#include "morph.glsl"
+
 #ifdef MDB_GRAPH_VERTEX
 // @GRAPH_CODE
 // A shader graph's Vertex Offset (world space, metres), at a given time (motion vectors use last frame's)
@@ -118,6 +120,7 @@ void main() {
 #endif
     vec4 pos = vec4(a_Position, 1.0);
     pos.y += a_Morph.x * TerrainMorph();      // terrain geomorphing, as lit.vert
+    { vec4 unusedPrev = pos; vec3 unusedN = vec3(0.0, 1.0, 0.0); ApplyMorphs(pos, unusedPrev, unusedN); }   // blend shapes
     if (u_Skinned == 1) {
         mat4 skin = a_Weights.x * u_Bones[a_Bones.x] + a_Weights.y * u_Bones[a_Bones.y]
                   + a_Weights.z * u_Bones[a_Bones.z] + a_Weights.w * u_Bones[a_Bones.w];

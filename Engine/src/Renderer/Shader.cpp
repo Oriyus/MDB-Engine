@@ -364,3 +364,12 @@ namespace Engine {
     }
 
 } // namespace Engine
+namespace Engine {
+    bool Shader::HasUniform(const std::string& name) {
+        auto it = m_UniformCache.find(name);
+        if (it != m_UniformCache.end()) return it->second != -1;
+        const int loc = glGetUniformLocation(m_Program, name.c_str());
+        m_UniformCache[name] = loc;
+        return loc != -1;
+    }
+}

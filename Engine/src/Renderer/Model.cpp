@@ -23,6 +23,7 @@
 #include <fstream>
 #include <iterator>
 #include <nlohmann/json.hpp>
+#include <glad/glad.h>
 
 namespace fs = std::filesystem;
 
@@ -195,7 +196,8 @@ namespace Engine {
     void Model::FlattenImport(Assimp::Importer& importer, const std::string& path) {
         const aiScene* scene = importer.GetScene();
         if (!scene || (scene->mFlags & AI_SCENE_FLAGS_INCOMPLETE) || scene->mNumMeshes == 0) return;
-        for (unsigned i = 0; i < scene->mNumMeshes; i++) if (scene->mMeshes[i]->HasBones()) return;
+        for (unsigned i = 0; i < scene->mNumMeshes; i++)          // bones or blend shapes: the node tree is kept
+            if (scene->mMeshes[i]->HasBones() || scene->mMeshes[i]->mNumAnimMeshes > 0) return;
         std::string ext = fs::path(path).extension().string();
         std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return (char)std::tolower(c); });
         const bool gltfFile = ext == ".gltf" || ext == ".glb";
@@ -241,7 +243,8 @@ namespace Engine {
         }
 
         bool skinned = false;
-        for (unsigned i = 0; i < scene->mNumMeshes; i++) skinned = skinned || scene->mMeshes[i]->HasBones();
+        for (unsigned i = 0; i < scene->mNumMeshes; i++)          // (blend shapes need the unflattened path too)
+            skinned = skinned || scene->mMeshes[i]->HasBones() || scene->mMeshes[i]->mNumAnimMeshes > 0;
         // Levels of detail / collision meshes in the file: flattened by hand below, so the levels stay apart
         // (PreTransformVertices joins every mesh of one material into one, levels included)
         std::vector<TaggedMesh> tagged;
@@ -666,8 +669,44 @@ namespace Engine {
                 if (face.mNumIndices != 3) continue;
                 p.Indices.insert(p.Indices.end(), { face.mIndices[0], face.mIndices[1], face.mIndices[2] });
             }
+            // Blend shapes: assimp gives each target's whole vertices (glTF: base + delta); keep the deltas
+            for (unsigned k = 0; k < m->mNumAnimMeshes; k++) {
+                const aiAnimMesh* am = m->mAnimMeshes[k];
+                if (!am || am->mNumVertices != m->mNumVertices) continue;
+                std::string name = am->mName.C_Str();
+                if (name.empty()) name = "Shape " + std::to_string(k);
+                std::vector<glm::vec4> d(2 * (size_t)m->mNumVertices, glm::vec4(0.0f));
+                bool any = false;
+                for (unsigned v = 0; v < m->mNumVertices; v++) {
+                    if (am->mVertices) {
+                        const aiVector3D q = am->mVertices[v] - m->mVertices[v];
+                        d[2 * v] = glm::vec4(q.x, q.y, q.z, 0.0f);
+                        any = any || q.SquareLength() > 0.0f;
+                    }
+                    if (am->mNormals && m->HasNormals()) {
+                        const aiVector3D q = am->mNormals[v] - m->mNormals[v];
+                        d[2 * v + 1] = glm::vec4(q.x, q.y, q.z, 0.0f);
+                    }
+                }
+                (void)any;                                     // (a target that moves nothing is kept: its name is used)
+                p.Morphs.emplace_back(MorphTarget(name, am->mWeight), std::move(d));
+            }
             if (!p.Vertices.empty() && !p.Indices.empty()) pending.push_back(std::move(p));
         }
+        // Morph channels name nodes: each node's targets, in its first morphed mesh's order
+        for (auto& [n, idx] : meshNodes)
+            for (unsigned k = 0; k < n->mNumMeshes; k++) {
+                const aiMesh* m = scene->mMeshes[n->mMeshes[k]];
+                if (m->mNumAnimMeshes == 0) continue;
+                std::vector<int> targets;
+                for (unsigned t = 0; t < m->mNumAnimMeshes; t++) {
+                    std::string name = m->mAnimMeshes[t] ? m->mAnimMeshes[t]->mName.C_Str() : "";
+                    if (name.empty()) name = "Shape " + std::to_string(t);
+                    targets.push_back(FindMorph(name));
+                }
+                m_MorphNodes.emplace(n->mName.C_Str(), std::move(targets));
+                break;
+            }
 
         // ---- animation clips
         AppendClips(scene, [&](const char* name) { auto it = nodeIndex.find(name); return it == nodeIndex.end() ? -1 : it->second; }, false);
@@ -707,6 +746,26 @@ namespace Engine {
                     out.S.emplace_back((float)(key.mTime / tps), glm::vec3(key.mValue.x, key.mValue.y, key.mValue.z));
                 }
                 clip.Channels.push_back(std::move(out));
+            }
+            for (unsigned c = 0; c < anim->mNumMorphMeshChannels; c++) {   // blend-shape weights (by node name)
+                const aiMeshMorphAnim* ch = anim->mMorphMeshChannels[c];
+                if (!ch || ch->mNumKeys == 0) continue;
+                std::string node = ch->mName.C_Str();
+                auto it = m_MorphNodes.find(node);
+                if (it == m_MorphNodes.end())                   // (some importers add "*<mesh>" to the node's name)
+                    if (const size_t star = node.find('*'); star != std::string::npos) it = m_MorphNodes.find(node.substr(0, star));
+                if (it == m_MorphNodes.end()) { if (dropped) (*dropped)++; continue; }
+                MorphChannel mc;
+                mc.Targets = it->second;
+                const size_t n = mc.Targets.size();
+                mc.Weights.assign(n * ch->mNumKeys, 0.0f);
+                for (unsigned k = 0; k < ch->mNumKeys; k++) {
+                    const aiMeshMorphKey& key = ch->mKeys[k];
+                    mc.Times.push_back((float)(key.mTime / tps));
+                    for (unsigned j = 0; j < key.mNumValuesAndWeights; j++)
+                        if (key.mValues[j] < n) mc.Weights[k * n + key.mValues[j]] = (float)key.mWeights[j];
+                }
+                clip.Morphs.push_back(std::move(mc));
             }
             m_ClipNames.push_back(name);
             m_Clips.push_back(std::move(clip));
@@ -907,6 +966,75 @@ namespace Engine {
         }
         m_Min = mn;
         m_Max = mx;
+
+        // Blend shapes: every part's deltas in one storage buffer
+        if (m_MorphNames.empty()) return;
+        std::vector<glm::vec4> all;
+        m_MorphParts.assign(pending.size(), MorphPart{});
+        for (size_t i = 0; i < pending.size(); i++) {
+            MorphPart& mp = m_MorphParts[i];
+            if (pending[i].Morphs.empty()) continue;
+            mp.Base = (uint32_t)all.size();
+            mp.Vertices = (uint32_t)pending[i].Vertices.size();
+            mp.Slot.assign(m_MorphNames.size(), -1);
+            for (auto& [target, d] : pending[i].Morphs) {
+                if (target < 0 || mp.Slot[target] >= 0) continue;
+                mp.Slot[target] = (int)((all.size() - mp.Base) / (2 * (size_t)mp.Vertices));
+                all.insert(all.end(), d.begin(), d.end());
+            }
+        }
+#ifndef __EMSCRIPTEN__
+        if (!all.empty()) {
+            GLuint buffer = 0;
+            glCreateBuffers(1, &buffer);
+            glNamedBufferStorage(buffer, all.size() * sizeof(glm::vec4), all.data(), 0);
+            m_MorphBuffer = std::shared_ptr<uint32_t>(new uint32_t(buffer), [](uint32_t* b) { glDeleteBuffers(1, b); delete b; });
+        }
+#endif
+        ENGINE_INFO("Model has {} blend shape(s) ({} KB of deltas)", m_MorphNames.size(), all.size() * sizeof(glm::vec4) / 1024);
+    }
+
+    int Model::FindMorph(const std::string& name) const {
+        for (size_t i = 0; i < m_MorphNames.size(); i++) if (m_MorphNames[i] == name) return (int)i;
+        return -1;
+    }
+
+    int Model::MorphTarget(const std::string& name, float def) {
+        if (const int i = FindMorph(name); i >= 0) return i;
+        m_MorphNames.push_back(name);
+        m_MorphDefaults.push_back(def);
+        return (int)m_MorphNames.size() - 1;
+    }
+
+    const Model::MorphPart* Model::MorphPartOf(int32_t part) const {
+        if (part < 0) part = m_Submeshes.size() == 1 ? 0 : -1;
+        if (part < 0 || part >= (int32_t)m_MorphParts.size() || m_MorphParts[part].Slot.empty()) return nullptr;
+        return &m_MorphParts[part];
+    }
+
+    bool Model::SampleMorphs(int clip, float time, std::vector<float>& weights) const {
+        if (!ClipHasMorphs(clip)) return false;
+        weights.resize(m_MorphNames.size(), 0.0f);
+        for (const MorphChannel& mc : m_Clips[clip].Morphs) {
+            const size_t n = mc.Targets.size(), keys = mc.Times.size();
+            if (n == 0 || keys == 0) continue;
+            size_t a = 0, b = 0;
+            float t = 0.0f;
+            if (time <= mc.Times.front()) a = b = 0;
+            else if (time >= mc.Times.back()) a = b = keys - 1;
+            else {
+                b = (size_t)(std::upper_bound(mc.Times.begin(), mc.Times.end(), time) - mc.Times.begin());
+                a = b - 1;
+                const float span = mc.Times[b] - mc.Times[a];
+                t = span > 0.0f ? (time - mc.Times[a]) / span : 0.0f;
+            }
+            for (size_t j = 0; j < n; j++) {
+                const int target = mc.Targets[j];
+                if (target < 0 || target >= (int)weights.size()) continue;
+                weights[target] = glm::mix(mc.Weights[a * n + j], mc.Weights[b * n + j], t);
+            }
+        }
+        return true;
     }
 
     std::vector<std::string> Model::NodeNames() const {

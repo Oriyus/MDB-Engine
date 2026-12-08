@@ -5191,6 +5191,39 @@ private:
         }
         return changed;
     }
+    // Inspector > Mesh Renderer > Levels of detail
+    // Inspector > Mesh Renderer > Blend shapes: a slider per morph target of the model (the weight added: BlendShapes),
+    // with the weight drawn now beside it (the animation's + this + lip sync)
+    void DrawBlendShapes(Engine::Entity e, Engine::MeshRendererComponent& mr) {
+        const Engine::Model* model = dynamic_cast<const Engine::Model*>(mr.Geometry.get());
+        if (!model || model->MorphCount() == 0) return;
+        if (!ImGui::TreeNode("Blend shapes")) return;
+        std::vector<float> now;
+        m_Scene.BlendShapeWeights(e.GetHandle(), mr, now);
+        const auto& names = model->MorphNames();
+        for (size_t i = 0; i < names.size(); i++) {
+            auto it = std::find_if(mr.BlendShapes.begin(), mr.BlendShapes.end(), [&](const auto& p) { return p.first == names[i]; });
+            float w = it != mr.BlendShapes.end() ? it->second : 0.0f;
+            ImGui::PushID((int)i);
+            ImGui::SetNextItemWidth(std::max(ImGui::GetContentRegionAvail().x - 150.0f, 80.0f));
+            if (ImGui::SliderFloat(names[i].c_str(), &w, -1.0f, 1.0f, "%.2f")) {
+                if (w == 0.0f) { if (it != mr.BlendShapes.end()) mr.BlendShapes.erase(it); }
+                else if (it != mr.BlendShapes.end()) it->second = w;
+                else mr.BlendShapes.emplace_back(names[i], w);
+            }
+            if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) {     // right-click: back to 0
+                auto at = std::find_if(mr.BlendShapes.begin(), mr.BlendShapes.end(), [&](const auto& p) { return p.first == names[i]; });
+                if (at != mr.BlendShapes.end()) mr.BlendShapes.erase(at);
+            }
+            ImGui::SetItemTooltip("Added to the weight the animation gives (else the file's default %.2f); right-click: 0",
+                model->MorphDefault((int)i));
+            ImGui::SameLine();
+            ImGui::TextDisabled("now %.2f", i < now.size() ? now[i] : 0.0f);
+            ImGui::PopID();
+        }
+        if (!mr.BlendShapes.empty() && ImGui::SmallButton("Reset all")) mr.BlendShapes.clear();
+        ImGui::TreePop();
+    }
 
     // Inspector > Mesh Renderer > Levels of detail
     void DrawLodSettings(Engine::MeshRendererComponent& mr) {
@@ -7825,6 +7858,7 @@ private:
             ImGui::SetItemTooltip("Sway in the scene's wind (Scene Settings > Wind): 0 = still, 1 = a tree.\n"
                 "The top of the mesh moves most, its base stays put.");
             DrawLodSettings(mr);
+            DrawBlendShapes(e, mr);
             {
                 // Transparency
                 static const char* modes[] = { "Opaque", "Cutout (alpha test)", "Blend (see-through)" };
@@ -9049,6 +9083,70 @@ private:
             ImGui::PopID();
         }
 
+        if (e.Has<LipSyncComponent>() && ImGui::CollapsingHeader("Lip Sync", ImGuiTreeNodeFlags_DefaultOpen)) {
+            auto& l = e.Get<LipSyncComponent>();
+            ImGui::PushID("lipsync");
+            char src[128];
+            snprintf(src, sizeof(src), "%s", l.Source.c_str());
+            if (ImGui::InputTextWithHint("Voice from", "this entity's Audio Source", src, sizeof(src))) l.Source = src;
+            ImGui::SetItemTooltip("The entity whose Audio Source the mouth follows while it plays (empty: this one).\n"
+                "Scripts can also start a line: lip_sync:speak(sound) / play_cues(cues).");
+            ImGui::SliderFloat("Strength", &l.Strength, 0.0f, 2.0f);
+            ImGui::SliderFloat("Smoothing", &l.Smoothing, 0.0f, 0.3f, "%.2f s");
+            ImGui::SetItemTooltip("How long the mouth takes to move to a new shape");
+            ImGui::Checkbox("Analyse sounds without cues", &l.Auto);
+            ImGui::SetItemTooltip("A sound's mouth shapes come from <sound>.lipsync.json beside it (Rhubarb Lip Sync's JSON).\n"
+                "Without one, this works them out from the sound's loudness and brightness.");
+            const Engine::Model* model = e.Has<MeshRendererComponent>() ?
+                dynamic_cast<const Engine::Model*>(e.Get<MeshRendererComponent>().Geometry.get()) : nullptr;
+            if (!model || model->MorphCount() == 0)
+                ImGui::TextColored(ImVec4(1.0f, 0.6f, 0.3f, 1.0f), "Needs a model with blend shapes (Mesh Renderer)");
+            else if (ImGui::TreeNode("Visemes")) {
+                static const char* what[] = { "closed (M B P)", "slightly open (K S T)", "open (EH AE)", "wide open (AA)",
+                                              "rounded (AO ER)", "puckered (UW W)", "teeth on lip (F V)", "tongue up (L)", "rest" };
+                const auto& names = model->MorphNames();
+                for (int k = 0; Engine::LipSync::kVisemes[k]; k++) {
+                    const char v = Engine::LipSync::kVisemes[k];
+                    auto own = std::find_if(l.Visemes.begin(), l.Visemes.end(), [&](const LipSyncViseme& x) { return x.Viseme == v; });
+                    // the weights this viseme gives each target now (its own, else the defaults found on the model)
+                    std::vector<float> w(names.size(), 0.0f);
+                    const auto& shapes = own != l.Visemes.end() ? own->Shapes : Engine::LipSync::DefaultShapes(v);
+                    for (const auto& [alts, weight] : shapes) {
+                        size_t at = 0;
+                        while (true) {
+                            const size_t bar = alts.find('|', at);
+                            const int i = model->FindMorph(alts.substr(at, bar == std::string::npos ? std::string::npos : bar - at));
+                            if (i >= 0) { w[i] += weight; break; }
+                            if (bar == std::string::npos) break;
+                            at = bar + 1;
+                        }
+                    }
+                    ImGui::PushID(k);
+                    const bool open = ImGui::TreeNode("##v", "%c  %s%s%s", v, what[k], own != l.Visemes.end() ? "  (set here)" : "",
+                        m_PlayState != PlayState::Edit && l.Viseme == v ? "  <" : "");
+                    if (open) {
+                        bool changed = false;
+                        for (size_t i = 0; i < names.size(); i++)
+                            changed |= ImGui::SliderFloat(names[i].c_str(), &w[i], 0.0f, 1.0f, "%.2f");
+                        if (changed) {
+                            LipSyncViseme nv;
+                            nv.Viseme = v;
+                            for (size_t i = 0; i < names.size(); i++) if (w[i] != 0.0f) nv.Shapes.emplace_back(names[i], w[i]);
+                            if (own != l.Visemes.end()) *own = nv;
+                            else l.Visemes.push_back(nv);
+                        }
+                        else if (own != l.Visemes.end() && ImGui::SmallButton("Use the defaults")) l.Visemes.erase(own);
+                        ImGui::TreePop();
+                    }
+                    ImGui::PopID();
+                }
+                ImGui::TreePop();
+            }
+            if (m_PlayState != PlayState::Edit) ImGui::TextDisabled("Viseme now: %c%s", l.Viseme, l.Own ? " (a line from a script)" : "");
+            if (ImGui::Button("Remove##ls")) e.Remove<LipSyncComponent>();
+            ImGui::PopID();
+        }
+
         if (e.Has<DecalComponent>() && ImGui::CollapsingHeader("Decal", ImGuiTreeNodeFlags_DefaultOpen)) {
             auto& d = e.Get<DecalComponent>();
             ImGui::PushID("decal");
@@ -9693,6 +9791,7 @@ private:
             if (!e.Has<BehaviorTreeComponent>() && ImGui::MenuItem("Behavior Tree")) e.Add<BehaviorTreeComponent>();
             if (!e.Has<LevelStreamComponent>() && ImGui::MenuItem("Level Stream")) e.Add<LevelStreamComponent>();
             if (!e.Has<ReverbZoneComponent>() && ImGui::MenuItem("Reverb Zone")) e.Add<ReverbZoneComponent>();
+            if (!e.Has<LipSyncComponent>() && ImGui::MenuItem("Lip Sync")) e.Add<LipSyncComponent>();
             if (!e.Has<WaterComponent>() && ImGui::MenuItem("Water")) e.Add<WaterComponent>();
             if (!e.Has<SplineComponent>() && ImGui::MenuItem("Spline")) e.Add<SplineComponent>();
             if (!e.Has<RoadComponent>() && ImGui::MenuItem("Road")) {

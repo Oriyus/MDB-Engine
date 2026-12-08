@@ -85,6 +85,43 @@ namespace Engine {
             return b;
         }
 
+        // A lip sync visemes table { A = { closed = 1 }, D = { open = 0.9 } } (unknown visemes / bad values = errors)
+        std::vector<LipSyncViseme> LuaVisemes(const sol::table& t) {
+            std::vector<LipSyncViseme> out;
+            for (auto& [k, v] : t) {
+                const std::string key = k.is<std::string>() ? k.as<std::string>() : std::string("?");
+                if (key.size() != 1 || !LipSync::IsViseme(key[0]))
+                    throw std::runtime_error("visemes: unknown viseme '" + key + "' (A, B, C, D, E, F, G, H, X)");
+                if (!v.is<sol::table>()) throw std::runtime_error("visemes." + key + " must be a table of shape = weight");
+                LipSyncViseme lv;
+                lv.Viseme = key[0];
+                for (auto& [sk, sv] : v.as<sol::table>()) {
+                    if (!sk.is<std::string>() || sv.get_type() != sol::type::number)
+                        throw std::runtime_error("visemes." + key + ": entries are shape = weight");
+                    lv.Shapes.emplace_back(sk.as<std::string>(), sv.as<float>());
+                }
+                std::sort(lv.Shapes.begin(), lv.Shapes.end());
+                out.push_back(std::move(lv));
+            }
+            std::sort(out.begin(), out.end(), [](const LipSyncViseme& a, const LipSyncViseme& b) { return a.Viseme < b.Viseme; });
+            return out;
+        }
+        // The model target a viseme shape names: the first of its '|' alternatives the model has (-1: none)
+        int LipShapeTarget(const Model& model, const std::string& names) {
+            size_t at = 0;
+            while (at <= names.size()) {
+                const size_t bar = names.find('|', at);
+                const std::string one = names.substr(at, bar == std::string::npos ? std::string::npos : bar - at);
+                if (const int i = model.FindMorph(one); i >= 0) return i;
+                if (bar == std::string::npos) break;
+                at = bar + 1;
+            }
+            return -1;
+        }
+        const std::vector<std::pair<std::string, float>>& LipShapesOf(const LipSyncComponent& ls, char viseme) {
+            for (const auto& v : ls.Visemes) if (v.Viseme == viseme) return v.Shapes;
+            return LipSync::DefaultShapes(viseme);
+        }
 
         // What a script sees as an entity. Just a handle: components are looked up on every
         // access, so it can never dangle.
@@ -129,6 +166,7 @@ namespace Engine {
         struct ProbeRef { ScriptEntity E; };
         struct LightVolumeRef { ScriptEntity E; };
         struct ReverbZoneRef { ScriptEntity E; };
+        struct LipSyncRef { ScriptEntity E; };
         struct WaterRef { ScriptEntity E; };
         struct SplineRef { ScriptEntity E; };
         struct RoadRef { ScriptEntity E; };
@@ -399,6 +437,10 @@ namespace Engine {
         BehaviorRun* BehaviorOf(entt::entity h);           // made (or moved to a changed tree) as needed; null if it can't run
         sol::table BehaviorEnv(entt::entity h, BehaviorRun& run);
         void UpdateBehaviors(Scene& scene, float dt);
+        // Lip sync (LipSyncComponent): each frame the viseme of the line followed, eased into the mouth blend shapes
+        void UpdateLipSync(Scene& scene, float dt);
+        std::shared_ptr<const std::vector<LipSyncCue>> LipCuesFor(const std::string& clip, bool analyze, bool fileFirst = true);
+        std::unordered_map<std::string, std::shared_ptr<const std::vector<LipSyncCue>>> LipCues;   // by "f:" / "a:" + clip
         void StopBehavior(entt::entity h, BehaviorRun& run);   // running leaves stopped (moves, animator speed)
         void BindBehaviors();
         // ---- the game database and its NPCs (BindDatabase; Runtime/Characters)
@@ -846,6 +888,39 @@ namespace Engine {
                 [](const MeshRef& m, float v) { m.E.Get<MeshRendererComponent>().ImpostorDistance = std::max(v, 0.0f); }),
             "impostor", sol::readonly_property(  // drawn as its impostor card last frame
                 [](const MeshRef& m) { return m.E.Get<MeshRendererComponent>().ImpostorShown; }),
+            // Blend shapes (morph targets of the model): their names
+            "blend_shapes", sol::readonly_property([this](const MeshRef& m) {
+                sol::table t = Lua->create_table();
+                if (const Model* model = dynamic_cast<const Model*>(m.E.Get<MeshRendererComponent>().Geometry.get()))
+                    for (size_t i = 0; i < model->MorphNames().size(); i++) t[i + 1] = model->MorphNames()[i];
+                return t;
+            }),
+            // A blend shape's weight now (0..1: the animation's or the file's default, + what was set, + lip sync)
+            "blend_shape", [](const MeshRef& m, const std::string& name) {
+                const auto& mr = m.E.Get<MeshRendererComponent>();
+                const Model* model = dynamic_cast<const Model*>(mr.Geometry.get());
+                const int i = model ? model->FindMorph(name) : -1;
+                if (i < 0) throw std::runtime_error("blend_shape: no blend shape '" + name + "'");
+                std::vector<float> w;
+                m.E.Owner->BlendShapeWeights(m.E.Handle, mr, w);
+                return w[i];
+            },
+            // Set the weight added to a blend shape (saved with the entity; 0 removes it)
+            "set_blend_shape", [](const MeshRef& m, const std::string& name, float weight) {
+                auto& mr = m.E.Get<MeshRendererComponent>();
+                const Model* model = dynamic_cast<const Model*>(mr.Geometry.get());
+                if (!model || model->FindMorph(name) < 0) throw std::runtime_error("set_blend_shape: no blend shape '" + name + "'");
+                auto it = std::find_if(mr.BlendShapes.begin(), mr.BlendShapes.end(), [&](const auto& p) { return p.first == name; });
+                if (weight == 0.0f) { if (it != mr.BlendShapes.end()) mr.BlendShapes.erase(it); }
+                else if (it != mr.BlendShapes.end()) it->second = weight;
+                else mr.BlendShapes.emplace_back(name, weight);
+            },
+            // The weight set on a blend shape (0 when none)
+            "blend_shape_set", [](const MeshRef& m, const std::string& name) {
+                for (const auto& [n, w] : m.E.Get<MeshRendererComponent>().BlendShapes) if (n == name) return w;
+                return 0.0f;
+            },
+            "clear_blend_shapes", [](const MeshRef& m) { m.E.Get<MeshRendererComponent>().BlendShapes.clear(); },
             // Material files ("Materials/x.mat"): material = the first part's (setting it gives every part that one),
             // materials = one per part (a copy; assign a whole list, "" = the part's own values)
             "material", sol::property(
@@ -1552,6 +1627,30 @@ namespace Engine {
                 e.Owner->Registry().emplace_or_replace<ReverbZoneComponent>(e.Handle, z);
                 return ReverbZoneRef{ e };
             },
+            "lip_sync", sol::readonly_property([](const ScriptEntity& e) -> sol::optional<LipSyncRef> {
+                if (e.Has<LipSyncComponent>()) return LipSyncRef{ e };
+                return sol::nullopt;
+            }),
+            // add_lip_sync{ source = "Speaker", strength = 1, smoothing = 0.05, auto = true, visemes = { A = { closed = 1 } } }
+            "add_lip_sync", [this](const ScriptEntity& e, sol::optional<sol::table> opts) {
+                if (!e.Valid()) throw std::runtime_error("entity no longer exists");
+                LipSyncComponent l;
+                if (opts) {
+                    for (auto& [k, v] : *opts) {
+                        const std::string key = k.is<std::string>() ? k.as<std::string>() : std::string("?");
+                        static const char* known[] = { "source", "strength", "smoothing", "auto", "visemes" };
+                        if (std::find_if(std::begin(known), std::end(known), [&](const char* n) { return key == n; }) == std::end(known))
+                            throw std::runtime_error("add_lip_sync: unknown key '" + key + "'");
+                    }
+                    l.Source = opts->get<sol::optional<std::string>>("source").value_or("");
+                    l.Strength = std::clamp(opts->get<sol::optional<float>>("strength").value_or(l.Strength), 0.0f, 4.0f);
+                    l.Smoothing = std::clamp(opts->get<sol::optional<float>>("smoothing").value_or(l.Smoothing), 0.0f, 1.0f);
+                    l.Auto = opts->get<sol::optional<bool>>("auto").value_or(true);
+                    if (auto t = opts->get<sol::optional<sol::table>>("visemes")) l.Visemes = LuaVisemes(*t);
+                }
+                e.Owner->Registry().emplace_or_replace<LipSyncComponent>(e.Handle, l);
+                return LipSyncRef{ e };
+            },
             "map_marker", sol::readonly_property([](const ScriptEntity& e) -> sol::optional<MapMarkerRef> {
                 if (e.Has<MapMarkerComponent>()) return MapMarkerRef{ e };
                 return sol::nullopt;
@@ -1836,6 +1935,7 @@ namespace Engine {
                 if (kind == "probe") return e.Has<ReflectionProbeComponent>();
                 if (kind == "light_volume") return e.Has<LightProbeVolumeComponent>();
                 if (kind == "reverb_zone") return e.Has<ReverbZoneComponent>();
+                if (kind == "lip_sync") return e.Has<LipSyncComponent>();
                 if (kind == "water") return e.Has<WaterComponent>();
                 if (kind == "spline") return e.Has<SplineComponent>();
                 if (kind == "road") return e.Has<RoadComponent>();
@@ -1869,6 +1969,7 @@ namespace Engine {
                 else if (kind == "probe") reg.remove<ReflectionProbeComponent>(e.Handle);
                 else if (kind == "light_volume") reg.remove<LightProbeVolumeComponent>(e.Handle);
                 else if (kind == "reverb_zone") reg.remove<ReverbZoneComponent>(e.Handle);
+                else if (kind == "lip_sync") reg.remove<LipSyncComponent>(e.Handle);
                 else if (kind == "water") reg.remove<WaterComponent>(e.Handle);
                 else if (kind == "spline") reg.remove<SplineComponent>(e.Handle);
                 else if (kind == "road") reg.remove<RoadComponent>(e.Handle);
@@ -4551,6 +4652,146 @@ namespace Engine {
             if (!ActiveScene || !WaterAt(*ActiveScene, p, s, 0.0f, true)) return sol::nullopt;
             return s.SurfaceY;
         });
+        // Lip sync (LipSyncComponent): the mouth follows a voice
+        auto cuesToLua = [this](const std::shared_ptr<const std::vector<LipSyncCue>>& cues) -> sol::object {
+            if (!cues) return sol::make_object(*Lua, sol::lua_nil);
+            sol::table t = Lua->create_table();
+            int i = 1;
+            for (const LipSyncCue& c : *cues)
+                t[i++] = Lua->create_table_with("start", c.Start, "end", c.End, "value", std::string(1, c.Viseme));
+            return t;
+        };
+        auto cuesFromLua = [](const sol::table& t) {
+            auto cues = std::make_shared<std::vector<LipSyncCue>>();
+            for (auto& [k, v] : t) {
+                if (!v.is<sol::table>()) throw std::runtime_error("cues: each cue is { start, end, value }");
+                sol::table c = v.as<sol::table>();
+                LipSyncCue cue;
+                cue.Start = c.get<sol::optional<float>>("start").value_or(0.0f);
+                cue.End = c.get<sol::optional<float>>("end").value_or(cue.Start);
+                const std::string val = c.get<sol::optional<std::string>>("value").value_or("X");
+                if (val.size() != 1 || !LipSync::IsViseme(val[0])) throw std::runtime_error("cues: unknown viseme '" + val + "'");
+                cue.Viseme = val[0];
+                if (cue.End > cue.Start) cues->push_back(cue);
+            }
+            std::stable_sort(cues->begin(), cues->end(), [](const LipSyncCue& a, const LipSyncCue& b) { return a.Start < b.Start; });
+            return cues;
+        };
+        lua.new_usertype<LipSyncRef>("LipSync", sol::no_constructor,
+            "source", sol::property(             // the entity whose Audio Source it follows ("" = its own)
+                [](const LipSyncRef& l) { return l.E.Get<LipSyncComponent>().Source; },
+                [](const LipSyncRef& l, const std::string& v) { l.E.Get<LipSyncComponent>().Source = v; }),
+            "strength", sol::property(
+                [](const LipSyncRef& l) { return l.E.Get<LipSyncComponent>().Strength; },
+                [](const LipSyncRef& l, float v) { l.E.Get<LipSyncComponent>().Strength = std::clamp(v, 0.0f, 4.0f); }),
+            "smoothing", sol::property(          // seconds the mouth takes to move to a new shape
+                [](const LipSyncRef& l) { return l.E.Get<LipSyncComponent>().Smoothing; },
+                [](const LipSyncRef& l, float v) { l.E.Get<LipSyncComponent>().Smoothing = std::clamp(v, 0.0f, 1.0f); }),
+            "auto", sol::property(               // analyse sounds that have no .lipsync.json
+                [](const LipSyncRef& l) { return l.E.Get<LipSyncComponent>().Auto; },
+                [](const LipSyncRef& l, bool v) { l.E.Get<LipSyncComponent>().Auto = v; }),
+            // the visemes' shapes set here (a copy; assign a whole table: { A = { closed = 1 } }); others use the defaults
+            "visemes", sol::property(
+                [this](const LipSyncRef& l) {
+                    sol::table t = Lua->create_table();
+                    for (const auto& v : l.E.Get<LipSyncComponent>().Visemes) {
+                        sol::table s = Lua->create_table();
+                        for (const auto& [name, w] : v.Shapes) s[name] = w;
+                        t[std::string(1, v.Viseme)] = s;
+                    }
+                    return t;
+                },
+                [](const LipSyncRef& l, sol::table t) { l.E.Get<LipSyncComponent>().Visemes = LuaVisemes(t); }),
+            // the shapes a viseme sets on this model now: { shape = weight } (its own, else the defaults found on the model)
+            "shapes", [this](const LipSyncRef& l, const std::string& viseme) {
+                if (viseme.size() != 1 || !LipSync::IsViseme(viseme[0])) throw std::runtime_error("shapes: unknown viseme '" + viseme + "'");
+                const auto& ls = l.E.Get<LipSyncComponent>();
+                sol::table t = Lua->create_table();
+                const Model* model = l.E.Has<MeshRendererComponent>() ? dynamic_cast<const Model*>(l.E.Get<MeshRendererComponent>().Geometry.get()) : nullptr;
+                if (!model) return t;
+                for (const auto& [names, w] : LipShapesOf(ls, viseme[0]))
+                    if (const int i = LipShapeTarget(*model, names); i >= 0) t[model->MorphNames()[i]] = w;
+                return t;
+            },
+            "viseme", sol::readonly_property([](const LipSyncRef& l) { return std::string(1, l.E.Get<LipSyncComponent>().Viseme); }),
+            "time", sol::readonly_property([](const LipSyncRef& l) { return l.E.Get<LipSyncComponent>().Time; }),
+            "speaking", sol::readonly_property([this](const LipSyncRef& l) {   // a line is being followed
+                const auto& ls = l.E.Get<LipSyncComponent>();
+                if (ls.Own) return true;
+                auto& reg = l.E.Owner->Registry();
+                entt::entity src = l.E.Handle;
+                if (!ls.Source.empty()) {
+                    src = entt::null;
+                    for (auto [o, tag] : reg.view<TagComponent>().each()) if (tag.Tag == ls.Source) { src = o; break; }
+                }
+                float t = 0.0f;
+                return src != entt::null && Audio && reg.all_of<AudioSourceComponent>(src) && Audio->SourceTime(src, t);
+            }),
+            // speak(sound, { volume, bus = "voice" }): play the sound at the entity and move the mouth with it; returns the
+            // line's length in seconds (by its cues)
+            "speak", [this](const LipSyncRef& l, const std::string& sound, sol::optional<sol::table> opts) {
+                float volume = 1.0f;
+                AudioBus bus = AudioBus::Voice;
+                if (opts) {
+                    for (auto& [k, v] : *opts) {
+                        const std::string key = k.is<std::string>() ? k.as<std::string>() : std::string("?");
+                        if (key != "volume" && key != "bus") throw std::runtime_error("speak: unknown key '" + key + "'");
+                    }
+                    volume = opts->get<sol::optional<float>>("volume").value_or(1.0f);
+                    if (auto b = opts->get<sol::optional<std::string>>("bus")) bus = LuaAudioBus(*b);
+                }
+                auto& ls = l.E.Get<LipSyncComponent>();
+                ls.Cues = LipCuesFor(sound, ls.Auto);
+                ls.Sound = sound;
+                ls.Time = 0.0f;
+                ls.Own = true;
+                if (Audio) Audio->PlayAt(sound, glm::vec3(l.E.Owner->GetWorldMatrix(l.E.Handle)[3]), volume, 1.0f, bus);
+                return ls.Cues && !ls.Cues->empty() ? ls.Cues->back().End : 0.0f;
+            },
+            // play_cues(cues | "path.lipsync.json"): move the mouth by cues without a sound
+            "play_cues", [this, cuesFromLua](const LipSyncRef& l, sol::object cues) {
+                auto& ls = l.E.Get<LipSyncComponent>();
+                if (cues.is<sol::table>()) ls.Cues = cuesFromLua(cues.as<sol::table>());
+                else if (cues.is<std::string>()) {
+                    const std::string path = cues.as<std::string>();
+                    std::ifstream in(std::filesystem::u8path(AssetDir + path), std::ios::binary);
+                    if (!in) throw std::runtime_error("play_cues: can't read '" + path + "'");
+                    const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+                    auto c = std::make_shared<std::vector<LipSyncCue>>();
+                    std::string error;
+                    if (!LipSync::ParseCues(text, *c, &error)) throw std::runtime_error("play_cues: " + path + ": " + error);
+                    ls.Cues = c;
+                }
+                else throw std::runtime_error("play_cues: a cue list or a .lipsync.json path");
+                ls.Sound.clear();
+                ls.Time = 0.0f;
+                ls.Own = true;
+                return ls.Cues->empty() ? 0.0f : ls.Cues->back().End;
+            },
+            "stop", [](const LipSyncRef& l) { auto& ls = l.E.Get<LipSyncComponent>(); ls.Own = false; ls.Cues.reset(); ls.Sound.clear(); });
+        {
+            sol::table ls = lua.create_named_table("lipsync");
+            // cues(sound [, analyze = true]): its .lipsync.json, else (analyze) cues from the sound itself; nil when none
+            ls.set_function("cues", [this, cuesToLua](const std::string& sound, sol::optional<bool> analyze) {
+                return cuesToLua(LipCuesFor(sound, analyze.value_or(true)));
+            });
+            // analyze(sound): cues from the sound itself, even when it has a .lipsync.json
+            ls.set_function("analyze", [this, cuesToLua](const std::string& sound) { return cuesToLua(LipCuesFor(sound, true, false)); });
+            // the viseme at a time in a cue list ("X" outside them)
+            ls.set_function("viseme_at", [cuesFromLua](sol::table cues, float t) { return std::string(1, LipSync::VisemeAt(*cuesFromLua(cues), t)); });
+            ls.set_function("visemes", [this]() {
+                sol::table t = Lua->create_table();
+                for (int i = 0; LipSync::kVisemes[i]; i++) t[i + 1] = std::string(1, LipSync::kVisemes[i]);
+                return t;
+            });
+            // the default shapes of a viseme: { "open|jawOpen|...": weight } (alternatives: the first a model has is used)
+            ls.set_function("default_shapes", [this](const std::string& viseme) {
+                if (viseme.size() != 1 || !LipSync::IsViseme(viseme[0])) throw std::runtime_error("default_shapes: unknown viseme '" + viseme + "'");
+                sol::table t = Lua->create_table();
+                for (const auto& [names, w] : LipSync::DefaultShapes(viseme[0])) t[names] = w;
+                return t;
+            });
+        }
         lua.new_usertype<ReverbZoneRef>("ReverbZone", sol::no_constructor,
             "size", sol::property(
                 [](const ReverbZoneRef& z) { return z.E.Get<ReverbZoneComponent>().Size; },
@@ -8689,6 +8930,7 @@ namespace Engine {
         m.UpdateBehaviors(scene, dt);   // after on_update (scripts set the blackboard), before sequences
         m.UpdateDoors(dt);              // door links: open when asked (after the walkers asked), close when unused
         m.UpdateSequences(scene, dt);   // after on_update: a cutscene wins over scripts moving the same things
+        m.UpdateLipSync(scene, dt);     // after sequences (which may start sounds)
         m.UpdateQuests(dt);         // play time, check objectives (their events go out with the rest)
         if (m.Audio)                // music_started / music_bar / music_ended (seen by the audio engine's last update)
             for (const MusicEvent& me : m.Audio->TakeMusicEvents()) {
@@ -8861,6 +9103,7 @@ namespace Engine {
         for (auto it = m.BehaviorOverrides.begin(); it != m.BehaviorOverrides.end();)   // inline trees last one Play
             it = it->first.rfind("inline:", 0) == 0 ? m.BehaviorOverrides.erase(it) : std::next(it);
         m.Sequences.Clear();        // the scene is about to be restored
+        m.LipCues.clear();
         m.Recorders.clear();
         m.InlineQuests.clear();     // quest.define lasts one Play
         m.QuestCode.clear();
@@ -9518,5 +9761,82 @@ namespace Engine {
         m.AccessRevision++;
         m.UIC.SetReduceMotion(s.ReduceMotion);
         if (notify && m.Lua) EmitEvent("accessibility_changed", AccessibilityToJson(s, true));
+    }
+}
+
+// ---- lip sync
+namespace Engine {
+
+    std::shared_ptr<const std::vector<LipSyncCue>> ScriptEngine::Impl::LipCuesFor(const std::string& clip, bool analyze, bool fileFirst) {
+        if (clip.empty()) return nullptr;
+        if (fileFirst) {
+            const std::string key = "f:" + clip;
+            auto it = LipCues.find(key);
+            if (it == LipCues.end()) {
+                std::shared_ptr<std::vector<LipSyncCue>> cues;
+                std::ifstream in(std::filesystem::u8path(AssetDir + LipSync::CuePath(clip)), std::ios::binary);
+                if (in) {
+                    const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+                    cues = std::make_shared<std::vector<LipSyncCue>>();
+                    std::string error;
+                    if (!LipSync::ParseCues(text, *cues, &error)) {
+                        ENGINE_WARN("Lip sync: {}: {}", LipSync::CuePath(clip), error);
+                        cues.reset();
+                    }
+                }
+                it = LipCues.emplace(key, cues).first;
+            }
+            if (it->second || !analyze) return it->second;
+        }
+        if (!analyze) return nullptr;
+        const std::string key = "a:" + clip;
+        auto it = LipCues.find(key);
+        if (it == LipCues.end()) {
+            std::shared_ptr<std::vector<LipSyncCue>> cues;
+            std::vector<float> mono;
+            constexpr uint32_t kRate = 16000;
+            if (Audio && Audio->DecodeMono(clip, kRate, mono)) cues = std::make_shared<std::vector<LipSyncCue>>(LipSync::Analyze(mono, kRate));
+            else ENGINE_WARN("Lip sync: can't read '{}' to analyse it", clip);
+            it = LipCues.emplace(key, cues).first;
+        }
+        return it->second;
+    }
+
+    void ScriptEngine::Impl::UpdateLipSync(Scene& scene, float dt) {
+        auto& reg = scene.Registry();
+        static thread_local std::vector<float> target;
+        for (auto [e, ls, mr] : reg.view<LipSyncComponent, MeshRendererComponent>().each()) {
+            const Model* model = dynamic_cast<const Model*>(mr.Geometry.get());
+            const uint32_t n = model ? model->MorphCount() : 0;
+            if (n == 0) { ls.Weights.clear(); ls.Viseme = 'X'; continue; }
+            char vis = 'X';
+            if (ls.Own) {                                    // a line started by script: its own clock
+                ls.Time += dt;
+                const float end = ls.Cues && !ls.Cues->empty() ? ls.Cues->back().End : 0.0f;
+                if (ls.Time < end) vis = LipSync::VisemeAt(*ls.Cues, ls.Time);
+                else ls.Own = false;
+            }
+            else {                                           // the Audio Source of this entity or of the one named
+                entt::entity src = e;
+                if (!ls.Source.empty()) {
+                    src = entt::null;
+                    for (auto [o, tag] : reg.view<TagComponent>().each()) if (tag.Tag == ls.Source) { src = o; break; }
+                }
+                float t = 0.0f;
+                if (src != entt::null && Audio && reg.all_of<AudioSourceComponent>(src) && Audio->SourceTime(src, t)) {
+                    const std::string& clip = reg.get<AudioSourceComponent>(src).Clip;
+                    if (ls.Sound != clip || !ls.Cues) { ls.Sound = clip; ls.Cues = LipCuesFor(clip, ls.Auto); }
+                    ls.Time = t;
+                    if (ls.Cues) vis = LipSync::VisemeAt(*ls.Cues, t);
+                }
+            }
+            ls.Viseme = vis;
+            target.assign(n, 0.0f);
+            for (const auto& [names, w] : LipShapesOf(ls, vis))
+                if (const int i = LipShapeTarget(*model, names); i >= 0) target[i] += w;
+            if (ls.Weights.size() != n) ls.Weights.assign(n, 0.0f);
+            const float k = ls.Smoothing > 0.0f ? 1.0f - std::exp(-dt / ls.Smoothing) : 1.0f;
+            for (uint32_t i = 0; i < n; i++) ls.Weights[i] += (target[i] - ls.Weights[i]) * k;
+        }
     }
 }

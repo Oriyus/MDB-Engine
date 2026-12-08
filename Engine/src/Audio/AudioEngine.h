@@ -134,6 +134,11 @@ namespace Engine {
         void PlaySource(entt::entity e);        // (re)start from the beginning
         void StopSource(entt::entity e);
         bool IsSourcePlaying(entt::entity e) const;
+        // Lip sync: how far an entity's source is into its clip (seconds; false when it isn't playing)
+        bool SourceTime(entt::entity e, float& seconds) const;
+        // A clip's samples, mixed to mono at `rate` Hz (the player's language first, as Play does). Works without an audio
+        // device. False when it can't be read.
+        bool DecodeMono(const std::string& clip, uint32_t rate, std::vector<float>& out) const;
 
         void StopAll(bool music = true);        // every one-shot and source (call on Stop); music = the music too
         // Freeze / resume everything but the UI bus (game pause). The music clock stands still meanwhile: beats, bars, fades
