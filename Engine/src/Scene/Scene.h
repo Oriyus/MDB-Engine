@@ -8,6 +8,7 @@
 #include "Scene/Fog.h"
 #include "Scene/Sky.h"
 #include "Renderer/Lightmap.h"
+#include "Navigation/NavMesh.h"
 #include <algorithm>
 #include <cstdint>
 #include <functional>
@@ -235,6 +236,9 @@ namespace Engine {
             int   PageSize = 1024;         // texels a side of each page
             bool operator==(const LightmapSettings&) const = default;
         } Lightmap;
+        // The navigation mesh's bake settings ("navMesh" settings section, only what differs from the defaults): the lazy bake
+        // of navmesh.* and move_to { navmesh } (GameSession::Start hands them to the scripts)
+        NavMeshSettings NavMeshConfig;
         // The level's music (AudioEngine's music player; GameSession::Start plays it, on the next bar, so a level change
         // with the same track keeps it going). Track = Assets path of a music file (Music/x.json) or a sound; "" = none
         // (whatever plays keeps playing). Settings section "music", written when Track is set.

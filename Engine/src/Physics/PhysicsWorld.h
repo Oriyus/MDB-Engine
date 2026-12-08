@@ -219,6 +219,11 @@ namespace Engine {
         // Boxes (world min, max) where level geometry changed since the last call: a static body added, removed or moved, a
         // NavObstacle body moving (its old and new box). Appended to out; GameSession re-bakes the navigation grid there.
         void TakeNavChanges(std::vector<std::pair<glm::vec3, glm::vec3>>& out);
+        // The triangles of the level inside a world box (as the navigation bake sees it: static bodies and NavObstacle
+        // ones, no triggers): every 3 points one triangle, counter-clockwise seen from its front (outward normal =
+        // (b - a) x (c - a)). Convex shapes give their whole surface, meshes and height fields the triangles touching the box.
+        // Safe from several threads at once (read-only queries). Appended to out; returns how many triangles were added.
+        size_t CollectNavTriangles(const glm::vec3& boxMin, const glm::vec3& boxMax, std::vector<glm::vec3>& out) const;
 
     private:
         struct Impl;                          // keeps Jolt's heavy headers out of everything else

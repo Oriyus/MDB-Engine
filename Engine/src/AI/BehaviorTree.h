@@ -25,7 +25,8 @@ namespace Engine {
     //   leaves      condition ("code"), action ("call" = a function of the entity's script: fn(self, bb, mem, dt) returning
     //               "running" / "success" / "failure" / true / false / nil = success; else "code" = Lua statements, success),
     //               wait ("seconds" + up to "random" more), move_to ("target", "speed", "radius", "animParam", "avoidUnits" (extra cost of cells other units stand on, 0 = off),
-    //               "wait" (seconds to wait at a closed door link, default 10; 0 = never path through closed doors)), look_at
+    //               "wait" (seconds to wait at a closed door link, default 10; 0 = never path through closed doors), "navmesh"
+    //               (true: paths over the navigation mesh, not the grid)), look_at
     //               ("target", "speed" degrees / s), play_state ("key" = state path, "layer", "blend"), set_param ("key" =
     //               animator parameter, "code" = value expression), set ("key" = blackboard key, "code" = value), log ("code" = text)
     //   sub-tree    subtree ("tree" = another tree file): runs that tree's root here, as if its nodes were this tree's
@@ -62,6 +63,7 @@ namespace Engine {
         std::string AnimParam;                  // move_to: an animator parameter given the speed
         float AvoidUnits = 0.0f;                // move_to: extra cost of cells other units stand on (0 = off; re-pathed every 0.5 s)
         float Wait = 10.0f;                     // move_to: seconds to wait at a closed door link (0 = never use closed doors)
+        bool UseNavMesh = false;                // move_to: paths over the navigation mesh (Navigation/NavMesh) instead of the grid
         int Layer = 0;                          // play_state
         float Blend = 0.2f;                     // play_state
         std::string File;                       // subtree: the tree file (Assets path)

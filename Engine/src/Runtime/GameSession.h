@@ -15,6 +15,7 @@ namespace Engine {
     class AudioEngine;
     class PrefabLibrary;
     class NavGrid;
+    class NavMesh;
     class FogOfWar;
     class LevelStreamer;
     struct LoadingScreen;
@@ -126,6 +127,7 @@ namespace Engine {
         ScriptEngine& Scripts();
         PrefabLibrary& Prefabs();
         NavGrid& Navigation();             // baked on first use by a script (nav.*), cleared on Start and Stop
+        NavMesh& NavigationMesh();         // the navigation mesh (Navigation/NavMesh): navmesh.* in Lua, baked on first use, cleared on Start and Stop
         LevelStreamer& Streams();          // level streaming (Runtime/LevelStreaming): stream.* in Lua
 
         // ---- the loading screen (project.json "loadingScreen"; drawn by the app with Runtime/GameUI DrawLoadingScreen)
@@ -154,7 +156,7 @@ namespace Engine {
         ThumbnailSource m_Thumbnail;
         nlohmann::json CaptureLevel(const std::vector<uint64_t>& exclude, nlohmann::json* game);
         bool EnterLevel(const nlohmann::json& enter, SceneSettings& settings);
-        void UpdateNavigation(float dt);   // re-bakes the grid where level geometry changed (NavSettings::AutoRebake)
+        void UpdateNavigation(float dt);   // re-bakes the grid and the navigation mesh where level geometry changed (AutoRebake)
         void StepFrame(float dt, bool singleStep);   // one frame of the game (Update without replays)
         void UpdateFreeCamera(float dt);
         std::unique_ptr<ReplayRun> m_Replay;
@@ -181,6 +183,7 @@ namespace Engine {
         Scene& m_Scene;
         std::unique_ptr<PhysicsWorld> m_Physics;
         std::unique_ptr<NavGrid> m_Nav;
+        std::unique_ptr<NavMesh> m_NavMesh;
         std::unique_ptr<FogOfWar> m_Fog;
         std::unique_ptr<AudioEngine> m_Audio;          // before the script engine: it holds pointers to these
         std::unique_ptr<PrefabLibrary> m_Prefabs;
@@ -192,6 +195,8 @@ namespace Engine {
         int m_LoadEntered = 0;                         // ApplyPending entered a level: 1 a change or restart, 2 a save
         std::vector<std::pair<glm::vec3, glm::vec3>> m_NavPending;   // changed boxes not re-baked yet
         float m_NavTimer = 1.0e9f;                                  // seconds since the last automatic re-bake
+        std::vector<std::pair<glm::vec3, glm::vec3>> m_MeshPending; // the same for the navigation mesh
+        float m_MeshTimer = 1.0e9f;
         bool m_Running = false;
     };
 

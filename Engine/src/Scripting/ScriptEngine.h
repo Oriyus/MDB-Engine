@@ -20,6 +20,8 @@ namespace Engine {
     class AudioEngine;
     class PrefabLibrary;
     class NavGrid;
+    class NavMesh;
+    struct NavMeshSettings;
     class FogOfWar;
     class InputMap;
     class QuestLog;
@@ -506,6 +508,23 @@ namespace Engine {
     //   nav.cover(at, from) -> "none"|"half"|"full", 0|1|2   an obstacle next to `at` towards `from`: blocks waist height
     //       (half) or head height too (full)
     //   nav.visible_cells(from, range [, { eye, target }]) -> { { cell, position }... }   what `from` can see within range
+    //   ---- navmesh: a navigation mesh (Navigation/NavMesh.h, Recast + Detour) beside the grid, for large and many-storied
+    //   levels: polygons over every walkable surface, baked in tiles from the same static / NavObstacle bodies on first use
+    //   (Scene Settings > Navigation Mesh gives the lazy bake's settings); tiles where the level changes are rebuilt.
+    //   navmesh.bake([{ cell_size=0.2, cell_height=0.1, agent_radius=0.3, agent_height=1.8, max_climb=0.4, max_slope=45,
+    //       tile_size=48 (cells), min_region=1 (m^2), merge_region=8, max_edge_length=12, max_edge_error=1.3,
+    //       detail_distance=1.2, detail_error=0.1, min, max (bounds; default all static bodies), auto_rebake=true,
+    //       rebake_interval=0.2 }]) -> polygon count (0: nothing walkable). An unknown key is an error.
+    //   navmesh.baked(), navmesh.clear(), navmesh.settings() -> the keys above
+    //   navmesh.info() -> { tiles, polygons, triangles, bake_ms, rebake_ms, rebakes, tiles_built, min, max }
+    //   navmesh.find_path(from, to [, { closest=true, max_cost, links=true, closed_links=false, closed_cost=2 }]) -> nil
+    //       or { points = { vec3... }, cost (metres; links count their cost), costs, complete, links = { ... } } (links as
+    //       nav.find_path's). Points are on the mesh (the floor under from / to).
+    //   navmesh.nearest(pos [, radius=2]) -> vec3 on the mesh or nil
+    //   navmesh.raycast(a, b) -> clear, hit, normal   walking straight along the mesh: where an edge stops it
+    //   navmesh.random_point([center, radius]) -> vec3 or nil (within radius of center, reachable from it)
+    //   navmesh.rebake(min, max) -> ok, navmesh.links() -> as nav.links() plus connected (both ends on the mesh)
+    //   Behaviour trees: move_to with "navmesh": true walks navmesh paths (unit avoidance there is the grid's only).
     //   ---- fog: fog of war on the nav grid's columns (black = never seen, dimmed = explored, clear = visible now)
     //   fog.enable([{ hidden_color, explored_color, explored_alpha = 0.6, fade = 4 }]) -> ok, fog.disable(), fog.enabled()
     //   fog.reveal(pos, radius [, eye = 1.6])   call every frame for each viewer: columns within radius it has line of
@@ -544,6 +563,8 @@ namespace Engine {
         void SetResources(const ResourceRegistry& resources);
         void SetPrefabs(PrefabLibrary* prefabs);   // for scene.spawn_prefab
         void SetNavigation(NavGrid* nav);          // for nav.*
+        void SetNavMesh(NavMesh* mesh);      // for navmesh.*
+        void SetNavMeshSettings(const NavMeshSettings& s);   // the lazy bake (the scene's Navigation Mesh settings)
         void SetFog(FogOfWar* fog);                // for fog.*
         void SetStreams(class LevelStreamer* streams);   // for stream.*
         // on_load data for scripts that start later (a stream brought back from memory): uid -> data, used once each

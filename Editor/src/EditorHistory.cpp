@@ -110,7 +110,7 @@ static std::string SettingsLabel(const std::string& before, const std::string& a
     static const std::pair<const char*, const char*> kNames[] = {
         { "environment", "Environment" }, { "post", "Post Processing" }, { "shadows", "Shadows" }, { "ao", "Ambient Occlusion" },
         { "bloom", "Bloom" }, { "volumetricFog", "Volumetric Fog" }, { "physics", "Gravity" }, { "wind", "Wind" },
-        { "lod", "Levels of Detail" }, { "sky", "Sky" }, { "map", "Minimap" }, { "lightmaps", "Baked Lighting" },
+        { "lod", "Levels of Detail" }, { "sky", "Sky" }, { "map", "Minimap" }, { "lightmaps", "Baked Lighting" }, { "navMesh", "Navigation Mesh" },
         { "music", "Music" }, { "ssr", "Screen-Space Reflections" }, { "cameraEffects", "Camera Effects" } };
     std::string out;
     std::set<std::string> keys;

@@ -529,6 +529,8 @@ public:
             }
             m_ShowBuildGame = true;
         }
+        // MDB_GAME_CAMERA=0: Play shows the editor camera (Play > Play Through Game Camera off), so overlays show in captures
+        if (EnvVar("MDB_GAME_CAMERA") == "0") m_PlayThroughGameCamera = false;
         // Test hooks for the viewport: MDB_VIEW_MODE=wireframe|xray|solid|textured|rendered, MDB_SELECT=<entity name>
         if (auto vm = EnvVar("MDB_VIEW_MODE"); !vm.empty()) {
             if (vm == "wireframe" || vm == "xray") m_ViewMode = ViewMode::Wireframe;
@@ -3214,6 +3216,60 @@ public:
         }
     }
 
+    // The baked navigation mesh (Play only, like the grid): its polygons' surface in teal, walls and ledges (outer edges)
+    // brighter, nav links as arcs (cyan when both ends found the mesh, red when not, orange while a door is closed).
+    // The geometry is copied out again only when the mesh changes (NavMesh::BakeCount).
+    void DrawNavMesh(const ImVec2& origin, const ImVec2& size) {
+        using namespace Engine;
+        const NavMesh& mesh = m_Session->NavigationMesh();
+        if (!mesh.IsBaked()) return;
+        if (m_NavMeshDrawn != mesh.BakeCount()) {
+            m_NavMeshDrawn = mesh.BakeCount();
+            mesh.DebugGeometry(m_NavMeshTris, m_NavMeshEdges);
+        }
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        const glm::mat4 vp = ViewCamera().GetViewProjection();
+        auto project = [&](const glm::vec3& w, ImVec2& out) {
+            glm::vec4 c = vp * glm::vec4(w, 1.0f);
+            if (c.w <= 0.01f) return false;
+            out = ImVec2(origin.x + (c.x / c.w * 0.5f + 0.5f) * size.x,
+                origin.y + (1.0f - (c.y / c.w * 0.5f + 0.5f)) * size.y);
+            return true;
+        };
+        const glm::vec3 lift(0.0f, 0.04f, 0.0f);
+        if (m_NavMeshTris.size() <= 3 * 300000)
+            for (size_t i = 0; i + 2 < m_NavMeshTris.size(); i += 3) {
+                ImVec2 a, b, c;
+                if (project(m_NavMeshTris[i] + lift, a) && project(m_NavMeshTris[i + 1] + lift, b) && project(m_NavMeshTris[i + 2] + lift, c))
+                    dl->AddTriangleFilled(a, b, c, IM_COL32(60, 200, 210, 60));
+            }
+        for (size_t i = 0; i + 1 < m_NavMeshEdges.size(); i += 2) {
+            ImVec2 a, b;
+            if (project(m_NavMeshEdges[i] + lift, a) && project(m_NavMeshEdges[i + 1] + lift, b))
+                dl->AddLine(a, b, IM_COL32(120, 240, 250, 170), 1.5f);
+        }
+        const auto& links = mesh.Links();
+        for (size_t k = 0; k < links.size(); k++) {
+            const NavLinkDef& l = links[k];
+            const ImU32 col = !mesh.LinkConnected((int)k) ? IM_COL32(255, 80, 70, 200)
+                : !l.Open ? IM_COL32(255, 160, 60, 220) : IM_COL32(90, 230, 255, 220);
+            ImVec2 prev;
+            bool hasPrev = false;
+            const float arc = 0.25f * glm::length(l.B - l.A);
+            for (int s = 0; s <= 12; s++) {
+                const float t = s / 12.0f;
+                ImVec2 p;
+                if (!project(glm::mix(l.A, l.B, t) + glm::vec3(0.0f, 4.0f * t * (1.0f - t) * arc, 0.0f), p)) { hasPrev = false; continue; }
+                if (hasPrev) dl->AddLine(prev, p, col, 2.0f);
+                prev = p;
+                hasPrev = true;
+            }
+            ImVec2 a, b;
+            if (project(l.A, a)) dl->AddCircleFilled(a, 3.5f, col);
+            if (project(l.B, b)) dl->AddCircleFilled(b, 3.5f, col);
+        }
+    }
+
     // Collision geometry for the overlay, fetched once per geometry (the copy was made every frame before)
     struct CollisionWire {
         std::weak_ptr<Engine::Renderable> Source;
@@ -4497,6 +4553,41 @@ private:
             if (ImGui::Button("Reset")) c = Engine::Scene::CameraEffectSettings{};
             ImGui::PopID();
         }
+        if (ImGui::CollapsingHeader("Navigation Mesh")) {
+            ImGui::PushID("navmesh");
+            auto& n = m_Scene.NavMeshConfig;
+            ImGui::TextWrapped("How the navigation mesh (navmesh.*, move_to with Navigation mesh) is baked from the level's "
+                "static bodies when first used in Play. Viewport > View > Navigation Mesh shows it while playing.");
+            ImGui::DragFloat("Agent radius", &n.AgentRadius, 0.01f, 0.0f, 5.0f, "%.2f m");
+            ImGui::SetItemTooltip("Walls are kept this far from the mesh's edge");
+            ImGui::DragFloat("Agent height", &n.AgentHeight, 0.01f, 0.1f, 10.0f, "%.2f m");
+            ImGui::SetItemTooltip("Free space needed above a walkable surface");
+            ImGui::DragFloat("Max climb", &n.MaxClimb, 0.01f, 0.0f, 3.0f, "%.2f m");
+            ImGui::SetItemTooltip("The highest step walked up (stairs, kerbs)");
+            ImGui::SliderFloat("Max slope", &n.MaxSlope, 0.0f, 89.0f, "%.0f deg");
+            ImGui::DragFloat("Cell size", &n.CellSize, 0.005f, 0.02f, 2.0f, "%.3f m");
+            ImGui::SetItemTooltip("Voxel size across: smaller fits walls more tightly but bakes slower (about radius / 2)");
+            ImGui::DragFloat("Cell height", &n.CellHeight, 0.005f, 0.01f, 1.0f, "%.3f m");
+            ImGui::SliderInt("Tile size", &n.TileSize, 16, 256, "%d cells");
+            ImGui::SetItemTooltip("Changes rebuild whole tiles: smaller tiles re-bake faster, larger ones bake a little faster");
+            ImGui::DragFloat("Smallest island", &n.MinRegion, 0.1f, 0.0f, 100.0f, "%.1f m2");
+            ImGui::SetItemTooltip("Smaller walkable patches are dropped (table tops, crate lids)");
+            ImGui::DragFloat("Height detail", &n.DetailDistance, 0.05f, 0.0f, 10.0f, n.DetailDistance > 0.0f ? "%.2f m" : "corners only");
+            ImGui::SetItemTooltip("Spacing of the height samples that make the mesh follow uneven ground");
+            ImGui::Checkbox("Re-bake where the level changes", &n.AutoRebake);
+            ImGui::SetItemTooltip("Static bodies added, removed or moved, Nav obstacle bodies moving: their tiles are rebuilt");
+            if (ImGui::Button("Reset")) n = Engine::NavMeshSettings{};
+            if (m_PlayState != PlayState::Edit) {
+                const Engine::NavMesh& mesh = m_Session->NavigationMesh();
+                if (mesh.IsBaked()) {
+                    ImGui::TextDisabled("Baked: %d tiles, %d polygons, %.0f ms (%u re-bakes)", mesh.TileCount(), mesh.PolygonCount(),
+                        mesh.LastBakeMs(), mesh.RebakeCount());
+                    if (ImGui::Button("Bake again")) m_Session->NavigationMesh().Bake(m_Session->Physics(), n);
+                }
+                else if (ImGui::Button("Bake now")) m_Session->NavigationMesh().Bake(m_Session->Physics(), n);
+            }
+            ImGui::PopID();
+        }
         if (ImGui::CollapsingHeader("Baked Lighting")) {
             auto& l = m_Scene.Lightmap;
             auto& b = m_Scene.LightmapBake;
@@ -4844,6 +4935,7 @@ private:
         m_Scene.Sky = Engine::SkySettings{};
         m_Scene.Map = Engine::Scene::MapSettings{};
         m_Scene.Music = Engine::Scene::MusicSettings{};
+        m_Scene.NavMeshConfig = Engine::NavMeshSettings{};
         {
             Entity e = m_Scene.CreateEntity("Floor");
             e.Get<TransformComponent>().Position = glm::vec3(0.0f, -1.0f, 0.0f);
@@ -7145,6 +7237,7 @@ private:
                 ImGui::MenuItem("Grass Blockers", nullptr, &m_ShowGrassBlockers);
                 ImGui::SetItemTooltip("Arrows for suns and lightbulbs for point lights (editor only, never rendered)");
                 ImGui::MenuItem("Navigation Grid", nullptr, &m_ShowNavGrid);
+                ImGui::MenuItem("Navigation Mesh", nullptr, &m_ShowNavMesh);
                 ImGui::MenuItem("Fog of War", nullptr, &m_Renderer->ShowFog);   // off: see through the fog while play-testing
                 ImGui::MenuItem("Selection Outline", nullptr, &m_ShowOutline);
                 ImGui::EndMenu();
@@ -7287,6 +7380,7 @@ private:
         if (!m_ViewingGame) DrawNavLinks(origin, size);
         if (!m_ViewingGame) DrawDecalBoxes(origin, size);
         if (!m_ViewingGame && m_ShowNavGrid && m_PlayState != PlayState::Edit) DrawNavGrid(origin, size);
+        if (!m_ViewingGame && m_ShowNavMesh && m_PlayState != PlayState::Edit) DrawNavMesh(origin, size);
         if (m_PlayState != PlayState::Edit)   // kept while paused: the scripts did not run again
         {
             DrawScriptUI(ImGui::GetWindowDrawList(), m_GameFonts, m_Session->Scripts().UIItems(), origin, size, &m_UITextures);
@@ -9857,6 +9951,9 @@ private:
     std::unordered_map<const Engine::Renderable*, CollisionWire> m_CollisionWires;
     std::vector<glm::vec3> m_WireScratch;
     bool  m_ShowNavGrid = true;      // the navigation grid, once a script baked it (Play)
+    bool  m_ShowNavMesh = true;      // the navigation mesh, once baked (Play)
+    uint32_t m_NavMeshDrawn = ~0u;   // NavMesh::BakeCount of the copy below
+    std::vector<glm::vec3> m_NavMeshTris, m_NavMeshEdges;
     // Viewport shading (keys 1-4) and the selection outline; looking through the game camera always renders
     using ViewMode = Engine::SceneRenderer::ViewMode;
     ViewMode m_ViewMode = ViewMode::Rendered;

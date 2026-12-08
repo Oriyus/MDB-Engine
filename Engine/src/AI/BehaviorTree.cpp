@@ -148,6 +148,7 @@ namespace Engine {
             n.AnimParam = jn.value("animParam", std::string());
             if (auto a = jn.find("avoidUnits"); a != jn.end()) n.AvoidUnits = a->is_boolean() ? (a->get<bool>() ? 4.0f : 0.0f) : std::max(0.0f, a->is_number() ? a->get<float>() : 0.0f);
             n.Wait = std::max(0.0f, jn.value("wait", 10.0f));
+            n.UseNavMesh = jn.value("navmesh", false);
             n.Layer = std::max(0, jn.value("layer", 0));
             n.Blend = std::max(0.0f, jn.value("blend", 0.2f));
             n.File = jn.value("tree", std::string());
@@ -178,6 +179,7 @@ namespace Engine {
                 if (!n.AnimParam.empty()) j["animParam"] = n.AnimParam;
                 if (n.AvoidUnits > 0.0f) j["avoidUnits"] = n.AvoidUnits;
                 if (n.Wait != 10.0f) j["wait"] = n.Wait;
+                if (n.UseNavMesh) j["navmesh"] = true;
                 break;
             case BTKind::LookAt: j["target"] = n.Target; j["speed"] = n.Speed; break;
             case BTKind::Subtree: j["tree"] = n.File; break;

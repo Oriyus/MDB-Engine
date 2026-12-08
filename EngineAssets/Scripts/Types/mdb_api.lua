@@ -2239,6 +2239,66 @@ function input.can_rumble() end
 ---@param t? table
 function input.simulate_gamepad(t) end
 
+-- ---------------------------------------------------------------- navmesh
+
+---@class mdb.navmesh
+navmesh = {}
+
+--- navmesh.bake([{ cell_size=0.2, cell_height=0.1, agent_radius=0.3, agent_height=1.8, max_climb=0.4, max_slope=45,
+--- tile_size=48 (cells), min_region=1 (m^2), merge_region=8, max_edge_length=12, max_edge_error=1.3,
+--- detail_distance=1.2, detail_error=0.1, min, max (bounds; default all static bodies), auto_rebake=true,
+--- rebake_interval=0.2 }]) -> polygon count (0: nothing walkable). An unknown key is an error.
+---@param opts? table
+function navmesh.bake(opts) end
+
+--- navmesh.baked(), navmesh.clear(), navmesh.settings() -> the keys above
+function navmesh.baked() end
+
+--- stays empty until navmesh.bake
+--- navmesh.baked(), navmesh.clear(), navmesh.settings() -> the keys above
+function navmesh.clear() end
+
+--- navmesh.baked(), navmesh.clear(), navmesh.settings() -> the keys above
+function navmesh.settings() end
+
+--- navmesh.info() -> { tiles, polygons, triangles, bake_ms, rebake_ms, rebakes, tiles_built, min, max }
+function navmesh.info() end
+
+--- navmesh.find_path(from, to [, { closest=true, max_cost, links=true, closed_links=false, closed_cost=2 }]) -> nil
+--- or { points = { vec3... }, cost (metres; links count their cost), costs, complete, links = { ... } } (links as
+--- nav.find_path's). Points are on the mesh (the floor under from / to).
+---@param from vec3
+---@param to vec3
+---@param opts? table
+---@return any
+function navmesh.find_path(from, to, opts) end
+
+--- navmesh.nearest(pos [, radius=2]) -> vec3 on the mesh or nil
+---@param p vec3
+---@param radius? number
+---@return any
+function navmesh.nearest(p, radius) end
+
+--- navmesh.raycast(a, b) -> clear, hit, normal   walking straight along the mesh: where an edge stops it
+---@param a vec3
+---@param b vec3
+---@return boolean, any, any
+function navmesh.raycast(a, b) end
+
+--- navmesh.random_point([center, radius]) -> vec3 or nil (within radius of center, reachable from it)
+---@param center? vec3
+---@param radius? number
+---@return any
+function navmesh.random_point(center, radius) end
+
+--- navmesh.rebake(min, max) -> ok, navmesh.links() -> as nav.links() plus connected (both ends on the mesh)
+---@param mn vec3
+---@param mx vec3
+function navmesh.rebake(mn, mx) end
+
+--- navmesh.rebake(min, max) -> ok, navmesh.links() -> as nav.links() plus connected (both ends on the mesh)
+function navmesh.links() end
+
 -- ---------------------------------------------------------------- decal
 
 ---@class mdb.decal
@@ -2420,6 +2480,7 @@ function nav.is_blocked(cell) end
 --- nav.set_blocked(cell, bool), nav.is_blocked(cell), nav.clear_blocked()   units, closed doors (paths avoid them)
 function nav.clear_blocked() end
 
+--- navmesh.rebake(min, max) -> ok, navmesh.links() -> as nav.links() plus connected (both ends on the mesh)
 function nav.links() end
 
 ---@param e Entity

@@ -14,6 +14,7 @@
 #include "Scripting/ScriptEngine.h"
 #include "Renderer/Camera.h"
 #include "Navigation/NavGrid.h"
+#include "Navigation/NavMesh.h"
 #include "Navigation/FogOfWar.h"
 #include "Core/Log.h"
 #include "Renderer/Thumbnail.h"
@@ -253,6 +254,7 @@ namespace Engine {
         m_Replay = std::make_unique<ReplayRun>();
         m_Physics = std::make_unique<PhysicsWorld>();
         m_Nav = std::make_unique<NavGrid>();
+        m_NavMesh = std::make_unique<NavMesh>();
         m_Fog = std::make_unique<FogOfWar>();
         m_Audio = std::make_unique<AudioEngine>(assetDir);
         m_Prefabs = std::make_unique<PrefabLibrary>(assetDir, resources);
@@ -292,6 +294,7 @@ namespace Engine {
         m_Scripts->SetResources(resources);
         m_Scripts->SetPrefabs(m_Prefabs.get());
         m_Scripts->SetNavigation(m_Nav.get());
+        m_Scripts->SetNavMesh(m_NavMesh.get());
         m_Scripts->SetFog(m_Fog.get());
         m_Scripts->SetHost(this);
         m_Campaign = std::make_unique<Campaign>();
@@ -315,6 +318,9 @@ namespace Engine {
         m_Physics->Reset();
         m_Nav->Clear();                  // the level may have changed: baked again on first use
         m_NavPending.clear();
+        m_NavMesh->Clear();
+        m_MeshPending.clear();
+        m_Scripts->SetNavMeshSettings(m_Scene.NavMeshConfig);   // the lazy bake uses the scene's settings
         *m_Fog = FogOfWar{};             // a script turns fog on again (and loads what was explored)
         m_Scene.Fog = FogOfWarState{};
         m_Scene.ResetParticles();        // emitters start over (the editor preview already ran them)
@@ -365,6 +371,7 @@ namespace Engine {
         m_Audio->StopAll(!m_LevelChanging);   // music carries on into the next level (and restarts)
         m_Scene.ClearStaticBatches();
         m_Nav->Clear();
+        m_NavMesh->Clear();
         *m_Fog = FogOfWar{};
         m_Scene.Fog = FogOfWarState{};
         m_Physics->Reset();
@@ -462,34 +469,59 @@ namespace Engine {
     }
 
     // Level geometry changed (static bodies added, removed or moved; NavObstacle bodies moving): bake those parts of the
-    // grid again. Changes are gathered and done together at most every RebakeInterval seconds (a door swinging open is
-    // a few re-bakes, the last one where it stopped); boxes that touch are merged into one.
-    void GameSession::UpdateNavigation(float dt) {
-        m_Physics->TakeNavChanges(m_NavPending);
-        m_NavTimer += dt;
-        if (!m_Nav->IsBaked() || !m_Nav->Settings().AutoRebake) { m_NavPending.clear(); return; }   // (a bake sees it all)
-        if (m_NavPending.empty() || m_NavTimer < m_Nav->Settings().RebakeInterval) return;
-        const float gap = m_Nav->Settings().CellSize * 2.0f;
-        std::vector<std::pair<glm::vec3, glm::vec3>> merged;
-        for (const auto& b : m_NavPending) {
-            auto box = b;
-            for (bool again = true; again;) {
-                again = false;
-                for (size_t i = 0; i < merged.size(); i++) {
-                    const auto& m = merged[i];
-                    if (box.first.x > m.second.x + gap || m.first.x > box.second.x + gap ||
-                        box.first.z > m.second.z + gap || m.first.z > box.second.z + gap) continue;
-                    box = { glm::min(box.first, m.first), glm::max(box.second, m.second) };
-                    merged.erase(merged.begin() + i);
-                    again = true;
-                    break;
+    // grid and the navigation mesh again. Changes are gathered and done together at most every RebakeInterval seconds (a
+    // door swinging open is a few re-bakes, the last one where it stopped); boxes that touch are merged into one.
+    namespace {
+        void MergeBoxes(std::vector<std::pair<glm::vec3, glm::vec3>>& boxes, float gap) {
+            std::vector<std::pair<glm::vec3, glm::vec3>> merged;
+            for (const auto& b : boxes) {
+                auto box = b;
+                for (bool again = true; again;) {
+                    again = false;
+                    for (size_t i = 0; i < merged.size(); i++) {
+                        const auto& m = merged[i];
+                        if (box.first.x > m.second.x + gap || m.first.x > box.second.x + gap ||
+                            box.first.z > m.second.z + gap || m.first.z > box.second.z + gap) continue;
+                        box = { glm::min(box.first, m.first), glm::max(box.second, m.second) };
+                        merged.erase(merged.begin() + i);
+                        again = true;
+                        break;
+                    }
                 }
+                merged.push_back(box);
             }
-            merged.push_back(box);
+            boxes = std::move(merged);
         }
-        m_NavPending.clear();
-        for (const auto& b : merged) m_Nav->Rebake(*m_Physics, b.first, b.second);
-        m_NavTimer = 0.0f;
+    }
+
+    void GameSession::UpdateNavigation(float dt) {
+        std::vector<std::pair<glm::vec3, glm::vec3>> fresh;
+        m_Physics->TakeNavChanges(fresh);
+        m_NavTimer += dt;
+        m_MeshTimer += dt;
+        // the grid
+        if (!m_Nav->IsBaked() || !m_Nav->Settings().AutoRebake) m_NavPending.clear();   // (a bake sees it all)
+        else {
+            m_NavPending.insert(m_NavPending.end(), fresh.begin(), fresh.end());
+            if (!m_NavPending.empty() && m_NavTimer >= m_Nav->Settings().RebakeInterval) {
+                MergeBoxes(m_NavPending, m_Nav->Settings().CellSize * 2.0f);
+                for (const auto& b : m_NavPending) m_Nav->Rebake(*m_Physics, b.first, b.second);
+                m_NavPending.clear();
+                m_NavTimer = 0.0f;
+            }
+        }
+        // the navigation mesh (whole tiles are rebuilt, so boxes within a tile of each other merge)
+        if (!m_NavMesh->IsBaked() || !m_NavMesh->Settings().AutoRebake) m_MeshPending.clear();
+        else {
+            m_MeshPending.insert(m_MeshPending.end(), fresh.begin(), fresh.end());
+            if (!m_MeshPending.empty() && m_MeshTimer >= m_NavMesh->Settings().RebakeInterval) {
+                const NavMeshSettings& s = m_NavMesh->Settings();
+                MergeBoxes(m_MeshPending, s.CellSize * s.TileSize);
+                for (const auto& b : m_MeshPending) m_NavMesh->Rebake(*m_Physics, b.first, b.second);
+                m_MeshPending.clear();
+                m_MeshTimer = 0.0f;
+            }
+        }
     }
 
     void GameSession::SetPaused(bool paused) { m_Audio->SetPaused(paused); }
@@ -1026,6 +1058,7 @@ namespace Engine {
     ScriptEngine& GameSession::Scripts() { return *m_Scripts; }
     PrefabLibrary& GameSession::Prefabs() { return *m_Prefabs; }
     NavGrid& GameSession::Navigation() { return *m_Nav; }
+    NavMesh& GameSession::NavigationMesh() { return *m_NavMesh; }
     LevelStreamer& GameSession::Streams() { return *m_Streams; }
 
     void GameSession::SetLoadingScreen(const LoadingScreen& screen) { *m_LoadScreen = screen; }

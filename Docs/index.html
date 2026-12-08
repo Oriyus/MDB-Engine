@@ -1177,6 +1177,21 @@ if not accessibility.reduce_motion() then shake_camera(0.3) end</code></pre>
 <p>Baked lazily on first use (3.8 ms Release for the tactics level). Viewport &gt; View &gt; Navigation Grid draws it during Play. See <a href="#script-nav">Scripting › Navigation</a>.</p>
 </section>
 
+<section class="doc" data-group="Engine" id="engine-navmesh">
+<h2>Navigation mesh (NavMesh)</h2>
+<p>A <b>navigation mesh</b> beside the grid, for large and many-storied levels: polygons over every walkable surface, so paths follow the real shape of the ground at any size, up stairs and across floors stacked over each other. It is baked by <a href="https://github.com/recastnavigation/recastnavigation">Recast</a> and searched by Detour (zlib licence), from the same bodies the grid sees (static ones and those marked <b>Nav obstacle</b>), read as triangles straight from the physics shapes: boxes, meshes, terrains. Use the grid for turn-based games (cells, step costs, cover), the mesh for free movement over big or vertical worlds; a level can have both.</p>
+<ul>
+  <li><b>Tiles</b>: the level is baked in square tiles (48 cells of 0.2 m = 9.6 m by default), on several threads. When the level changes during Play (a static body added, removed or moved, a Nav obstacle moving), only the tiles round it are rebuilt, at most every 0.2 s.</li>
+  <li><b>The agent</b>: walls are kept the agent radius away, ledges and low ceilings left out by its height, steps up to the climb height walked, slopes up to the slope limit.</li>
+  <li><b>Paths</b>: A* over the polygons, then straightened. They start and end on the mesh (the floor under the points asked for); an unreachable goal gives the way to the nearest place unless <code>closest = false</code>. Costs are metres.</li>
+  <li><b>Nav links</b> (the Nav Link component, the same ones the grid uses) become connections between polygons: each end snaps to the mesh within 1 m. A link's Cost counts as metres (0 = its length). <b>Doors</b> work as on the grid: a closed door is left out of paths unless <code>closed_links</code>; opening or closing one changes a flag (no re-bake). Moving a link rebuilds the tiles it starts in.</li>
+  <li><b>Behaviour trees</b>: a <code>move_to</code> node with <b>Navigation mesh</b> on (JSON <code>"navmesh": true</code>) walks navmesh paths, crossing links and waiting at doors like the grid version (its <b>Avoid units</b> works on the grid only).</li>
+</ul>
+<p><b>Settings</b>: Scene Settings &gt; Navigation Mesh (saved with the scene, undoable): agent radius / height, max climb, max slope, cell size and height, tile size, smallest island, height detail, re-baking. It is baked the first time a script or a <code>move_to</code> asks, or with Bake now there during Play; <code>navmesh.bake{}</code> bakes with other settings. Viewport &gt; View &gt; Navigation Mesh draws it during Play (polygons teal, walls and ledges brighter; links as arcs, red when an end found no mesh, orange while a door is closed).</p>
+<p>Measured (Debug editor): the village (90 x 90 m, 300 trees) 100 tiles, 423 polygons in 64 ms; the terrain demo (120 m) 169 tiles in 102 ms; re-baking the tiles round a wall 5 ms. See <a href="#script-navmesh">Scripting › Navigation mesh</a>.</p>
+<div class="note">Not yet: unit avoidance and crowds on the mesh (characters avoid each other by themselves: Avoid others), saving baked meshes with the level, area types (water, roads costing more), the web build's bake measured.</div>
+</section>
+
 <section class="doc" data-group="Engine" id="engine-sight">
 <h2>Line of sight &amp; cover</h2>
 <p>Queries against the static level (the same bodies the nav grid is baked from):</p>
@@ -1518,6 +1533,7 @@ crash.hang_seconds(5)   -- the watchdog's limit (until Stop in the editor)</code
 <tr><td><code>nav_test.lua</code></td><td>Navigation grid (22 checks)</td></tr>
 <tr><td><code>nav_link_test.lua</code></td><td>Nav links and unit avoidance: a gap crossed by a jump link, path links reported, both ways / one way, grid cost, the cheaper link, disabled / removed, kept across a re-bake, move_to jumping it; units steered round, blocked, self, explicit lists, characters (28; <code>MDB_SCENE=demo.json</code>)</td></tr>
 <tr><td><code>nav_door_test.lua</code></td><td>Door links and move_to with unit avoidance: closed doors left out of paths unless closed_links, a walker waiting at a closed door until a script opens it, an auto-open door opening and closing itself (events), request_open, a walker whose wait runs out, avoidUnits keeping clear of a unit (20; <code>MDB_SCENE=demo.json</code>)</td></tr>
+<tr><td><code>navmesh_test.lua</code></td><td>The navigation mesh: a bake of its own arena, paths round a wall through its gap keeping the agent radius, nearest and raycasts, stairs to another storey, an island joined by a jump link, closed and opened door links (no re-bake), max_cost, random points, a static body shutting the gap (tiles re-baked) and removed, move_to with navmesh (27; <code>MDB_SCENE=demo.json</code>)</td></tr>
 <tr><td><code>nav_rebake_test.lua</code></td><td>Partial re-bakes: static walls added, moved and removed, a nav-obstacle door raised, a plain kinematic body ignored, blocked marks and far cells kept (17; <code>MDB_SCENE=demo.json</code>)</td></tr>
 <tr><td><code>save_polish_test.lua</code></td><td>Save meta, thumbnails (a <code>file:</code> path, renewed by each save, deleted with it), format version, not outdated, <code>saves.info</code> (12; <code>MDB_SCENE=demo.json</code>, <code>MDB_SAVE_DIR</code>)</td></tr>
 <tr><td><code>save_migration_test.lua</code></td><td>Save migration: data versions, steps run by <code>saves.migrate</code> and on load (game, per-level script data, entity references), a failing step, the <code>save_migrated</code> event, a newer game's save refused, PNG thumbnails (24; <code>MDB_SCENE=demo.json</code>, <code>MDB_SAVE_DIR</code>)</td></tr>
@@ -2906,6 +2922,26 @@ nav.add_unit(crate, 0.6)                                                        
 local occupied = nav.unit_cells{ self = me }</code></pre>
 <p>Other: <code>nav.baked()</code>, <code>nav.cell_size()</code>, <code>nav.nearest(pos [, max_dist [, free]])</code>, <code>nav.cell_position(cell)</code>, <code>nav.is_blocked(cell)</code>, <code>nav.clear_blocked()</code>, <code>nav.remove_unit(e)</code>. A link's settings: <code>e.nav_link</code> (<code>end_point</code> local, <code>to</code> world, read-only <code>from</code>, <code>bidirectional</code>, <code>cost</code>, <code>kind</code>, <code>enabled</code>, <code>door</code>, <code>auto_open</code>, <code>open_delay</code>, <code>hold_open</code>, read-only <code>open</code> and <code>waiting</code>, <code>request_open()</code>), <code>has / remove("nav_link")</code>; unknown keys in <code>add_nav_link</code> are errors. Events <code>nav_link_opened</code> / <code>nav_link_closed</code> { link, auto, kind }.</p>
 <p><b>When the level changes during play</b>, the grid follows by itself: a static body added, removed or moved, or a body marked <b>Nav obstacle</b> (Inspector > Rigid Body, kinematic or dynamic; <code>add_body{ nav_obstacle = true }</code>, read <code>e.body.nav_obstacle</code>) moving, re-bakes only the cells round it (a door's old and new place), at most every 0.2 s while it keeps moving and once more where it stops. Nav obstacles are part of the level for line of sight and cover too. <code>nav.bake{ auto_rebake = false, rebake_interval = 0.5 }</code> changes that; <code>nav.rebake(min, max)</code> bakes a box again by hand; <code>nav.rebake_count()</code> and <code>nav.last_rebake_ms()</code> tell how often and how long (a few columns: about 10 ms in a Debug build, against about 0.5 s for a whole 40 x 40 grid). Cell numbers after a changed column move when it gains or loses cells, so look cells up again (<code>nav.cell_at</code>) rather than keeping them across a change; blocked marks stay where they were.</p>
+</section>
+
+<section class="doc" data-group="Scripting" id="script-navmesh">
+<h2>Navigation mesh</h2>
+<pre><code class="lua">local p = navmesh.find_path(me.position, target)           -- nil when there is no mesh under me
+if p then
+    for i, point in ipairs(p.points) do log(i, point) end    -- on the floor; p.cost and p.costs in metres
+    if not p.complete then log("can't get there: this ends nearest to it") end
+    for _, l in ipairs(p.links) do log("cross", l.kind, "at point", l.index, l.open) end
+end
+local q = navmesh.find_path(a, b, { closest = false, max_cost = 30, links = false })
+local d = navmesh.find_path(a, b, { closed_links = true, closed_cost = 2 })   -- through closed doors (to wait at them)
+
+local spot = navmesh.nearest(pos, 2)                      -- the nearest point on the mesh within 2 m, or nil
+local clear, hit, normal = navmesh.raycast(a, b)          -- walking straight from a to b: where an edge stops it
+local wander = navmesh.random_point(me.position, 10)      -- reachable, within 10 m (no arguments: anywhere)
+
+navmesh.bake{ agent_radius = 0.5, agent_height = 2, max_climb = 0.5, cell_size = 0.25, min = lo, max = hi }
+local i = navmesh.info()   -- tiles, polygons, triangles, bake_ms, rebake_ms, rebakes, tiles_built, min, max</code></pre>
+<p>Other: <code>navmesh.baked()</code>, <code>navmesh.clear()</code> (stays empty until the next <code>navmesh.bake</code>), <code>navmesh.settings()</code>, <code>navmesh.rebake(min, max)</code> (rebuild the tiles of a box by hand), <code>navmesh.links()</code> (as <code>nav.links()</code>, with <code>connected</code> = both ends on the mesh). <code>navmesh.bake</code> keys: <code>cell_size</code>, <code>cell_height</code>, <code>agent_radius</code>, <code>agent_height</code>, <code>max_climb</code>, <code>max_slope</code>, <code>tile_size</code> (cells), <code>min_region</code> (m², smaller islands dropped), <code>merge_region</code>, <code>max_edge_length</code>, <code>max_edge_error</code>, <code>detail_distance</code>, <code>detail_error</code>, <code>min</code> / <code>max</code>, <code>auto_rebake</code>, <code>rebake_interval</code>; an unknown key is an error, and so is an unknown <code>find_path</code> option. In a behaviour tree: <code>{ kind = "move_to", target = "goal", navmesh = true }</code>.</p>
 </section>
 
 <section class="doc" data-group="Scripting" id="script-saves">

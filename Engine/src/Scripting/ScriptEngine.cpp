@@ -24,6 +24,7 @@
 #include "Scene/Particles.h"
 #include "Renderer/GpuParticles.h"
 #include "Navigation/NavGrid.h"
+#include "Navigation/NavMesh.h"
 #include "Navigation/FogOfWar.h"
 #include "Runtime/LevelStreaming.h"
 #include "Scene/EntityJson.h"          // glm <-> json
@@ -283,6 +284,13 @@ namespace Engine {
         nlohmann::json RestoreScripts = nlohmann::json::object();   // uid -> on_load data, during Start
         bool Loading = false;                             // scene.is_loading()
         NavSettings NavConfig;                            // the last nav.bake settings (lazy bakes use them)
+        NavMesh* NavM = nullptr;                             // navmesh.*
+        NavMeshSettings MeshConfig;                       // lazy navmesh bakes (the scene's settings, or the last navmesh.bake)
+        NavMeshSettings SceneMeshConfig;                  // SetNavMeshSettings (Stop goes back to it)
+        bool MeshTried = false;                           // a lazy navmesh bake ran
+        bool EnsureNavMesh();                             // baked (lazily) and its links in step with the scene
+        void GatherNavLinks(std::vector<NavLinkDef>& links, uint64_t& hash);   // the scene's NavLinkComponents
+        void BindNavMesh();                               // navmesh.*
         std::unordered_map<uint32_t, float> NavUnits;     // nav.add_unit: entities counted as units for unit avoidance (radius)
         void SyncNavLinks();                              // the scene's NavLinkComponents into the grid (when they changed)
         // Door links (NavLinkComponent::Door): walkers waiting this frame, auto-opening and closing, open / closed events
@@ -4811,6 +4819,7 @@ namespace Engine {
         lua.create_named_table("Mouse", "Left", Mouse::Left, "Right", Mouse::Right, "Middle", Mouse::Middle);
 
         BindNavigation();                // nav.* and scene.screen_ray / pick
+        BindNavMesh();                   // navmesh.*
 
         // ---- shared: one table every script sees (globals are per entity), for game-wide state
         lua["shared"] = lua.create_table();
@@ -4842,9 +4851,9 @@ namespace Engine {
         return true;
     }
 
-    void ScriptEngine::Impl::SyncNavLinks() {
-        std::vector<NavLinkDef> links;
-        uint64_t h = 1469598103934665603ull;
+    void ScriptEngine::Impl::GatherNavLinks(std::vector<NavLinkDef>& links, uint64_t& h) {
+        links.clear();
+        h = 1469598103934665603ull;
         auto mix = [&](const void* p, size_t n) {
             const uint8_t* b = (const uint8_t*)p;
             for (size_t i = 0; i < n; i++) { h ^= b[i]; h *= 1099511628211ull; }
@@ -4864,7 +4873,28 @@ namespace Engine {
             mix(d.Kind.data(), d.Kind.size());
             links.push_back(std::move(d));
         }
+    }
+
+    void ScriptEngine::Impl::SyncNavLinks() {
+        std::vector<NavLinkDef> links;
+        uint64_t h = 0;
+        GatherNavLinks(links, h);
         if (h != Nav->LinksHash()) Nav->SetLinks(std::move(links), h);
+    }
+
+    bool ScriptEngine::Impl::EnsureNavMesh() {
+        if (!NavM || !Physics) return false;
+        std::vector<NavLinkDef> links;
+        uint64_t h = 0;
+        GatherNavLinks(links, h);
+        if (!NavM->IsBaked()) {
+            if (MeshTried) return false;         // a lazy bake failed already: navmesh.bake() tries again
+            MeshTried = true;
+            NavM->SetLinks(Physics, std::move(links), h);   // (before the bake: the tiles take them in)
+            return NavM->Bake(*Physics, MeshConfig);
+        }
+        if (h != NavM->LinksHash()) NavM->SetLinks(Physics, std::move(links), h);
+        return true;
     }
 
     void ScriptEngine::Impl::DoorWaiting(entt::entity link) {
@@ -4978,6 +5008,149 @@ namespace Engine {
         origin = p;
         dir = glm::normalize(q * glm::vec3((2.0f * x - 1.0f) * t * ViewAspect, (1.0f - 2.0f * y) * t, -1.0f));
         return true;
+    }
+
+    // navmesh.*: the navigation mesh (Navigation/NavMesh), beside the grid's nav.*
+    void ScriptEngine::Impl::BindNavMesh() {
+        sol::state& lua = *Lua;
+        sol::table nm = lua.create_named_table("navmesh");
+        auto nil = [this]() { return sol::make_object(*Lua, sol::lua_nil); };
+        auto settingsTable = [this](const NavMeshSettings& s) {
+            sol::table t = Lua->create_table();
+            t["cell_size"] = s.CellSize; t["cell_height"] = s.CellHeight;
+            t["agent_radius"] = s.AgentRadius; t["agent_height"] = s.AgentHeight;
+            t["max_climb"] = s.MaxClimb; t["max_slope"] = s.MaxSlope; t["tile_size"] = s.TileSize;
+            t["min_region"] = s.MinRegion; t["merge_region"] = s.MergeRegion;
+            t["max_edge_length"] = s.MaxEdgeLength; t["max_edge_error"] = s.MaxEdgeError;
+            t["detail_distance"] = s.DetailDistance; t["detail_error"] = s.DetailError;
+            t["auto_rebake"] = s.AutoRebake; t["rebake_interval"] = s.RebakeInterval;
+            if (!s.AutoBounds) { t["min"] = s.BoundsMin; t["max"] = s.BoundsMax; }
+            return t;
+        };
+        nm.set_function("bake", [this](sol::optional<sol::table> opts) {
+            if (!NavM || !Physics) return 0;
+            NavMeshSettings s = SceneMeshConfig;
+            if (opts) {
+                static const char* kKeys[] = { "cell_size", "cell_height", "agent_radius", "agent_height", "max_climb", "max_slope",
+                    "tile_size", "min_region", "merge_region", "max_edge_length", "max_edge_error", "detail_distance", "detail_error",
+                    "min", "max", "auto_rebake", "rebake_interval" };
+                for (auto& [k, v] : *opts) {
+                    const std::string key = k.is<std::string>() ? k.as<std::string>() : "?";
+                    if (std::find_if(std::begin(kKeys), std::end(kKeys), [&](const char* n) { return key == n; }) == std::end(kKeys))
+                        throw std::runtime_error("navmesh.bake: unknown key '" + key + "'");
+                }
+                const sol::table& t = *opts;
+                auto num = [&](const char* key, float& out) { out = t.get<sol::optional<float>>(key).value_or(out); };
+                num("cell_size", s.CellSize); num("cell_height", s.CellHeight);
+                num("agent_radius", s.AgentRadius); num("agent_height", s.AgentHeight);
+                num("max_climb", s.MaxClimb); num("max_slope", s.MaxSlope);
+                s.TileSize = t.get<sol::optional<int>>("tile_size").value_or(s.TileSize);
+                num("min_region", s.MinRegion); num("merge_region", s.MergeRegion);
+                num("max_edge_length", s.MaxEdgeLength); num("max_edge_error", s.MaxEdgeError);
+                num("detail_distance", s.DetailDistance); num("detail_error", s.DetailError);
+                auto mn = t.get<sol::optional<glm::vec3>>("min");
+                auto mx = t.get<sol::optional<glm::vec3>>("max");
+                if (mn && mx) { s.AutoBounds = false; s.BoundsMin = *mn; s.BoundsMax = *mx; }
+                s.AutoRebake = t.get<sol::optional<bool>>("auto_rebake").value_or(s.AutoRebake);
+                num("rebake_interval", s.RebakeInterval);
+            }
+            MeshConfig = s;
+            MeshTried = true;
+            std::vector<NavLinkDef> links;
+            uint64_t h = 0;
+            GatherNavLinks(links, h);
+            NavM->SetLinks(Physics, std::move(links), h);
+            return NavM->Bake(*Physics, s) ? NavM->PolygonCount() : 0;
+        });
+        nm.set_function("baked", [this]() { return NavM && NavM->IsBaked(); });
+        nm.set_function("clear", [this]() { if (NavM) NavM->Clear(); MeshTried = true; });   // stays empty until navmesh.bake
+        nm.set_function("settings", [this, settingsTable]() {
+            return settingsTable(NavM && NavM->IsBaked() ? NavM->Settings() : MeshConfig);
+        });
+        nm.set_function("info", [this]() {
+            sol::table t = Lua->create_table();
+            if (!EnsureNavMesh()) { t["tiles"] = 0; t["polygons"] = 0; t["triangles"] = 0; return t; }
+            t["tiles"] = NavM->TileCount();
+            t["polygons"] = NavM->PolygonCount();
+            t["triangles"] = NavM->TriangleCount();
+            t["bake_ms"] = NavM->LastBakeMs();
+            t["rebake_ms"] = NavM->LastRebakeMs();
+            t["rebakes"] = (int)NavM->RebakeCount();
+            t["tiles_built"] = NavM->LastTilesBuilt();
+            t["min"] = NavM->BoundsMin();
+            t["max"] = NavM->BoundsMax();
+            return t;
+        });
+        nm.set_function("find_path", [this, nil](const glm::vec3& from, const glm::vec3& to, sol::optional<sol::table> opts) -> sol::object {
+            if (!EnsureNavMesh()) return nil();
+            NavPathOptions o;
+            if (opts) {
+                static const char* kKeys[] = { "closest", "max_cost", "links", "closed_links", "closed_cost" };
+                for (auto& [k, v] : *opts) {
+                    const std::string key = k.is<std::string>() ? k.as<std::string>() : "?";
+                    if (std::find_if(std::begin(kKeys), std::end(kKeys), [&](const char* n) { return key == n; }) == std::end(kKeys))
+                        throw std::runtime_error("navmesh.find_path: unknown option '" + key + "'");
+                }
+                const sol::table& t = *opts;
+                o.Closest = t.get<sol::optional<bool>>("closest").value_or(o.Closest);
+                o.MaxCost = t.get<sol::optional<float>>("max_cost").value_or(o.MaxCost);
+                o.Links = t.get<sol::optional<bool>>("links").value_or(true);
+                o.ClosedLinks = t.get<sol::optional<bool>>("closed_links").value_or(false);
+                o.ClosedCost = t.get<sol::optional<float>>("closed_cost").value_or(o.ClosedCost);
+            }
+            NavPath path;
+            if (!NavM->FindPath(from, to, o, path)) return nil();
+            sol::table points = Lua->create_table(), costs = Lua->create_table();
+            for (size_t i = 0; i < path.Points.size(); i++) points[i + 1] = path.Points[i];
+            for (size_t i = 0; i < path.Costs.size(); i++) costs[i + 1] = path.Costs[i];
+            sol::table out = Lua->create_table_with("points", points, "costs", costs, "cost", path.Cost, "complete", path.Complete);
+            sol::table links = Lua->create_table();
+            for (size_t i = 0; i < path.Links.size(); i++) {
+                const NavPathLink& pl = path.Links[i];
+                const NavLinkDef& l = NavM->Links()[pl.Link];
+                const float cost = path.Costs[pl.Point + 1] - path.Costs[pl.Point];
+                sol::table t = Lua->create_table_with("index", pl.Point + 1, "kind", l.Kind, "cost", cost, "reverse", pl.Reverse,
+                    "from", path.Points[pl.Point], "to", path.Points[pl.Point + 1]);
+                t["open"] = l.Open;
+                const entt::entity owner = (entt::entity)l.Entity;
+                if (ActiveScene->Registry().valid(owner)) t["entity"] = MakeEntity(owner);
+                links[i + 1] = t;
+            }
+            out["links"] = links;
+            return out;
+        });
+        nm.set_function("nearest", [this, nil](const glm::vec3& p, sol::optional<float> radius) -> sol::object {
+            glm::vec3 out;
+            if (!EnsureNavMesh() || !NavM->Nearest(p, std::max(radius.value_or(2.0f), 0.0f), out)) return nil();
+            return sol::make_object(*Lua, out);
+        });
+        nm.set_function("raycast", [this](const glm::vec3& a, const glm::vec3& b) -> std::tuple<bool, sol::object, sol::object> {
+            glm::vec3 hit(0.0f), n(0.0f);
+            if (!EnsureNavMesh()) return { false, sol::make_object(*Lua, sol::lua_nil), sol::make_object(*Lua, sol::lua_nil) };
+            const bool clear = NavM->Raycast(a, b, &hit, &n);
+            return { clear, sol::make_object(*Lua, hit), sol::make_object(*Lua, n) };
+        });
+        nm.set_function("random_point", [this, nil](sol::optional<glm::vec3> center, sol::optional<float> radius) -> sol::object {
+            glm::vec3 out;
+            if (!EnsureNavMesh() || !NavM->RandomPoint(center.value_or(glm::vec3(0.0f)), center ? radius.value_or(5.0f) : 0.0f, out)) return nil();
+            return sol::make_object(*Lua, out);
+        });
+        nm.set_function("rebake", [this](const glm::vec3& mn, const glm::vec3& mx) { return EnsureNavMesh() && NavM->Rebake(*Physics, mn, mx); });
+        nm.set_function("links", [this]() {
+            sol::table out = Lua->create_table();
+            if (!EnsureNavMesh()) return out;
+            int i = 1;
+            for (size_t k = 0; k < NavM->Links().size(); k++) {
+                const NavLinkDef& l = NavM->Links()[k];
+                sol::table t = Lua->create_table_with("kind", l.Kind, "from", l.A, "to", l.B, "bidirectional", l.Both,
+                    "cost", l.Cost > 0.0f ? l.Cost : glm::length(l.B - l.A), "connected", NavM->LinkConnected((int)k));
+                t["open"] = l.Open;
+                const entt::entity owner = (entt::entity)l.Entity;
+                if (ActiveScene->Registry().valid(owner)) t["entity"] = MakeEntity(owner);
+                out[i++] = t;
+            }
+            return out;
+        });
     }
 
     void ScriptEngine::Impl::BindNavigation() {
@@ -8001,6 +8174,8 @@ namespace Engine {
     void ScriptEngine::SetResources(const ResourceRegistry& resources) { m_Impl->Resources = resources; }
     void ScriptEngine::SetPrefabs(PrefabLibrary* prefabs) { m_Impl->Prefabs = prefabs; }
     void ScriptEngine::SetNavigation(NavGrid* nav) { m_Impl->Nav = nav; }
+    void ScriptEngine::SetNavMesh(NavMesh* mesh) { m_Impl->NavM = mesh; }
+    void ScriptEngine::SetNavMeshSettings(const NavMeshSettings& s) { m_Impl->SceneMeshConfig = s; m_Impl->MeshConfig = s; }
     void ScriptEngine::SetFog(FogOfWar* fog) { m_Impl->Fog = fog; }
     void ScriptEngine::SetStreams(LevelStreamer* streams) { m_Impl->Streams = streams; }
     void ScriptEngine::DestroyLater(entt::entity e) { m_Impl->PendingDestroy.push_back(e); }
@@ -8360,6 +8535,8 @@ namespace Engine {
         m.MouseDX = m.MouseDY = 0.0f;
         m.NavTried = false;
         m.NavConfig = NavSettings{};
+        m.MeshTried = false;
+        m.MeshConfig = m.SceneMeshConfig;
         m.NavUnits.clear();
         m.Doors.clear();
         m.NavClock = 0.0f;
@@ -8977,6 +9154,11 @@ namespace Engine {
                 if (glm::length(flat(goal - pos)) <= std::max(n.Radius, 0.05f)) { StopMove(n, index); return BTStatus::Success; }
                 auto& mv = Run.Moves[index];
                 const bool character = M.Physics && reg.all_of<CharacterControllerComponent>(H);
+                // the nav links of whichever map the paths come from (the grid or the navigation mesh: the same list)
+                auto linkDef = [&](int i) -> const NavLinkDef* {
+                    if (n.UseNavMesh) return M.NavM && i >= 0 && i < (int)M.NavM->Links().size() ? &M.NavM->Links()[i] : nullptr;
+                    return M.Nav && i >= 0 && i < (int)M.Nav->Links().size() ? &M.Nav->Links()[i].Def : nullptr;
+                };
                 if (mv.Hopping && !first) {                     // on a nav link: follow it to its end, no re-paths meanwhile
                     mv.HopT = std::min(mv.HopT + dt, mv.HopTime);
                     const float s = mv.HopTime > 0.0f ? mv.HopT / mv.HopTime : 1.0f;
@@ -8991,8 +9173,9 @@ namespace Engine {
                 mv.Hopping = false;
                 // cross the nav link whose start was just reached (Next = where it lands); a closed door: wait for it
                 auto startHop = [&](int linkIndex) {
-                    const NavGrid::Link& link = M.Nav->Links()[linkIndex];
-                    const entt::entity owner = (entt::entity)link.Def.Entity;
+                    const NavLinkDef* def = linkDef(linkIndex);
+                    if (!def) return;
+                    const entt::entity owner = (entt::entity)def->Entity;
                     const auto* door = reg.valid(owner) ? reg.try_get<NavLinkComponent>(owner) : nullptr;
                     if (door && !door->Enabled) {
                         if (mv.WaitLink != owner) { mv.WaitLink = owner; mv.WaitIndex = linkIndex; mv.Waited = 0.0f; }
@@ -9003,7 +9186,7 @@ namespace Engine {
                     }
                     mv.WaitLink = entt::null;
                     mv.WaitIndex = -1;
-                    const std::string& kind = link.Def.Kind;
+                    const std::string kind = def->Kind;
                     mv.Hopping = true;
                     mv.HopLink = door ? owner : entt::null;
                     if (door) M.DoorUsed(owner);
@@ -9016,9 +9199,8 @@ namespace Engine {
                     SetAnimParam(n.AnimParam, n.Speed);
                 };
                 if (mv.WaitLink != entt::null && !first) {          // waiting at a closed door
-                    if (!reg.valid(mv.WaitLink) || !reg.all_of<NavLinkComponent>(mv.WaitLink) || !M.Nav
-                        || mv.WaitIndex < 0 || mv.WaitIndex >= (int)M.Nav->Links().size()
-                        || M.Nav->Links()[mv.WaitIndex].Def.Entity != (uint32_t)entt::to_integral(mv.WaitLink)) {
+                    if (!reg.valid(mv.WaitLink) || !reg.all_of<NavLinkComponent>(mv.WaitLink) || !linkDef(mv.WaitIndex)
+                        || linkDef(mv.WaitIndex)->Entity != (uint32_t)entt::to_integral(mv.WaitLink)) {
                         mv.WaitLink = entt::null;                   // the link went away: walk on (a new path)
                         mv.Repath = 0.0f;
                     }
@@ -9037,7 +9219,12 @@ namespace Engine {
                     // a path over the nav grid (a straight line without one), again every second (half a second when
                     // avoiding units) or when the goal moves; closed doors count (it waits at them) unless wait is 0
                     mv.Path = NavPath();
-                    if (M.EnsureNav() && M.Nav) {
+                    if (n.UseNavMesh) {                            // the navigation mesh (no unit avoidance there)
+                        NavPathOptions o;
+                        o.ClosedLinks = n.Wait > 0.0f;
+                        if (M.EnsureNavMesh()) M.NavM->FindPath(pos, goal, o, mv.Path);
+                    }
+                    else if (M.EnsureNav() && M.Nav) {
                         NavPathOptions o;
                         o.ClosedLinks = n.Wait > 0.0f;
                         std::vector<int> avoid;
@@ -9060,7 +9247,7 @@ namespace Engine {
                 while (mv.Next + 1 < mv.Path.Points.size() && glm::length(flat(mv.Path.Points[mv.Next] - pos)) < 0.15f) {
                     mv.Next++;
                     for (const NavPathLink& l : mv.Path.Links)          // reached a nav link's start: cross it
-                        if ((size_t)l.Point + 1 == mv.Next && M.Nav && l.Link < (int)M.Nav->Links().size()) {
+                        if ((size_t)l.Point + 1 == mv.Next && linkDef(l.Link)) {
                             startHop(l.Link);
                             return BTStatus::Running;
                         }

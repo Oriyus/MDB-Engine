@@ -163,6 +163,7 @@ namespace Engine {
         s.Sky = scene.Sky;
         s.Map = scene.Map;
         s.Lightmap = scene.Lightmap;
+        s.NavMesh = scene.NavMeshConfig;
         s.Music = scene.Music;
         return s;
     }
@@ -180,6 +181,7 @@ namespace Engine {
         map.Revision = sameMap ? old.Revision : old.Revision + 1;
         scene.Map = map;
         scene.Lightmap = Lightmap;
+        scene.NavMeshConfig = NavMesh;
         scene.Music = Music;
     }
 
@@ -223,6 +225,22 @@ namespace Engine {
             if (l.Bounces != d.Bounces) j["bounces"] = l.Bounces;
             if (l.PageSize != d.PageSize) j["pageSize"] = l.PageSize;
         }
+        if (const auto& n = sc.NavMesh; !(n == NavMeshSettings{})) {
+            const NavMeshSettings d;
+            json& j = out["navMesh"];
+            j = json::object();
+            auto put = [&](const char* key, float v, float dv) { if (v != dv) j[key] = v; };
+            put("cellSize", n.CellSize, d.CellSize); put("cellHeight", n.CellHeight, d.CellHeight);
+            put("agentRadius", n.AgentRadius, d.AgentRadius); put("agentHeight", n.AgentHeight, d.AgentHeight);
+            put("maxClimb", n.MaxClimb, d.MaxClimb); put("maxSlope", n.MaxSlope, d.MaxSlope);
+            if (n.TileSize != d.TileSize) j["tileSize"] = n.TileSize;
+            put("minRegion", n.MinRegion, d.MinRegion); put("mergeRegion", n.MergeRegion, d.MergeRegion);
+            put("maxEdgeLength", n.MaxEdgeLength, d.MaxEdgeLength); put("maxEdgeError", n.MaxEdgeError, d.MaxEdgeError);
+            put("detailDistance", n.DetailDistance, d.DetailDistance); put("detailError", n.DetailError, d.DetailError);
+            if (!n.AutoBounds) { j["min"] = { n.BoundsMin.x, n.BoundsMin.y, n.BoundsMin.z }; j["max"] = { n.BoundsMax.x, n.BoundsMax.y, n.BoundsMax.z }; }
+            if (!n.AutoRebake) j["autoRebake"] = false;
+            put("rebakeInterval", n.RebakeInterval, d.RebakeInterval);
+        }
         if (const auto& mu = sc.Music; !mu.Track.empty()) {
             json& j = out["music"];
             j = { { "track", mu.Track } };
@@ -263,6 +281,7 @@ namespace Engine {
         Scene::MapSettings map;                         // the same
         Scene::LightmapSettings lightmaps;              // the same
         Scene::MusicSettings music;                     // the same
+        NavMeshSettings navMesh;                        // the same
         try {
             const json& root = settingsJson;
             ReadSettings(root, parsedSettings, ambient);
@@ -315,6 +334,30 @@ namespace Engine {
                 lightmaps.Bounces = std::clamp(it->value("bounces", lightmaps.Bounces), 0, 8);
                 lightmaps.PageSize = std::clamp(it->value("pageSize", lightmaps.PageSize), 128, 4096);
             }
+            if (auto it = root.find("navMesh"); it != root.end() && it->is_object()) {
+                const json& j = *it;
+                auto& n = navMesh;
+                n.CellSize = std::clamp(j.value("cellSize", n.CellSize), 0.02f, 4.0f);
+                n.CellHeight = std::clamp(j.value("cellHeight", n.CellHeight), 0.01f, 2.0f);
+                n.AgentRadius = std::clamp(j.value("agentRadius", n.AgentRadius), 0.0f, 20.0f);
+                n.AgentHeight = std::clamp(j.value("agentHeight", n.AgentHeight), 0.1f, 50.0f);
+                n.MaxClimb = std::clamp(j.value("maxClimb", n.MaxClimb), 0.0f, 20.0f);
+                n.MaxSlope = std::clamp(j.value("maxSlope", n.MaxSlope), 0.0f, 89.0f);
+                n.TileSize = std::clamp(j.value("tileSize", n.TileSize), 16, 256);
+                n.MinRegion = std::max(j.value("minRegion", n.MinRegion), 0.0f);
+                n.MergeRegion = std::max(j.value("mergeRegion", n.MergeRegion), 0.0f);
+                n.MaxEdgeLength = std::max(j.value("maxEdgeLength", n.MaxEdgeLength), 0.0f);
+                n.MaxEdgeError = std::clamp(j.value("maxEdgeError", n.MaxEdgeError), 0.1f, 10.0f);
+                n.DetailDistance = std::max(j.value("detailDistance", n.DetailDistance), 0.0f);
+                n.DetailError = std::max(j.value("detailError", n.DetailError), 0.0f);
+                auto vec = [&](const char* key, glm::vec3& v) {
+                    if (auto a = j.find(key); a != j.end() && a->is_array() && a->size() == 3) { v = glm::vec3((*a)[0].get<float>(), (*a)[1].get<float>(), (*a)[2].get<float>()); return true; }
+                    return false;
+                };
+                if (vec("min", n.BoundsMin) && vec("max", n.BoundsMax)) n.AutoBounds = false;
+                n.AutoRebake = j.value("autoRebake", true);
+                n.RebakeInterval = std::max(j.value("rebakeInterval", n.RebakeInterval), 0.0f);
+            }
             if (auto it = root.find("music"); it != root.end() && it->is_object()) {
                 music.Track = it->value("track", std::string());
                 music.Intensity = std::clamp(it->value("intensity", 0.0f), 0.0f, 1.0f);
@@ -357,6 +400,7 @@ namespace Engine {
         map.Revision = out.Map.Revision;
         out.Map = map;
         out.Lightmap = lightmaps;
+        out.NavMesh = navMesh;
         out.Music = music;
         return true;
     }

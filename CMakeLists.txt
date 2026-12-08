@@ -30,6 +30,11 @@ FetchContent_Declare(meshoptimizer GIT_REPOSITORY https://github.com/zeux/meshop
 FetchContent_Declare(xatlas GIT_REPOSITORY https://github.com/jpcy/xatlas.git GIT_TAG f700c7790aaa030e794b52ba7791a05c085faf0c
     SOURCE_SUBDIR no-cmake)
 
+# Recast & Detour (Mikko Mononen and contributors, zlib licence): the navigation mesh (Navigation/NavMesh.cpp). Its own
+# build files are skipped; vendor/recast compiles Recast and Detour, optimised even in Debug (bakes run in the editor).
+FetchContent_Declare(recastnavigation GIT_REPOSITORY https://github.com/recastnavigation/recastnavigation.git GIT_TAG v1.6.0
+    SOURCE_SUBDIR no-cmake)
+
 FetchContent_Declare(JoltPhysics
     GIT_REPOSITORY https://github.com/jrouwe/JoltPhysics.git
     GIT_TAG v5.2.0
@@ -74,7 +79,7 @@ if(EMSCRIPTEN)
     set(ASSIMP_BUILD_ASSIMP_TOOLS OFF CACHE BOOL "" FORCE)
     set(ASSIMP_NO_EXPORT ON CACHE BOOL "" FORCE)
     set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
-    FetchContent_MakeAvailable(glm spdlog entt imgui assimp json JoltPhysics lua sol2 miniaudio meshoptimizer)
+    FetchContent_MakeAvailable(glm spdlog entt imgui assimp json JoltPhysics lua sol2 miniaudio meshoptimizer recastnavigation)
     # sol2 3.3.0: optional<T&>::emplace calls a member that doesn't exist; clang checks it although it is never
     # used (MSVC doesn't). Give it a body that compiles.
     set(_sol_optional ${sol2_SOURCE_DIR}/include/sol/optional_implementation.hpp)
@@ -92,17 +97,19 @@ if(EMSCRIPTEN)
     target_include_directories(glad INTERFACE ${CMAKE_SOURCE_DIR}/Engine/web)
 
     add_subdirectory(vendor/meshopt)
+    add_subdirectory(vendor/recast)
     add_subdirectory(vendor/bc7enc)   # linked by Engine; the web build never compresses (WebGL2 doesn't promise BC7)
     add_subdirectory(Engine)
     add_subdirectory(Game)
     return()
 endif()
 
-FetchContent_MakeAvailable(glfw glm spdlog entt imgui assimp json JoltPhysics lua sol2 miniaudio meshoptimizer xatlas)
+FetchContent_MakeAvailable(glfw glm spdlog entt imgui assimp json JoltPhysics lua sol2 miniaudio meshoptimizer xatlas recastnavigation)
 
 add_subdirectory(vendor/glad)
 add_subdirectory(vendor/meshopt)
 add_subdirectory(vendor/xatlas)
+add_subdirectory(vendor/recast)
 add_subdirectory(vendor/bc7enc)
 add_subdirectory(Engine)
 add_subdirectory(Editor)

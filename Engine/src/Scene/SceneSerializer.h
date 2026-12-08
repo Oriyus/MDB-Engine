@@ -92,6 +92,7 @@ namespace Engine {
         SkySettings Sky;
         Scene::MapSettings Map;
         Scene::LightmapSettings Lightmap;
+        NavMeshSettings NavMesh;
         Scene::MusicSettings Music;
         static SceneSections From(const Scene& scene);
         void ApplyTo(Scene& scene) const;            // the map picture reloads only if it changed (Map.Revision)

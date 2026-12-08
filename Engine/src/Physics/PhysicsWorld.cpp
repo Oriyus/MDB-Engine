@@ -3453,3 +3453,28 @@ namespace Engine {
     }
 
 } // namespace Engine
+
+namespace Engine {
+
+    size_t PhysicsWorld::CollectNavTriangles(const glm::vec3& boxMin, const glm::vec3& boxMax, std::vector<glm::vec3>& out) const {
+        const JPH::AABox box(ToJolt(boxMin), ToJolt(boxMax));
+        JPH::AllHitCollisionCollector<JPH::TransformedShapeCollector> shapes;
+        RayFilter filter(IgnoreList{}, true);              // static + NavObstacle, no sensors
+        m_Impl->System.GetNarrowPhaseQuery().CollectTransformedShapes(box, shapes, {}, {}, filter);
+        const size_t before = out.size();
+        constexpr int kBatch = 256;
+        JPH::Float3 verts[kBatch * 3];
+        for (const JPH::TransformedShape& ts : shapes.mHits) {
+            if (ts.mShape == nullptr || ts.mShape->GetType() == JPH::EShapeType::SoftBody) continue;
+            JPH::TransformedShape::GetTrianglesContext ctx;
+            ts.GetTrianglesStart(ctx, box, JPH::RVec3::sZero());
+            for (;;) {
+                const int n = ts.GetTrianglesNext(ctx, kBatch, verts);
+                if (n <= 0) break;
+                for (int i = 0; i < n * 3; i++) out.emplace_back(verts[i].x, verts[i].y, verts[i].z);
+            }
+        }
+        return (out.size() - before) / 3;
+    }
+
+} // namespace Engine

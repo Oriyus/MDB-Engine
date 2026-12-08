@@ -645,6 +645,8 @@ void BehaviorTreeEditor::DrawSide() {
                     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Path round the cells other units stand on (characters, NPCs, nav.add_unit ones):\nthey cost this much more to enter. Re-pathed twice a second.");
                     drag("Wait at doors", n->Wait, 0.1f, 0.0f, 600.0f, n->Wait > 0.0f ? "%.1f s" : "never through closed doors");
                     if (ImGui::IsItemHovered()) ImGui::SetTooltip("How long it waits at a closed door link for it to open (auto-open doors open for it)\nbefore the move fails; 0 = paths leave closed doors out");
+                    ImGui::Checkbox("Navigation mesh", &n->UseNavMesh);
+                    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Paths over the navigation mesh (navmesh.*) instead of the nav grid:\nlarge or many-storied levels. Avoid units works on the grid only.");
                     ImGui::TextDisabled("Target: a blackboard key (vec3 or entity),\n@<entity name>, or x, y, z");
                     break;
                 case BTKind::LookAt:
