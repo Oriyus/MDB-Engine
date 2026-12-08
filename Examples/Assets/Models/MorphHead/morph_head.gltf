@@ -1,0 +1,437 @@
+{
+    "asset":  {
+                  "version":  "2.0",
+                  "generator":  "MDB Engine Tools/generate_morph_head.ps1"
+              },
+    "scene":  0,
+    "scenes":  [
+                   {
+                       "nodes":  [
+                                     0,
+                                     1
+                                 ]
+                   }
+               ],
+    "nodes":  [
+                  {
+                      "name":  "Head",
+                      "mesh":  0
+                  },
+                  {
+                      "name":  "Eyes",
+                      "mesh":  1
+                  }
+              ],
+    "meshes":  [
+                   {
+                       "name":  "Head",
+                       "weights":  [
+                                       0,
+                                       0,
+                                       0,
+                                       0,
+                                       0,
+                                       0
+                                   ],
+                       "extras":  {
+                                      "targetNames":  [
+                                                          "open",
+                                                          "wide",
+                                                          "round",
+                                                          "smile",
+                                                          "puff",
+                                                          "closed"
+                                                      ]
+                                  },
+                       "primitives":  [
+                                          {
+                                              "material":  0,
+                                              "attributes":  {
+                                                                 "NORMAL":  1,
+                                                                 "POSITION":  0
+                                                             },
+                                              "indices":  2,
+                                              "targets":  [
+                                                              {
+                                                                  "POSITION":  3
+                                                              },
+                                                              {
+                                                                  "POSITION":  4
+                                                              },
+                                                              {
+                                                                  "POSITION":  5
+                                                              },
+                                                              {
+                                                                  "POSITION":  6
+                                                              },
+                                                              {
+                                                                  "POSITION":  7
+                                                              },
+                                                              {
+                                                                  "POSITION":  8
+                                                              }
+                                                          ]
+                                          }
+                                      ]
+                   },
+                   {
+                       "name":  "Eyes",
+                       "primitives":  [
+                                          {
+                                              "material":  1,
+                                              "attributes":  {
+                                                                 "NORMAL":  10,
+                                                                 "POSITION":  9
+                                                             },
+                                              "indices":  11
+                                          }
+                                      ]
+                   }
+               ],
+    "materials":  [
+                      {
+                          "pbrMetallicRoughness":  {
+                                                       "roughnessFactor":  0.6,
+                                                       "baseColorFactor":  [
+                                                                               0.85,
+                                                                               0.55,
+                                                                               0.42,
+                                                                               1
+                                                                           ],
+                                                       "metallicFactor":  0
+                                                   },
+                          "name":  "Skin"
+                      },
+                      {
+                          "pbrMetallicRoughness":  {
+                                                       "roughnessFactor":  0.2,
+                                                       "baseColorFactor":  [
+                                                                               0.02,
+                                                                               0.02,
+                                                                               0.03,
+                                                                               1
+                                                                           ],
+                                                       "metallicFactor":  0
+                                                   },
+                          "name":  "Eye"
+                      }
+                  ],
+    "animations":  [
+                       {
+                           "channels":  [
+                                            {
+                                                "target":  {
+                                                               "node":  0,
+                                                               "path":  "weights"
+                                                           },
+                                                "sampler":  0
+                                            }
+                                        ],
+                           "name":  "Talk",
+                           "samplers":  [
+                                            {
+                                                "input":  12,
+                                                "interpolation":  "LINEAR",
+                                                "output":  13
+                                            }
+                                        ]
+                       },
+                       {
+                           "channels":  [
+                                            {
+                                                "target":  {
+                                                               "node":  0,
+                                                               "path":  "weights"
+                                                           },
+                                                "sampler":  0
+                                            }
+                                        ],
+                           "name":  "Smile",
+                           "samplers":  [
+                                            {
+                                                "input":  14,
+                                                "interpolation":  "LINEAR",
+                                                "output":  15
+                                            }
+                                        ]
+                       }
+                   ],
+    "buffers":  [
+                    {
+                        "uri":  "morph_head.bin",
+                        "byteLength":  293088
+                    }
+                ],
+    "bufferViews":  [
+                        {
+                            "byteLength":  28044,
+                            "byteOffset":  0,
+                            "buffer":  0
+                        },
+                        {
+                            "byteLength":  28044,
+                            "byteOffset":  28044,
+                            "buffer":  0
+                        },
+                        {
+                            "byteLength":  53760,
+                            "byteOffset":  56088,
+                            "buffer":  0
+                        },
+                        {
+                            "byteLength":  28044,
+                            "byteOffset":  109848,
+                            "buffer":  0
+                        },
+                        {
+                            "byteLength":  28044,
+                            "byteOffset":  137892,
+                            "buffer":  0
+                        },
+                        {
+                            "byteLength":  28044,
+                            "byteOffset":  165936,
+                            "buffer":  0
+                        },
+                        {
+                            "byteLength":  28044,
+                            "byteOffset":  193980,
+                            "buffer":  0
+                        },
+                        {
+                            "byteLength":  28044,
+                            "byteOffset":  222024,
+                            "buffer":  0
+                        },
+                        {
+                            "byteLength":  28044,
+                            "byteOffset":  250068,
+                            "buffer":  0
+                        },
+                        {
+                            "byteLength":  3960,
+                            "byteOffset":  278112,
+                            "buffer":  0
+                        },
+                        {
+                            "byteLength":  3960,
+                            "byteOffset":  282072,
+                            "buffer":  0
+                        },
+                        {
+                            "byteLength":  6720,
+                            "byteOffset":  286032,
+                            "buffer":  0
+                        },
+                        {
+                            "byteLength":  36,
+                            "byteOffset":  292752,
+                            "buffer":  0
+                        },
+                        {
+                            "byteLength":  216,
+                            "byteOffset":  292788,
+                            "buffer":  0
+                        },
+                        {
+                            "byteLength":  12,
+                            "byteOffset":  293004,
+                            "buffer":  0
+                        },
+                        {
+                            "byteLength":  72,
+                            "byteOffset":  293016,
+                            "buffer":  0
+                        }
+                    ],
+    "accessors":  [
+                      {
+                          "type":  "VEC3",
+                          "componentType":  5126,
+                          "count":  2337,
+                          "bufferView":  0,
+                          "min":  [
+                                      -0.45,
+                                      0,
+                                      -0.475
+                                  ],
+                          "max":  [
+                                      0.45,
+                                      1.1,
+                                      0.475
+                                  ]
+                      },
+                      {
+                          "type":  "VEC3",
+                          "bufferView":  1,
+                          "count":  2337,
+                          "componentType":  5126
+                      },
+                      {
+                          "type":  "SCALAR",
+                          "bufferView":  2,
+                          "count":  13440,
+                          "componentType":  5125
+                      },
+                      {
+                          "type":  "VEC3",
+                          "componentType":  5126,
+                          "count":  2337,
+                          "bufferView":  3,
+                          "min":  [
+                                      0,
+                                      -0.11,
+                                      -0.02
+                                  ],
+                          "max":  [
+                                      0,
+                                      0,
+                                      0
+                                  ]
+                      },
+                      {
+                          "type":  "VEC3",
+                          "componentType":  5126,
+                          "count":  2337,
+                          "bufferView":  4,
+                          "min":  [
+                                      -0.0267217681,
+                                      0,
+                                      0
+                                  ],
+                          "max":  [
+                                      0.0267217681,
+                                      0.005831341,
+                                      0
+                                  ]
+                      },
+                      {
+                          "type":  "VEC3",
+                          "componentType":  5126,
+                          "count":  2337,
+                          "bufferView":  5,
+                          "min":  [
+                                      -0.0240495913,
+                                      0,
+                                      0
+                                  ],
+                          "max":  [
+                                      0.0240495913,
+                                      0,
+                                      0.04859451
+                                  ]
+                      },
+                      {
+                          "type":  "VEC3",
+                          "componentType":  5126,
+                          "count":  2337,
+                          "bufferView":  6,
+                          "min":  [
+                                      -0.0106887072,
+                                      0,
+                                      0
+                                  ],
+                          "max":  [
+                                      0.0106887072,
+                                      0.0267217681,
+                                      0
+                                  ]
+                      },
+                      {
+                          "type":  "VEC3",
+                          "componentType":  5126,
+                          "count":  2337,
+                          "bufferView":  7,
+                          "min":  [
+                                      -0.03169334,
+                                      -0.012387502,
+                                      0
+                                  ],
+                          "max":  [
+                                      0.03169334,
+                                      3.38174828E-19,
+                                      0.0373731256
+                                  ]
+                      },
+                      {
+                          "type":  "VEC3",
+                          "componentType":  5126,
+                          "count":  2337,
+                          "bufferView":  8,
+                          "min":  [
+                                      0,
+                                      -0.0193452984,
+                                      -0.00971890148
+                                  ],
+                          "max":  [
+                                      0,
+                                      0.0196480025,
+                                      0
+                                  ]
+                      },
+                      {
+                          "type":  "VEC3",
+                          "componentType":  5126,
+                          "count":  330,
+                          "bufferView":  9,
+                          "min":  [
+                                      -0.20362103,
+                                      0.625,
+                                      0.367
+                                  ],
+                          "max":  [
+                                      0.20362103,
+                                      0.735,
+                                      0.433
+                                  ]
+                      },
+                      {
+                          "type":  "VEC3",
+                          "bufferView":  10,
+                          "count":  330,
+                          "componentType":  5126
+                      },
+                      {
+                          "type":  "SCALAR",
+                          "bufferView":  11,
+                          "count":  1680,
+                          "componentType":  5125
+                      },
+                      {
+                          "type":  "SCALAR",
+                          "componentType":  5126,
+                          "count":  9,
+                          "bufferView":  12,
+                          "min":  [
+                                      0
+                                  ],
+                          "max":  [
+                                      2
+                                  ]
+                      },
+                      {
+                          "type":  "SCALAR",
+                          "bufferView":  13,
+                          "count":  54,
+                          "componentType":  5126
+                      },
+                      {
+                          "type":  "SCALAR",
+                          "componentType":  5126,
+                          "count":  3,
+                          "bufferView":  14,
+                          "min":  [
+                                      0
+                                  ],
+                          "max":  [
+                                      1
+                                  ]
+                      },
+                      {
+                          "type":  "SCALAR",
+                          "bufferView":  15,
+                          "count":  18,
+                          "componentType":  5126
+                      }
+                  ]
+}
