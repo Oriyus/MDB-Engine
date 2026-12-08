@@ -2806,7 +2806,8 @@ function quest.start(id) end
 function quest.complete(id) end
 
 ---@param id string
-function quest.fail(id) end
+---@param reason? string
+function quest.fail(id, reason) end
 
 ---@param id string
 function quest.reset(id) end
@@ -2833,6 +2834,18 @@ function quest.set_progress(id, obj, n) end
 ---@param id string
 ---@param obj string
 function quest.complete_objective(id, obj) end
+
+--- time_left(id [, objective]): seconds left on the quest's or the objective's timer, nil when none runs
+---@param id string
+---@param obj? string
+---@return any
+function quest.time_left(id, obj) end
+
+--- branch(id, group): the objective of that group that was done (the way the player went), nil if none yet
+---@param id string
+---@param group string
+---@return any
+function quest.branch(id, group) end
 
 ---@param id string
 ---@param obj string

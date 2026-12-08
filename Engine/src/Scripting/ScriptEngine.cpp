@@ -6884,18 +6884,29 @@ namespace Engine {
                 Events.push_back({ "quest_updated", sol::make_object(*Lua, Lua->create_table_with("quest", c.Quest, "objective", c.Objective,
                                                                                                   "count", c.Count, "target", c.Target)) });
                 break;
-            case W::ObjectiveDone:
-                Events.push_back({ "objective_completed", sol::make_object(*Lua, Lua->create_table_with("quest", c.Quest, "objective", c.Objective)) });
+            case W::ObjectiveDone: {
+                sol::table t = Lua->create_table_with("quest", c.Quest, "objective", c.Objective);
+                if (const QuestObjective* o = def->Objective(c.Objective); o && !o->Group.empty()) t["group"] = o->Group;
+                Events.push_back({ "objective_completed", sol::make_object(*Lua, t) });
                 break;
-            case W::Completed:
+            }
+            case W::ObjectiveMissed:
+                Events.push_back({ "objective_missed", sol::make_object(*Lua, Lua->create_table_with("quest", c.Quest, "objective", c.Objective,
+                                                                                                     "count", c.Count, "target", c.Target)) });
+                break;
+            case W::Completed: {
                 Events.push_back({ "quest_completed", sol::make_object(*Lua, Lua->create_table_with("quest", c.Quest, "title", def->Title)) });
                 if (!def->OnComplete.empty()) QuestRun(def->OnComplete, false, "quest " + c.Quest + " onComplete");
-                for (const std::string& n : def->Next)
+                std::vector<std::string> next = def->Next;          // the quest's own, then those of the branches taken
+                for (const auto& o : def->Objectives)
+                    if (Quests.ObjectiveDone(c.Quest, o.Id)) next.insert(next.end(), o.Next.begin(), o.Next.end());
+                for (const std::string& n : next)
                     if (const QuestDef* nd = QuestDefOf(n)) Quests.Start(*nd, changes);
                     else ReportError("[script] quest " + c.Quest + ": next quest '" + n + "' doesn't exist");
                 break;
+            }
             case W::Failed:
-                Events.push_back({ "quest_failed", sol::make_object(*Lua, Lua->create_table_with("quest", c.Quest, "title", def->Title)) });
+                Events.push_back({ "quest_failed", sol::make_object(*Lua, Lua->create_table_with("quest", c.Quest, "title", def->Title, "reason", c.Reason)) });
                 if (!def->OnFail.empty()) QuestRun(def->OnFail, false, "quest " + c.Quest + " onFail");
                 break;
             }
@@ -6923,12 +6934,22 @@ namespace Engine {
 
     void ScriptEngine::Impl::UpdateQuests(float dt) {
         Quests.Time += dt;
-        QuestCheckTimer -= dt;
-        if (QuestCheckTimer > 0.0f || Quests.All().empty()) return;
-        QuestCheckTimer = 0.25f;
+        if (Quests.All().empty()) return;
         std::vector<QuestChange> changes;
         std::vector<std::string> active;
         for (const auto& [id, s] : Quests.All()) if (s.Status == QuestStatus::Active) active.push_back(id);
+        // timers every frame (cheap: only quests that have them)
+        for (const std::string& id : active)
+            if (const QuestDef* def = QuestDefOf(id); def && def->HasTimers()) Quests.Expire(*def, changes);
+        if (!changes.empty()) {
+            QuestApply(changes);
+            changes.clear();
+            active.clear();
+            for (const auto& [id, s] : Quests.All()) if (s.Status == QuestStatus::Active) active.push_back(id);
+        }
+        QuestCheckTimer -= dt;
+        if (QuestCheckTimer > 0.0f) return;
+        QuestCheckTimer = 0.25f;
         for (const std::string& id : active) {
             const QuestDef* def = QuestDefOf(id);
             if (!def) continue;
@@ -6949,6 +6970,10 @@ namespace Engine {
                                               "giver", def.Giver, "rewards", def.Rewards, "status", QuestStatusName(status),
                                               "tracked", Quests.Tracked == def.Id, "auto_complete", def.AutoComplete);
         if (s) { t["started"] = s->Started; t["order"] = s->Order; if (s->Finished >= 0.0f) t["finished"] = s->Finished; }
+        if (s && status == QuestStatus::Failed) t["reason"] = s->Reason;
+        t["time_limit"] = def.TimeLimit;
+        t["timeout"] = def.TimeoutCompletes ? "complete" : "fail";
+        if (const float left = Quests.TimeLeft(def); left >= 0.0f) t["time_left"] = left;
         sol::table objs = Lua->create_table();
         int i = 1;
         for (const auto& o : def.Objectives) {
@@ -6957,10 +6982,17 @@ namespace Engine {
             std::string text = o.Text;
             for (auto [key, val] : { std::pair<std::string, int>{ "{count}", count }, { "{target}", o.Target } })
                 for (size_t p = text.find(key); p != std::string::npos; p = text.find(key, p)) text.replace(p, key.size(), std::to_string(val));
-            const bool shown = !o.Hidden || count > 0 || done || (status != QuestStatus::Active && status != QuestStatus::Inactive);
-            objs[i++] = Lua->create_table_with("id", o.Id, "text", text, "kind", ObjectiveKindName(o.Kind), "count", count, "target", o.Target,
-                                               "done", done, "optional", o.Optional, "hidden", o.Hidden, "shown", shown,
-                                               "marker", o.Marker);
+            const bool missed = Quests.ObjectiveMissed(def.Id, o.Id);
+            const bool shown = !o.Hidden || count > 0 || done || missed || (status != QuestStatus::Active && status != QuestStatus::Inactive);
+            sol::table ot = Lua->create_table_with("id", o.Id, "text", text, "kind", ObjectiveKindName(o.Kind), "count", count, "target", o.Target,
+                                                   "done", done, "optional", o.Optional, "hidden", o.Hidden, "shown", shown,
+                                                   "marker", o.Marker, "missed", missed, "closed", Quests.ObjectiveClosed(def, o.Id),
+                                                   "group", o.Group, "time_limit", o.TimeLimit);
+            if (const float left = Quests.TimeLeft(def, o.Id); left >= 0.0f) ot["time_left"] = left;
+            sol::table onext = Lua->create_table();
+            for (size_t k = 0; k < o.Next.size(); k++) onext[k + 1] = o.Next[k];
+            ot["next"] = onext;
+            objs[i++] = ot;
         }
         t["objectives"] = objs;
         sol::table notes = Lua->create_table();
@@ -6996,9 +7028,9 @@ namespace Engine {
             QuestApply(ch);
             return ok;
         });
-        q.set_function("fail", [this, need](const std::string& id) {
+        q.set_function("fail", [this, need](const std::string& id, sol::optional<std::string> reason) {
             std::vector<QuestChange> ch;
-            const bool ok = Quests.Fail(need(id), ch);
+            const bool ok = Quests.Fail(need(id), ch, reason.value_or(""));
             QuestApply(ch);
             return ok;
         });
@@ -7029,6 +7061,22 @@ namespace Engine {
             const bool ok = Quests.CompleteObjective(d, obj, ch);
             QuestApply(ch);
             return ok;
+        });
+        // time_left(id [, objective]): seconds left on the quest's or the objective's timer, nil when none runs
+        q.set_function("time_left", [this, need, needObjective](const std::string& id, sol::optional<std::string> obj) -> sol::object {
+            const QuestDef& d = need(id);
+            if (obj) needObjective(d, *obj);
+            const float t = Quests.TimeLeft(d, obj.value_or(""));
+            return t < 0.0f ? sol::make_object(*Lua, sol::lua_nil) : sol::make_object(*Lua, t);
+        });
+        // branch(id, group): the objective of that group that was done (the way the player went), nil if none yet
+        q.set_function("branch", [this, need](const std::string& id, const std::string& group) -> sol::object {
+            const QuestDef& d = need(id);
+            bool known = false;
+            for (const auto& o : d.Objectives) known = known || o.Group == group;
+            if (!known) throw std::runtime_error("quest " + id + ": no objective group '" + group + "'");
+            const std::string b = Quests.Branch(d, group);
+            return b.empty() ? sol::make_object(*Lua, sol::lua_nil) : sol::make_object(*Lua, b);
         });
         q.set_function("objective", [this, need, needObjective](const std::string& id, const std::string& obj) {
             const QuestDef& d = need(id);
@@ -7142,6 +7190,7 @@ namespace Engine {
                 for (const auto& o : d->Objectives) {
                     const int count = Quests.Count(id, o.Id);
                     if (Quests.ObjectiveDone(id, o.Id) || (o.Hidden && count == 0)) continue;
+                    if (Quests.ObjectiveMissed(id, o.Id) || Quests.ObjectiveClosed(*d, o.Id)) continue;
                     std::string text = o.Text;
                     for (auto [key, val] : { std::pair<std::string, int>{ "{count}", count }, { "{target}", o.Target } })
                         for (size_t p = text.find(key); p != std::string::npos; p = text.find(key, p)) text.replace(p, key.size(), std::to_string(val));

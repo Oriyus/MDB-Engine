@@ -199,7 +199,10 @@ bool QuestEditor::IdField(std::string& id) {
     if (m_Book.Quest(to)) { m_Status = "The id \"" + to + "\" is taken"; m_IdEdit = id; return false; }
     const std::string from = id;
     id = to;
-    for (auto& q : m_Book.Quests) for (auto& n : q.Next) if (n == from) n = to;
+    for (auto& q : m_Book.Quests) {
+        for (auto& n : q.Next) if (n == from) n = to;
+        for (auto& o : q.Objectives) for (auto& n : o.Next) if (n == from) n = to;
+    }
     m_IdEdit = to;
     m_Status = "Renamed " + from + " to " + to;
     return true;
@@ -302,6 +305,9 @@ void QuestEditor::DrawQuest(QuestDef& q) {
             std::string label = std::string(1, (char)std::toupper(cmd[0])) + (cmd + 1);
             if (ImGui::SmallButton(label.c_str()) && OnCommand) OnCommand(cmd, q.Id);
         }
+        if (const float left = Live->TimeLeft(q); left >= 0.0f) ImGui::Text("Time left: %.1f s", left);
+        if (const QuestState* st = Live->State(q.Id); st && s == QuestStatus::Failed && !st->Reason.empty())
+            ImGui::TextDisabled("Failed: %s", st->Reason == "time" ? "ran out of time" : st->Reason == "objective" ? "an objective was missed" : st->Reason.c_str());
         ImGui::Separator();
     }
     IdField(q.Id);
@@ -322,25 +328,20 @@ void QuestEditor::DrawQuest(QuestDef& q) {
     ImGui::SetItemTooltip("Shown in the journal; give them in On complete");
     ImGui::Checkbox("Completes by itself", &q.AutoComplete);
     ImGui::SetItemTooltip("Done when every required objective is; off = only quest.complete finishes it");
+    if (ImGui::InputFloat("Time limit", &q.TimeLimit, 10.0f, 60.0f, "%.0f s")) q.TimeLimit = std::max(0.0f, q.TimeLimit);
+    ImGui::SetItemTooltip("Seconds of play from the start; 0 = no limit");
+    if (q.TimeLimit > 0.0f) {
+        int timeout = q.TimeoutCompletes ? 1 : 0;
+        if (ImGui::Combo("When time runs out", &timeout, "the quest fails\0the quest completes\0")) q.TimeoutCompletes = timeout == 1;
+        ImGui::SetItemTooltip("Completes = a 'hold out until...' quest");
+    }
 
     ImGui::SeparatorText("Objectives");
     DrawObjectives(q);
 
     ImGui::SeparatorText("Next quests");
     ImGui::TextDisabled("Started when this one completes");
-    for (size_t i = 0; i < q.Next.size(); i++) {
-        ImGui::PushID((int)i + 1000);
-        ImGui::BulletText("%s%s", q.Next[i].c_str(), m_Book.Quest(q.Next[i]) ? "" : "  (missing)");
-        ImGui::SameLine();
-        if (ImGui::SmallButton("x")) { q.Next.erase(q.Next.begin() + (long)i); ImGui::PopID(); break; }
-        ImGui::PopID();
-    }
-    if (ImGui::BeginCombo("Add next", "(choose)")) {
-        for (const auto& other : m_Book.Quests)
-            if (other.Id != q.Id && std::find(q.Next.begin(), q.Next.end(), other.Id) == q.Next.end() && ImGui::Selectable(other.Id.c_str()))
-                q.Next.push_back(other.Id);
-        ImGui::EndCombo();
-    }
+    DrawNextList(q.Next, q.Id, "Add next");
 
     ImGui::SeparatorText("Lua");
     ImGui::TextDisabled("Statements run in the scripts' globals (game, shared, quest, ...)");
@@ -357,8 +358,17 @@ void QuestEditor::DrawObjectives(QuestDef& q) {
         std::string head = (o.Text.empty() ? o.Id : o.Text);
         if (Live && Live->Status(q.Id) != QuestStatus::Inactive) {
             const int c = Live->Count(q.Id, o.Id);
-            head += Live->ObjectiveDone(q.Id, o.Id) ? "   [done]" : "   [" + std::to_string(c) + " / " + std::to_string(o.Target) + "]";
+            if (Live->ObjectiveDone(q.Id, o.Id)) head += "   [done]";
+            else if (Live->ObjectiveMissed(q.Id, o.Id)) head += "   [missed]";
+            else if (Live->ObjectiveClosed(q, o.Id)) head += "   [other branch taken]";
+            else head += "   [" + std::to_string(c) + " / " + std::to_string(o.Target) + "]";
+            if (const float left = Live->TimeLeft(q, o.Id); left >= 0.0f) {
+                char buf[32];
+                snprintf(buf, sizeof(buf), "  %.1f s left", left);
+                head += buf;
+            }
         }
+        else if (!o.Group.empty()) head += "   (or: " + o.Group + ")";
         head += "###obj";
         const bool openNode = ImGui::TreeNodeEx(head.c_str(), ImGuiTreeNodeFlags_DefaultOpen | ImGuiTreeNodeFlags_SpanAvailWidth);
         if (ImGui::BeginPopupContextItem()) {
@@ -393,6 +403,20 @@ void QuestEditor::DrawObjectives(QuestDef& q) {
             ImGui::Checkbox("Optional", &o.Optional);
             ImGui::SameLine();
             ImGui::Checkbox("Hidden until progress", &o.Hidden);
+            if (ImGui::InputFloat("Time limit##o", &o.TimeLimit, 10.0f, 60.0f, "%.0f s")) o.TimeLimit = std::max(0.0f, o.TimeLimit);
+            ImGui::SetItemTooltip("Seconds from the quest's start to do it; then it is missed (a required one fails the quest). 0 = no limit");
+            Text("Group", o.Group);
+            ImGui::SetItemTooltip("Objectives with the same group are alternatives: doing one closes the others,\nand the group counts as done");
+            if (!o.Group.empty() || !o.Next.empty()) {
+                ImGui::TextDisabled("Started when the quest completes with this objective done:");
+                DrawNextList(o.Next, q.Id, "Add branch quest");
+            }
+            else if (ImGui::SmallButton("+ Quest for this branch")) ImGui::OpenPopup("branchnext");
+            if (ImGui::BeginPopup("branchnext")) {
+                for (const auto& other : m_Book.Quests)
+                    if (other.Id != q.Id && ImGui::Selectable(other.Id.c_str())) o.Next.push_back(other.Id);
+                ImGui::EndPopup();
+            }
             if (ImGui::SmallButton("Delete objective")) remove = i;
             ImGui::TreePop();
         }
@@ -408,6 +432,22 @@ void QuestEditor::DrawObjectives(QuestDef& q) {
         }
         o.Text = "New objective";
         q.Objectives.push_back(o);
+    }
+}
+
+void QuestEditor::DrawNextList(std::vector<std::string>& next, const std::string& self, const char* addLabel) {
+    for (size_t i = 0; i < next.size(); i++) {
+        ImGui::PushID((int)i + 1000);
+        ImGui::BulletText("%s%s", next[i].c_str(), m_Book.Quest(next[i]) ? "" : "  (missing)");
+        ImGui::SameLine();
+        if (ImGui::SmallButton("x")) { next.erase(next.begin() + (long)i); ImGui::PopID(); break; }
+        ImGui::PopID();
+    }
+    if (ImGui::BeginCombo(addLabel, "(choose)")) {
+        for (const auto& other : m_Book.Quests)
+            if (other.Id != self && std::find(next.begin(), next.end(), other.Id) == next.end() && ImGui::Selectable(other.Id.c_str()))
+                next.push_back(other.Id);
+        ImGui::EndCombo();
     }
 }
 

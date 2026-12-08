@@ -41,9 +41,9 @@ local function notice(text) table.insert(state.notices, { text = text, t = 0 }) 
 local function snapshot()
     local s = {}
     for _, q in ipairs(quest.list("started")) do
-        local o = {}
-        for _, ob in ipairs(q.objectives) do o[ob.id] = ob.done end
-        s[q.id] = { status = q.status, done = o, title = q.title, objectives = q.objectives }
+        local o, m = {}, {}
+        for _, ob in ipairs(q.objectives) do o[ob.id] = ob.done; m[ob.id] = ob.missed end
+        s[q.id] = { status = q.status, done = o, missed = m, title = q.title, objectives = q.objectives, reason = q.reason }
     end
     return s
 end
@@ -55,28 +55,60 @@ local function compare(before, now)
         if b and b.status == "active" then
             for _, ob in ipairs(q.objectives) do
                 if ob.done and not b.done[ob.id] and ob.shown then notice("{#9fd89f}Done:{/} " .. ob.text) end
+                if ob.missed and not b.missed[ob.id] and ob.shown then notice("{#ff7a6a}Missed:{/} " .. ob.text) end
             end
             if q.status == "completed" then notice("{#ffcc66}Quest complete:{/} " .. q.title) end
-            if q.status == "failed" then notice("{#ff7a6a}Quest failed:{/} " .. q.title) end
+            if q.status == "failed" then
+                notice("{#ff7a6a}Quest failed:{/} " .. q.title .. (q.reason == "time" and "  (out of time)" or ""))
+            end
         elseif not b and q.status == "completed" then notice("{#ffcc66}Quest complete:{/} " .. q.title) end
     end
 end
 
-local function objective_line(ob)
-    local mark = ob.done and "{#9fd89f}+{/} " or "{#8a8a8a}-{/} "
+-- m:ss of a timer
+function journal.clock(seconds)
+    local s = math.max(0, math.ceil(seconds))
+    return string.format("%d:%02d", s // 60, s % 60)
+end
+
+local function objective_line(ob, alternative)
+    local mark = ob.done and "{#9fd89f}+{/} " or ob.missed and "{#ff7a6a}x{/} " or "{#8a8a8a}-{/} "
     local text = ob.text
+    if alternative then text = "{#999999}or{/} " .. text end
     if ob.target > 1 and not text:find(tostring(ob.target), 1, true) then text = text .. "  " .. ob.count .. " / " .. ob.target end
     if ob.optional then text = text .. "  {#999999}(optional){/}" end
+    if ob.time_left then text = text .. "  {#ffcc66}" .. journal.clock(ob.time_left) .. "{/}" end
+    if ob.missed then text = text .. "  {#ff7a6a}(missed){/}" end
+    if ob.closed then text = text .. "  {#999999}(not taken){/}" end
     return mark .. text
+end
+
+-- The objectives to show, each with whether it is an "or" alternative to the one before (a group's later members,
+-- until one is taken); closed ones only when `closed` (the window), not in the tracker
+local function shown_objectives(q, closed)
+    local out, groups = {}, {}
+    for _, ob in ipairs(q.objectives) do
+        if ob.shown and (closed or not ob.closed) then
+            local alt = false
+            if ob.group ~= "" then
+                alt = groups[ob.group] ~= nil and not ob.closed and not ob.done
+                groups[ob.group] = true
+            end
+            table.insert(out, { ob = ob, alt = alt })
+        end
+    end
+    return out
 end
 
 local function draw_tracker(o)
     local q = quest.tracked()
     if not q then return end
     ui.begin_panel("journal:tracker", { x = o.x or 0.985, y = o.y or 0.03, anchor = "topright", w = o.width or 300, alpha = 0.82 })
-    ui.label(q.title, { bold = true, size = 17 })
-    for _, ob in ipairs(q.objectives) do
-        if ob.shown then ui.label(objective_line(ob), { size = 15, muted = ob.done }) end
+    local title = q.title
+    if q.time_left then title = title .. "  {#ffcc66}" .. journal.clock(q.time_left) .. "{/}" end
+    ui.label(title, { bold = true, size = 17 })
+    for _, s in ipairs(shown_objectives(q, false)) do
+        ui.label(objective_line(s.ob, s.alt), { size = 15, muted = s.ob.done or s.ob.missed })
     end
     ui.end_panel()
 end
@@ -125,11 +157,17 @@ local function draw_window()
                     where = where .. "  -  from " .. ((npc and npc.name ~= "" and npc.name) or sel.giver)
                 end
                 ui.label(where, { muted = true, size = 15 })
+                if sel.time_left then
+                    local verb = sel.timeout == "complete" and "Hold out: " or "Time left: "
+                    ui.label("{#ffcc66}" .. verb .. journal.clock(sel.time_left) .. "{/}", { size = 15 })
+                elseif sel.status == "failed" and sel.reason == "time" then
+                    ui.label("{#ff7a6a}Ran out of time{/}", { size = 15 })
+                end
                 if sel.description ~= "" then ui.space(4); ui.label(sel.description) end
                 ui.space(6)
                 ui.label("Objectives", { bold = true, muted = true })
-                for _, ob in ipairs(sel.objectives) do
-                    if ob.shown then ui.label(objective_line(ob)) end
+                for _, s in ipairs(shown_objectives(sel, true)) do
+                    ui.label(objective_line(s.ob, s.alt), { muted = s.ob.closed or s.ob.missed })
                 end
                 if sel.rewards ~= "" then ui.space(6); ui.label("{#ffcc66}Reward:{/} " .. sel.rewards) end
                 if #sel.notes > 0 then

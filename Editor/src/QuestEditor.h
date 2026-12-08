@@ -39,6 +39,7 @@ private:
     void DrawQuest(Engine::QuestDef& q);
     void DrawObjectives(Engine::QuestDef& q);
     void DrawProblems();
+    void DrawNextList(std::vector<std::string>& next, const std::string& self, const char* addLabel);
     bool IdField(std::string& id);
     std::string UniqueId(const std::string& base) const;
     void NewQuest();

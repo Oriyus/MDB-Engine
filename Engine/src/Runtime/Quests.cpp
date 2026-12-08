@@ -30,6 +30,12 @@ namespace Engine {
         return nullptr;
     }
 
+    bool QuestDef::HasTimers() const {
+        if (TimeLimit > 0.0f) return true;
+        for (const auto& o : Objectives) if (o.TimeLimit > 0.0f) return true;
+        return false;
+    }
+
     const QuestDef* QuestBook::Quest(const std::string& id) const {
         for (const auto& q : Quests) if (q.Id == id) return &q;
         return nullptr;
@@ -49,6 +55,8 @@ namespace Engine {
         if (!q.OnComplete.empty()) j["onComplete"] = q.OnComplete;
         if (!q.OnFail.empty()) j["onFail"] = q.OnFail;
         if (!q.Next.empty()) j["next"] = q.Next;
+        if (q.TimeLimit > 0.0f) j["timeLimit"] = q.TimeLimit;
+        if (q.TimeoutCompletes) j["timeout"] = "complete";
         J objs = J::array();
         for (const auto& o : q.Objectives) {
             J jo;
@@ -62,6 +70,9 @@ namespace Engine {
             if (!o.Marker.empty()) jo["marker"] = o.Marker;
             if (o.Optional) jo["optional"] = true;
             if (o.Hidden) jo["hidden"] = true;
+            if (o.TimeLimit > 0.0f) jo["timeLimit"] = o.TimeLimit;
+            if (!o.Group.empty()) jo["group"] = o.Group;
+            if (!o.Next.empty()) jo["next"] = o.Next;
             objs.push_back(std::move(jo));
         }
         j["objectives"] = std::move(objs);
@@ -93,10 +104,17 @@ namespace Engine {
         q.OnStart = j.value("onStart", std::string());
         q.OnComplete = j.value("onComplete", std::string());
         q.OnFail = j.value("onFail", std::string());
-        if (auto n = j.find("next"); n != j.end()) {
-            if (n->is_string()) q.Next.push_back(n->get<std::string>());
-            else if (n->is_array()) for (const auto& s : *n) if (s.is_string()) q.Next.push_back(s.get<std::string>());
-        }
+        auto readIds = [](const json& jj, std::vector<std::string>& out) {
+            if (auto n = jj.find("next"); n != jj.end()) {
+                if (n->is_string()) out.push_back(n->get<std::string>());
+                else if (n->is_array()) for (const auto& s : *n) if (s.is_string()) out.push_back(s.get<std::string>());
+            }
+        };
+        readIds(j, q.Next);
+        q.TimeLimit = std::max(0.0f, j.value("timeLimit", 0.0f));
+        const std::string timeout = j.value("timeout", std::string("fail"));
+        if (timeout != "fail" && timeout != "complete") return fail("quest " + q.Id + ": timeout must be \"fail\" or \"complete\", not '" + timeout + "'");
+        q.TimeoutCompletes = timeout == "complete";
         if (auto os = j.find("objectives"); os != j.end() && os->is_array())
             for (const auto& jo : *os) {
                 if (!jo.is_object()) return fail("quest " + q.Id + ": an objective must be an object");
@@ -112,6 +130,9 @@ namespace Engine {
                 o.Marker = jo.value("marker", std::string());
                 o.Optional = jo.value("optional", false);
                 o.Hidden = jo.value("hidden", false);
+                o.TimeLimit = std::max(0.0f, jo.value("timeLimit", 0.0f));
+                o.Group = jo.value("group", std::string());
+                readIds(jo, o.Next);
                 if (o.Kind == ObjectiveKind::Check) o.Target = 1;
                 q.Objectives.push_back(std::move(o));
             }
@@ -171,8 +192,19 @@ namespace Engine {
                 if (o.Kind == ObjectiveKind::Kill && o.Npc.empty()) out.push_back(on + ": no NPC named");
                 if (o.Kind == ObjectiveKind::Kill && !o.Npc.empty() && !knownNpc(o.Npc)) out.push_back(on + ": '" + o.Npc + "' is not an NPC in the database");
                 if (o.Kind == ObjectiveKind::Check && o.Check.empty()) out.push_back(on + ": no condition");
+                for (const auto& n : o.Next)
+                    if (!Quest(n)) out.push_back(on + ": next quest '" + n + "' doesn't exist");
                 required = required || !o.Optional;
             }
+            // groups: alternatives need company, and all of one kind (required or optional)
+            std::map<std::string, std::pair<int, int>> groups;      // name -> members, optional members
+            for (const auto& o : q.Objectives)
+                if (!o.Group.empty()) { groups[o.Group].first++; if (o.Optional) groups[o.Group].second++; }
+            for (const auto& [g, n] : groups) {
+                if (n.first < 2) out.push_back(name + ": group '" + g + "' has only one objective (alternatives need two or more)");
+                else if (n.second > 0 && n.second < n.first) out.push_back(name + ": group '" + g + "' mixes optional and required objectives (it counts as required)");
+            }
+            if (q.TimeoutCompletes && q.TimeLimit <= 0.0f) out.push_back(name + ": completes when time runs out, but has no time limit");
             if (!q.Objectives.empty() && !required && q.AutoComplete) out.push_back(name + ": every objective is optional, so it completes at once");
             for (const auto& n : q.Next)
                 if (!Quest(n)) out.push_back(name + ": next quest '" + n + "' doesn't exist");
@@ -183,7 +215,9 @@ namespace Engine {
             std::function<bool(const std::string&)> loops = [&](const std::string& id) {
                 const QuestDef* d = Quest(id);
                 if (!d) return false;
-                for (const auto& n : d->Next) {
+                std::vector<std::string> next = d->Next;
+                for (const auto& o : d->Objectives) next.insert(next.end(), o.Next.begin(), o.Next.end());
+                for (const auto& n : next) {
                     if (n == q.Id) return true;
                     if (seen.insert(n).second && loops(n)) return true;
                 }
@@ -219,10 +253,87 @@ namespace Engine {
         return it != s->Done.end() && it->second;
     }
 
-    bool QuestLog::RequiredDone(const QuestDef& def) const {
+    bool QuestLog::ObjectiveMissed(const std::string& quest, const std::string& objective) const {
+        const QuestState* s = State(quest);
+        if (!s) return false;
+        auto it = s->Missed.find(objective);
+        return it != s->Missed.end() && it->second;
+    }
+
+    std::string QuestLog::Branch(const QuestDef& def, const std::string& group) const {
+        if (group.empty()) return {};
         for (const auto& o : def.Objectives)
-            if (!o.Optional && !ObjectiveDone(def.Id, o.Id)) return false;
+            if (o.Group == group && ObjectiveDone(def.Id, o.Id)) return o.Id;
+        return {};
+    }
+
+    bool QuestLog::ObjectiveClosed(const QuestDef& def, const std::string& objective) const {
+        const QuestObjective* o = def.Objective(objective);
+        if (!o || o->Group.empty() || ObjectiveDone(def.Id, objective)) return false;
+        return !Branch(def, o->Group).empty();
+    }
+
+    float QuestLog::TimeLeft(const QuestDef& def, const std::string& objective) const {
+        const QuestState* s = State(def.Id);
+        if (!s || s->Status != QuestStatus::Active) return -1.0f;
+        float limit = def.TimeLimit;
+        if (!objective.empty()) {
+            const QuestObjective* o = def.Objective(objective);
+            if (!o || ObjectiveDone(def.Id, objective) || ObjectiveMissed(def.Id, objective) || ObjectiveClosed(def, objective)) return -1.0f;
+            limit = o->TimeLimit;
+        }
+        if (limit <= 0.0f) return -1.0f;
+        return std::max(0.0f, s->Started + limit - Time);
+    }
+
+    bool QuestLog::RequiredDone(const QuestDef& def) const {
+        std::set<std::string> groupsDone, groupsRequired;
+        for (const auto& o : def.Objectives) {
+            if (o.Group.empty()) {
+                if (!o.Optional && !ObjectiveDone(def.Id, o.Id)) return false;
+                continue;
+            }
+            if (!o.Optional) groupsRequired.insert(o.Group);
+            if (ObjectiveDone(def.Id, o.Id)) groupsDone.insert(o.Group);
+        }
+        for (const auto& g : groupsRequired) if (!groupsDone.count(g)) return false;
         return true;
+    }
+
+    bool QuestLog::Expire(const QuestDef& def, std::vector<QuestChange>& out) {
+        auto it = m_States.find(def.Id);
+        if (it == m_States.end() || it->second.Status != QuestStatus::Active) return false;
+        bool changed = false;
+        QuestState& s = it->second;
+        for (const auto& o : def.Objectives) {
+            if (o.TimeLimit <= 0.0f || Time < s.Started + o.TimeLimit) continue;
+            if (s.Done[o.Id] || s.Missed[o.Id] || ObjectiveClosed(def, o.Id)) continue;
+            s.Missed[o.Id] = true;
+            m_Revision++;
+            changed = true;
+            out.push_back({ QuestChange::What::ObjectiveMissed, def.Id, o.Id, Count(def.Id, o.Id), o.Target });
+        }
+        if (changed) {
+            // a required objective (or every member of a required group) that can no longer be done fails the quest
+            std::map<std::string, bool> groupOpen;       // required group -> a member is done or still possible
+            for (const auto& o : def.Objectives) {
+                const bool possible = s.Done[o.Id] || !s.Missed[o.Id];
+                if (o.Group.empty()) {
+                    if (!o.Optional && !possible) return Fail(def, out, "objective"), true;
+                    continue;
+                }
+                bool& open = groupOpen[o.Group];
+                open = open || possible;
+            }
+            for (const auto& o : def.Objectives)
+                if (!o.Group.empty() && !o.Optional && !groupOpen[o.Group]) return Fail(def, out, "objective"), true;
+        }
+        if (def.TimeLimit > 0.0f && Time >= s.Started + def.TimeLimit) {
+            if (def.TimeoutCompletes) Complete(def, out);
+            else Fail(def, out, "time");
+            return true;
+        }
+        return changed;
     }
 
     bool QuestLog::Start(const QuestDef& def, std::vector<QuestChange>& out) {
@@ -247,6 +358,7 @@ namespace Engine {
         if (!o) return false;
         QuestState& s = it->second;
         if (s.Done[o->Id] && !set) return false;          // finished objectives stay where they ended
+        if (s.Missed[o->Id] || ObjectiveClosed(def, o->Id)) return false;   // out of time, or another branch was taken
         int& c = s.Progress[o->Id];
         const int before = c;
         c = std::clamp(set ? n : c + n, 0, o->Target);
@@ -266,7 +378,7 @@ namespace Engine {
         auto it = m_States.find(def.Id);
         if (it == m_States.end() || it->second.Status != QuestStatus::Active) return false;
         const QuestObjective* o = def.Objective(objective);
-        if (!o || it->second.Done[o->Id]) return false;
+        if (!o || it->second.Done[o->Id] || it->second.Missed[o->Id] || ObjectiveClosed(def, o->Id)) return false;
         it->second.Progress[o->Id] = o->Target;
         it->second.Done[o->Id] = true;
         m_Revision++;
@@ -291,14 +403,17 @@ namespace Engine {
         return true;
     }
 
-    bool QuestLog::Fail(const QuestDef& def, std::vector<QuestChange>& out) {
+    bool QuestLog::Fail(const QuestDef& def, std::vector<QuestChange>& out, const std::string& reason) {
         auto it = m_States.find(def.Id);
         if (it == m_States.end() || it->second.Status != QuestStatus::Active) return false;
         it->second.Status = QuestStatus::Failed;
         it->second.Finished = Time;
+        it->second.Reason = reason;
         if (Tracked == def.Id) Tracked.clear();
         m_Revision++;
-        out.push_back({ QuestChange::What::Failed, def.Id });
+        QuestChange c{ QuestChange::What::Failed, def.Id };
+        c.Reason = reason;
+        out.push_back(c);
         return true;
     }
 
@@ -326,6 +441,10 @@ namespace Engine {
             json done = json::array();
             for (const auto& [o, d] : s.Done) if (d) done.push_back(o);
             if (!done.empty()) js["done"] = done;
+            json missed = json::array();
+            for (const auto& [o, m] : s.Missed) if (m) missed.push_back(o);
+            if (!missed.empty()) js["missed"] = missed;
+            if (!s.Reason.empty()) js["reason"] = s.Reason;
             if (!s.Notes.empty()) {
                 json notes = json::array();
                 for (const auto& n : s.Notes) notes.push_back({ { "time", n.Time }, { "text", n.Text } });
@@ -355,6 +474,9 @@ namespace Engine {
                     for (const auto& [o, c] : p->items()) if (c.is_number()) s.Progress[o] = c.get<int>();
                 if (auto d = js.find("done"); d != js.end() && d->is_array())
                     for (const auto& o : *d) if (o.is_string()) s.Done[o.get<std::string>()] = true;
+                if (auto m = js.find("missed"); m != js.end() && m->is_array())
+                    for (const auto& o : *m) if (o.is_string()) s.Missed[o.get<std::string>()] = true;
+                s.Reason = js.value("reason", std::string());
                 if (auto n = js.find("notes"); n != js.end() && n->is_array())
                     for (const auto& jn : *n) if (jn.is_object()) s.Notes.push_back({ jn.value("time", 0.0f), jn.value("text", std::string()) });
                 m_NextOrder = std::max(m_NextOrder, s.Order);
