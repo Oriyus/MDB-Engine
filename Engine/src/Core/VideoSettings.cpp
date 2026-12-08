@@ -34,6 +34,9 @@ namespace Engine {
             const int aa = AntiAliasingFromName(v.value("antiAliasing", std::string(AntiAliasingName(s.AntiAliasing))));
             if (aa >= 0) s.AntiAliasing = aa;
             s.Brightness = std::clamp(v.value("brightness", s.Brightness), 0.5f, 2.0f);
+            s.RenderScale = std::clamp(v.value("renderScale", s.RenderScale), 0.5f, 1.0f);
+            s.DynamicResolution = v.value("dynamicResolution", s.DynamicResolution);
+            s.TargetFps = std::clamp(v.value("targetFps", s.TargetFps), 30, 240);
             video = s;
             return true;
         }
@@ -49,6 +52,7 @@ namespace Engine {
             { "ambientOcclusion", video.AmbientOcclusion }, { "bloom", video.Bloom },
             { "volumetricFog", video.VolumetricFog }, { "antiAliasing", AntiAliasingName(video.AntiAliasing) },
             { "brightness", video.Brightness },
+            { "renderScale", video.RenderScale }, { "dynamicResolution", video.DynamicResolution }, { "targetFps", video.TargetFps },
         };
         return WriteSettingsSection(file, "video", v);
     }

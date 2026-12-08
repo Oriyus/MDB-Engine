@@ -15,12 +15,16 @@ namespace Engine {
         bool  VolumetricFog = true;
         int   AntiAliasing = 2;          // 0 off, 1 FXAA, 2 TAA
         float Brightness = 1.0f;         // 0.5 .. 2
+        float RenderScale = 1.0f;        // 0.5 .. 1: the scene drawn smaller, upscaled (SceneRenderer::RenderScale)
+        bool  DynamicResolution = false; // the scale follows the GPU time towards TargetFps (from 0.5 to RenderScale)
+        int   TargetFps = 60;            // 30 .. 240
 
         bool operator==(const VideoSettings& o) const = default;
     };
 
     // A settings file's "video" key (Core/SettingsFile.h):
-    // { "fullscreen", "vsync", "shadows", "ambientOcclusion", "bloom", "volumetricFog", "antiAliasing": "taa", "brightness" }
+    // { "fullscreen", "vsync", "shadows", "ambientOcclusion", "bloom", "volumetricFog", "antiAliasing": "taa", "brightness",
+    //   "renderScale", "dynamicResolution", "targetFps" }
     // Load keeps the defaults for whatever is missing, and is false if there is no such section (video unchanged).
     bool LoadVideoSettings(const std::string& file, VideoSettings& video);
     bool SaveVideoSettings(const std::string& file, const VideoSettings& video);

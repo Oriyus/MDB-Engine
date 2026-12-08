@@ -43,6 +43,10 @@ namespace Engine {
         const SkySettings sky = scene.Sky;
         const Scene::CameraEffectSettings camFx = scene.CameraFx;
         const bool camFxOn = r.CameraEffectsOn;
+        const float renderScale = r.RenderScale;
+        const SceneRenderer::DynamicResolution dynamic = r.Dynamic;
+        const Scene::ResolutionOverrideSettings resOverride = scene.ResolutionOverride;
+        r.RenderScale = 1.0f; r.Dynamic.Enabled = false; scene.ResolutionOverride = {};   // a map at its full size
         r.Post.TAA = false; r.Post.Vignette = 0.0f; r.Post.Grain = 0.0f;
         r.VolFog.Enabled = false;
         r.Highlight.clear(); r.ShowGrid = false; r.ShowFog = false;
@@ -81,6 +85,7 @@ namespace Engine {
         scene.Sky = sky;
         scene.CameraFx = camFx;
         r.CameraEffectsOn = camFxOn;
+        r.RenderScale = renderScale; r.Dynamic = dynamic; scene.ResolutionOverride = resOverride;
         r.ResetTemporalHistory();
         if (!read) return "couldn't read the picture back";
 

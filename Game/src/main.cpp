@@ -240,8 +240,8 @@ public:
         m_FallbackCamera.SetOrientation(settings.CameraYaw, settings.CameraPitch);
 
         m_Session->SetSaveDirectory(m_Cfg.SaveDir);
-        m_Session->SetThumbnailSource([this](std::vector<uint8_t>& px, int& tw, int& th) {   // save-game thumbnails: the last frame, 320 wide
-            return m_Renderer && Engine::ReadTextureScaled(m_Renderer->GetOutput(), m_Renderer->GetWidth(), m_Renderer->GetHeight(), 320, px, tw, th);
+        m_Session->SetThumbnailSource([this](std::vector<uint8_t>& px, int& tw, int& th, int maxWidth) {   // save-game thumbnails (320 wide), screen reads
+            return m_Renderer && Engine::ReadTextureScaled(m_Renderer->GetOutput(), m_Renderer->GetWidth(), m_Renderer->GetHeight(), maxWidth, px, tw, th);
         });
         m_Session->Scripts().SetMapBaker([this](const std::string& file, const glm::vec2& c, float size, int px) {   // minimap.bake{}
             return m_Renderer ? Engine::BakeLevelMap(*m_Renderer, m_Scene, file, c, size, px) : std::string("no renderer");
@@ -295,6 +295,17 @@ public:
         p.Exposure = m_LevelLook.Exposure * m_Video.Brightness;
         m_Renderer->Shadows().Enabled = m_LevelLook.Shadows && m_Video.Shadows;
         m_Renderer->VolFog.Enabled = m_LevelLook.Fog && m_Video.VolumetricFog;
+        m_Renderer->RenderScale = m_Video.RenderScale;
+        m_Renderer->Dynamic.Enabled = m_Video.DynamicResolution;
+        m_Renderer->Dynamic.TargetMs = 1000.0f / (float)std::max(m_Video.TargetFps, 1);
+        m_Renderer->Dynamic.MaxScale = m_Video.RenderScale;
+        m_Renderer->Dynamic.MinScale = std::min(0.6f, m_Renderer->Dynamic.MaxScale);
+        // Test hooks (the renderer only: never saved): MDB_RENDER_SCALE=0.5..1, MDB_DYNAMIC_RESOLUTION=<target fps>
+        if (const char* v = std::getenv("MDB_RENDER_SCALE")) m_Renderer->RenderScale = m_Renderer->Dynamic.MaxScale = std::clamp((float)std::atof(v), 0.5f, 1.0f);
+        if (const char* v = std::getenv("MDB_DYNAMIC_RESOLUTION")) {
+            m_Renderer->Dynamic.Enabled = true;
+            m_Renderer->Dynamic.TargetMs = 1000.0f / std::clamp((float)std::atof(v), 10.0f, 500.0f);
+        }
     }
 
     void SaveVideo() {

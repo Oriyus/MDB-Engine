@@ -63,7 +63,8 @@ namespace Engine {
         void SetSaveDirectory(const std::string& dir);   // created on the first save
         // Save-game thumbnails: the app hands over the last frame (RGBA8, rows bottom-up, small: ReadTextureScaled in
         // Renderer/Thumbnail.h); written as <slot>.bmp beside the save. No source (or false) = no thumbnail.
-        using ThumbnailSource = std::function<bool(std::vector<uint8_t>& rgba, int& width, int& height)>;
+        // maxWidth: the picture made at most that wide (saves 320; scene.screen_detail the full size)
+        using ThumbnailSource = std::function<bool(std::vector<uint8_t>& rgba, int& width, int& height, int maxWidth)>;
         void SetThumbnailSource(ThumbnailSource source);
         const std::string& SaveDirectory() const;
         // Carry out a load, level change or restart asked for since the last call. Call at the start of
@@ -114,7 +115,10 @@ namespace Engine {
         void SetNetFollowCarry(const std::vector<uint64_t>& ids) override { m_NetFollowCarry = ids; }
         bool ChangingLevel() const override { return m_LevelChanging; }
         bool ScreenPixels(std::vector<uint8_t>& rgba, int& width, int& height) override {
-            return m_Thumbnail && m_Thumbnail(rgba, width, height) && width > 0 && height > 0;
+            return m_Thumbnail && m_Thumbnail(rgba, width, height, 320) && width > 0 && height > 0;
+        }
+        bool ScreenPixelsFull(std::vector<uint8_t>& rgba, int& width, int& height) override {
+            return m_Thumbnail && m_Thumbnail(rgba, width, height, 1 << 20) && width > 0 && height > 0;
         }
 
         // Point `camera` at the scene's primary CameraComponent (or the first one), with the given

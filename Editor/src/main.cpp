@@ -168,8 +168,8 @@ public:
             }
             m_Session->SetSaveDirectory(dir);
         }
-        m_Session->SetThumbnailSource([this](std::vector<uint8_t>& px, int& tw, int& th) {   // save-game thumbnails: the last frame, 320 wide
-            return m_Renderer && Engine::ReadTextureScaled(m_Renderer->GetOutput(), m_Renderer->GetWidth(), m_Renderer->GetHeight(), 320, px, tw, th);
+        m_Session->SetThumbnailSource([this](std::vector<uint8_t>& px, int& tw, int& th, int maxWidth) {   // save-game thumbnails (320 wide), screen reads
+            return m_Renderer && Engine::ReadTextureScaled(m_Renderer->GetOutput(), m_Renderer->GetWidth(), m_Renderer->GetHeight(), maxWidth, px, tw, th);
         });
         m_Session->Scripts().SetMapBaker([this](const std::string& file, const glm::vec2& c, float size, int px) {   // minimap.bake{}
             return m_Renderer ? Engine::BakeLevelMap(*m_Renderer, m_Scene, file, c, size, px) : std::string("no renderer");
@@ -828,6 +828,12 @@ public:
         m_Renderer->XRay = m_WireXRay;
         m_Renderer->ShowGrid = m_ShowGrid && !m_ViewingGame;   // the game camera shows the game as it is
         m_Renderer->CameraEffectsOn = m_ViewingGame || m_EditCameraFx;   // depth of field / motion blur: the game camera, or asked for
+        // Render scale / dynamic resolution (Viewport > View > Render Scale): the game camera only (editor clicks read
+        // the scene's ID and depth pixels at the view's size)
+        m_Renderer->RenderScale = m_ViewingGame ? m_GameRenderScale : 1.0f;
+        m_Renderer->Dynamic.Enabled = m_ViewingGame && m_GameDynamicRes;
+        m_Renderer->Dynamic.TargetMs = 1000.0f / (float)std::max(m_GameTargetFps, 10);
+        m_Renderer->Dynamic.MaxScale = m_GameRenderScale;
         {   // accessibility: the player's colour filter and reduced motion while playing (Play > Accessibility), or a
             // preview of how a colour-blind eye sees the view (Viewport > Debug > Color Vision)
             const Engine::AccessibilitySettings& acc = m_Session->Scripts().Accessibility();
@@ -7260,6 +7266,16 @@ private:
                 ImGui::MenuItem("Grid", nullptr, &m_ShowGrid);
                 ImGui::SetItemTooltip("The ground grid on y = 0: 1 m lines, 10 m and 100 m lines further out,\nthe X axis in red and the Z axis in blue (editor only, never rendered)");
                 ImGui::MenuItem("Camera Effects", nullptr, &m_EditCameraFx);
+                if (ImGui::BeginMenu("Render Scale")) {
+                    ImGui::TextDisabled("Through the game camera (Play)");
+                    ImGui::SetNextItemWidth(160);
+                    ImGui::SliderFloat("Scale", &m_GameRenderScale, 0.5f, 1.0f, "%.2f");
+                    ImGui::Checkbox("Dynamic resolution", &m_GameDynamicRes);
+                    if (m_GameDynamicRes) { ImGui::SetNextItemWidth(160); ImGui::SliderInt("Target FPS", &m_GameTargetFps, 30, 240); }
+                    ImGui::TextDisabled("Last frame: %.2f (%u x %u), GPU %.2f ms", Engine::RenderStats::RenderScale,
+                        Engine::RenderStats::RenderWidth, Engine::RenderStats::RenderHeight, Engine::RenderStats::GpuFrameMs);
+                    ImGui::EndMenu();
+                }
                 ImGui::SetItemTooltip("Depth of field and motion blur (Scene Settings > Camera Effects) in the editor's own view too.\nThrough the game camera they are always on.");
                 ImGui::MenuItem("Axis Gizmo", nullptr, &m_ShowAxisGizmo);
                 ImGui::SetItemTooltip("The world axes in the lower left corner; click one to look along it");
@@ -10120,6 +10136,9 @@ private:
     bool  m_ShowShadowAtlas = false;          // Viewport > Debug > Shadow Atlas
     bool  m_ShowGrid = true;              // Viewport > View > Grid: the ground grid (SceneRenderer::ShowGrid)
     bool  m_EditCameraFx = false;         // Viewport > View > Camera Effects: depth of field / motion blur in the editor view
+    float m_GameRenderScale = [] { const char* v = std::getenv("MDB_RENDER_SCALE"); return v ? std::clamp((float)std::atof(v), 0.5f, 1.0f) : 1.0f; }();
+    bool  m_GameDynamicRes = std::getenv("MDB_DYNAMIC_RESOLUTION") != nullptr;
+    int   m_GameTargetFps = [] { const char* v = std::getenv("MDB_DYNAMIC_RESOLUTION"); return v ? std::clamp(std::atoi(v), 10, 500) : 60; }();
     bool  m_ShowAxisGizmo = true;         // Viewport > View > Axis Gizmo: the world axes in the lower left corner
     bool  m_ShowLightGizmos = true;       // Viewport > View > Light Gizmos: sun arrows and point-light bulbs
     bool  m_ShowGrassBlockers = true;     // Viewport > View > Grass Blockers: their outlines

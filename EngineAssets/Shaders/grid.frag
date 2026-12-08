@@ -8,6 +8,7 @@ in vec2 v_UV;
 out vec4 FragColor;
 
 uniform sampler2D u_Depth;        // the scene's depth (window depth, 0..1)
+uniform vec2  u_DepthScale;     // the scene buffers' size / this pass's (render scale; 1 = the same)
 uniform mat4  u_InvViewProj;      // unjittered
 uniform mat4  u_ViewProj;
 uniform vec3  u_CamPos;
@@ -63,7 +64,7 @@ void main() {
     float dist = length(p - u_CamPos);
     vec4 clip = u_ViewProj * vec4(p, 1.0);
     float gridLinear = LinearDepth(clip.z / clip.w * 0.5 + 0.5);
-    float sceneDepth = texelFetch(u_Depth, ivec2(gl_FragCoord.xy), 0).r;
+    float sceneDepth = texelFetch(u_Depth, ivec2(gl_FragCoord.xy * u_DepthScale), 0).r;
     if (sceneDepth < 1.0) {
         float sceneLinear = LinearDepth(sceneDepth);
         vec3 q = u_CamPos + (p - u_CamPos) * (sceneLinear / gridLinear);   // the surface's point on the same ray

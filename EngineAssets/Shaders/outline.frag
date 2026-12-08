@@ -8,7 +8,8 @@ in vec2 v_UV;
 out vec4 FragColor;
 
 uniform sampler2D u_Mask;      // RG8: R visible, G hidden
-uniform isampler2D u_IDs;      // the scene's entity IDs (same size)
+uniform isampler2D u_IDs;      // the scene's entity IDs (the scene's size)
+uniform vec2  u_DepthScale;     // the scene buffers' size / this pass's (render scale; 1 = the same)
 uniform vec3  u_Color;         // display colour (sRGB)
 uniform float u_Width;         // pixels
 
@@ -40,10 +41,10 @@ void main() {
     else if (here.r > 0.5) {
         // inside a visible selected part: a thin line where it meets another selected object (several selected
         // objects that touch would otherwise merge into one outline). One side only, so the line is 1 px.
-        int id = texelFetch(u_IDs, p, 0).r;
+        int id = texelFetch(u_IDs, ivec2(vec2(p) * u_DepthScale), 0).r;
         ivec2 qr = min(p + ivec2(1, 0), size - 1), qu = min(p + ivec2(0, 1), size - 1);
-        bool edge = (texelFetch(u_Mask, qr, 0).r > 0.5 && texelFetch(u_IDs, qr, 0).r != id)
-                 || (texelFetch(u_Mask, qu, 0).r > 0.5 && texelFetch(u_IDs, qu, 0).r != id);
+        bool edge = (texelFetch(u_Mask, qr, 0).r > 0.5 && texelFetch(u_IDs, ivec2(vec2(qr) * u_DepthScale), 0).r != id)
+                 || (texelFetch(u_Mask, qu, 0).r > 0.5 && texelFetch(u_IDs, ivec2(vec2(qu) * u_DepthScale), 0).r != id);
         if (edge) a = 0.8;
     }
     else if (here.r < 0.5) {

@@ -34,6 +34,7 @@ namespace Engine {
             glm::mat4 CurViewProj{ 1.0f }, PrevViewProj{ 1.0f };   // unjittered, this frame's and last frame's
             float Near = 0.1f, Far = 1000.0f;
             float Dt = 0.0f;                                 // seconds since the last frame (auto focus easing)
+            glm::vec2 DepthScale{ 1.0f };                    // Depth / Velocity size over Width / Height (render scale)
         };
         // Returns the texture to use from here on (Color itself when nothing ran)
         uint32_t Apply(const Scene::CameraEffectSettings& s, const Frame& f);

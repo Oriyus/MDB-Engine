@@ -97,8 +97,29 @@ namespace Engine {
         // so the old view doesn't bleed into the new one for a few frames.
         void ResetTemporalHistory();
 
+        // ---- Render scale and dynamic resolution (Rendered view only). The scene passes run at RenderScale x the output
+        // size (0.5 .. 1 a side) and one upscale step brings the picture to the output size before bloom and the tone map:
+        // with TAA a temporal one (the jittered low-resolution frames gathered into an output-size history: more jitter
+        // phases, each output pixel taking the samples that fall near it), else a spatial one (Lanczos 2 with clamping).
+        // UpscaleSharpen: sharpening added while scaled (the finished picture). Dynamic: the scale follows the GPU time
+        // of a frame (GL timer queries; the web: the time between frames) towards TargetMs, in steps of 0.05 at most twice
+        // a second, between MinScale and MaxScale. Scripts can override both (Scene::ResolutionOverride).
+        struct DynamicResolution {
+            bool  Enabled = false;
+            float TargetMs = 16.0f;
+            float MinScale = 0.6f;   // below about 0.6 fine detail that moves (grass in wind) looks blocky
+            float MaxScale = 1.0f;
+        };
+        float RenderScale = 1.0f;
+        DynamicResolution Dynamic;
+        float UpscaleSharpen = 0.3f;
+        float CurrentRenderScale() const;      // what the last frame used
+        float GpuFrameMs() const;              // the latest measured GPU time of Render (0 until known)
+        uint32_t GetRenderWidth() const;       // the scene passes' size (GetWidth / GetHeight = the output's)
+        uint32_t GetRenderHeight() const;
+
         PostSettings Post;
-        bool ShowFog = true;                 // draw fog of war when a script turned it on (the editor can hide it)
+        bool ShowFog = true;                // draw fog of war when a script turned it on (the editor can hide it)
         VolumetricFogSettings VolFog;          // volumetric fog (part of the level settings)
         ShadowSettings& Shadows();
         // The shadow atlas as it stands (Viewport > Debug > Shadow Atlas): its lights' squares, its size, and a texture

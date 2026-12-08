@@ -305,6 +305,16 @@ namespace Engine {
         // The GPU scene during Play (Renderer/GpuScene; desktop only): still Static parts keep their draw data on the
         // GPU, culled and batched there per view. Not saved; MDB_GPU_SCENE=0 starts with it off
         bool GpuSceneEnabled = [] { const char* v = std::getenv("MDB_GPU_SCENE"); return !(v && std::string(v) == "0"); }();
+        // Render scale / dynamic resolution asked for by scripts (scene.render_scale, scene.dynamic_resolution), over the
+        // app's SceneRenderer settings; < 0 = not overridden. Runtime only, cleared when the scripts stop.
+        struct ResolutionOverrideSettings {
+            float Scale = -1.0f;
+            int   Dynamic = -1;                // 0 off, 1 on
+            float TargetMs = -1.0f, MinScale = -1.0f, MaxScale = -1.0f;
+            int   Taa = -1;                    // scene.taa(on): TAA on / off over the app's (0 off, 1 on)
+        } ResolutionOverride;
+        // Texture LOD bias of the lit and pre-pass draws (SceneRenderer sets it each frame: log2(render scale), 0 at full size)
+        float MipBias = 0.0f;
         // Entities the editor hides (the Hierarchy's eye; filled each frame in Edit mode, empty in the game): sorted
         // entt integrals of every hidden entity, descendants included. Their mesh parts, terrain chunks and grass
         // fields are not drawn (no shadows, no click picking either). Not saved.

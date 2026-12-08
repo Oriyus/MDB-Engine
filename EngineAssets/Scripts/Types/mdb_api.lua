@@ -1385,6 +1385,17 @@ function scene.texture_cache(limitMb) end
 --- (the last frame; a debug HUD)
 function scene.render_stats() end
 
+--- Render scale over the app's (Scene::ResolutionOverride; cleared when the scripts stop): render_scale(s)
+--- fixes it (0.5 .. 1; nil = back to the app's), returns the scale the last frame used
+--- (variadic: an explicit nil must count)
+---@param ... any
+function scene.render_scale(...) end
+
+--- dynamic_resolution{ enabled, target_fps | target_ms, min_scale, max_scale }: the scale follows the GPU time;
+--- returns the override as it stands (unset values: nil) and the scale, GPU time and sizes of the last frame
+---@param t? table
+function scene.dynamic_resolution(t) end
+
 --- Screen-space reflections (Scene::Reflections): sets what the table gives (enabled, intensity, max_distance,
 --- max_roughness, thickness), returns the settings
 ---@param t? table
@@ -1505,6 +1516,19 @@ function scene.view_aspect() end
 ---@param size? number
 ---@return vec3
 function scene.screen_color(u, v, size) end
+
+--- screen_detail(u, v [, size]): the last finished picture at its full size round (u, v) (top-left origin, size a
+--- share of the width): { mean, spread } of the luminance (0..1; spread = standard deviation: how much detail)
+---@param u number
+---@param v number
+---@param size? number
+---@return any
+function scene.screen_detail(u, v, size) end
+
+--- taa(on | nil): TAA over the app's setting (nil = the app's again; cleared when the scripts stop)
+---@param ... any
+---@return boolean
+function scene.taa(...) end
 
 --- the camera the game is seen through (nil = none)
 ---@return any

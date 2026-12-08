@@ -12,6 +12,7 @@ uniform sampler2D u_Texture;   // unit 0
 uniform int   u_UseTexture;
 uniform int   u_AlphaMode;     // 1 = cutout: the cut-away parts must not hide what is behind them
 uniform float u_AlphaCutoff;
+uniform float u_MipBias;       // as lit.frag's (the cut-outs must match it)
 
 #ifdef MDB_GRAPH
 in vec3 v_WorldPos;
@@ -31,7 +32,7 @@ void main() {
         gIn.ScreenUV = v_CurClip.xy / v_CurClip.w * 0.5 + 0.5;
         float a = v_Color.a * GraphSurface(gIn).Alpha;
 #else
-        float a = v_Color.a * (u_UseTexture == 1 ? texture(u_Texture, v_TexCoord).a : 1.0);
+        float a = v_Color.a * (u_UseTexture == 1 ? texture(u_Texture, v_TexCoord, u_MipBias).a : 1.0);
 #endif
         if (a < u_AlphaCutoff) discard;
     }

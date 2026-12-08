@@ -3153,6 +3153,7 @@ namespace Engine {
         for (int i = 0; i < 4; i++) shader.SetInt("u_TerrainLayer" + std::to_string(i), 10 + i);
         for (int i = 0; i < 4; i++) shader.SetInt("u_TerrainSurface" + std::to_string(i), 14 + i);   // packed maps
         shader.SetFloat("u_Ambient", AmbientIntensity);
+        shader.SetFloat("u_MipBias", MipBias);   // (render scale: textures as sharp as at the output size)
         // Environment maps (units 6 and 7). The samplers always point at their own unit.
         shader.SetInt("u_IrradianceMap", 6);
         shader.SetInt("u_PrefilterMap", 7);

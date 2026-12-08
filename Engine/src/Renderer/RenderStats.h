@@ -65,6 +65,10 @@ namespace Engine {
         static inline uint32_t ScreenReflections = 0;        // 1 = the lit pass traced screen-space reflections this frame
         static inline uint32_t DepthOfField = 0;             // 1 = depth of field ran this frame (CameraEffects)
         static inline uint32_t MotionBlur = 0;               // 1 = motion blur ran this frame
+        // Render scale (SceneRenderer::RenderScale / Dynamic) of the latest Rendered frame: kept, not reset per frame
+        static inline float RenderScale = 1.0f;
+        static inline uint32_t RenderWidth = 0, RenderHeight = 0, OutputWidth = 0, OutputHeight = 0;
+        static inline float GpuFrameMs = 0.0f;               // its measured GPU time (0 = not known)
         static inline Counts LastFrame;
 
         static void Reset() {

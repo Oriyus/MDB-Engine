@@ -8,6 +8,7 @@ out vec4 FragColor;
 uniform sampler2D u_Color;
 uniform sampler2D u_Depth;
 uniform sampler2D u_Velocity;      // UV (current - previous); kNoVelocity = none written
+uniform vec2  u_DepthScale;     // the scene buffers' size / this pass's (render scale; 1 = the same)
 uniform int   u_HasVelocity;
 uniform mat4  u_InvViewProj, u_CurViewProj, u_PrevViewProj;
 uniform float u_Shutter;           // share of the frame the shutter is open
@@ -21,7 +22,7 @@ const int N = 12;
 // Pixels moved over the shutter time, clamped to the longest streak
 vec2 MotionAt(ivec2 p, float d, vec2 size) {
     vec2 v = vec2(kNoVelocity * 2.0);
-    if (u_HasVelocity == 1) v = texelFetch(u_Velocity, p, 0).rg;
+    if (u_HasVelocity == 1) v = texelFetch(u_Velocity, ivec2(vec2(p) * u_DepthScale), 0).rg;
     if (v.x > kNoVelocity) {
         vec2 uv = (vec2(p) + 0.5) / size;
         vec4 w = u_InvViewProj * vec4(uv * 2.0 - 1.0, d * 2.0 - 1.0, 1.0);
@@ -42,7 +43,7 @@ void main() {
     ivec2 size = textureSize(u_Color, 0);
     ivec2 p = ivec2(gl_FragCoord.xy);
     vec3 cX = texelFetch(u_Color, p, 0).rgb;
-    float dX = texelFetch(u_Depth, p, 0).r;
+    float dX = texelFetch(u_Depth, ivec2(vec2(p) * u_DepthScale), 0).r;
     vec2 halfV = MotionAt(p, dX, vec2(size)) * 0.5;
     float vX = length(halfV);
     if (vX < 0.5) { FragColor = vec4(cX, 1.0); return; }
@@ -57,7 +58,7 @@ void main() {
         float t = mix(-1.0, 1.0, (float(i) + 0.5 + jitter) / float(N));
         vec2 off = halfV * t;
         ivec2 q = clamp(ivec2(floor(gl_FragCoord.xy + off)), ivec2(0), size - 1);
-        float dY = texelFetch(u_Depth, q, 0).r;
+        float dY = texelFetch(u_Depth, ivec2(vec2(q) * u_DepthScale), 0).r;
         float zY = LinearDepth(dY);
         float vY = length(MotionAt(q, dY, vec2(size))) * 0.5;
         float dist = length(off);

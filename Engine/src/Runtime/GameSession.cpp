@@ -723,7 +723,7 @@ namespace Engine {
             std::vector<uint8_t> px;
             int tw = 0, th = 0;
             const fs::path thumb = c.ThumbPath(slot);
-            if (!(m_Thumbnail && m_Thumbnail(px, tw, th) && tw > 0 && th > 0 &&
+            if (!(m_Thumbnail && m_Thumbnail(px, tw, th, 320) && tw > 0 && th > 0 &&
                   WritePng(Utf8(thumb.u8string()), px.data(), (uint32_t)tw, (uint32_t)th)))
                 fs::remove(thumb, ec);                   // never keep an older save's picture
             fs::remove(c.OldThumbPath(slot), ec);        // (nor a BMP from before format 3)

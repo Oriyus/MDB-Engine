@@ -68,6 +68,7 @@ uniform ivec4 u_TerrainMaps;            // per layer: which packed maps it has (
 #define u_TerrainSurface3 u_TerrainLayer3
 #define u_TerrainMaps ivec4(0)
 #endif
+uniform float u_MipBias;        // render scale: log2(render / output size), so textures keep the output's sharpness (0 = none)
 uniform vec4  u_TerrainNormalStrength;  // per layer: scales the normal map's tilt
 uniform vec4  u_TerrainColor[4];        // rgb sRGB-style tint, a roughness (times the roughness map)
 uniform vec4  u_TerrainTiling;          // per layer: metres per repeat
@@ -81,7 +82,7 @@ struct TerrainTap { vec4 color; vec4 surf; };
 
 TerrainTap TerrainFetch(sampler2D col, sampler2D surf, bool useCol, int maps, vec2 uv, vec2 dx, vec2 dy, mat2 rot) {
     TerrainTap t;
-    vec2 gx = rot * dx, gy = rot * dy;
+    vec2 gx = rot * dx * exp2(u_MipBias), gy = rot * dy * exp2(u_MipBias);   // (render scale: the output's detail)
     t.color = useCol ? textureGrad(col, uv, gx, gy) : vec4(1.0);
     t.surf = vec4(0.0, 0.0, 1.0, useCol ? dot(t.color.rgb, vec3(0.2126, 0.7152, 0.0722)) : 0.5);
     if (maps != 0) {
@@ -835,7 +836,7 @@ void main() {
     }
 #endif
     // Picker colors are sRGB, albedo textures are decoded to linear by the GPU
-    vec4 base = (u_UseTexture == 1) ? texture(u_Texture, uv) : vec4(1.0);
+    vec4 base = (u_UseTexture == 1) ? texture(u_Texture, uv, u_MipBias) : vec4(1.0);
 #ifdef MDB_GRAPH
     // A shader graph gives the surface (linear colour); the object's tint (v_Color: script colour, opacity) still applies
     SGIn gIn;
@@ -891,7 +892,7 @@ void main() {
     float metallic = v_Surface.x;
     float roughness = terrainRough >= 0.0 ? terrainRough : v_Surface.y;
     if (u_UseMetalRough == 1) {
-        vec3 mr = texture(u_MetalRoughMap, uv).rgb;   // glTF: G = roughness, B = metallic
+        vec3 mr = texture(u_MetalRoughMap, uv, u_MipBias).rgb;   // glTF: G = roughness, B = metallic
         roughness *= mr.g;
         metallic  *= mr.b;
     }
@@ -906,7 +907,7 @@ void main() {
     if (u_DoubleSided == 1 && !gl_FrontFacing) Ng = -Ng;    // the back of a double-sided part faces the other way
     vec3 N = Ng;
     if (u_UseNormalMap == 1) {
-        vec3 m = texture(u_NormalMap, uv).xyz * 2.0 - 1.0;
+        vec3 m = texture(u_NormalMap, uv, u_MipBias).xyz * 2.0 - 1.0;
         m.z = sqrt(max(1.0 - dot(m.xy, m.xy), 0.0));        // rebuilt from X and Y: BC5 normal maps keep only those
         m.xy *= v_Surface.w;                                 // the material's normal strength
         N = PerturbNormal(Ng, v_WorldPos, v_TexCoord, m);
@@ -1072,7 +1073,7 @@ void main() {
     color += ((1.0 - metallic) * diffuse * (1.0 - specAmb) * diffuseLight * u_Ambient + specAmb * ambientSpec) * AmbientOcclusion() * (1.0 - 0.5 * grassShade);
 
     vec3 emissive = v_Emissive;
-    if (u_UseEmissive == 1) emissive *= texture(u_EmissiveMap, uv).rgb;
+    if (u_UseEmissive == 1) emissive *= texture(u_EmissiveMap, uv, u_MipBias).rgb;
 #ifdef MDB_GRAPH
     emissive = v_Emissive + g.Emission;                      // the object's own (flash, script override) plus the graph's
 #endif

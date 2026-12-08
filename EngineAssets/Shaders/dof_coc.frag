@@ -5,13 +5,14 @@
 out vec4 FragColor;
 
 uniform sampler2D u_Depth;
+uniform vec2  u_DepthScale;     // the scene buffers' size / this pass's (render scale; 1 = the same)
 uniform sampler2D u_Focus;         // auto focus: 1 x 1, metres
 uniform int   u_AutoFocus;
 uniform float u_FocusDistance, u_FocusRange, u_BlurSize, u_NearBlur;
 #include "dof_common.glsl"
 
 void main() {
-    float d = LinearDepth(texelFetch(u_Depth, ivec2(gl_FragCoord.xy), 0).r);
+    float d = LinearDepth(texelFetch(u_Depth, ivec2(gl_FragCoord.xy * u_DepthScale), 0).r);
     float F = max(u_AutoFocus == 1 ? texelFetch(u_Focus, ivec2(0), 0).r : u_FocusDistance, 0.05);
     float R = min(u_FocusRange, F * 0.95);
     float coc = 0.0;

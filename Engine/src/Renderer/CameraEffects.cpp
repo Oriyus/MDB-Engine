@@ -128,6 +128,7 @@ namespace Engine {
                 sh.SetFloat("u_FocusRange", std::max(s.FocusRange, 0.0f));
                 sh.SetFloat("u_BlurSize", s.BlurSize * pxScale);
                 sh.SetFloat("u_NearBlur", std::clamp(s.NearBlur, 0.0f, 1.0f));
+                sh.SetVec2("u_DepthScale", f.DepthScale);
                 glBindTextureUnit(0, f.Depth);
                 glBindTextureUnit(1, s.AutoFocus ? m_FocusTex[m_FocusIndex].Tex : 0);
                 Draw(m_CocTex);
@@ -193,6 +194,7 @@ namespace Engine {
             sh.SetFloat("u_Shutter", s.Shutter);
             sh.SetFloat("u_MaxBlur", s.MaxBlur * pxScale);
             sh.SetFloat("u_Frame", (float)(m_Frame % 64));
+            sh.SetVec2("u_DepthScale", f.DepthScale);
             glBindTextureUnit(0, color);
             glBindTextureUnit(1, f.Depth);
             glBindTextureUnit(2, f.Velocity);

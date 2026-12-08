@@ -10,6 +10,7 @@ layout(location = 0) out vec4 Mask;
 
 uniform sampler2D u_Texture;      // unit 0
 uniform sampler2D u_SceneDepth;   // unit 8: a copy of the scene depth
+uniform vec2  u_DepthScale;     // the scene buffers' size / this pass's (render scale; 1 = the same)
 uniform int   u_UseTexture;
 uniform int   u_AlphaMode;        // 0 opaque, 1 cutout, 2 blend
 uniform float u_AlphaCutoff;
@@ -21,7 +22,7 @@ void main() {
     }
     // The mask is drawn without the TAA jitter (a steady outline) but the scene depth has it: up to half a pixel
     // apart. So the farthest depth in the 3x3 neighbourhood decides; without TAA the centre alone would do.
-    ivec2 p = ivec2(gl_FragCoord.xy), size = textureSize(u_SceneDepth, 0);
+    ivec2 p = ivec2(gl_FragCoord.xy * u_DepthScale), size = textureSize(u_SceneDepth, 0);
     float scene = 0.0;
     for (int y = -1; y <= 1; y++)
         for (int x = -1; x <= 1; x++)

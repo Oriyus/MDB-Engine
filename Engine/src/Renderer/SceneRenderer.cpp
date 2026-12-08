@@ -181,6 +181,119 @@ namespace Engine {
         glm::mat4 PrevViewProj{ 1.0f };          // last frame's, without jitter
         bool HasPrevViewProj = false;
 
+        // ---- render scale (SceneRenderer::RenderScale / Dynamic): the scene at RenderW x RenderH, the rest at OutW x OutH
+        uint32_t OutW = 1, OutH = 1, RenderW = 1, RenderH = 1;
+        float Scale = 1.0f;                      // what this frame uses
+        glm::vec2 DepthScale{ 1.0f };            // render size / output size (passes after the upscale read scene buffers by it)
+        std::unique_ptr<Shader> Upscale;         // spatial upscale (no TAA): Lanczos 2 with clamping
+        uint32_t UpTex = 0, UpFBO = 0, UpW = 0, UpH = 0;
+        // GPU time of a whole Render: GL_TIME_ELAPSED queries in a ring, read when available (no waiting)
+        uint32_t TimeQ[4] = { 0, 0, 0, 0 };
+        bool TimeAsked[4] = { false, false, false, false };
+        int TimeHead = 0;
+        float GpuMs = 0.0f;                      // the newest result
+        std::chrono::steady_clock::time_point LastFrame{}, LastChange{};
+        double SumMs = 0.0;                      // measurements since the last change
+        int SumN = 0;
+        bool TimerUsable = true;
+
+        void BeginTimer() {
+#ifndef __EMSCRIPTEN__
+            if (!TimeQ[0]) glCreateQueries(GL_TIME_ELAPSED, 4, TimeQ);
+            // read every finished query (oldest first), then start this frame's
+            for (int k = 1; k <= 4; k++) {
+                const int q = (TimeHead + k) % 4;
+                if (!TimeAsked[q]) continue;
+                GLint ready = 0;
+                glGetQueryObjectiv(TimeQ[q], GL_QUERY_RESULT_AVAILABLE, &ready);
+                if (!ready) continue;
+                GLuint64 ns = 0;
+                glGetQueryObjectui64v(TimeQ[q], GL_QUERY_RESULT, &ns);
+                TimeAsked[q] = false;
+                GpuMs = (float)(ns / 1.0e6);
+                SumMs += GpuMs;
+                SumN++;
+            }
+            if (TimeAsked[TimeHead]) { TimerUsable = true; return; }     // still running four frames on: skip this one
+            glBeginQuery(GL_TIME_ELAPSED, TimeQ[TimeHead]);
+            TimeAsked[TimeHead] = true;
+#endif
+        }
+        void EndTimer() {
+#ifndef __EMSCRIPTEN__
+            GLint active = 0;
+            glGetQueryiv(GL_TIME_ELAPSED, GL_CURRENT_QUERY, &active);
+            if (active) glEndQuery(GL_TIME_ELAPSED);
+            TimeHead = (TimeHead + 1) % 4;
+#endif
+        }
+
+        // The scale for this frame: fixed, or moved towards the GPU time budget (cost goes with the pixel count, so
+        // the scale by the square root of budget / time), at most every half second, in steps of 0.05
+        float PickScale(float fixedScale, const DynamicResolution& d, bool dynamic) {
+            const auto now = std::chrono::steady_clock::now();
+#ifdef __EMSCRIPTEN__
+            if (LastFrame.time_since_epoch().count() != 0) {        // no timer queries: the time between frames
+                GpuMs = std::chrono::duration<float, std::milli>(now - LastFrame).count();
+                SumMs += GpuMs;
+                SumN++;
+            }
+#endif
+            LastFrame = now;
+            auto snap = [](float s) { return std::round(s * 20.0f) / 20.0f; };
+            if (!dynamic) { SumMs = 0.0; SumN = 0; return std::clamp(snap(fixedScale), 0.5f, 1.0f); }
+            const float lo = std::clamp(snap(std::min(d.MinScale, d.MaxScale)), 0.5f, 1.0f);
+            const float hi = std::clamp(snap(std::max(d.MinScale, d.MaxScale)), lo, 1.0f);
+            float s = std::clamp(Scale, lo, hi);
+            if (std::chrono::duration<float>(now - LastChange).count() >= 0.5f && SumN >= 6) {
+                const float avg = (float)(SumMs / SumN);
+                const float target = std::max(d.TargetMs, 0.1f);
+                float want = s;
+                if (avg > target * 0.95f || avg < target * 0.75f)
+                    want = s * std::sqrt(target * 0.85f / std::max(avg, 0.1f));
+                want = std::clamp(snap(std::clamp(want, s - 0.15f, s + 0.05f)), lo, hi);   // down fast, up slowly
+                if (want != s) { s = want; LastChange = now; }
+                SumMs = 0.0;
+                SumN = 0;
+            }
+            return s;
+        }
+
+        // Spatial upscale of the HDR scene colour to the output size (TAA off)
+        uint32_t UpscaleSpatial(uint32_t source, uint32_t srcW, uint32_t srcH, uint32_t w, uint32_t h) {
+            if (!UpTex || UpW != w || UpH != h) {
+                if (UpFBO) glDeleteFramebuffers(1, &UpFBO);
+                if (UpTex) glDeleteTextures(1, &UpTex);
+                glCreateTextures(GL_TEXTURE_2D, 1, &UpTex);
+                glTextureStorage2D(UpTex, 1, GL_RGBA16F, (GLsizei)w, (GLsizei)h);
+                glTextureParameteri(UpTex, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+                glTextureParameteri(UpTex, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+                glTextureParameteri(UpTex, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+                glTextureParameteri(UpTex, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+                glCreateFramebuffers(1, &UpFBO);
+                glNamedFramebufferTexture(UpFBO, GL_COLOR_ATTACHMENT0, UpTex, 0);
+                UpW = w; UpH = h;
+            }
+            if (!FogVAO) glCreateVertexArrays(1, &FogVAO);
+            glBindFramebuffer(GL_FRAMEBUFFER, UpFBO);
+            glViewport(0, 0, (GLsizei)w, (GLsizei)h);
+            Shader& s = *Upscale;
+            s.Bind();
+            s.SetInt("u_Source", 0);
+            s.SetVec2("u_SourceSize", glm::vec2((float)srcW, (float)srcH));
+            glBindTextureUnit(0, source);
+            glDisable(GL_DEPTH_TEST);
+            glDisable(GL_CULL_FACE);
+            glDisable(GL_BLEND);
+            glBindVertexArray(FogVAO);
+            glDrawArrays(GL_TRIANGLES, 0, 3);
+            glBindVertexArray(0);
+            glEnable(GL_CULL_FACE);
+            glEnable(GL_DEPTH_TEST);
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            return UpTex;
+        }
+
         ~Impl() {
             if (DepthCopy) glDeleteTextures(1, &DepthCopy);
             if (GlassDepth) glDeleteTextures(1, &GlassDepth);
@@ -192,6 +305,11 @@ namespace Engine {
             if (FogVAO) glDeleteVertexArrays(1, &FogVAO);
             if (MaskFBO) glDeleteFramebuffers(1, &MaskFBO);
             if (MaskTex) glDeleteTextures(1, &MaskTex);
+            if (UpFBO) glDeleteFramebuffers(1, &UpFBO);
+            if (UpTex) glDeleteTextures(1, &UpTex);
+#ifndef __EMSCRIPTEN__
+            if (TimeQ[0]) glDeleteQueries(4, TimeQ);
+#endif
             DestroyHistory();
         }
 
@@ -214,7 +332,7 @@ namespace Engine {
         // Blend this frame (the HDR target) into the history; returns the resolved texture, which replaces the HDR
         // colour for bloom and the tone map. camera = the jittered one the frame was drawn with.
         uint32_t ResolveTAA(const Camera& jittered, const glm::mat4& curViewProj, uint32_t width, uint32_t height,
-                            float feedback, bool showVelocity) {
+                            float feedback, bool showVelocity, glm::vec2 jitterPx = glm::vec2(0.0f)) {
             if (!HistoryTex[0] || HistoryW != width || HistoryH != height) {
                 DestroyHistory();
                 for (int i = 0; i < 2; i++) {
@@ -246,6 +364,9 @@ namespace Engine {
             s.SetInt("u_HistoryValid", HistoryValid ? 1 : 0);
             s.SetFloat("u_Feedback", feedback);
             s.SetInt("u_ShowVelocity", showVelocity ? 1 : 0);
+            // upscaling: this frame is smaller than the history; its samples sit at texel centres - jitter (render px)
+            s.SetInt("u_Upscale", (HDR->GetWidth() != width || HDR->GetHeight() != height) ? 1 : 0);
+            s.SetVec2("u_JitterPx", jitterPx);
             glBindTextureUnit(0, HDR->GetColorAttachment());
             glBindTextureUnit(1, HistoryTex[read]);
             glBindTextureUnit(2, HDR->GetVelocityAttachment());
@@ -319,6 +440,7 @@ namespace Engine {
             Shader& s = *SelectMask;
             s.Bind();
             s.SetInt("u_SceneDepth", 8);
+            s.SetVec2("u_DepthScale", DepthScale);
             glBindTextureUnit(8, depthTex);
             glDisable(GL_DEPTH_TEST);
             glEnable(GL_BLEND);
@@ -342,6 +464,7 @@ namespace Engine {
             s.SetFloat("u_Width", std::clamp(lineWidth, 0.5f, 8.0f));
             glBindTextureUnit(0, MaskTex);
             s.SetInt("u_IDs", 1);
+            s.SetVec2("u_DepthScale", DepthScale);
             glBindTextureUnit(1, HDR->GetEntityIDAttachment());   // lines between selected objects that touch
             glDisable(GL_DEPTH_TEST);
             glDisable(GL_CULL_FACE);
@@ -370,6 +493,7 @@ namespace Engine {
             s.SetFloat("u_Near", camera.GetNear());
             s.SetFloat("u_Far", camera.GetFar());
             s.SetFloat("u_Opacity", 1.0f);
+            s.SetVec2("u_DepthScale", DepthScale);
             s.SetInt("u_Depth", 0);
             glBindTextureUnit(0, HDR->GetDepthAttachment());
             glDisable(GL_DEPTH_TEST);
@@ -569,6 +693,7 @@ namespace Engine {
         I.Outline = rarely(I.ShaderPath("tonemap.vert"), I.ShaderPath("outline.frag"));
         I.Grid = rarely(I.ShaderPath("tonemap.vert"), I.ShaderPath("grid.frag"));
         I.TAAResolve = std::make_unique<Shader>(I.ShaderPath("tonemap.vert"), I.ShaderPath("taa.frag"));
+        I.Upscale = std::make_unique<Shader>(I.ShaderPath("tonemap.vert"), I.ShaderPath("upscale.frag"));
         I.Prepass = std::make_unique<Shader>(I.ShaderPath("lit.vert"), I.ShaderPath("depth_prepass.frag"));
         I.FoliagePrepass = std::make_unique<Shader>(I.ShaderPath("foliage.vert"), I.ShaderPath("depth_prepass.frag"));
         I.Prepass->QuietMissing = true;       // given the lighting uniforms like the lit shaders
@@ -601,6 +726,8 @@ namespace Engine {
         I.Shadows.SunDepth = I.SunDepth.get();
 
         I.HDR = std::make_unique<Framebuffer>(width, height);
+        I.OutW = I.RenderW = std::max(width, 1u);
+        I.OutH = I.RenderH = std::max(height, 1u);
         I.AO = std::make_unique<SSAO>(width, height);
         I.Glow = std::make_unique<Bloom>(width, height);
         I.Final = std::make_unique<PostProcess>(width, height);
@@ -617,6 +744,33 @@ namespace Engine {
         scene.EnsureLightmaps(I.AssetDir);               // the scene's baked lighting file, when it changed
         width = std::max(width, 1u);
         height = std::max(height, 1u);
+        // Render scale: the scene passes at RenderW x RenderH (`width` / `height` until the upscale), then the output size
+        I.OutW = width;
+        I.OutH = height;
+        {
+            const Scene::ResolutionOverrideSettings& ro = scene.ResolutionOverride;
+            DynamicResolution dyn = Dynamic;
+            if (ro.Dynamic >= 0) dyn.Enabled = ro.Dynamic == 1;
+            if (ro.TargetMs > 0.0f) dyn.TargetMs = ro.TargetMs;
+            if (ro.MinScale > 0.0f) dyn.MinScale = ro.MinScale;
+            if (ro.MaxScale > 0.0f) dyn.MaxScale = ro.MaxScale;
+            const float fixedScale = ro.Scale > 0.0f ? ro.Scale : RenderScale;
+            const float scale = Mode == ViewMode::Rendered ? (I.Scale = I.PickScale(fixedScale, dyn, dyn.Enabled)) : 1.0f;
+            I.RenderW = std::max(1u, (uint32_t)std::lround(width * scale));
+            I.RenderH = std::max(1u, (uint32_t)std::lround(height * scale));
+            if (scale >= 1.0f) { I.RenderW = width; I.RenderH = height; }
+            if (Mode == ViewMode::Rendered) {
+                RenderStats::RenderScale = scale;
+                RenderStats::RenderWidth = I.RenderW; RenderStats::RenderHeight = I.RenderH;
+                RenderStats::OutputWidth = width; RenderStats::OutputHeight = height;
+                RenderStats::GpuFrameMs = I.GpuMs;
+            }
+        }
+        I.BeginTimer();
+        width = I.RenderW;
+        height = I.RenderH;
+        const bool scaled = width != I.OutW || height != I.OutH;
+        scene.MipBias = 0.0f;                            // (probe / volume captures draw at their own size: set after them)
         I.HDR->Resize(width, height);
 
         // The wind keeps blowing in Edit mode and while paused (trees sway; see Scene::Wind)
@@ -688,11 +842,16 @@ namespace Engine {
         // Temporal anti-aliasing (Rendered only: the editor's simple views stay crisp and steady). Everything is
         // drawn through `view`, the camera shifted by this frame's sub-pixel jitter; the motion vectors use the
         // unjittered matrices, this frame's and last frame's.
-        const bool taa = rendered && Post.TAA;
+        const bool taa = rendered && (scene.ResolutionOverride.Taa >= 0 ? scene.ResolutionOverride.Taa == 1 : Post.TAA);
         Camera view = camera;
+        glm::vec2 jitterPx(0.0f);                             // render pixels
         if (taa) {
-            const uint32_t i = (I.FrameIndex++ % 8) + 1;      // Halton from index 1 (index 0 is the corner)
-            view.SetJitter(glm::vec2((Impl::Halton(i, 2) - 0.5f) * 2.0f / (float)width, (Impl::Halton(i, 3) - 0.5f) * 2.0f / (float)height));
+            // upscaling needs more phases so every output pixel gets nearby samples: 8 / scale^2 (FSR 2's rule), 8..32
+            const float s = (float)width / (float)I.OutW;
+            const uint32_t phases = scaled ? std::clamp((uint32_t)std::lround(8.0f / (s * s)), 8u, 32u) : 8u;
+            const uint32_t i = (I.FrameIndex++ % phases) + 1;  // Halton from index 1 (index 0 is the corner)
+            jitterPx = glm::vec2(Impl::Halton(i, 2) - 0.5f, Impl::Halton(i, 3) - 0.5f);
+            view.SetJitter(jitterPx * 2.0f / glm::vec2((float)width, (float)height));
         }
         else I.HistoryValid = false;                          // starts fresh when TAA comes back
         const glm::mat4 curViewProj = camera.GetUnjitteredViewProjection();
@@ -753,6 +912,7 @@ namespace Engine {
             I.Volumes->SetAutoRebake(LightVolumeAutoRebake);
             I.Volumes->Update(scene, *I.Probes, capture, I.Env.get(), I.Shadows.Settings);
         }
+        scene.MipBias = scaled ? std::log2((float)width / (float)I.OutW) : 0.0f;   // every lit / pre-pass draw (SetLightingUniforms)
         // lamp shadows behind walls (OcclusionCulling::TestLights, a few frames old): only while occlusion culling runs
         if (occlusion && I.Occlusion) I.Shadows.HiddenLights = I.Occlusion->HiddenLights();
         else I.Shadows.HiddenLights.clear();
@@ -827,7 +987,7 @@ namespace Engine {
             // Screen-space reflections read last frame's resolved picture (the TAA history) and march this frame's
             // opaque depth (the contact-shadow copy, made for them if contact shadows are off)
             const bool ssr = I.SSRVariant && rendered && taa && prepass && shadows && I.HistoryValid && I.HistoryTex[I.HistoryIndex] &&
-                I.HistoryW == I.HDR->GetWidth() && I.HistoryH == I.HDR->GetHeight();
+                I.HistoryW == I.OutW && I.HistoryH == I.OutH;   // (read by UV: any size)
             bool contactCopied = false;                // the depth copy for contact shadows (and AO's upsample) is made
             if (prepass) {
                 PROFILE_SCOPE("Depth pre-pass");
@@ -1139,9 +1299,17 @@ namespace Engine {
         I.Gpu.Mark("fog of war");
         Framebuffer::Unbind();
 
-        // Temporal resolve: this frame blended into the history. Bloom and the tone map read the result.
+        // Temporal resolve: this frame blended into the history (at the output size: it upscales too). Without TAA a
+        // scaled frame is upscaled spatially. From here on everything runs at the output size; passes that read the
+        // scene's depth, motion or IDs by pixel scale their reads by depthScale.
         uint32_t sceneColor = I.HDR->GetColorAttachment();
-        if (taa) { PROFILE_SCOPE("TAA resolve"); sceneColor = I.ResolveTAA(view, curViewProj, width, height, 0.1f, ShowMotionVectors); }
+        const uint32_t renderW = width, renderH = height;
+        if (taa) { PROFILE_SCOPE("TAA resolve"); sceneColor = I.ResolveTAA(view, curViewProj, I.OutW, I.OutH, 0.1f, ShowMotionVectors, jitterPx); }
+        else if (scaled) { PROFILE_SCOPE("Upscale"); sceneColor = I.UpscaleSpatial(sceneColor, renderW, renderH, I.OutW, I.OutH); }
+        width = I.OutW;
+        height = I.OutH;
+        const glm::vec2 depthScale((float)renderW / (float)width, (float)renderH / (float)height);
+        I.DepthScale = depthScale;
         I.Gpu.Mark("TAA resolve");
         const glm::mat4 prevViewProj = I.PrevViewProj;
         I.PrevViewProj = curViewProj;
@@ -1154,6 +1322,7 @@ namespace Engine {
             f.Color = sceneColor;
             f.Depth = I.HDR->GetDepthAttachment();
             f.Velocity = writeVelocity ? I.HDR->GetVelocityAttachment() : 0;
+            f.DepthScale = depthScale;
             f.Width = width;
             f.Height = height;
             f.InvViewProj = glm::inverse(view.GetViewProjection());
@@ -1173,7 +1342,7 @@ namespace Engine {
 
         // The outline mask is drawn without jitter (unlike the scene), so the outline itself doesn't wobble
         const bool outline = !I.Draws->Selected.empty();
-        if (outline) { PROFILE_SCOPE("Selection mask"); I.DrawSelectionMask(scene, camera, selDepth, I.HDR->GetWidth(), I.HDR->GetHeight()); }
+        if (outline) { PROFILE_SCOPE("Selection mask"); I.DrawSelectionMask(scene, camera, selDepth, width, height); }   // (output size)
         I.Gpu.Mark("selection mask");
         PROFILE_SCOPE("Post (SSAO, bloom, tone map, FXAA)");
         // The editor views show the picture as it is: no bloom, exposure, tone curve or grading
@@ -1215,6 +1384,7 @@ namespace Engine {
         const bool lens = rendered && !(taa && ShowMotionVectors);
         post.Chromatic = lens ? scene.CameraFx.ChromaticAberration : 0.0f;
         post.Sharpen = lens ? scene.CameraFx.Sharpen : 0.0f;
+        if (scaled && lens) post.Sharpen = std::max(post.Sharpen, UpscaleSharpen);   // the upscaled picture, a little crisper
         if (ReduceMotion) { post.Chromatic = 0.0f; post.Grain = 0.0f; }
         post.ColorVision = ColorVision;
         post.ColorVisionStrength = ColorVisionStrength;
@@ -1229,6 +1399,7 @@ namespace Engine {
         if (ShowGrid) { I.DrawGrid(I.Final->GetOutputFramebuffer(), width, height, camera); I.Gpu.Mark("grid"); }
         if (outline) I.DrawOutline(I.Final->GetOutputFramebuffer(), width, height, OutlineColor, OutlineWidth);
         I.Gpu.Mark("outline");
+        I.EndTimer();
     }
 
     void SceneRenderer::ResetTemporalHistory() {
@@ -1240,8 +1411,12 @@ namespace Engine {
     }
 
     uint32_t SceneRenderer::GetOutput() const { return m_Impl->Final->GetOutput(); }
-    uint32_t SceneRenderer::GetWidth() const { return m_Impl->HDR->GetWidth(); }
-    uint32_t SceneRenderer::GetHeight() const { return m_Impl->HDR->GetHeight(); }
+    float SceneRenderer::CurrentRenderScale() const { return m_Impl->Scale; }
+    float SceneRenderer::GpuFrameMs() const { return m_Impl->GpuMs; }
+    uint32_t SceneRenderer::GetRenderWidth() const { return m_Impl->HDR->GetWidth(); }
+    uint32_t SceneRenderer::GetRenderHeight() const { return m_Impl->HDR->GetHeight(); }
+    uint32_t SceneRenderer::GetWidth() const { return m_Impl->OutW; }
+    uint32_t SceneRenderer::GetHeight() const { return m_Impl->OutH; }
     Framebuffer& SceneRenderer::GetFramebuffer() { return *m_Impl->HDR; }
     ShadowSettings& SceneRenderer::Shadows() { return m_Impl->Shadows.Settings; }
     const ShadowContext& SceneRenderer::ShadowState() const { return m_Impl->Shadows; }
@@ -1317,7 +1492,7 @@ namespace Engine {
         Impl& I = *m_Impl;
         for (auto* s : { I.Lit.get(), I.LitArea.get(), I.FoliageArea.get(), I.PointDepth.get(), I.SunDepth.get(), I.Post.get(), I.SSAOShader.get(),
                          I.SSAOBlur.get(), I.AOApply.get(), I.BloomDown.get(), I.BloomUp.get(), I.FXAA.get(), I.ParticleShader.get(), I.RibbonShader.get(), I.DecalShader.get(), I.FogShader.get(), I.FoliageShader.get(), I.VolFogMarch.get(), I.VolFogComposite.get(),
-                         I.Wire.get(), I.SelectMask.get(), I.Outline.get(), I.Grid.get(), I.TAAResolve.get(), I.Prepass.get(), I.FoliagePrepass.get() })
+                         I.Wire.get(), I.SelectMask.get(), I.Outline.get(), I.Grid.get(), I.TAAResolve.get(), I.Upscale.get(), I.Prepass.get(), I.FoliagePrepass.get() })
             s->Reload();
         I.Env->ReloadSkyShader();
         SGProgram::ReloadAll();                // shader graph programs are made again from the new files on first use

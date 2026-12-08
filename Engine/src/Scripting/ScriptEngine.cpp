@@ -2372,7 +2372,7 @@ namespace Engine {
         });
         scene.set_function("render_stats", [this]() {
             const auto& c = RenderStats::LastFrame;
-            return Lua->create_table_with("draw_calls", c.DrawCalls, "triangles", c.Triangles,
+            sol::table t = Lua->create_table_with("draw_calls", c.DrawCalls, "triangles", c.Triangles,
                 "instances", c.Instances, "culled", c.Culled, "shadow_skipped", c.ShadowSkipped, "particles", c.Particles,
                 "static_batches", c.StaticBatches, "static_merged", c.StaticMerged, "decals", c.Decals, "decals_on_glass", c.DecalsOnGlass, "particle_motion", c.ParticleMotion, "scene_color_copies", c.SceneColorCopies, "atlas_lights_hidden", c.AtlasLightsHidden, "atlas_lights_still", c.AtlasLightsStill, "atlas_lights_drawn", c.AtlasLightsDrawn, "terrain_lod_morphing", c.TerrainLodMorphing, "foliage", c.Foliage,
                 "lod_reduced", c.LodReduced, "lod_culled", c.LodCulled, "terrain_lod_reduced", c.TerrainLodReduced, "terrain_graph_layers", c.TerrainGraphLayers,
@@ -2387,6 +2387,57 @@ namespace Engine {
                 "shadow_casters_tested", c.ShadowCastersTested, "shadow_casters_culled", c.ShadowCastersCulled,
                 "screen_reflections", c.ScreenReflections != 0, "depth_of_field", c.DepthOfField != 0, "motion_blur", c.MotionBlur != 0,
                 "gpu_scene_parts", c.GpuSceneParts, "gpu_scene_drawn", c.GpuSceneDrawn, "gpu_scene_casters", c.GpuSceneCasters);
+            t["render_scale"] = RenderStats::RenderScale;          // the latest Rendered frame (kept)
+            t["render_width"] = RenderStats::RenderWidth;
+            t["render_height"] = RenderStats::RenderHeight;
+            t["output_width"] = RenderStats::OutputWidth;
+            t["output_height"] = RenderStats::OutputHeight;
+            t["gpu_frame_ms"] = RenderStats::GpuFrameMs;
+            return t;
+        });
+        // Render scale over the app's (Scene::ResolutionOverride; cleared when the scripts stop): render_scale(s)
+        // fixes it (0.5 .. 1; nil = back to the app's), returns the scale the last frame used
+        scene.set_function("render_scale", [this](sol::variadic_args va) {     // (variadic: an explicit nil must count)
+            if (va.size() > 0) {
+                const sol::object s = va[0];
+                if (s.get_type() == sol::type::lua_nil) ActiveScene->ResolutionOverride.Scale = -1.0f;
+                else if (s.get_type() == sol::type::number) ActiveScene->ResolutionOverride.Scale = std::clamp((float)s.as<double>(), 0.5f, 1.0f);
+                else throw std::runtime_error("scene.render_scale: takes a number from 0.5 to 1, or nil");
+            }
+            return RenderStats::RenderScale;
+        });
+        // dynamic_resolution{ enabled, target_fps | target_ms, min_scale, max_scale }: the scale follows the GPU time;
+        // returns the override as it stands (unset values: nil) and the scale, GPU time and sizes of the last frame
+        scene.set_function("dynamic_resolution", [this](sol::optional<sol::table> t) {
+            auto& o = ActiveScene->ResolutionOverride;
+            if (t) {
+                for (const auto& [k, v] : *t) {
+                    const std::string key = k.is<std::string>() ? k.as<std::string>() : std::string("?");
+                    auto num = [&]() {
+                        if (v.get_type() != sol::type::number) throw std::runtime_error("scene.dynamic_resolution: " + key + " takes a number");
+                        return (float)v.as<double>();
+                    };
+                    if (key == "enabled") {
+                        if (v.get_type() != sol::type::boolean) throw std::runtime_error("scene.dynamic_resolution: enabled takes true or false");
+                        o.Dynamic = v.as<bool>() ? 1 : 0;
+                    }
+                    else if (key == "target_fps") o.TargetMs = 1000.0f / std::clamp(num(), 10.0f, 500.0f);
+                    else if (key == "target_ms") o.TargetMs = std::clamp(num(), 0.1f, 100.0f);
+                    else if (key == "min_scale") o.MinScale = std::clamp(num(), 0.5f, 1.0f);
+                    else if (key == "max_scale") o.MaxScale = std::clamp(num(), 0.5f, 1.0f);
+                    else throw std::runtime_error("scene.dynamic_resolution: unknown key '" + key + "'");
+                }
+            }
+            sol::table r = Lua->create_table();
+            if (o.Dynamic >= 0) r["enabled"] = o.Dynamic == 1;
+            if (o.TargetMs > 0.0f) r["target_ms"] = o.TargetMs;
+            if (o.MinScale > 0.0f) r["min_scale"] = o.MinScale;
+            if (o.MaxScale > 0.0f) r["max_scale"] = o.MaxScale;
+            r["scale"] = RenderStats::RenderScale;
+            r["gpu_ms"] = RenderStats::GpuFrameMs;
+            r["width"] = RenderStats::RenderWidth;
+            r["height"] = RenderStats::RenderHeight;
+            return r;
         });
         // Screen-space reflections (Scene::Reflections): sets what the table gives (enabled, intensity, max_distance,
         // max_roughness, thickness), returns the settings
@@ -5489,6 +5540,37 @@ namespace Engine {
                 }
             return glm::vec3(sum / (255.0 * std::max(n, 1)));
         });
+        // screen_detail(u, v [, size]): the last finished picture at its full size round (u, v) (top-left origin, size a
+        // share of the width): { mean, spread } of the luminance (0..1; spread = standard deviation: how much detail)
+        scene.set_function("screen_detail", [this](float u, float v, sol::optional<float> size) -> sol::object {
+            std::vector<uint8_t> px;
+            int w = 0, h = 0;
+            if (!Host || !Host->ScreenPixelsFull(px, w, h) || w <= 0 || h <= 0) return sol::make_object(*Lua, sol::lua_nil);
+            const int half = std::max(0, (int)(size.value_or(0.02f) * w * 0.5f));
+            const int cx = std::clamp((int)(u * w), 0, w - 1), cy = std::clamp((int)((1.0f - v) * h), 0, h - 1);
+            double s = 0.0, s2 = 0.0;
+            int n = 0;
+            for (int y = std::max(cy - half, 0); y <= std::min(cy + half, h - 1); y++)
+                for (int x = std::max(cx - half, 0); x <= std::min(cx + half, w - 1); x++) {
+                    const uint8_t* q = &px[((size_t)y * w + x) * 4];
+                    const double l = (0.2126 * q[0] + 0.7152 * q[1] + 0.0722 * q[2]) / 255.0;
+                    s += l; s2 += l * l; n++;
+                }
+            const double mean = s / std::max(n, 1);
+            return sol::make_object(*Lua, Lua->create_table_with("mean", mean, "spread", std::sqrt(std::max(s2 / std::max(n, 1) - mean * mean, 0.0)),
+                "width", w, "height", h));
+        });
+        // taa(on | nil): TAA over the app's setting (nil = the app's again; cleared when the scripts stop)
+        scene.set_function("taa", [this](sol::variadic_args va) -> sol::optional<bool> {
+            if (va.size() > 0) {
+                const sol::object on = va[0];
+                if (on.get_type() == sol::type::lua_nil) ActiveScene->ResolutionOverride.Taa = -1;
+                else if (on.get_type() == sol::type::boolean) ActiveScene->ResolutionOverride.Taa = on.as<bool>() ? 1 : 0;
+                else throw std::runtime_error("scene.taa: takes true, false or nil");
+            }
+            if (ActiveScene->ResolutionOverride.Taa < 0) return sol::nullopt;
+            return ActiveScene->ResolutionOverride.Taa == 1;
+        });
         scene.set_function("camera", [this]() -> sol::object {               // the camera the game is seen through (nil = none)
             entt::entity cam = entt::null;
             for (auto [e, c] : ActiveScene->Registry().view<CameraComponent>().each()) {
@@ -6549,6 +6631,9 @@ namespace Engine {
             t["volumetric_fog"] = v.VolumetricFog;
             t["antialiasing"] = std::string(AntiAliasingName(v.AntiAliasing));
             t["brightness"] = v.Brightness;
+            t["render_scale"] = v.RenderScale;
+            t["dynamic_resolution"] = v.DynamicResolution;
+            t["target_fps"] = v.TargetFps;
             return t;
         });
         video.set_function("set", [this](const std::string& key, sol::object value) {
@@ -6572,6 +6657,15 @@ namespace Engine {
             else if (key == "brightness") {
                 if (value.get_type() != sol::type::number) throw std::runtime_error("video.set: brightness takes a number");
                 v.Brightness = std::clamp((float)value.as<double>(), 0.5f, 2.0f);
+            }
+            else if (key == "render_scale") {
+                if (value.get_type() != sol::type::number) throw std::runtime_error("video.set: render_scale takes a number");
+                v.RenderScale = std::clamp((float)value.as<double>(), 0.5f, 1.0f);
+            }
+            else if (key == "dynamic_resolution") flag(v.DynamicResolution);
+            else if (key == "target_fps") {
+                if (value.get_type() != sol::type::number) throw std::runtime_error("video.set: target_fps takes a number");
+                v.TargetFps = std::clamp((int)std::lround(value.as<double>()), 30, 240);
             }
             else throw std::runtime_error("video.set: unknown setting '" + key + "'");
             Video->SetVideo(v);
@@ -9137,6 +9231,7 @@ namespace Engine {
         m.LaterRestore = nlohmann::json::object();
         m.MouseLockWanted = false;       // Stop always gives the cursor back
         Rumble::Stop();                  // and stills the pad
+        if (!(m.Host && m.Host->ChangingLevel())) scene.ResolutionOverride = {};   // scripts' render scale (kept through level changes)
         m.ApplyMouseLock();
         m.DragPayload = sol::object();   // before the Lua state goes
         scene.Decals.clear();
