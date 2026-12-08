@@ -15,6 +15,7 @@
 #include <cctype>
 #include <cfloat>
 #include <cmath>
+#include <cstring>
 #include <filesystem>
 #include <string_view>
 #include <functional>
@@ -914,17 +915,255 @@ namespace Engine {
         return r.Ok;
     }
 
-    int Model::AddClipsFrom(const std::string& path, std::string* error) {
+    int Model::AddClipsFrom(const std::string& path, std::string* error, bool retarget) {
         if (m_Nodes.empty()) { if (error) *error = "the model has no skeleton"; return 0; }
         Assimp::Importer importer;
         // Only the animations and node names are wanted: no post-processing of the meshes
         const aiScene* scene = importer.ReadFile(path, 0);
         if (!scene || !scene->mRootNode) { if (error) *error = importer.GetErrorString(); return 0; }
         if (scene->mNumAnimations == 0) { if (error) *error = "no animations in it"; return 0; }
+        // Made for another skeleton (most channels name bones this model doesn't have): retarget instead
+        int channels = 0, found = 0;
+        for (unsigned a = 0; a < scene->mNumAnimations; a++)
+            for (unsigned c = 0; c < scene->mAnimations[a]->mNumChannels; c++) {
+                channels++;
+                if (FindNode(scene->mAnimations[a]->mChannels[c]->mNodeName.C_Str()) >= 0) found++;
+            }
+        if (retarget && channels > 0 && found * 2 < channels) {
+            RetargetReport report;
+            const int n = RetargetClipsFrom(path, RetargetOptions{}, error, &report);
+            ENGINE_INFO("Model: {} is for another skeleton ({} of {} channels match): retargeted {} clip(s), {} bone(s) matched, "
+                        "hip height x {:.2f}", path, found, channels, n, report.Map.size(), report.HeightRatio);
+            return n;
+        }
         int dropped = 0;
         const int added = AppendClips(scene, [&](const char* name) { return FindNode(name); }, true, &dropped);
         if (dropped > 0)
             ENGINE_WARN("Model: {} channel(s) in {} name bones this model doesn't have (left out)", dropped, path);
+        return added;
+    }
+
+    std::string Model::HumanoidPart(const std::string& bone) {
+        std::string name = bone;
+        if (const size_t colon = name.find_last_of(':'); colon != std::string::npos) name = name.substr(colon + 1);   // mixamorig:LeftArm
+        // words (separators, case changes don't matter: lower case), a side word or letter taken out
+        char side = 0;
+        std::string joined, word;
+        auto flush = [&]() {
+            if (word == "l" || word == "left") side = 'l';
+            else if (word == "r" || word == "right") side = 'r';
+            else joined += word;
+            word.clear();
+        };
+        for (char ch : name) {
+            if (std::isalpha((unsigned char)ch)) word += (char)std::tolower((unsigned char)ch);
+            else if (!std::isdigit((unsigned char)ch)) flush();          // digits are dropped (spine_02, Bip01)
+        }
+        flush();
+        if (!side) {                                                     // "leftforearm", "rightupleg"
+            for (const auto& [w, sd] : { std::pair<const char*, char>{ "left", 'l' }, { "right", 'r' } })
+                if (const size_t p = joined.find(w); p != std::string::npos) { joined.erase(p, std::strlen(w)); side = sd; break; }
+        }
+        auto has = [&](const char* w) { return joined.find(w) != std::string::npos; };
+        if (has("end") || has("top") || has("nub") || has("twist") || has("roll")) return "";
+        if (has("thumb") || has("index") || has("middle") || has("ring") || has("pinky") || has("finger") || has("little")) return "";
+        std::string part;
+        if (has("forearm") || has("lowerarm") || has("elbow")) part = "forearm";
+        else if (has("upperarm") || has("arm")) part = "upperarm";
+        else if (has("hand") || has("wrist")) part = "hand";
+        else if (has("shoulder") || has("clavicle") || has("collar")) part = "shoulder";
+        else if (has("thigh") || has("upleg") || has("upperleg")) part = "thigh";
+        else if (has("calf") || has("shin") || has("lowerleg") || has("knee") || has("leg")) part = "shin";
+        else if (has("foot") || has("ankle")) part = "foot";
+        else if (has("toe") || has("ball")) part = "toe";
+        else if (has("hips") || has("pelvis") || has("hip")) return side ? "" : "hips";
+        else if (has("spine") || has("chest") || has("torso") || has("abdomen") || has("belly")) return side ? "" : "spine";
+        else if (has("neck")) return side ? "" : "neck";
+        else if (has("head")) return side ? "" : "head";
+        else return "";
+        return side ? part + "." + side : "";
+    }
+
+    namespace {
+        glm::quat RotationOf(const glm::mat4& m) {        // the rotation of a matrix with (uniform) scale
+            const glm::mat3 r(glm::normalize(glm::vec3(m[0])), glm::normalize(glm::vec3(m[1])), glm::normalize(glm::vec3(m[2])));
+            return glm::normalize(glm::quat_cast(r));
+        }
+        std::string BoneKey(const std::string& name) {     // names compared without namespace or case
+            std::string s = name;
+            if (const size_t colon = s.find_last_of(':'); colon != std::string::npos) s = s.substr(colon + 1);
+            for (char& c : s) c = (char)std::tolower((unsigned char)c);
+            return s;
+        }
+        // A rig's rest frame in its model space: columns side (towards its left), up (hips to head), forward
+        bool RestFrame(const std::vector<std::string>& parts, const std::vector<glm::mat4>& rest, glm::mat3& frame, glm::vec3& up, float& hipHeight) {
+            auto at = [&](const char* part, glm::vec3& out) {
+                for (size_t i = 0; i < parts.size(); i++) if (parts[i] == part) { out = glm::vec3(rest[i][3]); return true; }
+                return false;
+            };
+            glm::vec3 hips, top, l, r;
+            if (!at("hips", hips)) return false;
+            if (!at("head", top) && !at("neck", top)) {
+                bool any = false;                          // the last spine bone
+                for (size_t i = 0; i < parts.size(); i++) if (parts[i] == "spine") { top = glm::vec3(rest[i][3]); any = true; }
+                if (!any) return false;
+            }
+            if (!(at("upperarm.l", l) && at("upperarm.r", r)) && !(at("thigh.l", l) && at("thigh.r", r)) &&
+                !(at("shoulder.l", l) && at("shoulder.r", r))) return false;
+            up = top - hips;
+            if (glm::length(up) < 1e-6f) return false;
+            up = glm::normalize(up);
+            glm::vec3 side = (l - r) - up * glm::dot(l - r, up);
+            if (glm::length(side) < 1e-6f) return false;
+            side = glm::normalize(side);
+            frame = glm::mat3(side, up, glm::cross(side, up));
+            glm::vec3 fl, fr;                              // hip height: above the feet, else above the origin
+            hipHeight = at("foot.l", fl) && at("foot.r", fr) ? glm::dot(hips - (fl + fr) * 0.5f, up) : glm::dot(hips, up);
+            return true;
+        }
+    }
+
+    int Model::RetargetClipsFrom(const std::string& path, const RetargetOptions& opt, std::string* error, RetargetReport* report) {
+        if (m_Nodes.empty()) { if (error) *error = "the model has no skeleton"; return 0; }
+        Assimp::Importer importer;
+        const aiScene* scene = importer.ReadFile(path, 0);
+        if (!scene || !scene->mRootNode) { if (error) *error = importer.GetErrorString(); return 0; }
+        if (!opt.MapOnly && scene->mNumAnimations == 0) { if (error) *error = "no animations in it"; return 0; }
+
+        // The source skeleton (and its clips) in a scratch model
+        Model src;
+        std::unordered_map<std::string, int> srcIndex;
+        {
+            std::vector<std::pair<const aiNode*, int>> stack{ { scene->mRootNode, -1 } };
+            while (!stack.empty()) {
+                auto [node, parent] = stack.back();
+                stack.pop_back();
+                srcIndex.emplace(node->mName.C_Str(), (int)src.m_Nodes.size());
+                src.m_Nodes.push_back({ node->mName.C_Str(), parent, ToPose(ToGlm(node->mTransformation)) });
+                const int idx = (int)src.m_Nodes.size() - 1;
+                for (int c = (int)node->mNumChildren - 1; c >= 0; c--) stack.emplace_back(node->mChildren[c], idx);
+            }
+        }
+        if (!opt.MapOnly)
+            src.AppendClips(scene, [&](const char* name) { auto it = srcIndex.find(name); return it == srcIndex.end() ? -1 : it->second; }, false);
+
+        std::vector<NodePose> srcRest, tgtRest;
+        std::vector<glm::mat4> srcRestG, tgtRestG;
+        src.SamplePose(-1, 0.0f, srcRest);
+        src.PoseToGlobals(srcRest, srcRestG);
+        SamplePose(-1, 0.0f, tgtRest);
+        PoseToGlobals(tgtRest, tgtRestG);
+        const size_t n = m_Nodes.size(), ns = src.m_Nodes.size();
+        std::vector<std::string> tgtParts(n), srcParts(ns);
+        for (size_t i = 0; i < n; i++) tgtParts[i] = HumanoidPart(m_Nodes[i].Name);
+        for (size_t i = 0; i < ns; i++) srcParts[i] = HumanoidPart(src.m_Nodes[i].Name);
+
+        // ---- the bone map: from[target node] = source node
+        std::vector<int> from(n, -1);
+        if (opt.AutoMap) {
+            std::unordered_map<std::string, int> byKey;
+            for (size_t i = 0; i < ns; i++) byKey.emplace(BoneKey(src.m_Nodes[i].Name), (int)i);
+            for (size_t i = 0; i < n; i++) {
+                if (!IsBoneNode((int)i) && tgtParts[i].empty()) continue;      // (roots both files name alike)
+                if (auto it = byKey.find(BoneKey(m_Nodes[i].Name)); it != byKey.end()) from[i] = it->second;
+            }
+            // body parts: each part's bones in order (parents first), spread over the other rig's
+            std::map<std::string, std::vector<int>> tgtGroups, srcGroups;
+            for (size_t i = 0; i < n; i++) if (!tgtParts[i].empty()) tgtGroups[tgtParts[i]].push_back((int)i);
+            for (size_t i = 0; i < ns; i++) if (!srcParts[i].empty()) srcGroups[srcParts[i]].push_back((int)i);
+            for (auto& [part, tl] : tgtGroups) {
+                auto sit = srcGroups.find(part);
+                if (sit == srcGroups.end()) continue;
+                bool allNamed = true;                      // every bone matched by name: keep those
+                for (int t : tl) allNamed = allNamed && from[t] >= 0;
+                if (allNamed) continue;                    // else the chain is spread (Spine vs Spine / Spine1 / Spine2)
+                const auto& sl = sit->second;
+                for (size_t k = 0; k < tl.size(); k++) {
+                    const size_t j = tl.size() == 1 ? sl.size() - 1 :
+                        (size_t)std::lround((double)k * (double)(sl.size() - 1) / (double)(tl.size() - 1));
+                    from[tl[k]] = sl[std::min(j, sl.size() - 1)];
+                }
+            }
+        }
+        for (const auto& [s, t] : opt.Map) {
+            auto si = srcIndex.find(s);
+            if (si == srcIndex.end()) { if (error) *error = "the source has no bone '" + s + "'"; return 0; }
+            if (t.empty()) { for (int& f : from) if (f == si->second) f = -1; continue; }
+            const int ti = FindNode(t);
+            if (ti < 0) { if (error) *error = "the model has no bone '" + t + "'"; return 0; }
+            from[ti] = si->second;
+        }
+
+        // ---- the rigs' frames: their difference turns the source's turns into this rig's space
+        glm::mat3 fs(1.0f), ft(1.0f), A(1.0f);
+        glm::vec3 upS(0, 1, 0), upT(0, 1, 0);
+        float hipS = 0.0f, hipT = 0.0f, ratio = 1.0f;
+        if (RestFrame(srcParts, srcRestG, fs, upS, hipS) && RestFrame(tgtParts, tgtRestG, ft, upT, hipT)) {
+            A = ft * glm::transpose(fs);
+            if (hipS > 1e-6f && hipT > 1e-6f) ratio = hipT / hipS;
+        }
+        const glm::quat qA = glm::normalize(glm::quat_cast(A));
+        int moving = -1;                                   // the bone that moves too: the hips, else the topmost matched
+        for (size_t i = 0; i < n; i++) if (from[i] >= 0 && tgtParts[i] == "hips") { moving = (int)i; break; }
+        if (moving < 0) for (size_t i = 0; i < n; i++) if (from[i] >= 0) { moving = (int)i; break; }
+
+        if (report) {
+            report->Map.clear();
+            report->Unmapped.clear();
+            for (size_t i = 0; i < n; i++) {
+                if (from[i] >= 0) report->Map.emplace_back(src.m_Nodes[from[i]].Name, m_Nodes[i].Name);
+                else if (IsBoneNode((int)i)) report->Unmapped.push_back(m_Nodes[i].Name);
+            }
+            report->HeightRatio = ratio;
+            report->Clips = 0;
+        }
+        if (opt.MapOnly) return 0;
+        if (moving < 0) { if (error) *error = "no bones match"; return 0; }
+
+        // ---- bake each clip
+        int added = 0;
+        std::vector<NodePose> sp;
+        std::vector<glm::mat4> sg, tg(n);
+        const float fps = std::clamp(opt.Fps, 1.0f, 240.0f);
+        for (size_t c = 0; c < src.m_Clips.size(); c++) {
+            const std::string& srcName = src.m_ClipNames[c];
+            if (!opt.Only.empty() && std::find(opt.Only.begin(), opt.Only.end(), srcName) == opt.Only.end()) continue;
+            const std::string name = opt.Prefix + srcName;
+            if (FindAnimation(name) >= 0) continue;
+            const float duration = src.m_Clips[c].Duration;
+            const int frames = std::max(2, (int)std::ceil(duration * fps) + 1);
+            Clip out;
+            out.Duration = duration;
+            std::vector<int> channelOf(n, -1);
+            for (size_t i = 0; i < n; i++)
+                if (from[i] >= 0) { channelOf[i] = (int)out.Channels.size(); out.Channels.push_back(Channel{ (int)i, {}, {}, {} }); }
+            for (int f = 0; f < frames; f++) {
+                const float t = std::min((float)f / fps, duration);
+                src.SamplePose((int)c, t, sp);
+                src.PoseToGlobals(sp, sg);
+                for (size_t i = 0; i < n; i++) {           // parents first
+                    const int parent = m_Nodes[i].Parent;
+                    const glm::mat4 parentG = parent >= 0 ? tg[parent] : glm::mat4(1.0f);
+                    const int s = from[i];
+                    if (s < 0) { tg[i] = parentG * ToMatrix(tgtRest[i]); continue; }
+                    const glm::quat turn = qA * (RotationOf(sg[s]) * glm::inverse(RotationOf(srcRestG[s]))) * glm::inverse(qA);
+                    NodePose p = tgtRest[i];
+                    p.R = glm::normalize(glm::inverse(RotationOf(parentG)) * turn * RotationOf(tgtRestG[i]));
+                    Channel& ch = out.Channels[channelOf[i]];
+                    if ((int)i == moving) {
+                        const glm::vec3 moved = A * (glm::vec3(sg[s][3]) - glm::vec3(srcRestG[s][3])) * ratio;
+                        p.T = glm::vec3(glm::inverse(parentG) * glm::vec4(glm::vec3(tgtRestG[i][3]) + moved, 1.0f));
+                        ch.T.emplace_back(t, p.T);
+                    }
+                    ch.R.emplace_back(t, p.R);
+                    tg[i] = parentG * ToMatrix(p);
+                }
+            }
+            m_ClipNames.push_back(name);
+            m_Clips.push_back(std::move(out));
+            added++;
+        }
+        if (report) report->Clips = added;
         return added;
     }
 

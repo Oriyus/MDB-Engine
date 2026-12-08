@@ -2125,6 +2125,27 @@ function water.at(p, above) end
 ---@return number
 function water.height(p) end
 
+-- ---------------------------------------------------------------- retarget
+
+---@class mdb.retarget
+retarget = {}
+
+---@param bone string
+function retarget.part(bone) end
+
+--- map(e, file [, { map, auto }]): the bone map without adding clips
+---@param e Entity
+---@param file string
+---@param opts? table
+function retarget.map(e, file, opts) end
+
+--- clips(e, file [, { map, auto, prefix, only, fps }]): bake the file's clips into the model (every entity using it
+--- gets them); returns how many, and the report
+---@param e Entity
+---@param file string
+---@param opts? table
+function retarget.clips(e, file, opts) end
+
 -- ---------------------------------------------------------------- lipsync
 
 ---@class mdb.lipsync

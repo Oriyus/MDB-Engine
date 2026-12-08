@@ -9444,6 +9444,51 @@ private:
                     }
                 }
 
+                // Retarget clips: bake another skeleton's clips into this model (Model::RetargetClipsFrom; for good, list the
+                // file in <model>.clips.json)
+                if (ImGui::TreeNode("Retarget", "Retarget clips from another skeleton")) {
+                    static std::string source;
+                    static Model::RetargetReport report;
+                    static std::string reportFor, error;
+                    if (ImGui::BeginCombo("Source", source.empty() ? "(choose a model)" : source.c_str())) {
+                        for (const auto& file : ListModelFiles())
+                            if (ImGui::Selectable(file.c_str(), source == file)) source = file;
+                        ImGui::EndCombo();
+                    }
+                    if (std::string dropped = AssetBrowser::AcceptDrop({ AssetBrowser::Kind::Model }); !dropped.empty()) source = dropped;
+                    Model* m = const_cast<Model*>(model);
+                    const std::string key = source + "|" + std::to_string((uintptr_t)m);
+                    if (!source.empty() && reportFor != key) {            // the bone map, worked out once per choice
+                        Model::RetargetOptions opt;
+                        opt.MapOnly = true;
+                        error.clear();
+                        m->RetargetClipsFrom(Projects::Current().AssetDir() + source, opt, &error, &report);
+                        reportFor = key;
+                    }
+                    if (!source.empty()) {
+                        if (!error.empty()) ImGui::TextColored(ImVec4(1, 0.5f, 0.4f, 1), "%s", error.c_str());
+                        else {
+                            ImGui::TextDisabled("%d bone(s) matched, %d not driven, hip height x %.2f", (int)report.Map.size(),
+                                (int)report.Unmapped.size(), report.HeightRatio);
+                            if (ImGui::TreeNode("RetargetMap", "Bone map")) {
+                                for (const auto& [s, t] : report.Map) ImGui::Text("%s  ->  %s", s.c_str(), t.c_str());
+                                for (const auto& u : report.Unmapped) ImGui::TextDisabled("(not driven)  %s", u.c_str());
+                                ImGui::TreePop();
+                            }
+                            if (ImGui::Button("Retarget now")) {
+                                std::string err;
+                                Model::RetargetReport r;
+                                const int n = m->RetargetClipsFrom(Projects::Current().AssetDir() + source, {}, &err, &r);
+                                if (!err.empty()) LOG_ERROR("Retarget {}: {}", source, err);
+                                else LOG_INFO("Retargeted {} clip(s) from {} onto this model", n, source);
+                            }
+                            ImGui::SameLine();
+                            ImGui::TextDisabled("(until the editor closes; add it to <model>.clips.json to keep it)");
+                        }
+                    }
+                    ImGui::TreePop();
+                }
+
                 // Layers: another clip over the base one, on a bone and everything below it
                 if (ImGui::TreeNode("Layers", "Layers (%d)", (int)an.Layers.size())) {
                     const auto bones = model->NodeNames();

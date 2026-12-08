@@ -139,7 +139,35 @@ namespace Engine {
         // matched to this model's nodes by name (others are left out, with a warning); a clip named like one
         // already here is skipped. Returns how many were added (0 and *error on failure). ResourceLibrary does
         // this for the files a <model name>.clips.json beside the model lists.
-        int AddClipsFrom(const std::string& path, std::string* error = nullptr);
+        // retarget: when most of the file's channels name bones this model doesn't have, its clips are retargeted
+        // (RetargetClipsFrom with automatic bone matching) instead of being dropped
+        int AddClipsFrom(const std::string& path, std::string* error = nullptr, bool retarget = true);
+
+        // ---- retargeting: clips made for another skeleton, baked into clips of this one. Bones are matched by name, then
+        // by humanoid body part (HumanoidPart; chains such as the spine spread over each other), then Map overrides. Each
+        // matched bone takes the world-space turn its source bone makes from its rest pose (so rigs whose bones point
+        // different ways still match), turned by the difference between the two rigs' rest frames (up = hips to head,
+        // side = right to left arm or leg); the topmost matched bone also moves, scaled by the ratio of the hip heights.
+        // Unmatched bones keep their rest placement. Both rest poses should be alike (T-pose with T-pose).
+        struct RetargetOptions {
+            std::vector<std::pair<std::string, std::string>> Map;   // source bone -> this model's bone ("" target: not driven)
+            bool AutoMap = true;                // match the others by name and body part
+            std::string Prefix;                 // put before the new clips' names
+            std::vector<std::string> Only;      // only these clips (empty: all)
+            float Fps = 30.0f;                  // baked keys per second
+            bool MapOnly = false;               // work out the bone map (report) without adding clips
+        };
+        struct RetargetReport {
+            std::vector<std::pair<std::string, std::string>> Map;   // source -> target, for every matched bone
+            std::vector<std::string> Unmapped;  // this model's bones nothing drives
+            float HeightRatio = 1.0f;           // this rig's hip height / the source's
+            int Clips = 0;
+        };
+        int RetargetClipsFrom(const std::string& path, const RetargetOptions& options, std::string* error = nullptr,
+                              RetargetReport* report = nullptr);
+        // A bone name's humanoid body part: "hips", "spine", "neck", "head", and sided "shoulder", "upperarm", "forearm",
+        // "hand", "thigh", "shin", "foot", "toe" + ".l" / ".r"; "" for anything else (fingers, end bones, props)
+        static std::string HumanoidPart(const std::string& bone);
 
         // ---- blend shapes (morph targets: glTF targets, FBX blend shapes). A model with any is loaded like an animated
         // one (its node tree kept, rigid parts following their node). Targets are named across the whole model (one

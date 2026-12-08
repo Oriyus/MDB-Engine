@@ -809,7 +809,7 @@ log(scene.impostors().baked, scene.impostors().cached, scene.render_stats().impo
 <p>Models with bones (glTF/FBX) keep their skeleton and clips; the GPU skins up to 128 bones, 4 weights per vertex.</p>
 <ul>
   <li><b>Clips</b> with cross-fade when the clip changes.</li>
-  <li><b>Clips from other files</b> (a clip library): animations exported on their own (one .glb per set, made for the same rig) join a model through a file beside it named <code>&lt;model name&gt;.clips.json</code>, for example <code>Models/SkeletonRig.clips.json</code> = <code>{ "clips": [ "Animations/Walks.glb", "Animations/Idle.glb" ] }</code> (paths in Assets). Their clips are matched to the model's bones by name (channels for bones it doesn't have are left out, with a warning) and appear with its own everywhere (Inspector, graphs, <code>a:clips()</code>); a clip named like one the model already has is skipped, so the model's own and earlier files win. The Console logs how many clips came from how many files.</li>
+  <li><b>Clips from other files</b> (a clip library): animations exported on their own (one .glb per set, made for the same rig) join a model through a file beside it named <code>&lt;model name&gt;.clips.json</code>, for example <code>Models/SkeletonRig.clips.json</code> = <code>{ "clips": [ "Animations/Walks.glb", "Animations/Idle.glb" ] }</code> (paths in Assets). Their clips are matched to the model's bones by name (channels for bones it doesn't have are left out, with a warning) and appear with its own everywhere (Inspector, graphs, <code>a:clips()</code>); a clip named like one the model already has is skipped, so the model's own and earlier files win. The Console logs how many clips came from how many files. Clips made for another skeleton are retargeted (<a href="#engine-retarget">Animation retargeting</a>).</li>
   <li><b>Animation graphs</b>: state machines, 1D and 2D blends, layers and conditions (<a href="#engine-animgraph">below</a>).</li>
   <li><b>Layers</b>: another clip on a bone and its descendants (mask), override or <b>additive</b>, with fading weights.</li>
   <li><b>Events</b> at clip times → <code>on_anim_event</code>, or <code>"sound:Sounds/x.wav"</code> plays a sound.</li>
@@ -846,6 +846,18 @@ self.animator:set_ik(1, { type = "look", bone = "b_Head_05", target = player, ma
   <li><b>Shapes</b>: each viseme sets blend shapes by name. The defaults look for common names (<code>open</code> / <code>jawOpen</code> / <code>mouthOpen</code>, <code>wide</code> / <code>mouthStretch</code>, <code>round</code> / <code>mouthFunnel</code>, <code>mouthPucker</code>, <code>closed</code> / <code>mouthClose</code>); Inspector &gt; Lip Sync &gt; Visemes sets your own per viseme. The weights ease over <i>Smoothing</i> seconds, are scaled by <i>Strength</i> and added to the blend shapes' (animation and set weights).</li>
 </ul>
 <p>Example: <code>Scenes/talking_head.json</code> (the morph head speaking <code>Sounds/Voice/hello.wav</code>, which has cues, and <code>murmur.wav</code>, which is analysed; made by <code>Tools/generate_voice_test.ps1</code>). Not yet: phoneme recognition (use Rhubarb for exact cues), blending towards the next shape ahead of time, voice lines in dialogue files driving it by themselves, moving a cue file along when its sound is renamed. See <a href="#script-lipsync">Scripting › Lip sync</a>.</p>
+</section>
+<section class="doc" data-group="Engine" id="engine-retarget">
+<h2>Animation retargeting</h2>
+<p>Clips made for one skeleton can play on a model with other bone names, proportions and rest orientations: they are <b>baked</b> into clips of the model when it loads (no cost while playing).</p>
+<ul>
+  <li><b>By itself</b>: a file listed in the model's <code>&lt;model name&gt;.clips.json</code> whose channels mostly name bones the model doesn't have is retargeted instead of being dropped. For settings, give an object: <code>{ "clips": [ { "file": "Animations/mixamo_run.glb", "map": { "mixamorig:Spine2": "chest" }, "prefix": "mx_", "only": ["Run"], "fps": 30 } ] }</code> (<code>"retarget": false</code> = by name only).</li>
+  <li><b>Bones are matched</b> by name first (case and a <code>name:</code> prefix ignored), then by body part read from the name (hips, spine, neck, head, and left / right shoulder, upper arm, forearm, hand, thigh, shin, foot, toe; Mixamo, Unreal, Blender, 3ds Max Biped names and <code>.L</code> / <code>_l</code> / <code>Left</code> sides): a chain of different lengths (two spine bones against three) is spread over the other. The map wins over both. Fingers, twist and end bones are not matched by part; bones nothing drives keep their rest placement.</li>
+  <li><b>Each matched bone takes the turn its source bone makes from its rest pose, in world space</b>, so rigs whose bones point different ways (identity rotations against Blender's bone-along-+Y) still move alike; the turn is carried across the difference between the two rigs' rest frames (up = hips to head, side = right to left arm or leg), so a Z-up or centimetre export works too. The hips also move, scaled by the ratio of the hip heights (a taller rig bobs and travels further).</li>
+  <li>Both rest poses should be alike (a T-pose with a T-pose, an A-pose with an A-pose): the difference between rest poses is not corrected.</li>
+  <li><b>Editor</b>: Inspector &gt; Animator &gt; Retarget clips from another skeleton: choose (or drop) a model file, see the bone map, Retarget now (until the editor closes; list the file in <code>.clips.json</code> to keep it).</li>
+</ul>
+<p>Example: <code>Scenes/retarget.json</code>, two rigs made by <code>Tools/generate_retarget_rigs.ps1</code>: <code>Models/Retarget/rig_a.gltf</code> (plain names, metres, its own clip Dance) and <code>rig_b.gltf</code> (Mixamo names, taller with longer legs, three spine bones, shoulders and toes, bones along +Y under a Z-up root in centimetres), whose <code>rig_b.clips.json</code> lists rig_a.gltf. Not yet: correcting different rest poses, IK-based fixing of feet and hands (feet can slide when leg proportions differ: foot placement helps), finger chains, retargeting blend-shape animation. See <a href="#script-retarget">Scripting › Retargeting</a>.</p>
 </section>
 
 <section class="doc" data-group="Engine" id="engine-animgraph">
@@ -1620,6 +1632,7 @@ crash.hang_seconds(5)   -- the watchdog's limit (until Stop in the editor)</code
 <tr><td><code>gpu_scene_test.lua</code></td><td>The GPU scene: still parts join, the lit pass and a lamp's shadow views draw them, a moved one goes back to the draw list, off hands everything back, on again they join again, the moved one waits (10; <code>MDB_SCENE=interiors.json</code>)</td></tr>
 <tr><td><code>lamp_static_test.lua</code></td><td>Still-lamp shadow caching: two still lamps kept, not redrawn; one redrawn every frame while something moves in its reach, once when a caster appears, is hidden, shown, stops or starts casting, or is destroyed there; movement out of reach redraws nothing; a swaying caster keeps a lamp on its interval (16, 1 on the web: no atlas there; <code>MDB_SCENE=demo.json</code>)</td></tr>
 <tr><td><code>lip_sync_test.lua</code></td><td>Lip sync on the morph head: a Rhubarb cue file, the analysis of a sound without one (silence, open and rounded vowels, a hiss, gaps closing the lips), default and script-set viseme shapes, play_cues easing the blend shapes, strength, speak, following another entity's Audio Source (29; <code>MDB_SCENE=demo.json</code>)</td></tr>
+<tr><td><code>retarget_test.lua</code></td><td>Animation retargeting between the two test rigs: body parts from bone names, the bone map (by name, by part, the spine spread over three bones), hip height ratio, bone directions of the retargeted clip against the original (within 4 degrees), the hips' bob scaled to the legs, an explicit map, errors (15; <code>MDB_SCENE=demo.json</code>)</td></tr>
 <tr><td><code>lamp_cull_test.lua</code></td><td>Lamp shadows behind walls: a lamp behind a wall skipped, one in front drawn, moved into view drawn again, occlusion culling off skips nothing, wall gone = seen (7; <code>MDB_SCENE=demo.json</code>)</td></tr>
 <tr><td><code>lamp_caster_cull_test.lua</code></td><td>Shadow caster culling in a lamp's squares: a swaying lamp's casters behind a wall culled, in view kept, a still lamp drawn whole, wall gone kept, off tests nothing (6; <code>MDB_SCENE=demo.json</code>)</td></tr>
 <tr><td><code>light_volume_test.lua</code></td><td>Light probe volumes: baking a few points a frame, used once done, still ones not baked again, bake(), moving, re-gridding, saved bakes, removal, the Lua side (17; <code>MDB_SCENE=demo.json</code>)</td></tr>
@@ -2585,6 +2598,20 @@ lipsync.viseme_at(cues, 0.4)                      -- "X" outside the cues
 lipsync.visemes()                                 -- { "A", ..., "H", "X" }
 lipsync.default_shapes("E")                       -- { ["open|jawOpen|..."] = 0.3, ["round|mouthFunnel|..."] = 0.5 }</code></pre>
 <p>See <a href="#engine-lipsync">Engine › Lip sync</a>.</p>
+</section>
+<section class="doc" data-group="Scripting" id="script-retarget">
+<h2>Retargeting</h2>
+<p>The <code>retarget</code> table bakes clips made for another skeleton into an entity's animated model (every entity using that model gets them). Errors (an unknown option key, a map naming a missing bone, an entity without an animated model) stop the script with a message.</p>
+<pre><code>local r = retarget.map(e, "Models/Mixamo/dance.glb")          -- the bone map only: { map = { source = bone }, matched, unmapped = { bones }, height_ratio }
+local n, r = retarget.clips(e, "Models/Mixamo/dance.glb", {
+    map = { ["mixamorig:LeftUpLeg"] = "thigh_l", Tail = "" },  -- overrides; "" = not driven
+    auto = true,         -- match the rest by name and body part (default)
+    prefix = "mx_",      -- before the new clips' names
+    only = { "Dance" },  -- just these clips
+    fps = 30 })          -- baked keys a second
+e.animator:play("mx_Dance")
+retarget.part("mixamorig:LeftForeArm")   -- "forearm.l" (the body part a name means, "" for none)</code></pre>
+<p>A clip already on the model is not baked again (<code>retarget.clips</code> returns 0 for it). See <a href="#engine-retarget">Engine › Animation retargeting</a>.</p>
 </section>
 
 <section class="doc" data-group="Scripting" id="script-scene">

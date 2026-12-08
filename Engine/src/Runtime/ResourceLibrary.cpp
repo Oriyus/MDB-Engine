@@ -363,6 +363,35 @@ namespace Engine {
         }
         int files = 0, clips = 0;
         for (const auto& c : j.value("clips", nlohmann::json::array())) {
+            // a file (retargeted by itself when made for another skeleton), or
+            // { "file", "retarget": true, "map": { source bone: bone }, "prefix", "only": [clips], "fps" }
+            if (c.is_object() && c.contains("file") && c["file"].is_string() && c.value("retarget", true)) {
+                const std::string source = c["file"].get<std::string>();
+                Model::RetargetOptions opt;
+                if (auto m = c.find("map"); m != c.end() && m->is_object())
+                    for (auto& [s, t] : m->items()) if (t.is_string()) opt.Map.emplace_back(s, t.get<std::string>());
+                opt.Prefix = c.value("prefix", std::string());
+                if (auto o = c.find("only"); o != c.end() && o->is_array())
+                    for (const auto& name : *o) if (name.is_string()) opt.Only.push_back(name.get<std::string>());
+                opt.Fps = c.value("fps", opt.Fps);
+                std::string error;
+                Model::RetargetReport report;
+                const int n = model.RetargetClipsFrom(m_AssetDir + source, opt, &error, &report);
+                if (!error.empty()) ENGINE_ERROR("{}: {}: {}", libName, source, error);
+                else {
+                    files++; clips += n;
+                    ENGINE_INFO("{}: retargeted {} clip(s) from {} ({} bone(s) matched, {} not driven, hip height x {:.2f})", libName, n,
+                        source, report.Map.size(), report.Unmapped.size(), report.HeightRatio);
+                }
+                continue;
+            }
+            if (c.is_object() && c.contains("file") && c["file"].is_string()) {        // "retarget": false: by name only
+                std::string error;
+                const int n = model.AddClipsFrom(m_AssetDir + c["file"].get<std::string>(), &error, false);
+                if (!error.empty()) ENGINE_ERROR("{}: {}: {}", libName, c["file"].get<std::string>(), error);
+                else { files++; clips += n; }
+                continue;
+            }
             if (!c.is_string()) continue;
             const std::string source = c.get<std::string>();
             std::string error;

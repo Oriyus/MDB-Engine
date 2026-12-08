@@ -4770,6 +4770,66 @@ namespace Engine {
             },
             "stop", [](const LipSyncRef& l) { auto& ls = l.E.Get<LipSyncComponent>(); ls.Own = false; ls.Cues.reset(); ls.Sound.clear(); });
         {
+            // Retargeting (Model::RetargetClipsFrom): clips made for another skeleton baked into an entity's model
+            sol::table rt = lua.create_named_table("retarget");
+            rt.set_function("part", [](const std::string& bone) { return Model::HumanoidPart(bone); });
+            auto modelOf = [](const ScriptEntity& e) -> Model* {
+                if (!e.Valid() || !e.Has<MeshRendererComponent>()) throw std::runtime_error("retarget: the entity has no mesh");
+                Model* m = const_cast<Model*>(dynamic_cast<const Model*>(e.Get<MeshRendererComponent>().Geometry.get()));
+                if (!m || !m->IsSkinned()) throw std::runtime_error("retarget: the entity's mesh is not an animated model");
+                return m;
+            };
+            auto options = [](sol::optional<sol::table> opts, const char* fn) {
+                Model::RetargetOptions o;
+                if (!opts) return o;
+                for (auto& [k, v] : *opts) {
+                    const std::string key = k.is<std::string>() ? k.as<std::string>() : std::string("?");
+                    static const char* known[] = { "map", "auto", "prefix", "only", "fps" };
+                    if (std::find_if(std::begin(known), std::end(known), [&](const char* n) { return key == n; }) == std::end(known))
+                        throw std::runtime_error(std::string(fn) + ": unknown key '" + key + "'");
+                }
+                if (auto m = opts->get<sol::optional<sol::table>>("map"))
+                    for (auto& [s, t] : *m) {
+                        if (!s.is<std::string>() || !t.is<std::string>()) throw std::runtime_error(std::string(fn) + ": map entries are source = bone");
+                        o.Map.emplace_back(s.as<std::string>(), t.as<std::string>());
+                    }
+                o.AutoMap = opts->get<sol::optional<bool>>("auto").value_or(true);
+                o.Prefix = opts->get<sol::optional<std::string>>("prefix").value_or("");
+                if (auto only = opts->get<sol::optional<sol::table>>("only"))
+                    for (auto& [k2, v2] : *only) if (v2.is<std::string>()) o.Only.push_back(v2.as<std::string>());
+                o.Fps = opts->get<sol::optional<float>>("fps").value_or(o.Fps);
+                return o;
+            };
+            auto reportToLua = [this](const Model::RetargetReport& r) {
+                sol::table map = Lua->create_table(), unmapped = Lua->create_table();
+                for (const auto& [s, t] : r.Map) map[s] = t;
+                for (size_t i = 0; i < r.Unmapped.size(); i++) unmapped[i + 1] = r.Unmapped[i];
+                return Lua->create_table_with("map", map, "matched", (int)r.Map.size(), "unmapped", unmapped,
+                    "height_ratio", r.HeightRatio, "clips", r.Clips);
+            };
+            // map(e, file [, { map, auto }]): the bone map without adding clips
+            rt.set_function("map", [this, modelOf, options, reportToLua](const ScriptEntity& e, const std::string& file, sol::optional<sol::table> opts) {
+                Model* m = modelOf(e);
+                Model::RetargetOptions o = options(opts, "retarget.map");
+                o.MapOnly = true;
+                Model::RetargetReport r;
+                std::string error;
+                m->RetargetClipsFrom(AssetDir + file, o, &error, &r);
+                if (!error.empty()) throw std::runtime_error("retarget.map: " + file + ": " + error);
+                return reportToLua(r);
+            });
+            // clips(e, file [, { map, auto, prefix, only, fps }]): bake the file's clips into the model (every entity using it
+            // gets them); returns how many, and the report
+            rt.set_function("clips", [this, modelOf, options, reportToLua](const ScriptEntity& e, const std::string& file, sol::optional<sol::table> opts) {
+                Model* m = modelOf(e);
+                Model::RetargetReport r;
+                std::string error;
+                const int n = m->RetargetClipsFrom(AssetDir + file, options(opts, "retarget.clips"), &error, &r);
+                if (!error.empty()) throw std::runtime_error("retarget.clips: " + file + ": " + error);
+                return std::make_tuple(n, reportToLua(r));
+            });
+        }
+        {
             sol::table ls = lua.create_named_table("lipsync");
             // cues(sound [, analyze = true]): its .lipsync.json, else (analyze) cues from the sound itself; nil when none
             ls.set_function("cues", [this, cuesToLua](const std::string& sound, sol::optional<bool> analyze) {
