@@ -290,8 +290,10 @@ namespace Engine {
             sh->SetFloat("u_EndSize", pe.EndSize);
             sh->SetFloat("u_FadeIn", pe.FadeIn);
             sh->SetFloat("u_Stretch", std::max(pe.Stretch, 0.0f));
-            const float lit = lighting ? std::clamp(pe.Lit, 0.0f, 1.0f) : 0.0f;
+            const bool perPixel = pe.PerPixel && pe.Lit > 0.0f;   // lit when drawn (particle.frag): albedo and glow apart
+            const float lit = (lighting || perPixel) ? std::clamp(pe.Lit, 0.0f, 1.0f) : 0.0f;
             sh->SetFloat("u_Lit", lit);
+            sh->SetInt("u_PerPixel", perPixel ? 1 : 0);
             sh->SetVec3("u_Albedo0", Linear(pe.StartColor));
             sh->SetVec3("u_Albedo1", Linear(pe.EndColor));
             if (lit > 0.0f) RenderStats::LitParticles += pe.GpuAlive;
@@ -323,6 +325,10 @@ namespace Engine {
             d.Texture = pe.Texture.get();
             d.Additive = pe.Additive;
             d.Softness = pe.Softness;
+            d.Lit = perPixel ? lit : 0.0f;
+            d.PerPixel = perPixel;
+            d.CastShadows = pe.CastShadows;
+            d.ShadowDensity = pe.ShadowDensity;
             d.Sheet = glm::max(pe.Sheet, glm::ivec2(1));
             d.Distance = glm::length(glm::vec3(world[3]) - view.Position);
             draws.push_back(std::move(d));

@@ -3052,9 +3052,10 @@ namespace Engine {
                 } else if (view.SunPass == 2) {                  // ... then the live layer: that copy plus the moving casters
                     auto& cc = ctx.SunCache[face < 4 ? face : 0];
                     const bool movers = !list.ShadowViews[v].empty();
-                    if (!movers && !(face < 4 && stillDrawn[face]) && !cc.LiveDirty) continue;   // the live layer is still right
+                    const bool extra = (bool)SunShadowExtra;
+                    if (!movers && !extra && !(face < 4 && stillDrawn[face]) && !cc.LiveDirty) continue;   // the live layer is still right
                     ctx.Sun->RestoreStatic(face);
-                    cc.LiveDirty = movers;
+                    cc.LiveDirty = movers || extra;
                 } else ctx.Sun->Bind(face);                      // this cascade's layer
                 sh.SetMat4("u_LightVP", view.ViewProj);
                 if (view.GpuCull && list.ShadowCull.Section >= 0) {   // casters culled on the GPU: their compacted indices
@@ -3064,6 +3065,7 @@ namespace Engine {
                 }
                 else drawCasters(sh, list.ShadowViews[v]);
                 drawStill(sh, v);
+                if (SunShadowExtra && view.SunPass != 1) SunShadowExtra((int)face, view.ViewProj);
             }
         }
         if (inAtlas) ctx.Atlas->EndTiles();

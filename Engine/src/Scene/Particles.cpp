@@ -190,6 +190,9 @@ namespace Engine {
             d.Instances.reserve(pe.Particles.size());
             // lit: the instances carry the albedo, the emission rides in Extra.z and particle.vert mixes the two
             d.Lit = std::clamp(pe.Lit, 0.0f, 1.0f);
+            d.PerPixel = pe.PerPixel && d.Lit > 0.0f;
+            d.CastShadows = pe.CastShadows;
+            d.ShadowDensity = pe.ShadowDensity;
             const float glow = d.Lit > 0.0f ? 1.0f : pe.Emission;
             if (d.Lit > 0.0f) RenderStats::LitParticles += (uint32_t)pe.Particles.size();
 
@@ -334,6 +337,9 @@ namespace Engine {
         p.FadeIn = pe.FadeIn;                   // and so does how it appears
         p.Sheet = pe.Sheet;                     // the texture's layout goes with the texture
         p.SheetFps = pe.SheetFps;
+        p.PerPixel = pe.PerPixel;               // how it is lit and whether it casts shadows are the emitter's too
+        p.CastShadows = pe.CastShadows;
+        p.ShadowDensity = pe.ShadowDensity;
         if (name == "Fire") {
             p.Rate = 70.0f; p.Lifetime = { 0.6f, 1.1f }; p.Speed = { 1.0f, 1.8f }; p.Spread = 10.0f;
             p.Shape = EmitShape::Sphere; p.ShapeSize = glm::vec3(0.18f);

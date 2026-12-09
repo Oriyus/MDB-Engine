@@ -298,6 +298,22 @@ namespace Engine {
             return UpTex;
         }
 
+        // Particles casting shadows (last frame's draws: this frame's are gathered after the shadow passes) go into the sun
+        // cascades through Scene::SunShadowExtra while the shadow passes run; none = no hook (cached cascades stay cached)
+        void ArmParticleShadows(Scene& scene, const Camera& camera) {
+            scene.SunShadowExtra = nullptr;
+            bool any = false;
+            for (const ParticleDraw& d : ParticleDraws) any = any || (d.CastShadows && d.Ribbon.empty() && !d.Empty());
+            glm::vec3 dir, color;
+            if (!any || !ParticleShadow || !scene.SunLight(dir, color)) return;
+            Scene::SetLightingSamplerUnits(*ParticleShadow);
+            const glm::vec3 center = camera.Position;
+            scene.SunShadowExtra = [this, dir, center](int, const glm::mat4& vp) {
+                glDepthMask(GL_TRUE);
+                RenderStats::ParticleShadows += Particles->RenderShadows(ParticleDraws, vp, dir, center, *ParticleShadow, Shadows.Frame);
+            };
+        }
+
         ~Impl() {
             if (DepthCopy) glDeleteTextures(1, &DepthCopy);
             if (GlassDepth) glDeleteTextures(1, &GlassDepth);
@@ -587,7 +603,9 @@ namespace Engine {
         std::unique_ptr<ParticleRenderer> Particles;
         std::unique_ptr<GpuParticles> GpuSim;              // GPU emitters (compute; desktop)
         std::unique_ptr<Shader> RibbonShader;              // trails: ribbon.vert + particle.frag
-        std::vector<ParticleDraw> ParticleDraws;           // reused each frame
+        std::vector<ParticleDraw> ParticleDraws;           // reused each frame (last frame's cast the shadows: before Gather)
+        std::unique_ptr<Shader> ParticlePixel;             // particle.vert / .frag lit per pixel (MDB_PARTICLE_PIXEL; desktop)
+        std::unique_ptr<Shader> ParticleShadow;            // particle.vert + particle_shadow.frag (sun cascades)
         std::unique_ptr<DrawList> Draws = std::make_unique<DrawList>();   // this frame's batches and instances
         std::unique_ptr<Environment> Env;
         // Lightmap bakes (Scene::LightmapBake)
@@ -676,6 +694,11 @@ namespace Engine {
         I.ParticleShader = std::make_unique<Shader>(I.ShaderPath("particle.vert"), I.ShaderPath("particle.frag"));
         I.ParticleShader->QuietMissing = true;   // given the lighting uniforms (lit emitters)
         I.Particles = std::make_unique<ParticleRenderer>();
+#ifndef __EMSCRIPTEN__
+        I.ParticlePixel = std::make_unique<Shader>(I.ShaderPath("particle.vert"), I.ShaderPath("particle.frag"),
+            Shader::Injection{ "#define MDB_PARTICLE_PIXEL 1\n", "", "#define MDB_PARTICLE_PIXEL 1\n", "" });
+        I.ParticlePixel->QuietMissing = true;
+#endif
         I.GpuSim = std::make_unique<GpuParticles>(I.EngineDir + "Shaders");
         I.RibbonShader = std::make_unique<Shader>(I.ShaderPath("ribbon.vert"), I.ShaderPath("particle.frag"));
         I.DecalShader = rarely(I.ShaderPath("decal.vert"), I.ShaderPath("decal.frag"));
@@ -686,6 +709,8 @@ namespace Engine {
         I.VolFogMarch = rarely(I.ShaderPath("tonemap.vert"), I.ShaderPath("volfog.frag"));
         I.VolFogComposite = rarely(I.ShaderPath("tonemap.vert"), I.ShaderPath("volfog_composite.frag"));
         I.OitComposite = rarely(I.ShaderPath("tonemap.vert"), I.ShaderPath("oit_composite.frag"));
+        I.ParticleShadow = rarely(I.ShaderPath("particle.vert"), I.ShaderPath("particle_shadow.frag"));
+        I.ParticleShadow->QuietMissing = true;
         I.FogPass = std::make_unique<VolumetricFog>();
         I.Clouds = std::make_unique<VolumetricClouds>(I.EngineDir + "Shaders/");
         I.CamFx = std::make_unique<CameraEffects>(I.EngineDir + "Shaders/");
@@ -971,7 +996,7 @@ namespace Engine {
         I.Gpu.Mark("uploads");
         if (shadows && !shadowCull) {
             noteCulledLamps();
-            { PROFILE_SCOPE("Shadow passes"); scene.RenderShadows(I.Shadows, *I.Draws); }
+            { PROFILE_SCOPE("Shadow passes"); I.ArmParticleShadows(scene, camera); scene.RenderShadows(I.Shadows, *I.Draws); scene.SunShadowExtra = nullptr; }
             I.Gpu.Mark("shadows");
         }
 
@@ -1091,7 +1116,7 @@ namespace Engine {
                     noteCulledLamps();
                     glDepthMask(GL_TRUE);                  // the maps' clears and depth writes
                     glDepthFunc(GL_LESS);
-                    { PROFILE_SCOPE("Shadow passes"); scene.RenderShadows(I.Shadows, *I.Draws); }
+                    { PROFILE_SCOPE("Shadow passes"); I.ArmParticleShadows(scene, camera); scene.RenderShadows(I.Shadows, *I.Draws); scene.SunShadowExtra = nullptr; }
                     I.Gpu.Mark("shadows");
                     I.HDR->Bind();
                     glDepthFunc(GL_LEQUAL);
@@ -1356,6 +1381,12 @@ namespace Engine {
                 for (const ParticleDraw& d : I.ParticleDraws) litCpu = litCpu || (d.Lit > 0.0f && !d.GpuIndirect && !d.Empty());
                 if (litCpu) lighting(*I.ParticleShader);
                 else Scene::SetLightingSamplerUnits(*I.ParticleShader);
+                if (I.ParticlePixel) {                                 // lit per pixel: the same lights, in the fragment shader
+                    bool pixel = false;
+                    for (const ParticleDraw& d : I.ParticleDraws) pixel = pixel || (d.PerPixel && !d.Empty());
+                    if (pixel) lighting(*I.ParticlePixel);
+                    else Scene::SetLightingSamplerUnits(*I.ParticlePixel);
+                }
             }
             {   // soft particles read the opaque scene's depth (copied once a frame, shared with decals and fog)
                 bool soft = false;
@@ -1366,7 +1397,8 @@ namespace Engine {
                 const bool motion = taa;                               // fast sparks follow their own motion in TAA
 #endif
                 if (motion) I.HDR->SetVelocityWrites(true);
-                I.Particles->Render(I.ParticleDraws, view, *I.ParticleShader, *I.RibbonShader, soft ? depth() : 0, motion, I.PrevViewProj);
+                I.Particles->Render(I.ParticleDraws, view, *I.ParticleShader, *I.RibbonShader, soft ? depth() : 0, motion, I.PrevViewProj,
+                                    I.ParticlePixel.get());
                 if (motion) I.HDR->SetVelocityWrites(false);
             }
             I.Gpu.Mark("particles");
@@ -1568,9 +1600,9 @@ namespace Engine {
     void SceneRenderer::ReloadShaders() {
         Impl& I = *m_Impl;
         for (auto* s : { I.Lit.get(), I.LitArea.get(), I.FoliageArea.get(), I.PointDepth.get(), I.SunDepth.get(), I.Post.get(), I.SSAOShader.get(),
-                         I.SSAOBlur.get(), I.AOApply.get(), I.BloomDown.get(), I.BloomUp.get(), I.FXAA.get(), I.ParticleShader.get(), I.RibbonShader.get(), I.DecalShader.get(), I.FogShader.get(), I.FoliageShader.get(), I.VolFogMarch.get(), I.VolFogComposite.get(),
+                         I.SSAOBlur.get(), I.AOApply.get(), I.BloomDown.get(), I.BloomUp.get(), I.FXAA.get(), I.ParticleShader.get(), I.ParticlePixel.get(), I.ParticleShadow.get(), I.RibbonShader.get(), I.DecalShader.get(), I.FogShader.get(), I.FoliageShader.get(), I.VolFogMarch.get(), I.VolFogComposite.get(),
                          I.Wire.get(), I.SelectMask.get(), I.Outline.get(), I.Grid.get(), I.TAAResolve.get(), I.Upscale.get(), I.Prepass.get(), I.FoliagePrepass.get() })
-            s->Reload();
+            if (s) s->Reload();
         I.Env->ReloadSkyShader();
         SGProgram::ReloadAll();                // shader graph programs are made again from the new files on first use
         LightClusters::ReloadShader();

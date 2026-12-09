@@ -8236,6 +8236,13 @@ private:
             ImGui::ColorEdit4("End color", &pe.EndColor.x);
             ImGui::SliderFloat("Lit by the scene", &pe.Lit, 0.0f, 1.0f);
             ImGui::SetItemTooltip("1: the colours are what light falling on it shows (sky, sun and its shadows, lamps): smoke, dust, snow.\n0: they glow at Emission (fire, sparks). In between mixes the two.");
+            if (pe.Lit > 0.0f) {
+                ImGui::Checkbox("Lit per pixel", &pe.PerPixel);
+                ImGui::SetItemTooltip("Each pixel takes the light where it is, on a ball-shaped normal: the side towards a lamp\nor the sun is brighter, so puffs look round. Off: one colour per particle (cheaper). Desktop only.");
+            }
+            ImGui::Checkbox("Cast shadows", &pe.CastShadows);
+            ImGui::SetItemTooltip("Shadows in the sun's cascades: smoke darkens the ground under it. As dense as the\nparticles are opaque; drawn one frame late. Not for trails.");
+            if (pe.CastShadows) ImGui::SliderFloat("Shadow density", &pe.ShadowDensity, 0.0f, 4.0f);
             ImGui::DragFloat("Emission", &pe.Emission, 0.05f, 0.0f, 50.0f);
             ImGui::SetItemTooltip("Brightness: above 1 glows with bloom");
             ImGui::Checkbox("Additive", &pe.Additive);
@@ -9284,6 +9291,15 @@ private:
             ImGui::DragFloat("Intensity", &p.Intensity, 0.01f, 0.0f, 10.0f, "%.2f");
             ImGui::Checkbox("Diffuse light", &p.Diffuse);
             ImGui::SetItemTooltip("It also replaces the sky's ambient light inside the box (a closed room gets darker).\nOff: reflections only");
+            ImGui::Checkbox("Realtime", &p.Realtime);
+            ImGui::SetItemTooltip("Captured again and again while the game runs, a few faces a frame: shows moving things,\nchanging lights and the time of day, and follows the entity. Costs about a sixth of a bake each frame");
+            if (p.Realtime) {
+                ImGui::SliderInt("Faces a frame", &p.FacesPerFrame, 1, 6);
+                ImGui::SetItemTooltip("Cube faces drawn each frame: 6 = a whole capture every frame (slow), 1 = one every 7 frames");
+                ImGui::DragFloat("Interval", &p.Interval, 0.01f, 0.0f, 60.0f, "%.2f s");
+                ImGui::SetItemTooltip("Seconds between captures (0 = back to back)");
+                ImGui::TextDisabled("Captures: %u", p.Updates);
+            }
             if (ImGui::Button("Bake")) p.BakeRequest++;
             ImGui::SetItemTooltip("Capture the scene again from here (it is baked by itself when it moves or the sky changes)");
             ImGui::SameLine();

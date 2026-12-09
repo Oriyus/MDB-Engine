@@ -25,6 +25,13 @@ uniform float u_Ambient;
 // takes about half of that on average (the share of its surface the light reaches, weighted by the cosine)
 const float kParticleDirect = 0.5 / 3.14159265;
 
+// Per-pixel lighting (particle.frag's MDB_PARTICLE_PIXEL variant) sets a normal: each light then takes n.L + 1 (a
+// wrapped ball, 1 on average, as the blob) and the sky comes from that way. Zero = a blob facing every way.
+vec3 g_ParticleNormal = vec3(0.0);
+float ParticleFacing(vec3 L) {
+    return dot(g_ParticleNormal, g_ParticleNormal) > 0.0 ? max(dot(g_ParticleNormal, L) + 1.0, 0.0) : 1.0;
+}
+
 float ParticleSun(vec3 p) {
     float cloud = CloudShadow(p, normalize(-u_SunDir));
     if (u_SunShadow != 1) return cloud;
@@ -40,6 +47,8 @@ float ParticleSun(vec3 p) {
 }
 
 vec3 ParticleSky() {
+    if (u_UseIBL == 1 && dot(g_ParticleNormal, g_ParticleNormal) > 0.0)
+        return textureLod(u_IrradianceMap, g_ParticleNormal, 0.0).rgb * u_Ambient;
     if (u_UseIBL == 1)
         return (textureLod(u_IrradianceMap, vec3(0, 1, 0), 0.0).rgb * 0.4 + textureLod(u_IrradianceMap, vec3(1, 0, 0), 0.0).rgb * 0.15
               + textureLod(u_IrradianceMap, vec3(-1, 0, 0), 0.0).rgb * 0.15 + textureLod(u_IrradianceMap, vec3(0, 0, 1), 0.0).rgb * 0.15
@@ -55,7 +64,7 @@ vec3 ParticleLamp(vec3 pos, float range, vec4 color, vec4 spot, vec4 extra, vec4
     if (d2 >= range * range) return vec3(0.0);
     float dl = sqrt(d2);
     vec3 L = toLight / max(dl, 1e-4);
-    float w = PointFalloff(dl, range) * SpotCone(L, spot, color.w) * AreaEmission(spot, extra, L);
+    float w = PointFalloff(dl, range) * SpotCone(L, spot, color.w) * AreaEmission(spot, extra, L) * ParticleFacing(L);
     if (w <= 0.0) return vec3(0.0);
     vec3 lc = color.rgb * w;
     if (dot(lc, vec3(0.333)) < 1e-4) return vec3(0.0);
@@ -70,7 +79,7 @@ vec3 ParticleLamp(vec3 pos, float range, vec4 color, vec4 spot, vec4 extra, vec4
 vec3 ParticleLight(vec3 p, vec2 screenUV) {
     vec3 sky = ParticleSky();
     vec3 direct = vec3(0.0);
-    if (u_HasSun == 1) direct += u_SunColor * ParticleSun(p);
+    if (u_HasSun == 1) direct += u_SunColor * ParticleSun(p) * ParticleFacing(-u_SunDir);
     PointLightGpu none = PointLightGpu(vec4(0.0), vec4(0.0), vec4(0.0), vec4(-1.0), vec4(-1.0), vec4(0.0), vec4(0.0));
     for (int k = 0; k < u_PointCount; k++)
         direct += ParticleLamp(u_PointPosRange[k].xyz, u_PointPosRange[k].w, u_PointColor[k], u_PointSpot[k], u_PointExtra[k],

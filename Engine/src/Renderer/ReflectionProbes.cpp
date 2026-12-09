@@ -261,7 +261,7 @@ namespace Engine {
     void ReflectionProbes::Update(Scene& scene, const Shaders& shaders, const Environment* env, const ShadowSettings& settings) {
         auto& reg = scene.Registry();
         auto view = reg.view<ReflectionProbeComponent>();
-        if (view.begin() == view.end() && m_Slots.empty()) return;
+        if (view.begin() == view.end() && m_Slots.empty()) { m_RtId = 0; return; }
 
         for (auto& [id, s] : m_Slots) s.Seen = false;
         // The sky's part of what a capture shows: a change re-bakes every probe (a new sky comes through RequestBakeAll).
@@ -300,13 +300,22 @@ namespace Engine {
             // Bake asked for (BakeRequest changed on a captured probe): always a new capture, never the saved one
             const bool asked = s.Baked && s.Request != p.BakeRequest;
             s.Request = p.BakeRequest;
-            if (!s.Baked || s.Hash != h || m_BakeAll || asked) pending.push_back({ pos, s.Layer, &s, h, idc->ID, asked });
+            s.Realtime = p.Realtime;
+            s.Faces = std::clamp(p.FacesPerFrame, 1, 6);
+            s.Interval = std::max(p.Interval, 0.0f);
+            s.Pos = pos;
+            s.Entity = (uint32_t)entt::to_integral(e);
+            // realtime: a full bake only the first time or when asked (moves and the sky are caught by the next cycle)
+            const bool due = p.Realtime ? (!s.Baked || asked) : (!s.Baked || s.Hash != h || m_BakeAll || asked);
+            if (due) pending.push_back({ pos, s.Layer, &s, h, idc->ID, asked });
         }
         for (auto it = m_Slots.begin(); it != m_Slots.end();) {
             if (!it->second.Seen) it = m_Slots.erase(it);
             else ++it;
         }
         m_BakeAll = false;
+        if (!pending.empty()) m_RtFace = 0;    // the capture cube is used by the bakes: a realtime cycle starts over
+        auto bakePending = [&]() {
         if (pending.empty()) return;
 
         PROFILE_SCOPE("Reflection probe bakes");
@@ -353,13 +362,49 @@ namespace Engine {
             ENGINE_INFO("Reflection probes: {} captured in {:.1f} ms", pending.size(),
                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - bakeStart).count());
         }
+        };
+        bakePending();
+        UpdateRealtime(scene, shaders, env, settings);
+    }
+
+    void ReflectionProbes::UpdateRealtime(Scene& scene, const Shaders& shaders, const Environment* env, const ShadowSettings& settings) {
+        // the probe being captured, else the realtime probe that has waited longest past its interval
+        const double now = scene.WindTime;
+        Slot* cur = nullptr;
+        auto it = m_RtId ? m_Slots.find(m_RtId) : m_Slots.end();
+        if (it != m_Slots.end() && it->second.Realtime && it->second.Baked) cur = &it->second;
+        else {
+            m_RtId = 0; m_RtFace = 0;
+            for (auto& [id, s] : m_Slots) {
+                if (!s.Realtime || !s.Baked || now - s.LastDone < s.Interval) continue;
+                if (!cur || s.LastDone < cur->LastDone) { cur = &s; m_RtId = id; }
+            }
+        }
+        if (!cur) return;
+        PROFILE_SCOPE("Realtime reflection probe");
+        Allocate();
+        PrepareCapture(shaders, settings);
+        const int count = std::min(cur->Faces, 6 - m_RtFace);
+        DrawCube(scene, shaders, env, cur->Pos, m_Capture, m_Depth, CaptureSize, 0, nullptr, m_RtFace, count);
+        RenderStats::ProbeFaces += (uint32_t)count;
+        m_RtFace += count;
+        if (m_RtFace < 6) return;
+        glGenerateTextureMipmap(m_Capture);
+        Filter(cur->Layer);
+        cur->LastDone = now;
+        m_RealtimeUpdates++;
+        const entt::entity e = (entt::entity)cur->Entity;
+        if (scene.Registry().valid(e))
+            if (auto* pc = scene.Registry().try_get<ReflectionProbeComponent>(e)) pc->Updates++;
+        m_RtId = 0; m_RtFace = 0;                 // the next one (or this one again) next frame
     }
 
     void ReflectionProbes::DrawCube(Scene& scene, const Shaders& shaders, const Environment* env, const glm::vec3& pos,
-                                    uint32_t cube, uint32_t depth, uint32_t size, uint32_t backCube, Shader* backShader) {
+                                    uint32_t cube, uint32_t depth, uint32_t size, uint32_t backCube, Shader* backShader,
+                                    int firstFace, int faceCount) {
         const bool shadowsOn = m_Shadows.Settings.Enabled;
         for (Shader* s : { shaders.Lit, shaders.LitArea }) s->SetInt("u_ViewMode", 0);
-        for (int face = 0; face < 6; face++) {
+        for (int face = std::max(firstFace, 0); face < std::min(firstFace + faceCount, 6); face++) {
             Camera cam(90.0f, 1.0f, 0.05f, 300.0f);
             const glm::mat4 v = glm::lookAt(glm::vec3(0.0f), kFaceDir[face], kFaceUp[face]);
             cam.SetPose(pos, glm::quat_cast(glm::transpose(glm::mat3(v))));
@@ -415,7 +460,10 @@ namespace Engine {
         // 1) The scene into each face of the capture
         DrawCube(scene, shaders, env, pos, m_Capture, m_Depth, CaptureSize);
         glGenerateTextureMipmap(m_Capture);
+        Filter(layer);
+    }
 
+    void ReflectionProbes::Filter(uint32_t layer) {
         // 2) Prefiltered reflections (mips 0..4) and the diffuse irradiance (mip 5) into the probe's layer
         glDisable(GL_DEPTH_TEST);
         glDisable(GL_CULL_FACE);

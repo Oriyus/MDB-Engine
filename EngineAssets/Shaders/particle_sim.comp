@@ -47,6 +47,7 @@ uniform vec2  u_DepthTexel;
 // looks
 uniform vec3  u_C0, u_C1;       // linear colour x emission, birth and death
 uniform vec3  u_Albedo0, u_Albedo1;   // linear colour (no emission): what light falling on it shows
+uniform int   u_PerPixel;       // 1: lit per pixel when drawn: Color.rgb = albedo x lit, glow (x 1 - lit) in Extra.zw + Prev.w
 uniform float u_Lit;            // 0 = glows (u_C0..1), 1 = lit by the scene (albedo x light), in between mixes
 uniform float u_A0, u_A1, u_EndSize, u_FadeIn, u_Stretch;
 
@@ -182,14 +183,16 @@ void Update(uint slot) {
     Instance o;
     o.PositionSize = vec4(wpos, p.Misc.x * mix(1.0, u_EndSize, t));
     vec3 rgb = mix(u_C0, u_C1, t);
-    if (u_Lit > 0.0 && alpha > 0.002) {                       // once a frame per particle: the light where it is now
+    vec3 glow = vec3(0.0);
+    if (u_PerPixel == 1) { glow = rgb * (1.0 - u_Lit); rgb = mix(u_Albedo0, u_Albedo1, t) * u_Lit; }
+    else if (u_Lit > 0.0 && alpha > 0.002) {                  // once a frame per particle: the light where it is now
         vec4 clip = u_ViewProj * vec4(wpos, 1.0);
         vec2 uv = clip.w > 0.0 ? clip.xy / clip.w * 0.5 + 0.5 : vec2(0.5);
         rgb = mix(rgb, mix(u_Albedo0, u_Albedo1, t) * ParticleLight(wpos, uv), u_Lit);
     }
     o.Color = vec4(rgb, alpha);
-    o.Extra = vec4(p.Misc.y, mod(floor(p.Misc.w + p.PosAge.w * p.Prev.w), max(u_Frames, 1.0)), 0.0, 0.0);
-    o.Prev = vec4(fresh ? wpos : p.Prev.xyz, 0.0);
+    o.Extra = vec4(p.Misc.y, mod(floor(p.Misc.w + p.PosAge.w * p.Prev.w), max(u_Frames, 1.0)), glow.x, glow.y);
+    o.Prev = vec4(fresh ? wpos : p.Prev.xyz, glow.z);
     o.Velocity = vec4(wvel, u_Stretch);
     u_Out[atomicAdd(u_C[1], 1)] = o;
     atomicMin(u_C[5], OrderedInt(wpos.y));

@@ -497,6 +497,13 @@ namespace Engine {
         float Intensity = 1.0f;
         bool  Diffuse = true;
         uint32_t BakeRequest = 0;    // runtime: bumped to ask for a new bake (not saved)
+        // Realtime: captured again and again while the game runs, a few faces a frame (FacesPerFrame 1..6: a whole
+        // capture every 6 / FacesPerFrame frames + one to filter it), Interval seconds apart (0 = back to back), so it
+        // shows moving things, changing lights and the time of day; it follows its entity without a full re-bake.
+        bool  Realtime = false;
+        int   FacesPerFrame = 1;
+        float Interval = 0.0f;
+        uint32_t Updates = 0;        // runtime: realtime captures finished (not saved)
     };
 
     // A grid of light samples over a box (Renderer/LightProbeVolumes): surfaces inside, moving ones too, get the light
@@ -663,6 +670,12 @@ namespace Engine {
         // Lit by the scene (0..1): the colours become the particle's albedo under the sky, the sun (its shadows and the
         // clouds') and the lamps, instead of glowing at Emission; in between mixes the two (smoke 1, embers 0)
         float Lit = 0.0f;
+        // Lit per pixel (with Lit > 0; desktop): each pixel of a quad takes the light where it is, on a ball-shaped normal
+        // (the side towards a lamp brighter, the sky from above), instead of one colour per particle
+        bool  PerPixel = false;
+        // Shadows in the sun's cascades: quads facing the sun, as dense as their opacity x ShadowDensity (one frame late)
+        bool  CastShadows = false;
+        float ShadowDensity = 1.0f;
 
         // Runtime state (not saved)
         std::vector<Particle> Particles;

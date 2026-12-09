@@ -1440,6 +1440,9 @@ namespace Engine {
                     p.BoxProjection = opts->get_or<bool>("box_projection", p.BoxProjection);
                     p.Intensity = std::max(opts->get_or<float>("intensity", p.Intensity), 0.0f);
                     p.Diffuse = opts->get_or<bool>("diffuse", p.Diffuse);
+                    p.Realtime = opts->get_or<bool>("realtime", p.Realtime);
+                    p.FacesPerFrame = std::clamp(opts->get_or<int>("faces_per_frame", p.FacesPerFrame), 1, 6);
+                    p.Interval = std::max(opts->get_or<float>("interval", p.Interval), 0.0f);
                 }
                 e.Owner->Registry().emplace_or_replace<ReflectionProbeComponent>(e.Handle, p);
                 return ProbeRef{ e };
@@ -1844,6 +1847,9 @@ namespace Engine {
                     if (sol::object lit = t["lit"]; lit.valid())     // a number 0..1, or true / false
                         pe.Lit = lit.is<bool>() ? (lit.as<bool>() ? 1.0f : 0.0f) : std::clamp(lit.as<float>(), 0.0f, 1.0f);
                     pe.GpuSort = t.get<sol::optional<bool>>("sort").value_or(pe.GpuSort);
+                    pe.PerPixel = t.get<sol::optional<bool>>("lit_per_pixel").value_or(pe.PerPixel);
+                    pe.CastShadows = t.get<sol::optional<bool>>("cast_shadows").value_or(pe.CastShadows);
+                    pe.ShadowDensity = std::clamp(t.get<sol::optional<float>>("shadow_density").value_or(pe.ShadowDensity), 0.0f, 4.0f);
                     // ranges: { min, max } or one number
                     auto range = [&](const char* key, glm::vec2& out) {
                         sol::object o = t[key];
@@ -2424,7 +2430,7 @@ namespace Engine {
                 "occlusion_tested", c.OcclusionTested, "occlusion_culled", c.OcclusionCulled,
                 "occlusion_phase0", c.OcclusionPhase0, "occlusion_phase1", c.OcclusionPhase1,
                 "shadow_casters_tested", c.ShadowCastersTested, "shadow_casters_culled", c.ShadowCastersCulled,
-                "screen_reflections", c.ScreenReflections != 0, "depth_of_field", c.DepthOfField != 0, "motion_blur", c.MotionBlur != 0, "oit_layers", c.OITLayers,
+                "screen_reflections", c.ScreenReflections != 0, "depth_of_field", c.DepthOfField != 0, "motion_blur", c.MotionBlur != 0, "oit_layers", c.OITLayers, "particle_shadows", c.ParticleShadows, "probe_faces", c.ProbeFaces,
                 "gpu_scene_parts", c.GpuSceneParts, "gpu_scene_drawn", c.GpuSceneDrawn, "gpu_scene_casters", c.GpuSceneCasters);
             t["render_scale"] = RenderStats::RenderScale;          // the latest Rendered frame (kept)
             t["render_width"] = RenderStats::RenderWidth;
@@ -3597,6 +3603,15 @@ namespace Engine {
                 [](const ParticlesRef& p, sol::object v) {
                     p.E.Get<ParticleEmitterComponent>().Lit = v.is<bool>() ? (v.as<bool>() ? 1.0f : 0.0f) : std::clamp(v.as<float>(), 0.0f, 1.0f);
                 }),
+            "lit_per_pixel", sol::property(                  // lit per pixel on a ball-shaped normal (with lit > 0; desktop)
+                [](const ParticlesRef& p) { return p.E.Get<ParticleEmitterComponent>().PerPixel; },
+                [](const ParticlesRef& p, bool v) { p.E.Get<ParticleEmitterComponent>().PerPixel = v; }),
+            "cast_shadows", sol::property(                   // shadows in the sun's cascades, as dense as the opacity x shadow_density
+                [](const ParticlesRef& p) { return p.E.Get<ParticleEmitterComponent>().CastShadows; },
+                [](const ParticlesRef& p, bool v) { p.E.Get<ParticleEmitterComponent>().CastShadows = v; }),
+            "shadow_density", sol::property(
+                [](const ParticlesRef& p) { return p.E.Get<ParticleEmitterComponent>().ShadowDensity; },
+                [](const ParticlesRef& p, float v) { p.E.Get<ParticleEmitterComponent>().ShadowDensity = std::clamp(v, 0.0f, 4.0f); }),
             "sort", sol::property(                           // GPU "over" emitters: back to front (CPU ones always are)
                 [](const ParticlesRef& p) { return p.E.Get<ParticleEmitterComponent>().GpuSort; },
                 [](const ParticlesRef& p, bool v) { p.E.Get<ParticleEmitterComponent>().GpuSort = v; }),
@@ -5091,6 +5106,17 @@ namespace Engine {
             "diffuse", sol::property(
                 [](const ProbeRef& p) { return p.E.Get<ReflectionProbeComponent>().Diffuse; },
                 [](const ProbeRef& p, bool v) { p.E.Get<ReflectionProbeComponent>().Diffuse = v; }),
+            // realtime: captured again and again while running (faces_per_frame 1..6 a frame, interval seconds apart)
+            "realtime", sol::property(
+                [](const ProbeRef& p) { return p.E.Get<ReflectionProbeComponent>().Realtime; },
+                [](const ProbeRef& p, bool v) { p.E.Get<ReflectionProbeComponent>().Realtime = v; }),
+            "faces_per_frame", sol::property(
+                [](const ProbeRef& p) { return p.E.Get<ReflectionProbeComponent>().FacesPerFrame; },
+                [](const ProbeRef& p, int v) { p.E.Get<ReflectionProbeComponent>().FacesPerFrame = std::clamp(v, 1, 6); }),
+            "interval", sol::property(
+                [](const ProbeRef& p) { return p.E.Get<ReflectionProbeComponent>().Interval; },
+                [](const ProbeRef& p, float v) { p.E.Get<ReflectionProbeComponent>().Interval = std::max(v, 0.0f); }),
+            "updates", sol::readonly_property([](const ProbeRef& p) { return p.E.Get<ReflectionProbeComponent>().Updates; }),   // realtime captures done
             "bake", [](const ProbeRef& p) { p.E.Get<ReflectionProbeComponent>().BakeRequest++; });
         lua.new_usertype<LightVolumeRef>("LightProbeVolume", sol::no_constructor,
             "size", sol::property(
@@ -9197,7 +9223,11 @@ namespace Engine {
         m.PtrX = raw.PtrX; m.PtrY = raw.PtrY; m.PtrInside = raw.PtrInside; m.PtrDown = raw.PtrDown;
         m.PtrWheel = raw.Wheel; m.PtrRightDown = raw.PtrRight;
         // Subtitles: sounds started since last frame queue their cues (Data/subtitles.json); lines age
-        if (m.Audio) for (const AudioStarted& s : m.Audio->TakeStarted()) m.Subs.OnSound(s, m.Audio->ListenerPosition());
+        if (m.Audio) for (const AudioStarted& s : m.Audio->TakeStarted()) {
+            m.Subs.OnSound(s, m.Audio->ListenerPosition());
+            if (s.Spatial && s.Bus == AudioBus::SFX)          // AI hearing: 3D sound effects, heard within half their reach
+                m.Percept.Noise({ s.Position, s.Reach * 0.5f, s.Entity, "sound", s.Clip });
+        }
         m.Subs.Update(dt, m.Audio ? m.Audio->ListenerPosition() : glm::vec3(0.0f), m.Audio ? m.Audio->ListenerForward() : glm::vec3(0, 0, -1));
         m.UIC.SetReduceMotion(m.Access.ReduceMotion);
         m.UI.clear();               // a paused game keeps showing the last frame's UI (and decals)
@@ -9391,6 +9421,7 @@ namespace Engine {
         m.LaterRestore = nlohmann::json::object();
         m.MouseLockWanted = false;       // Stop always gives the cursor back
         Rumble::Stop();                  // and stills the pad
+        m.Percept.Clear();               // noises not heard yet
         if (!(m.Host && m.Host->ChangingLevel())) scene.ResolutionOverride = {};   // scripts' render scale (kept through level changes)
         if (!(m.Host && m.Host->ChangingLevel())) scene.OITOverride = -1;          // scripts' order-independent transparency
         m.ApplyMouseLock();

@@ -39,6 +39,9 @@ namespace Engine {
         float Softness = 0.0f;                     // metres: fade near the scene behind (0 = hard edges)
         glm::ivec2 Sheet{ 1, 1 };                  // the texture's frames: columns, rows
         float Lit = 0.0f;                          // CPU instances lit in particle.vert (GPU ones are lit when simulated)
+        bool PerPixel = false;                     // lit per pixel (particle.frag's MDB_PARTICLE_PIXEL variant; desktop)
+        bool CastShadows = false;                  // drawn into the sun's cascades (ParticleRenderer::RenderShadows)
+        float ShadowDensity = 1.0f;
         float Distance = 0.0f;                     // emitter to camera, for ordering emitters
         bool Empty() const { return Instances.empty() && Ribbon.size() < 4 && !GpuIndirect; }
     };
@@ -57,8 +60,16 @@ namespace Engine {
         // (not the attached one), or 0 to draw every particle with hard edges.
         // motion: write motion vectors (the HDR target's draw buffer 2 must be on) from last frame's unjittered
         // view-projection, where a particle is solid enough (alpha over 0.35) to be what TAA should follow
+        // pixelShader: particle.vert / .frag with MDB_PARTICLE_PIXEL, given the lighting uniforms (null: those draws
+        // are lit per particle instead)
         void Render(std::vector<ParticleDraw>& draws, const Camera& camera, Shader& shader, Shader& ribbonShader,
-                    uint32_t depthTex = 0, bool motion = false, const glm::mat4& prevViewProj = glm::mat4(1.0f));
+                    uint32_t depthTex = 0, bool motion = false, const glm::mat4& prevViewProj = glm::mat4(1.0f),
+                    Shader* pixelShader = nullptr);
+
+        // The draws with CastShadows into the bound shadow layer (depth only): quads facing the light, which travels
+        // along lightDir; viewProj = the cascade's. shader: particle.vert + particle_shadow.frag. Returns how many drew.
+        uint32_t RenderShadows(const std::vector<ParticleDraw>& draws, const glm::mat4& viewProj, const glm::vec3& lightDir,
+                               const glm::vec3& center, Shader& shader, uint32_t frame);
 
     private:
         uint32_t m_Buffer = 0, m_VAO = 0;

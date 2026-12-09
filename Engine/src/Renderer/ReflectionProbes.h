@@ -25,6 +25,10 @@ namespace Engine {
     // and by the probes as they stand (several passes for a new probe, so light bounces inside a room: see Update).
     // No grass, decals, particles, fog or post-processing.
     //
+    // **Realtime probes** (ReflectionProbeComponent::Realtime) are baked fully once, then captured again continuously,
+    // one probe at a time, FacesPerFrame faces a frame into the capture cube (a full bake that frame restarts the
+    // cycle), filtered into their layer in the frame after the sixth face; position changes don't re-bake them.
+    //
     // A probe is (re)baked when it first appears, when its position changes, when its BakeRequest changes, and every
     // probe when the sky changes (RequestBakeAll). The textures are made when the first probe appears.
     //
@@ -66,7 +70,8 @@ namespace Engine {
         // backCube / backShader (light probe volumes' leak test): the opaque scene again into backCube with culling off,
         // drawn by backShader (lit.vert + probe_backface.frag: 1 where a back face is seen), same size.
         void DrawCube(Scene& scene, const Shaders& shaders, const Environment* env, const glm::vec3& pos,
-                      uint32_t cube, uint32_t depth, uint32_t size, uint32_t backCube = 0, Shader* backShader = nullptr);
+                      uint32_t cube, uint32_t depth, uint32_t size, uint32_t backCube = 0, Shader* backShader = nullptr,
+                      int firstFace = 0, int faceCount = 6);
         // More lighting for capture cameras after the probes' Fill (SceneRenderer: the light probe volumes)
         std::function<void(Scene&, const Camera&, DrawList&)> FillExtra;
         void ReloadShaders();
@@ -75,13 +80,20 @@ namespace Engine {
         uint32_t Baked() const { return (uint32_t)m_Slots.size(); }     // probes with a layer
         uint64_t BakeCount() const { return m_BakeCount; }             // captures done since start (tests)
         uint64_t CacheLoads() const { return m_CacheLoads; }           // probes taken from saved captures since start
+        uint64_t RealtimeUpdates() const { return m_RealtimeUpdates; } // realtime captures finished since start
         // Where captures are saved and looked for ("" = nowhere), trailing slash
         void SetCacheDir(const std::string& dir) { m_CacheDir = dir; }
         // Hash of what a capture shows that holds still (the cache key's world part)
         static uint64_t WorldHash(Scene& scene, const Environment* env);
 
     private:
-        struct Slot { uint32_t Layer = 0; uint64_t Hash = 0; uint32_t Request = 0; bool Baked = false; bool Seen = false; };
+        struct Slot {
+            uint32_t Layer = 0; uint64_t Hash = 0; uint32_t Request = 0; bool Baked = false; bool Seen = false;
+            bool Realtime = false; int Faces = 1; float Interval = 0.0f; double LastDone = -1e30; glm::vec3 Pos{ 0.0f };
+            uint32_t Entity = 0xFFFFFFFFu;
+        };
+        void Filter(uint32_t layer);   // the capture cube into a probe's layer (prefiltered mips + irradiance)
+        void UpdateRealtime(Scene& scene, const Shaders& shaders, const Environment* env, const ShadowSettings& settings);
         bool LoadCached(uint64_t id, uint64_t key, uint32_t layer);
         void SaveCached(uint64_t id, uint64_t key, uint32_t layer);
         void Allocate();
@@ -97,7 +109,9 @@ namespace Engine {
         std::unordered_map<uint64_t, Slot> m_Slots;   // by IDComponent (kept across Play / Stop and undo)
         uint32_t m_Array = 0, m_Capture = 0, m_Depth = 0, m_FBO = 0, m_VAO = 0;
         bool m_BakeAll = false, m_WarnedFull = false;
-        uint64_t m_BakeCount = 0, m_SkyHash = 0, m_CacheLoads = 0;
+        uint64_t m_BakeCount = 0, m_SkyHash = 0, m_CacheLoads = 0, m_RealtimeUpdates = 0;
+        uint64_t m_RtId = 0;           // the realtime probe being captured (0 = none), and its next face
+        int m_RtFace = 0;
         std::string m_CacheDir;
     };
 

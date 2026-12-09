@@ -320,6 +320,9 @@ namespace Engine {
         // into its OIT targets (Render sets u_OIT and leaves the blend state to it)
         int OITOverride = -1;
         bool OITPass = false;
+        // Extra casters drawn into each sun cascade layer after the scene's, with the layer bound (SceneRenderer sets it
+        // only while particles cast shadows; RenderShadows then also redraws cached cascades' live layers each frame)
+        std::function<void(int cascade, const glm::mat4& viewProj)> SunShadowExtra;
         // Texture LOD bias of the lit and pre-pass draws (SceneRenderer sets it each frame: log2(render scale), 0 at full size)
         float MipBias = 0.0f;
         // Entities the editor hides (the Hierarchy's eye; filled each frame in Edit mode, empty in the game): sorted

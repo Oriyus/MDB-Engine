@@ -162,6 +162,9 @@ namespace Engine {
             if (p.Bounce != dp.Bounce) j["particles"]["bounce"] = p.Bounce;
             if (p.Lit > 0.0f) j["particles"]["lit"] = p.Lit;
             if (!p.GpuSort) j["particles"]["gpuSort"] = false;
+            if (p.PerPixel) j["particles"]["perPixel"] = true;
+            if (p.CastShadows) j["particles"]["castShadows"] = true;
+            if (p.ShadowDensity != 1.0f) j["particles"]["shadowDensity"] = p.ShadowDensity;
         }
         if (e.Has<TrailComponent>()) {
             const auto& t = e.Get<TrailComponent>();
@@ -259,6 +262,9 @@ namespace Engine {
             auto& p = e.Get<ReflectionProbeComponent>();
             j["reflectionProbe"] = { { "size", p.Size },{ "blendDistance", p.BlendDistance },{ "boxProjection", p.BoxProjection },
                                      { "intensity", p.Intensity },{ "diffuse", p.Diffuse } };
+            if (p.Realtime) j["reflectionProbe"]["realtime"] = true;
+            if (p.FacesPerFrame != 1) j["reflectionProbe"]["facesPerFrame"] = p.FacesPerFrame;
+            if (p.Interval != 0.0f) j["reflectionProbe"]["interval"] = p.Interval;
         }
         if (e.Has<LightProbeVolumeComponent>()) {
             const auto& v = e.Get<LightProbeVolumeComponent>();
@@ -779,6 +785,9 @@ namespace Engine {
             p.Bounce = std::clamp(jp.value("bounce", p.Bounce), 0.0f, 1.0f);
             p.Lit = std::clamp(jp.value("lit", 0.0f), 0.0f, 1.0f);
             p.GpuSort = jp.value("gpuSort", true);
+            p.PerPixel = jp.value("perPixel", false);
+            p.CastShadows = jp.value("castShadows", false);
+            p.ShadowDensity = std::clamp(jp.value("shadowDensity", 1.0f), 0.0f, 4.0f);
             e.Add<ParticleEmitterComponent>(p);
         }
         if (j.contains("foliage")) {
@@ -902,6 +911,9 @@ namespace Engine {
             p.BoxProjection = jp.value("boxProjection", p.BoxProjection);
             p.Intensity = std::max(jp.value("intensity", p.Intensity), 0.0f);
             p.Diffuse = jp.value("diffuse", p.Diffuse);
+            p.Realtime = jp.value("realtime", false);
+            p.FacesPerFrame = std::clamp(jp.value("facesPerFrame", 1), 1, 6);
+            p.Interval = std::max(jp.value("interval", 0.0f), 0.0f);
             e.Add<ReflectionProbeComponent>(p);
         }
         if (j.contains("lightVolume") && j["lightVolume"].is_object()) {

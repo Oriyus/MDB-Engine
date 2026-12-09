@@ -536,6 +536,9 @@ function Entity:add_behavior(opts) end
 ---@field collide boolean
 ---@field bounce number
 ---@field lit any
+---@field lit_per_pixel boolean
+---@field cast_shadows boolean
+---@field shadow_density number
 ---@field sort boolean
 ---@field on_gpu boolean (read only)
 local ParticleEmitter = {}
@@ -1089,6 +1092,10 @@ local ReverbZone = {}
 ---@field box_projection boolean
 ---@field intensity number
 ---@field diffuse boolean
+---@field realtime boolean realtime: captured again and again while running (faces_per_frame 1..6 a frame, interval seconds apart)
+---@field faces_per_frame integer
+---@field interval number
+---@field updates any (read only) realtime captures done
 local ReflectionProbe = {}
 
 function ReflectionProbe:bake() end
