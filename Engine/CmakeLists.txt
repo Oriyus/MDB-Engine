@@ -55,15 +55,17 @@ target_compile_definitions(Engine PUBLIC GLFW_INCLUDE_NONE)
 
 if(MSVC)
     target_compile_options(Engine PUBLIC /utf-8)
-    # sol2's bindings produce more sections than a default .obj can hold
-    set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/src/Scripting/ScriptEngine.cpp ${CMAKE_CURRENT_SOURCE_DIR}/src/Runtime/UIPreview.cpp
+    # sol2's bindings produce more sections than a default .obj can hold (ScriptEngine is split over several files:
+    # Scripting/ScriptEngine*.cpp, ScriptBind*.cpp, Script{Navigation,Saves,Data,Behaviors}.cpp)
+    file(GLOB MDB_SCRIPT_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/Scripting/Script*.cpp)
+    set_source_files_properties(${MDB_SCRIPT_SOURCES} ${CMAKE_CURRENT_SOURCE_DIR}/src/Runtime/UIPreview.cpp
         PROPERTIES COMPILE_OPTIONS /bigobj)
 endif()
 
 target_link_libraries(Engine PUBLIC
     glfw glm::glm spdlog::spdlog EnTT::EnTT assimp glad imgui nlohmann_json::nlohmann_json Jolt lua
 )
-target_link_libraries(Engine PRIVATE sol2::sol2)   # only Scripting/ScriptEngine.cpp includes sol
+target_link_libraries(Engine PRIVATE sol2::sol2)   # only the Scripting/Script*.cpp files include sol
 target_link_libraries(Engine PRIVATE bc7enc)       # Renderer/TextureCompress.cpp (BC7 encoding)
 target_link_libraries(Engine PRIVATE meshopt)      # Renderer/MeshSimplify.cpp (generated levels of detail)
 target_link_libraries(Engine PRIVATE recast)      # Navigation/NavMesh.cpp (Recast + Detour)
