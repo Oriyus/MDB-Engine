@@ -1,4 +1,5 @@
 #include "Renderer/TextureCompress.h"
+#include "RHI/Gfx.h"
 #include "Core/Log.h"
 #include "Runtime/AssetPrefetch.h"
 #include "Core/Parallel.h"
@@ -506,16 +507,17 @@ namespace Engine::TextureCompress {
 
     uint32_t CreateTexture(const Image& img) {
         if (img.Levels.empty()) return 0;
-        const GLenum format = img.BC5 ? GL_COMPRESSED_RG_RGTC2 : img.SRGB ? GL_COMPRESSED_SRGB_ALPHA_BPTC_UNORM : GL_COMPRESSED_RGBA_BPTC_UNORM;
-        uint32_t id = 0;
-        glCreateTextures(GL_TEXTURE_2D, 1, &id);
-        glTextureStorage2D(id, (GLsizei)img.Levels.size(), format, (GLsizei)img.Width, (GLsizei)img.Height);
+        const Gfx::Format format = img.BC5 ? Gfx::Format::BC5 : img.SRGB ? Gfx::Format::BC7_SRGB : Gfx::Format::BC7;
+        Gfx::TextureDesc desc;
+        desc.Fmt = format;
+        desc.Width = img.Width;
+        desc.Height = img.Height;
+        desc.Levels = (uint32_t)img.Levels.size();
+        const uint32_t id = Gfx::CreateTexture(desc);
         for (size_t i = 0; i < img.Levels.size(); i++) {
             const Level& l = img.Levels[i];
-            glCompressedTextureSubImage2D(id, (GLint)i, 0, 0, (GLsizei)l.Width, (GLsizei)l.Height, format,
-                (GLsizei)l.Data.size(), l.Data.data());
+            Gfx::UploadTexture(id, (uint32_t)i, 0, 0, 0, l.Width, l.Height, 1, format, l.Data.data(), l.Data.size());
         }
-        glTextureParameteri(id, GL_TEXTURE_MAX_LEVEL, (GLint)img.Levels.size() - 1);
         return id;
     }
 

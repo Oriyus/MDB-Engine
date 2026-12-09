@@ -182,6 +182,17 @@ Tools/run_tests.sh [-c Debug|Release] [-f "ui_*"] [-t 150] [-e editor]   # every
   <li><b>Mesa is stricter than NVIDIA's driver</b>: a uniform and a storage block of the same name in one program, for example, fail to link there. <code>MDB_GL_DEBUG=1</code> (both platforms) makes a debug context and logs every GL error and warning once.</li>
   <li>Stopping a stuck editor from a script: <code>pkill -x MDBEditor</code>, not <code>pkill -f</code> (that also matches the shell running it).</li>
 </ul>
+
+<h3>Vulkan (preview)</h3>
+<p>The game can draw with Vulkan instead of OpenGL: start it with <code>--vulkan</code> (or set <code>MDB_RENDERER=vulkan</code>). It needs a GPU and driver with Vulkan 1.3 and a few common extensions (dynamic vertex input, extended dynamic state 3, depth clip control). If Vulkan can't start, the game says why in its log and uses OpenGL. Nothing extra is needed to build it: the Vulkan headers and the shader compiler (glslang) are downloaded by CMake like the other libraries.</p>
+<pre><code class="sh">.\build\bin\Debug\Game.exe --project Examples --scene village.json --vulkan
+.\build\bin\Debug\Game.exe --opengl          # OpenGL even when MDB_RENDERER says otherwise</code></pre>
+<ul>
+  <li><b>What it draws so far.</b> The renderer is moving to Vulkan in stages. Now: every mesh (skinned, alpha-cut, double-sided, see-through), materials and textures (BC7 / BC5 too), sun shadows in cascades, lamp shadows from the shadow atlas, the sky and its lighting, the tone map and colour grading, and the whole game UI. Not yet: grass, ambient occlusion, TAA and render scale, bloom, volumetric fog and clouds, particles, decals, reflection probes and light volumes, clustered lamps (lamps without shadows), camera effects. Those simply don't appear on Vulkan for now.</li>
+  <li><b>The editor</b> stays on OpenGL for now; <code>--vulkan</code> there is ignored with a warning.</li>
+  <li><b>Shaders</b> are the same GLSL files, compiled to SPIR-V when the game starts (about 10 seconds in a Debug build). F5 reloads them as on OpenGL.</li>
+  <li><b>Debugging.</b> <code>MDB_VK_VALIDATION=1</code> turns on the Vulkan validation layer if it is installed (the Vulkan SDK has it); <code>MDB_VK_DUMP=lit.frag</code> logs what each matching shader program reads (uniform offsets, textures, buffers).</li>
+</ul>
 </section>
 
 <section class="doc" data-group="Engine" id="engine-layout">
@@ -1626,6 +1637,7 @@ perception.can_see(self, player)                 -- 0..1 right now (teams ignore
 <tr><td><code>--fullscreen</code> / <code>--windowed</code></td><td>Window mode</td></tr>
 <tr><td><code>--width N</code> <code>--height N</code></td><td>Window size</td></tr>
 <tr><td><code>--no-vsync</code></td><td>Uncapped frame rate</td></tr>
+<tr><td><code>--vulkan</code> / <code>--opengl</code></td><td>The renderer (Vulkan is a preview: see Building &amp; running &gt; Vulkan); also <code>MDB_RENDERER=vulkan</code></td></tr>
 <tr><td><code>--save-dir folder</code></td><td>Where save slots go</td></tr>
 <tr><td><code>--settings file</code></td><td>The player's settings file (volumes, controls, video settings and the game's own options); default <code>%APPDATA%\&lt;title&gt;\settings.json</code>, or <code>settings.json</code> in <code>--save-dir</code></td></tr>
 <tr><td><code>--quit-after s</code></td><td>Close after s seconds (tests)</td></tr>

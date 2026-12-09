@@ -2,6 +2,7 @@
 #include "Renderer/Camera.h"
 #include "Renderer/Shader.h"
 #include "Core/Log.h"
+#include "RHI/Gfx.h"
 
 #include <glad/glad.h>
 #include <glm/gtc/matrix_transform.hpp>
@@ -11,32 +12,35 @@
 namespace Engine {
 
     static uint32_t MakeCube(uint32_t size, uint32_t levels) {
-        uint32_t t = 0;
-        glCreateTextures(GL_TEXTURE_CUBE_MAP, 1, &t);
-        glTextureStorage2D(t, (GLsizei)levels, GL_RGBA16F, (GLsizei)size, (GLsizei)size);
-        glTextureParameteri(t, GL_TEXTURE_MIN_FILTER, levels > 1 ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
-        glTextureParameteri(t, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-        glTextureParameteri(t, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-        glTextureParameteri(t, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-        glTextureParameteri(t, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
+        Gfx::TextureDesc d;
+        d.Type = Gfx::TextureType::Cube;
+        d.Fmt = Gfx::Format::RGBA16F;
+        d.Width = d.Height = size;
+        d.Layers = 6;
+        d.Levels = levels;
+        const uint32_t t = Gfx::CreateTexture(d);
+        Gfx::SamplerDesc s;
+        s.Mipmaps = levels > 1;
+        s.U = s.V = s.W = Gfx::Wrap::Clamp;
+        Gfx::SetSampler(t, s);
         return t;
     }
 
     Environment::Environment(const std::string& shaderDir) : m_ShaderDir(shaderDir) {
-        glCreateVertexArrays(1, &m_VAO);
-        glEnable(GL_TEXTURE_CUBE_MAP_SEAMLESS);   // filter across cube edges (needed by blurred mips)
+        m_VAO = Gfx::CreateVertexArray();
+        if (Gfx::IsGL()) glEnable(GL_TEXTURE_CUBE_MAP_SEAMLESS);   // filter across cube edges (needed by blurred mips)
         m_Sky = std::make_unique<Shader>(shaderDir + "sky.vert", shaderDir + "sky.frag");
     }
 
     Environment::~Environment() {
         DestroyMaps();
-        glDeleteVertexArrays(1, &m_VAO);
+        Gfx::DeleteVertexArray(m_VAO);
     }
 
     void Environment::DestroyMaps() {
-        if (m_Env)        glDeleteTextures(1, &m_Env);
-        if (m_Irradiance) glDeleteTextures(1, &m_Irradiance);
-        if (m_Prefilter)  glDeleteTextures(1, &m_Prefilter);
+        if (m_Env)        Gfx::DeleteTexture(m_Env);
+        if (m_Irradiance) Gfx::DeleteTexture(m_Irradiance);
+        if (m_Prefilter)  Gfx::DeleteTexture(m_Prefilter);
         m_Env = m_Irradiance = m_Prefilter = 0;
     }
 
@@ -88,18 +92,19 @@ namespace Engine {
         const size_t count = (size_t)w * h * 3;
         for (size_t i = 0; i < count; i++) pixels[i] = std::min(pixels[i], 60000.0f);
 
-        uint32_t tex = 0;
-        glCreateTextures(GL_TEXTURE_2D, 1, &tex);
-        glTextureStorage2D(tex, 1, GL_RGB16F, w, h);
-        glTextureSubImage2D(tex, 0, 0, 0, w, h, GL_RGB, GL_FLOAT, pixels);
-        glTextureParameteri(tex, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-        glTextureParameteri(tex, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-        glTextureParameteri(tex, GL_TEXTURE_WRAP_S, GL_REPEAT);
-        glTextureParameteri(tex, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        Gfx::TextureDesc td;
+        td.Fmt = Gfx::Format::RGBA16F;
+        td.Width = (uint32_t)w; td.Height = (uint32_t)h;
+        const uint32_t tex = Gfx::CreateTexture(td);
+        Gfx::UploadTexture(tex, 0, 0, 0, 0, (uint32_t)w, (uint32_t)h, 1, Gfx::Format::RGB32F, pixels, count * sizeof(float));
+        Gfx::SamplerDesc ts;
+        ts.Mipmaps = false;
+        ts.U = Gfx::Wrap::Repeat; ts.V = Gfx::Wrap::Clamp;
+        Gfx::SetSampler(tex, ts);
         stbi_image_free(pixels);
 
         Bake(tex, 0);
-        glDeleteTextures(1, &tex);
+        Gfx::DeleteTexture(tex);
 
         const size_t slash = path.find_last_of("/\\");
         Name = slash == std::string::npos ? path : path.substr(slash + 1);
@@ -131,24 +136,23 @@ namespace Engine {
         Shader& irradiance = *m_IrradianceSh;
         Shader& prefilter = *m_PrefilterSh;
 
-        GLint viewport[4];
-        glGetIntegerv(GL_VIEWPORT, viewport);
-        glDisable(GL_DEPTH_TEST);
-        glDisable(GL_CULL_FACE);
+        GLint viewport[4] = { 0, 0, 0, 0 };
+        if (Gfx::IsGL()) glGetIntegerv(GL_VIEWPORT, viewport);   // (Vulkan: the caller sets its own afterwards)
+        Gfx::SetDepthTest(false);
+        Gfx::SetCull(Gfx::Cull::None);
 
-        uint32_t fbo = 0;
-        glCreateFramebuffers(1, &fbo);
-        glNamedFramebufferDrawBuffer(fbo, GL_COLOR_ATTACHMENT0);
-        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
-        glBindVertexArray(m_VAO);
+        const uint32_t fbo = Gfx::CreateFramebuffer();
+        Gfx::FramebufferDrawBuffers(fbo, 1);
+        Gfx::BindFramebuffer(fbo);
+        Gfx::BindVertexArray(m_VAO);
 
         // Render a fullscreen triangle into each of the 6 faces of one mip level
         auto pass = [&](Shader& sh, uint32_t tex, uint32_t level, uint32_t size) {
-            glViewport(0, 0, (GLsizei)size, (GLsizei)size);
+            Gfx::Viewport(0, 0, (int)size, (int)size);
             for (uint32_t face = 0; face < 6; face++) {
-                glNamedFramebufferTextureLayer(fbo, GL_COLOR_ATTACHMENT0, tex, (GLint)level, (GLint)face);
+                Gfx::FramebufferTexture(fbo, 0, tex, level, (int)face);
                 sh.SetInt("u_Face", (int)face);
-                glDrawArrays(GL_TRIANGLES, 0, 3);
+                Gfx::DrawArrays(Gfx::Primitive::Triangles, 0, 3);
             }
             };
 
@@ -160,16 +164,16 @@ namespace Engine {
             SetSkyUniforms(toCube, *phys);
             toCube.SetFloat("u_EnvRot", glm::radians(RotationDegrees));   // baked turned back: lit.frag turns it again
         }
-        if (equirect) glBindTextureUnit(0, equirect);
+        if (equirect) Gfx::BindTexture(0, equirect);
         pass(toCube, m_Env, 0, envSize);
-        glGenerateTextureMipmap(m_Env);
+        Gfx::GenerateMipmaps(m_Env);
 
         // 2) environment -> diffuse irradiance
         irradiance.Bind();
         irradiance.SetInt("u_Env", 0);
         irradiance.SetFloat("u_Step", mode == 2 ? 0.07f : 0.0f);   // a smooth sky: fewer samples (0 = the default 0.04)
         irradiance.SetFloat("u_SourceLod", mode == 2 ? 3.0f : 0.0f);
-        glBindTextureUnit(0, m_Env);
+        Gfx::BindTexture(0, m_Env);
         pass(irradiance, m_Irradiance, 0, kIrradianceSize);
 
         // 3) environment -> specular prefilter, one roughness per mip level
@@ -183,18 +187,18 @@ namespace Engine {
             pass(prefilter, m_Prefilter, mip, kPrefilterSize >> mip);
         }
 
-        glBindTextureUnit(0, 0);
-        glBindVertexArray(0);
-        glBindFramebuffer(GL_FRAMEBUFFER, 0);
-        glDeleteFramebuffers(1, &fbo);
-        glEnable(GL_DEPTH_TEST);
-        glEnable(GL_CULL_FACE);
-        glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+        Gfx::BindTexture(0, 0);
+        Gfx::BindVertexArray(0);
+        Gfx::BindFramebuffer(0);
+        Gfx::DeleteFramebuffer(fbo);
+        Gfx::SetDepthTest(true);
+        Gfx::SetCull(Gfx::Cull::Back);
+        if (viewport[2] > 0) Gfx::Viewport(viewport[0], viewport[1], viewport[2], viewport[3]);
     }
 
     void Environment::BindLighting(uint32_t irradianceSlot, uint32_t prefilterSlot) const {
-        glBindTextureUnit(irradianceSlot, m_Irradiance);
-        glBindTextureUnit(prefilterSlot, m_Prefilter);
+        Gfx::BindTexture(irradianceSlot, m_Irradiance);
+        Gfx::BindTexture(prefilterSlot, m_Prefilter);
     }
 
     void Environment::DrawSkybox(const Camera& camera, float intensity) const {
@@ -210,17 +214,17 @@ namespace Engine {
         m_Sky->SetInt("u_Physical", m_LivePhysical ? 1 : 0);
         if (m_LivePhysical) SetSkyUniforms(*m_Sky, m_Live);
 
-        glBindTextureUnit(0, m_Env);
-        glDisable(GL_CULL_FACE);
-        glDepthMask(GL_FALSE);          // the sky never writes depth
-        glDepthFunc(GL_LEQUAL);         // but passes where depth is still the cleared 1.0
-        glBindVertexArray(m_VAO);
-        glDrawArrays(GL_TRIANGLES, 0, 3);
-        glBindVertexArray(0);
-        glDepthFunc(GL_LESS);
-        glDepthMask(GL_TRUE);
-        glEnable(GL_CULL_FACE);
-        glBindTextureUnit(0, 0);
+        Gfx::BindTexture(0, m_Env);
+        Gfx::SetCull(Gfx::Cull::None);
+        Gfx::SetDepthWrite(false);          // the sky never writes depth
+        Gfx::SetDepthFunc(Gfx::Compare::LessEqual);         // but passes where depth is still the cleared 1.0
+        Gfx::BindVertexArray(m_VAO);
+        Gfx::DrawArrays(Gfx::Primitive::Triangles, 0, 3);
+        Gfx::BindVertexArray(0);
+        Gfx::SetDepthFunc(Gfx::Compare::Less);
+        Gfx::SetDepthWrite(true);
+        Gfx::SetCull(Gfx::Cull::Back);
+        Gfx::BindTexture(0, 0);
     }
 
 } // namespace Engine

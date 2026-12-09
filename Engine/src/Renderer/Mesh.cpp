@@ -1,5 +1,6 @@
 #include "Renderer/RenderStats.h"
 #include "Renderer/Mesh.h"
+#include "RHI/Gfx.h"
 #include <glad/glad.h>
 #include <glm/gtc/constants.hpp>
 #include <cmath>
@@ -112,7 +113,7 @@ namespace Engine {
         RenderStats::Triangles += count / 3;
 
         m_VAO->Bind();
-        glDrawElements(GL_TRIANGLES, count, GL_UNSIGNED_INT, nullptr);
+        Gfx::DrawElements(Gfx::Primitive::Triangles, count);
     }
 
     bool Mesh::GetIndexedDraw(int32_t part, IndexedDraw& out) const {
@@ -130,7 +131,7 @@ namespace Engine {
         RenderStats::Triangles += count / 3 * instances;
         RenderStats::Instances += instances;
         m_VAO->Bind();
-        glDrawElementsInstanced(GL_TRIANGLES, (GLsizei)count, GL_UNSIGNED_INT, nullptr, (GLsizei)instances);
+        Gfx::DrawElements(Gfx::Primitive::Triangles, count, 0, instances);
     }
 
     std::shared_ptr<Mesh> Mesh::CreateCube() {

@@ -1,4 +1,5 @@
 #include "Scene/Scene.h"
+#include "RHI/Gfx.h"
 #include "Core/Mounts.h"
 #include "Core/Profiler.h"
 #include "Scene/Entity.h"
@@ -1562,18 +1563,15 @@ namespace Engine {
         // BindPrevBones before a pass that draws with lit.vert (the block must have a buffer even when no batch is skinned).
 #ifndef __EMSCRIPTEN__
         constexpr size_t kMaxPrevBones = 128;
-        GLuint PrevBonesBuffer() {
-            static GLuint buffer = 0;
-            if (!buffer) {
-                glCreateBuffers(1, &buffer);
-                glNamedBufferData(buffer, kMaxPrevBones * sizeof(glm::mat4), nullptr, GL_DYNAMIC_DRAW);
-            }
+        uint32_t PrevBonesBuffer() {
+            static uint32_t buffer = 0;
+            if (!buffer) buffer = Gfx::CreateBuffer(kMaxPrevBones * sizeof(glm::mat4), nullptr, Gfx::BufferUniform);
             return buffer;
         }
-        void BindPrevBones() { glBindBufferBase(GL_UNIFORM_BUFFER, 2, PrevBonesBuffer()); }
+        void BindPrevBones() { Gfx::BindUniformBuffer(2, PrevBonesBuffer()); }
         void SetPrevBones(const std::vector<glm::mat4>* prev) {
             if (!prev || prev->empty()) return;
-            glNamedBufferSubData(PrevBonesBuffer(), 0, std::min(prev->size(), kMaxPrevBones) * sizeof(glm::mat4), prev->data());
+            Gfx::BufferSubData(PrevBonesBuffer(), 0, std::min(prev->size(), kMaxPrevBones) * sizeof(glm::mat4), prev->data());
         }
 #else
         void BindPrevBones() {}
@@ -1604,7 +1602,7 @@ namespace Engine {
             shader.SetIVec4("u_MorphSlots[1]", slots[1]);
             shader.SetVec4Array("u_MorphWeights", w, 2);
             if (shader.HasUniform("u_MorphPrev")) shader.SetVec4Array("u_MorphPrev", p, 2);   // (not in shadow programs)
-            glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 18, model->MorphBuffer());
+            Gfx::BindStorageBuffer(18, model->MorphBuffer());
 #else
             (void)shader; (void)b;
 #endif
@@ -1613,15 +1611,20 @@ namespace Engine {
         // Face culling per batch: a double-sided batch turns it off, the next single-sided one back on. Leaves it
         // as it found it, and never turns on culling that was off (X-ray wireframe, grass).
         struct CullSwitch {
-            const bool WasOn = glIsEnabled(GL_CULL_FACE) == GL_TRUE;
+            const Gfx::Cull Mode = Gfx::IsVulkan() ? Gfx::CullMode() : Gfx::Cull::Back;   // (Vulkan: the face culled when on)
+            const bool WasOn = Gfx::IsVulkan() ? Mode != Gfx::Cull::None : glIsEnabled(GL_CULL_FACE) == GL_TRUE;
             bool On = WasOn;
+            static void Turn(bool on, Gfx::Cull mode) {
+                if (Gfx::IsVulkan()) Gfx::SetCull(on ? mode : Gfx::Cull::None);
+                else if (on) glEnable(GL_CULL_FACE); else glDisable(GL_CULL_FACE);
+            }
             void Set(bool doubleSided) {
                 const bool want = WasOn && !doubleSided;
                 if (want == On) return;
-                if (want) glEnable(GL_CULL_FACE); else glDisable(GL_CULL_FACE);
+                Turn(want, Mode);
                 On = want;
             }
-            ~CullSwitch() { if (On != WasOn) { if (WasOn) glEnable(GL_CULL_FACE); else glDisable(GL_CULL_FACE); } }
+            ~CullSwitch() { if (On != WasOn) Turn(WasOn, Mode); }
         };
 
         std::string ReplaceAll(std::string s, const std::string& a, const std::string& b) {
@@ -1687,7 +1690,7 @@ namespace Engine {
         // A terrain's layers for lit.frag: the weights on unit 9, the layer textures on 10..13 (the sampler units are
         // set once with the lighting uniforms)
         void BindTerrain(Shader& shader, const TerrainMaterial& m) {
-            glBindTextureUnit(9, m.Splat);
+            Gfx::BindTexture(9, m.Splat);
             glm::vec4 use(0.0f);
             for (int i = 0; i < 4; i++) {
                 if (m.Layers[i]) { m.Layers[i]->Bind(10 + i); use[i] = 1.0f; }
@@ -1715,10 +1718,9 @@ namespace Engine {
                     // triangles as without culling (the GPU knows how many it kept); phase 1 re-draws batches of phase 0
                     if (cull->Section != 1) RenderStats::Triangles += cull->Tris[(size_t)b.Cmd] * b.Count;
                     b.Geometry->BeforeDraw();
-                    glBindVertexArray(cull->Vaos[(size_t)b.Cmd]);
-                    glBindBuffer(GL_DRAW_INDIRECT_BUFFER, cull->Commands);
-                    glDrawElementsIndirect(GL_TRIANGLES, GL_UNSIGNED_INT,
-                        (const void*)(size_t(cull->Section * cull->CmdCount + (uint32_t)b.Cmd) * 5 * sizeof(uint32_t)));
+                    Gfx::BindVertexArray(cull->Vaos[(size_t)b.Cmd]);
+                    Gfx::DrawElementsIndirect(Gfx::Primitive::Triangles, cull->Commands,
+                        size_t(cull->Section * cull->CmdCount + (uint32_t)b.Cmd) * 5 * sizeof(uint32_t));
                     return;
                 }
             }
@@ -3036,7 +3038,7 @@ namespace Engine {
                 inAtlas = true;
                 sh.SetMat4("u_LightVP", view.ViewProj);
                 if (view.GpuCull && list.ShadowCull.Section >= 0) {   // casters whose shadow nothing seen can catch left out
-                    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, list.ShadowCull.Indices);
+                    Gfx::BindStorageBuffer(1, list.ShadowCull.Indices);
                     drawCasters(sh, list.ShadowViews[v], &list.ShadowCull);
                     list.Bind();
                 }
@@ -3062,7 +3064,7 @@ namespace Engine {
                 } else ctx.Sun->Bind(face);                      // this cascade's layer
                 sh.SetMat4("u_LightVP", view.ViewProj);
                 if (view.GpuCull && list.ShadowCull.Section >= 0) {   // casters culled on the GPU: their compacted indices
-                    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, list.ShadowCull.Indices);
+                    Gfx::BindStorageBuffer(1, list.ShadowCull.Indices);
                     drawCasters(sh, list.ShadowViews[v], &list.ShadowCull);
                     list.Bind();
                 }
@@ -3181,7 +3183,7 @@ namespace Engine {
         const int probes = (env && list.ProbeTexture) ? (int)std::min<size_t>(list.Probes.size(), DrawList::MaxProbes) : 0;
         shader.SetInt("u_ProbeCount", probes);
         if (probes > 0) {
-            glBindTextureUnit(kProbeUnit, list.ProbeTexture);
+            Gfx::BindTexture(kProbeUnit, list.ProbeTexture);
             for (int i = 0; i < probes; i++) {
                 const std::string idx = "[" + std::to_string(i) + "]";
                 const DrawList::Probe& p = list.Probes[i];
@@ -3197,7 +3199,7 @@ namespace Engine {
         shader.SetInt("u_CloudShadowMap", 36);
         shader.SetVec4("u_CloudShadow", CloudShadowMap ? CloudShadowArea : glm::vec4(0.0f));
         shader.SetFloat("u_CloudShadowBase", CloudShadowBase);
-        if (CloudShadowMap) glBindTextureUnit(36, CloudShadowMap);
+        if (CloudShadowMap) Gfx::BindTexture(36, CloudShadowMap);
 #endif
         // Water caustics (uniforms only: web too; read by lit.frag's MDB_CAUSTICS variant)
         shader.SetInt("u_WaterCount", (int)std::min<size_t>(list.Waters.size(), DrawList::MaxWaters));
@@ -3223,7 +3225,7 @@ namespace Engine {
             shader.SetInt("u_LightmapMaskLayer", list.LightmapMaskLayer);     // the lamps' shadowmask pages (0 = none)
             shader.SetInt("u_LightmapSunMask", list.LightmapSunMask ? 1 : 0); // the sun's in the pages' alpha
             shader.SetInt("u_LightmapDirLayer", list.LightmapDirLayer);       // the light's directions (0 = none)
-            if (list.LightmapTexture) glBindTextureUnit(kLightmapUnit, list.LightmapTexture);
+            if (list.LightmapTexture) Gfx::BindTexture(kLightmapUnit, list.LightmapTexture);
         }
         // Light probe volumes (unit 35, a 3D atlas; desktop only, not in shader graph programs)
 #ifndef __EMSCRIPTEN__
@@ -3231,7 +3233,7 @@ namespace Engine {
         const int volumes = (env && list.VolumeTexture) ? (int)std::min<size_t>(list.Volumes.size(), DrawList::MaxVolumes) : 0;
         shader.SetInt("u_VolumeCount", volumes);
         if (volumes > 0) {
-            glBindTextureUnit(35, list.VolumeTexture);
+            Gfx::BindTexture(35, list.VolumeTexture);
             shader.SetVec3("u_VolumeAtlas", list.VolumeAtlas);
             for (int i = 0; i < volumes; i++) {
                 const std::string idx = "[" + std::to_string(i) + "]";
@@ -3281,7 +3283,7 @@ namespace Engine {
         const bool ssr = ctx && ctx->SSRColor != 0 && ctx->ContactDepth != 0;   // screen-space reflections march the same depth
         if (contact || ssr) {
 #ifndef __EMSCRIPTEN__
-            glBindTextureUnit(1, ctx->ContactDepth);
+            Gfx::BindTexture(1, ctx->ContactDepth);
 #endif
             shader.SetVec2("u_ContactNearFar", glm::vec2(camera.GetNear(), camera.GetFar()));
         }
@@ -3289,7 +3291,7 @@ namespace Engine {
         shader.SetInt("u_SSROn", ssr ? 1 : 0);
         if (ssr) {
 #ifndef __EMSCRIPTEN__
-            glBindTextureUnit(33, ctx->SSRColor);
+            Gfx::BindTexture(33, ctx->SSRColor);
 #endif
             shader.SetMat4("u_SSRPrevVP", ctx->SSRPrevVP);
             shader.SetVec4("u_SSRParams", ctx->SSRParams);
@@ -3300,7 +3302,7 @@ namespace Engine {
         shader.SetInt("u_AOOn", ao ? 1 : 0);
         if (ao) {
 #ifndef __EMSCRIPTEN__
-            glBindTextureUnit(21, ctx->AOMap);
+            Gfx::BindTexture(21, ctx->AOMap);
 #endif
             shader.SetFloat("u_AOStrength", ctx->AOStrength);
             shader.SetVec2("u_AOScreen", ctx->ScreenSize);
@@ -3388,14 +3390,14 @@ namespace Engine {
                             if (depthOn) {
                                 g->SetInt("u_SceneDepth", 8);
                                 g->SetMat4("u_SGProjection", SeeThroughProjection);
-                                glBindTextureUnit(8, SeeThroughDepth);
+                                Gfx::BindTexture(8, SeeThroughDepth);
                             }
                             // the Scene Color node: the picture behind, same pass (unit 34: past the graph's own 22..31)
                             const bool colorOn = depthOn && SeeThroughColor != 0 && graph->UsesSceneColor;
                             g->SetInt("u_HasSceneColor", colorOn ? 1 : 0);
                             if (colorOn) {
                                 g->SetInt("u_SceneColor", 34);
-                                glBindTextureUnit(34, SeeThroughColor);
+                                Gfx::BindTexture(34, SeeThroughColor);
                             }
                             // the Ripple Rings node: the rings scripts added (unused slots never start)
                             glm::vec4 rings[MaxRipples];
@@ -3438,11 +3440,11 @@ namespace Engine {
         if (pass == RenderPass::Opaque) {
             // Opaque and cutout parts, in any order (the depth buffer sorts them)
             if (list.Cull.Section >= 0) {               // GPU occlusion culling: this pass's compacted indices
-                glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, list.Cull.Indices);
+                Gfx::BindStorageBuffer(1, list.Cull.Indices);
                 gpuCull = &list.Cull;
                 drawBatches(list.Opaque);
                 gpuCull = nullptr;
-                glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, list.IndexBufferID());
+                Gfx::BindStorageBuffer(1, list.IndexBufferID());
             }
             else drawBatches(list.Opaque);
             // Then the GPU scene's still parts, from its own instances and this pass's section (not again in occlusion
@@ -3468,17 +3470,20 @@ namespace Engine {
         // but don't write it, so they never hide each other or what's behind them.
         if (list.Transparent.empty()) return;
         if (OITPass) {                                       // order-independent: blending and targets are the caller's
-            glDepthMask(GL_FALSE);
+            Gfx::SetDepthWrite(false);
             drawBatches(list.Transparent);
-            glDepthMask(GL_TRUE);
+            Gfx::SetDepthWrite(true);
             return;
         }
-        glEnable(GL_BLEND);
-        glBlendFunci(0, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);   // premultiplied (the entity-ID target is integer: never blended)
-        glDepthMask(GL_FALSE);
+        Gfx::BlendState pre;                               // premultiplied, colour target only (the entity-ID target is integer)
+        pre.On = true;
+        pre.Src = pre.SrcA = Gfx::BlendFactor::One;
+        pre.Dst = pre.DstA = Gfx::BlendFactor::OneMinusSrcAlpha;
+        Gfx::SetBlend(0, pre);
+        Gfx::SetDepthWrite(false);
         drawBatches(list.Transparent);
-        glDepthMask(GL_TRUE);
-        glDisable(GL_BLEND);
+        Gfx::SetDepthWrite(true);
+        Gfx::SetBlend(-1, Gfx::BlendState{});
     }
 
 } // namespace Engine

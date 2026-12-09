@@ -1,5 +1,6 @@
 #include "Renderer/ShadowMap.h"
 #include "Core/Log.h"
+#include "RHI/Gfx.h"
 #include <glad/glad.h>
 #include <algorithm>
 
@@ -11,12 +12,12 @@ namespace Engine {
     ShadowAtlas::~ShadowAtlas() { Release(); }
 
     void ShadowAtlas::Release() {
-        if (m_FBO) glDeleteFramebuffers(1, &m_FBO);
-        if (m_Tex) glDeleteTextures(1, &m_Tex);
-        if (m_RawSampler) glDeleteSamplers(1, &m_RawSampler);
+        if (m_FBO) Gfx::DeleteFramebuffer(m_FBO);
+        if (m_Tex) Gfx::DeleteTexture(m_Tex);
         if (m_DebugView) glDeleteTextures(1, &m_DebugView);
         m_FBO = m_Tex = m_RawSampler = m_DebugView = 0;
     }
+
 
     void ShadowAtlas::Resize(uint32_t size) {
         uint32_t s = 1024;
@@ -78,36 +79,34 @@ namespace Engine {
     }
 
     void ShadowAtlas::Allocate() const {
-        glCreateTextures(GL_TEXTURE_2D, 1, &m_Tex);
-        glTextureStorage2D(m_Tex, 1, GL_DEPTH_COMPONENT16, (GLsizei)m_Size, (GLsizei)m_Size);
-        glTextureParameteri(m_Tex, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-        glTextureParameteri(m_Tex, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-        glTextureParameteri(m_Tex, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_REF_TO_TEXTURE);
-        glTextureParameteri(m_Tex, GL_TEXTURE_COMPARE_FUNC, GL_LEQUAL);
-        glTextureParameteri(m_Tex, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-        glTextureParameteri(m_Tex, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-        glCreateFramebuffers(1, &m_FBO);
-        glNamedFramebufferTexture(m_FBO, GL_DEPTH_ATTACHMENT, m_Tex, 0);
-        glNamedFramebufferDrawBuffer(m_FBO, GL_NONE);
-        glNamedFramebufferReadBuffer(m_FBO, GL_NONE);
-        if (glCheckNamedFramebufferStatus(m_FBO, GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
-            ENGINE_ERROR("Shadow atlas framebuffer is incomplete");
-        const float one = 1.0f;
-        glClearNamedFramebufferfv(m_FBO, GL_DEPTH, 0, &one);
+        Gfx::TextureDesc d;
+        d.Fmt = Gfx::Format::Depth16;
+        d.Width = d.Height = m_Size;
+        m_Tex = Gfx::CreateTexture(d);
+        Gfx::SamplerDesc s;                        // hardware PCF: 2 x 2 compares, filtered
+        s.Mipmaps = false;
+        s.U = s.V = Gfx::Wrap::Clamp;
+        s.CompareOn = true;
+        s.CompareOp = Gfx::Compare::LessEqual;
+        Gfx::SetSampler(m_Tex, s);
+        m_FBO = Gfx::CreateFramebuffer();
+        Gfx::FramebufferTexture(m_FBO, Gfx::DepthAttachment, m_Tex);
+        Gfx::FramebufferDrawBuffers(m_FBO, 0);
+        Gfx::BindFramebuffer(m_FBO);
+        Gfx::Scissor(false);
+        Gfx::ClearDepth(1.0f);
     }
 
     void ShadowAtlas::BindTile(const glm::uvec2& at, uint32_t tile) const {
         if (!m_Tex) Allocate();
-        glBindFramebuffer(GL_FRAMEBUFFER, m_FBO);
-        glViewport((GLint)at.x, (GLint)at.y, (GLsizei)tile, (GLsizei)tile);
-        glEnable(GL_SCISSOR_TEST);                 // the clear (and nothing drawn) leaves the square
-        glScissor((GLint)at.x, (GLint)at.y, (GLsizei)tile, (GLsizei)tile);
-        const float one = 1.0f;
-        glClearNamedFramebufferfv(m_FBO, GL_DEPTH, 0, &one);
+        Gfx::BindFramebuffer(m_FBO);
+        Gfx::Viewport((int)at.x, (int)at.y, (int)tile, (int)tile);
+        Gfx::Scissor(true, (int)at.x, (int)at.y, (int)tile, (int)tile);   // the clear (and nothing drawn) leaves the square
+        Gfx::ClearDepth(1.0f);
     }
 
     uint32_t ShadowAtlas::DebugView() const {
-        if (!m_Tex) return 0;
+        if (!m_Tex || Gfx::IsVulkan()) return 0;          // (Vulkan: no texture views yet)
         if (!m_DebugView) {
             glGenTextures(1, &m_DebugView);             // a view needs a fresh name (glGen, not glCreate)
             glTextureView(m_DebugView, GL_TEXTURE_2D, m_Tex, GL_DEPTH_COMPONENT16, 0, 1, 0, 1);
@@ -120,79 +119,66 @@ namespace Engine {
         return m_DebugView;
     }
 
-    void ShadowAtlas::EndTiles() const { glDisable(GL_SCISSOR_TEST); }
+    void ShadowAtlas::EndTiles() const { Gfx::Scissor(false); }
 
     void ShadowAtlas::BindTexture(uint32_t unit, uint32_t rawUnit) const {
-        glBindTextureUnit(unit, m_Tex);
+        Gfx::BindTexture(unit, m_Tex);
         if (!m_Tex) return;
-        if (!m_RawSampler) {
-            glCreateSamplers(1, &m_RawSampler);
-            glSamplerParameteri(m_RawSampler, GL_TEXTURE_COMPARE_MODE, GL_NONE);
-            glSamplerParameteri(m_RawSampler, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-            glSamplerParameteri(m_RawSampler, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-            glSamplerParameteri(m_RawSampler, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-            glSamplerParameteri(m_RawSampler, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-        }
-        glBindTextureUnit(rawUnit, m_Tex);
-        glBindSampler(rawUnit, m_RawSampler);
+        Gfx::SamplerDesc raw;                       // the PCSS blocker search reads the depths themselves
+        raw.Min = raw.Mag = Gfx::Filter::Nearest;
+        raw.Mipmaps = false;
+        raw.U = raw.V = Gfx::Wrap::Clamp;
+        Gfx::BindTexture(rawUnit, m_Tex);
+        Gfx::BindSampler(rawUnit, &raw);
     }
 
     // ------------------------------------------------------------ sun
     DirectionalShadowMap::DirectionalShadowMap(uint32_t size) : m_Size(size) {
-        glCreateTextures(GL_TEXTURE_2D_ARRAY, 1, &m_Tex);
-        glTextureStorage3D(m_Tex, 1, GL_DEPTH_COMPONENT32F, (GLsizei)size, (GLsizei)size, (GLsizei)MaxCascades);
-        glTextureParameteri(m_Tex, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-        glTextureParameteri(m_Tex, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-        // Outside the sun's area counts as "nothing in the way" = lit
-        glTextureParameteri(m_Tex, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_BORDER);
-        glTextureParameteri(m_Tex, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_BORDER);
-        const float border[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
-        glTextureParameterfv(m_Tex, GL_TEXTURE_BORDER_COLOR, border);
-
-        glCreateFramebuffers(1, &m_FBO);
-        glNamedFramebufferTextureLayer(m_FBO, GL_DEPTH_ATTACHMENT, m_Tex, 0, 0);
-        glNamedFramebufferDrawBuffer(m_FBO, GL_NONE);
-        glNamedFramebufferReadBuffer(m_FBO, GL_NONE);
-
-        if (glCheckNamedFramebufferStatus(m_FBO, GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
-            ENGINE_ERROR("Sun shadow framebuffer is incomplete");
+        Gfx::TextureDesc d;
+        d.Type = Gfx::TextureType::Tex2DArray;
+        d.Fmt = Gfx::Format::Depth32F;
+        d.Width = d.Height = size;
+        d.Layers = MaxCascades;
+        m_Tex = Gfx::CreateTexture(d);
+        Gfx::SamplerDesc s;
+        s.Min = s.Mag = Gfx::Filter::Nearest;
+        s.Mipmaps = false;
+        s.U = s.V = Gfx::Wrap::Border;              // outside the sun's area counts as "nothing in the way" = lit
+        s.Border = glm::vec4(1.0f);
+        Gfx::SetSampler(m_Tex, s);
+        m_FBO = Gfx::CreateFramebuffer();
+        Gfx::FramebufferTexture(m_FBO, Gfx::DepthAttachment, m_Tex, 0, 0);
+        Gfx::FramebufferDrawBuffers(m_FBO, 0);
     }
 
     DirectionalShadowMap::~DirectionalShadowMap() {
-        glDeleteFramebuffers(1, &m_FBO);
-        glDeleteTextures(1, &m_Tex);
-        if (m_StaticTex) glDeleteTextures(1, &m_StaticTex);
+        Gfx::DeleteFramebuffer(m_FBO);
+        Gfx::DeleteTexture(m_Tex);
+        if (m_StaticTex) Gfx::DeleteTexture(m_StaticTex);
     }
 
     void DirectionalShadowMap::Bind(uint32_t cascade) const {
-        glNamedFramebufferTextureLayer(m_FBO, GL_DEPTH_ATTACHMENT, m_Tex, 0, (GLint)cascade);
-        glBindFramebuffer(GL_FRAMEBUFFER, m_FBO);
-        glViewport(0, 0, (GLsizei)m_Size, (GLsizei)m_Size);
-        const float one = 1.0f;
-        glClearNamedFramebufferfv(m_FBO, GL_DEPTH, 0, &one);
+        Gfx::FramebufferTexture(m_FBO, Gfx::DepthAttachment, m_Tex, 0, (int)cascade);
+        Gfx::BindFramebuffer(m_FBO);
+        Gfx::Viewport(0, 0, (int)m_Size, (int)m_Size);
+        Gfx::ClearDepth(1.0f);
     }
 
     void DirectionalShadowMap::BindStatic(uint32_t cascade) const {
-        if (!m_StaticTex) {
-            glCreateTextures(GL_TEXTURE_2D_ARRAY, 1, &m_StaticTex);
-            glTextureStorage3D(m_StaticTex, 1, GL_DEPTH_COMPONENT32F, (GLsizei)m_Size, (GLsizei)m_Size, (GLsizei)MaxCascades);
-        }
-        glNamedFramebufferTextureLayer(m_FBO, GL_DEPTH_ATTACHMENT, m_StaticTex, 0, (GLint)cascade);
-        glBindFramebuffer(GL_FRAMEBUFFER, m_FBO);
-        glViewport(0, 0, (GLsizei)m_Size, (GLsizei)m_Size);
-        const float one = 1.0f;
-        glClearNamedFramebufferfv(m_FBO, GL_DEPTH, 0, &one);
+        if (!m_StaticTex) m_StaticTex = Gfx::CreateTexture(Gfx::DescribeTexture(m_Tex));
+        Gfx::FramebufferTexture(m_FBO, Gfx::DepthAttachment, m_StaticTex, 0, (int)cascade);
+        Gfx::BindFramebuffer(m_FBO);
+        Gfx::Viewport(0, 0, (int)m_Size, (int)m_Size);
+        Gfx::ClearDepth(1.0f);
     }
 
     void DirectionalShadowMap::RestoreStatic(uint32_t cascade) const {
-        if (m_StaticTex)
-            glCopyImageSubData(m_StaticTex, GL_TEXTURE_2D_ARRAY, 0, 0, 0, (GLint)cascade, m_Tex, GL_TEXTURE_2D_ARRAY, 0, 0, 0, (GLint)cascade,
-                               (GLsizei)m_Size, (GLsizei)m_Size, 1);
-        glNamedFramebufferTextureLayer(m_FBO, GL_DEPTH_ATTACHMENT, m_Tex, 0, (GLint)cascade);
-        glBindFramebuffer(GL_FRAMEBUFFER, m_FBO);
-        glViewport(0, 0, (GLsizei)m_Size, (GLsizei)m_Size);
+        if (m_StaticTex) Gfx::CopyTexture(m_StaticTex, 0, cascade, m_Tex, 0, cascade, m_Size, m_Size);
+        Gfx::FramebufferTexture(m_FBO, Gfx::DepthAttachment, m_Tex, 0, (int)cascade);
+        Gfx::BindFramebuffer(m_FBO);
+        Gfx::Viewport(0, 0, (int)m_Size, (int)m_Size);
     }
 
-    void DirectionalShadowMap::BindTexture(uint32_t slot) const { glBindTextureUnit(slot, m_Tex); }
+    void DirectionalShadowMap::BindTexture(uint32_t slot) const { Gfx::BindTexture(slot, m_Tex); }
 
 } // namespace Engine

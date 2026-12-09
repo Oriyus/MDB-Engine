@@ -69,6 +69,7 @@ namespace Engine {
         Injection m_Injection;
         std::string m_Error;
         int GetUniformLocation(const std::string& name);
+        void VkSet(const std::string& name, int type, const void* data, uint32_t count = 1);   // Vulkan: into the program's uniform block (RHI)
 
         Shader() = default;
         uint32_t CompileCompute(const std::string& path);

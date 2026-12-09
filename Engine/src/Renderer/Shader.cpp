@@ -1,5 +1,6 @@
 #include "Renderer/Shader.h"
 #include "Core/Log.h"
+#include "RHI/Gfx.h"
 
 #include <glad/glad.h>
 #include <glm/gtc/type_ptr.hpp>
@@ -179,6 +180,14 @@ namespace Engine {
         if (src.empty()) return 0;
         src = ResolveIncludes(path, src);
         m_Error.clear();
+        if (Gfx::IsVulkan()) {
+            Gfx::ProgramSource ps;
+            ps.Compute = src;
+            ps.ComputePath = path;
+            const uint32_t p = Gfx::CreateProgram(ps, m_Error);
+            if (!p) ENGINE_ERROR("Shader compile error in {}:\n{}", path, m_Error);
+            return p;
+        }
         uint32_t cs = CompileStage(GL_COMPUTE_SHADER, src, path, &m_Error);
         if (!cs) return 0;
         uint32_t program = glCreateProgram();
@@ -214,7 +223,7 @@ namespace Engine {
     }
 
     Shader::~Shader() {
-        if (m_Program) glDeleteProgram(m_Program);
+        if (m_Program) Gfx::DeleteProgram(m_Program);
     }
 
     uint32_t Shader::Compile(const std::string& vertexPath, const std::string& fragmentPath) {
@@ -241,6 +250,13 @@ namespace Engine {
         };
         inject(fsSource, m_Injection.Defines, m_Injection.Code);
         inject(vsSource, m_Injection.VertexDefines, m_Injection.VertexCode);
+        if (Gfx::IsVulkan()) {   // glslang to SPIR-V (RHI/Vulkan)
+            m_Error.clear();
+            Gfx::ProgramSource ps{ vsSource, fsSource, "", vertexPath, fragmentPath, "" };
+            const uint32_t p = Gfx::CreateProgram(ps, m_Error);
+            if (!p) ENGINE_ERROR("Shader compile error ({} + {}):\n{}", vertexPath, fragmentPath, m_Error);
+            return p;
+        }
 #ifdef __EMSCRIPTEN__
         WebBindings webBindings;
         vsSource = WebSource(vsSource, GL_VERTEX_SHADER, webBindings);
@@ -289,7 +305,7 @@ namespace Engine {
             ENGINE_WARN("Shader reload failed, keeping previous version");
             return false;
         }
-        if (m_Program) glDeleteProgram(m_Program);
+        if (m_Program) Gfx::DeleteProgram(m_Program);
         m_Program = newProgram;
         m_UniformCache.clear();
         ENGINE_INFO("Shader reloaded");
@@ -327,8 +343,8 @@ namespace Engine {
         }
     }
 
-    void Shader::Bind() const { EnsureCompiled(); glUseProgram(m_Program); }
-    void Shader::Unbind() { glUseProgram(0); }
+    void Shader::Bind() const { EnsureCompiled(); Gfx::UseProgram(m_Program); }
+    void Shader::Unbind() { Gfx::UseProgram(0); }
 
     int Shader::GetUniformLocation(const std::string& name) {
         auto it = m_UniformCache.find(name);
@@ -347,29 +363,41 @@ namespace Engine {
     }
 
     // These use glProgramUniform*, so the shader doesn't need to be bound first
-    void Shader::SetInt(const std::string& name, int v) { if (Record || m_Pending) { Value x; x.Kind = 1; x.I.x = v; if (Hold(name, x)) return; } glProgramUniform1i(m_Program, GetUniformLocation(name), v); }
-    void Shader::SetFloat(const std::string& name, float v) { if (Record || m_Pending) { Value x; x.Kind = 2; x.V.x = v; if (Hold(name, x)) return; } glProgramUniform1f(m_Program, GetUniformLocation(name), v); }
-    void Shader::SetVec2(const std::string& name, const glm::vec2& v) { if (Record || m_Pending) { Value x; x.Kind = 3; x.V = glm::vec4(v, 0.0f, 0.0f); if (Hold(name, x)) return; } glProgramUniform2fv(m_Program, GetUniformLocation(name), 1, glm::value_ptr(v)); }
-    void Shader::SetVec3(const std::string& name, const glm::vec3& v) { if (Record || m_Pending) { Value x; x.Kind = 4; x.V = glm::vec4(v, 0.0f); if (Hold(name, x)) return; } glProgramUniform3fv(m_Program, GetUniformLocation(name), 1, glm::value_ptr(v)); }
-    void Shader::SetVec4(const std::string& name, const glm::vec4& v) { if (Record || m_Pending) { Value x; x.Kind = 5; x.V = v; if (Hold(name, x)) return; } glProgramUniform4fv(m_Program, GetUniformLocation(name), 1, glm::value_ptr(v)); }
-    void Shader::SetIVec4(const std::string& name, const glm::ivec4& v) { if (Record || m_Pending) { Value x; x.Kind = 6; x.I = v; if (Hold(name, x)) return; } glProgramUniform4iv(m_Program, GetUniformLocation(name), 1, glm::value_ptr(v)); }
-    void Shader::SetMat4(const std::string& name, const glm::mat4& v) { if (Record || m_Pending) { Value x; x.Kind = 7; x.M = v; if (Hold(name, x)) return; } glProgramUniformMatrix4fv(m_Program, GetUniformLocation(name), 1, GL_FALSE, glm::value_ptr(v)); }
+    void Shader::SetInt(const std::string& name, int v) { if (Record || m_Pending) { Value x; x.Kind = 1; x.I.x = v; if (Hold(name, x)) return; } if (Gfx::IsVulkan()) { VkSet(name, (int)Gfx::UniformType::Int, &v); return; } glProgramUniform1i(m_Program, GetUniformLocation(name), v); }
+    void Shader::SetFloat(const std::string& name, float v) { if (Record || m_Pending) { Value x; x.Kind = 2; x.V.x = v; if (Hold(name, x)) return; } if (Gfx::IsVulkan()) { VkSet(name, (int)Gfx::UniformType::Float, &v); return; } glProgramUniform1f(m_Program, GetUniformLocation(name), v); }
+    void Shader::SetVec2(const std::string& name, const glm::vec2& v) { if (Record || m_Pending) { Value x; x.Kind = 3; x.V = glm::vec4(v, 0.0f, 0.0f); if (Hold(name, x)) return; } if (Gfx::IsVulkan()) { VkSet(name, (int)Gfx::UniformType::Vec2, &v); return; } glProgramUniform2fv(m_Program, GetUniformLocation(name), 1, glm::value_ptr(v)); }
+    void Shader::SetVec3(const std::string& name, const glm::vec3& v) { if (Record || m_Pending) { Value x; x.Kind = 4; x.V = glm::vec4(v, 0.0f); if (Hold(name, x)) return; } if (Gfx::IsVulkan()) { VkSet(name, (int)Gfx::UniformType::Vec3, &v); return; } glProgramUniform3fv(m_Program, GetUniformLocation(name), 1, glm::value_ptr(v)); }
+    void Shader::SetVec4(const std::string& name, const glm::vec4& v) { if (Record || m_Pending) { Value x; x.Kind = 5; x.V = v; if (Hold(name, x)) return; } if (Gfx::IsVulkan()) { VkSet(name, (int)Gfx::UniformType::Vec4, &v); return; } glProgramUniform4fv(m_Program, GetUniformLocation(name), 1, glm::value_ptr(v)); }
+    void Shader::SetIVec4(const std::string& name, const glm::ivec4& v) { if (Record || m_Pending) { Value x; x.Kind = 6; x.I = v; if (Hold(name, x)) return; } if (Gfx::IsVulkan()) { VkSet(name, (int)Gfx::UniformType::IVec4, &v); return; } glProgramUniform4iv(m_Program, GetUniformLocation(name), 1, glm::value_ptr(v)); }
+    void Shader::SetMat4(const std::string& name, const glm::mat4& v) { if (Record || m_Pending) { Value x; x.Kind = 7; x.M = v; if (Hold(name, x)) return; } if (Gfx::IsVulkan()) { VkSet(name, (int)Gfx::UniformType::Mat4, &v); return; } glProgramUniformMatrix4fv(m_Program, GetUniformLocation(name), 1, GL_FALSE, glm::value_ptr(v)); }
     void Shader::SetMat4Array(const std::string& name, const glm::mat4* v, uint32_t count) {
         if (m_Pending) return;                // (set right before the draws that need them, after Bind)
+        if (Gfx::IsVulkan()) { if (count) VkSet(name, (int)Gfx::UniformType::Mat4, v, count); return; }
         if (count > 0) glProgramUniformMatrix4fv(m_Program, GetUniformLocation(name), (GLsizei)count, GL_FALSE, glm::value_ptr(v[0]));
     }
     void Shader::SetVec4Array(const std::string& name, const glm::vec4* v, uint32_t count) {
         if (m_Pending) return;                // (set right before the draws that need them, after Bind)
+        if (Gfx::IsVulkan()) { if (count) VkSet(name, (int)Gfx::UniformType::Vec4, v, count); return; }
         if (count > 0) glProgramUniform4fv(m_Program, GetUniformLocation(name), (GLsizei)count, glm::value_ptr(v[0]));
     }
 
 } // namespace Engine
 namespace Engine {
     bool Shader::HasUniform(const std::string& name) {
+        if (Gfx::IsVulkan()) return Gfx::HasUniform(m_Program, name);
         auto it = m_UniformCache.find(name);
         if (it != m_UniformCache.end()) return it->second != -1;
         const int loc = glGetUniformLocation(m_Program, name.c_str());
         m_UniformCache[name] = loc;
         return loc != -1;
+    }
+}
+namespace Engine {
+    // Vulkan: the value goes into the program's uniform block (RHI/Vulkan/VkProgram.cpp); a missing uniform warns once
+    void Shader::VkSet(const std::string& name, int type, const void* data, uint32_t count) {
+        if (!m_Program) return;
+        if (Gfx::SetUniform(m_Program, name, (Gfx::UniformType)type, data, count)) return;
+        if (QuietMissing) return;
+        if (m_UniformCache.emplace(name, -1).second) ENGINE_WARN("Uniform '{}' not found (or optimized out)", name);
     }
 }

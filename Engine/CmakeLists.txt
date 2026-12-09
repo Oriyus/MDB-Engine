@@ -88,3 +88,8 @@ if(UNIX AND NOT EMSCRIPTEN)                         # Linux / macOS
         message(WARNING "OpenSSL not found: wss:// (secure WebSockets) will be off. Install libssl-dev.")
     endif()
 endif()
+# The Vulkan backend (Engine/src/RHI/Vulkan, compiled only with MDB_VULKAN): desktop only
+if(NOT EMSCRIPTEN)
+    target_link_libraries(Engine PRIVATE mdbvulkan glslang glslang-default-resource-limits SPIRV)
+    target_compile_definitions(Engine PRIVATE MDB_VULKAN=1)
+endif()

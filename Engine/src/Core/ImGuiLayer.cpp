@@ -1,4 +1,6 @@
 #include "Core/ImGuiLayer.h"
+#include "RHI/Gfx.h"
+#include "RHI/ImGuiRenderer.h"
 
 #include <imgui.h>
 #include <imgui_impl_glfw.h>
@@ -15,6 +17,11 @@ namespace Engine {
         ImGui::GetIO().ConfigWindowsMoveFromTitleBarOnly = true;
         ImGui::StyleColorsDark();
 
+        if (Gfx::IsVulkan()) {   // drawn through the RHI (RHI/ImGuiRenderer)
+            ImGui_ImplGlfw_InitForVulkan(window, true);
+            ImGuiRHI::Init();
+            return;
+        }
         ImGui_ImplGlfw_InitForOpenGL(window, true);   // true = install GLFW callbacks
 #ifdef __EMSCRIPTEN__
         ImGui_ImplOpenGL3_Init("#version 300 es");   // WebGL2
@@ -24,13 +31,15 @@ namespace Engine {
     }
 
     ImGuiLayer::~ImGuiLayer() {
-        ImGui_ImplOpenGL3_Shutdown();
+        if (Gfx::IsVulkan()) ImGuiRHI::Shutdown();
+        else ImGui_ImplOpenGL3_Shutdown();
         ImGui_ImplGlfw_Shutdown();
         ImGui::DestroyContext();
     }
 
     void ImGuiLayer::Begin() {
-        ImGui_ImplOpenGL3_NewFrame();
+        if (Gfx::IsVulkan()) ImGuiRHI::NewFrame();
+        else ImGui_ImplOpenGL3_NewFrame();
         ImGui_ImplGlfw_NewFrame();
         ImGui::NewFrame();
         ImGuizmo::BeginFrame();
@@ -38,7 +47,8 @@ namespace Engine {
 
     void ImGuiLayer::End() {
         ImGui::Render();
-        ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+        if (Gfx::IsVulkan()) ImGuiRHI::Render(ImGui::GetDrawData());
+        else ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
     }
 
 } // namespace Engine

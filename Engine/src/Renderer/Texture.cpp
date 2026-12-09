@@ -4,6 +4,7 @@
 #include "Runtime/AssetPrefetch.h"
 
 #include <glad/glad.h>
+#include "RHI/Gfx.h"
 #define STB_IMAGE_IMPLEMENTATION
 #include <stb_image.h>
 #include <algorithm>
@@ -47,7 +48,7 @@ namespace Engine {
     void Texture2D::EndFrame() {
         for (size_t i = 0; i < g_Retired.size();) {
             if (--g_Retired[i].second > 0) { i++; continue; }
-            glDeleteTextures(1, &g_Retired[i].first);
+            Gfx::DeleteTexture(g_Retired[i].first);
             g_Retired[i] = g_Retired.back();
             g_Retired.pop_back();
         }
@@ -206,12 +207,14 @@ namespace Engine {
         // Keep the pixels of an image with transparency: alpha-tested use rebuilds its mipmaps (PreserveAlphaCoverage)
         if (alpha) m_Pixels.assign(pixels, pixels + count * 4);
 
-        glCreateTextures(GL_TEXTURE_2D, 1, &m_ID);
-        glTextureStorage2D(m_ID, (GLsizei)levels, srgb ? GL_SRGB8_ALPHA8 : GL_RGBA8,
-            (GLsizei)m_Width, (GLsizei)m_Height);
-        glTextureSubImage2D(m_ID, 0, 0, 0, (GLsizei)m_Width, (GLsizei)m_Height,
-            GL_RGBA, GL_UNSIGNED_BYTE, pixels);
-        glGenerateTextureMipmap(m_ID);
+        Gfx::TextureDesc desc;
+        desc.Fmt = srgb ? Gfx::Format::SRGBA8 : Gfx::Format::RGBA8;
+        desc.Width = m_Width;
+        desc.Height = m_Height;
+        desc.Levels = levels;
+        m_ID = Gfx::CreateTexture(desc);
+        Gfx::UploadTexture(m_ID, 0, 0, 0, 0, m_Width, m_Height, 1, Gfx::Format::RGBA8, pixels, size_t(count) * 4);
+        Gfx::GenerateMipmaps(m_ID);
         ApplyParams(m_ID);
         SetBytes(RGBA8Bytes(m_Width, m_Height, levels), false);
         if (queue) {
@@ -222,20 +225,20 @@ namespace Engine {
     }
 
     void Texture2D::ApplyParams(uint32_t id) {
-        glTextureParameteri(id, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
-        glTextureParameteri(id, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
         // Anisotropic filtering (GL 4.6 / EXT_texture_filter_anisotropic, on every desktop GPU; our glad is 4.5, hence
         // the raw enums). Surfaces seen at a slant (ground, roofs, hanging leaf cards) otherwise take the mip level of
         // their most squashed direction: blurred, and alpha-cut leaves thin out with distance.
         static const float maxAniso = [] {
-            float m = 0.0f;
+            float m = 16.0f;
+            if (Gfx::IsVulkan()) return m;   // (the Vulkan backend caps it at the device's limit)
+            m = 0.0f;
             glGetFloatv(0x84FF /* GL_MAX_TEXTURE_MAX_ANISOTROPY */, &m);
             while (glGetError() != GL_NO_ERROR) {}          // not supported: leave it off
             return m;
         }();
-        if (maxAniso > 1.0f) glTextureParameterf(id, 0x84FE /* GL_TEXTURE_MAX_ANISOTROPY */, std::min(maxAniso, 16.0f));
-        glTextureParameteri(id, GL_TEXTURE_WRAP_S, GL_REPEAT);
-        glTextureParameteri(id, GL_TEXTURE_WRAP_T, GL_REPEAT);
+        Gfx::SamplerDesc s;   // trilinear, repeating
+        s.Anisotropy = maxAniso > 1.0f ? std::min(maxAniso, 16.0f) : 1.0f;
+        Gfx::SetSampler(id, s);
     }
 
     void Texture2D::DropPixels() const {
@@ -256,6 +259,7 @@ namespace Engine {
         h = std::max(m_Height >> level, 1u);
         std::vector<uint8_t> px(size_t(w) * h * 4);
         if (!m_ID) return px;
+        if (Gfx::IsVulkan()) { Gfx::ReadTexture(m_ID, level, 0, 0, 0, w, h, Gfx::Format::RGBA8, px.data(), px.size()); return px; }
         glPixelStorei(GL_PACK_ALIGNMENT, 1);
         glGetTextureImage(m_ID, (GLint)level, GL_RGBA, GL_UNSIGNED_BYTE, (GLsizei)px.size(), px.data());
         glPixelStorei(GL_PACK_ALIGNMENT, 4);
@@ -382,9 +386,7 @@ namespace Engine {
                 o[3] = toByte(alpha[i] * scale * 255.0f);
             }
             if (compress) levels.emplace_back(out, out + n * 4);   // (and drawn as RGBA8 until compressed)
-            glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-            glTextureSubImage2D(m_ID, (GLint)level, 0, 0, (GLsizei)w, (GLsizei)h, GL_RGBA, GL_UNSIGNED_BYTE, out);
-            glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+            Gfx::UploadTexture(m_ID, level, 0, 0, 0, w, h, 1, Gfx::Format::RGBA8, out, size_t(w) * h * 4);
         }
         if (compress) {
             const std::string name = TextureCompress::HashName(m_Hash) + "-a" + std::to_string((int)std::lround(cutoff * 1000.0f));
@@ -394,13 +396,13 @@ namespace Engine {
     }
 
     Texture2D::~Texture2D() {
-        if (m_ID) glDeleteTextures(1, &m_ID);
+        if (m_ID) Gfx::DeleteTexture(m_ID);
         s_Bytes -= m_Bytes;
         if (m_Compressed) s_CompressedBytes -= m_Bytes;
     }
 
     void Texture2D::Bind(uint32_t slot) const {
-        glBindTextureUnit(slot, GetID());
+        Gfx::BindTexture(slot, GetID());
     }
 
     std::shared_ptr<Texture2D> Texture2D::FromMemory(const uint8_t* data, size_t size, bool srgb, bool compress, bool normalMap) {

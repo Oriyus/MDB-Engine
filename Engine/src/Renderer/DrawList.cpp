@@ -1,4 +1,5 @@
 #include "Renderer/DrawList.h"
+#include "RHI/Gfx.h"
 #include <glad/glad.h>
 #include <algorithm>
 #include <functional>
@@ -21,8 +22,8 @@ namespace Engine {
         return std::less<>()(Bones, o.Bones);
     }
 
-    DrawList::DrawList() { glCreateBuffers(2, m_Buffers); }
-    DrawList::~DrawList() { glDeleteBuffers(2, m_Buffers); }
+    DrawList::DrawList() { for (uint32_t& b : m_Buffers) b = Gfx::CreateBuffer(256, nullptr, Gfx::BufferStorage); }
+    DrawList::~DrawList() { for (uint32_t b : m_Buffers) Gfx::DeleteBuffer(b); }
 
     void DrawList::Clear() {
         Instances.clear();
@@ -79,8 +80,8 @@ namespace Engine {
             if (bytes > m_Capacity[i]) m_Capacity[i] = std::max(bytes, m_Capacity[i] * 2);
             if (m_Capacity[i] == 0) m_Capacity[i] = 256;
             // A fresh store every frame (orphaning): the GPU may still be reading last frame's
-            glNamedBufferData(m_Buffers[i], (GLsizeiptr)m_Capacity[i], nullptr, GL_DYNAMIC_DRAW);
-            if (bytes) glNamedBufferSubData(m_Buffers[i], 0, (GLsizeiptr)bytes, data);
+            Gfx::BufferData(m_Buffers[i], m_Capacity[i], nullptr);
+            if (bytes) Gfx::BufferSubData(m_Buffers[i], 0, bytes, data);
         };
         upload(0, Instances.data(), Instances.size() * sizeof(InstanceData));
         upload(1, Indices.data(), Indices.size() * sizeof(uint32_t));
@@ -89,12 +90,12 @@ namespace Engine {
 
     void DrawList::UploadIndices(uint32_t first, uint32_t count) {
         if (count == 0 || size_t(first) + count > Indices.size()) return;
-        glNamedBufferSubData(m_Buffers[1], (GLintptr)(size_t(first) * sizeof(uint32_t)), (GLsizeiptr)(size_t(count) * sizeof(uint32_t)), Indices.data() + first);
+        Gfx::BufferSubData(m_Buffers[1], size_t(first) * sizeof(uint32_t), size_t(count) * sizeof(uint32_t), Indices.data() + first);
     }
 
     void DrawList::Bind() const {
-        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, m_Buffers[0]);
-        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, m_Buffers[1]);
+        Gfx::BindStorageBuffer(0, m_Buffers[0]);
+        Gfx::BindStorageBuffer(1, m_Buffers[1]);
     }
 
 } // namespace Engine

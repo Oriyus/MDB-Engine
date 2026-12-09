@@ -1,4 +1,5 @@
 #include "Scene/Terrain.h"
+#include "RHI/Gfx.h"
 #include "Scene/Scene.h"
 #include "Scene/Components.h"
 #include "Renderer/Mesh.h"
@@ -748,8 +749,8 @@ namespace Engine {
             // Constant attributes 9 (edges) and 10 (inside, level): no other mesh reads them, and other meshes' morph
             // attribute (7) is the default 0, so they never move
             void BeforeDraw() const override {
-                glVertexAttrib4f(9, m_Edges.x, m_Edges.y, m_Edges.z, m_Edges.w);
-                glVertexAttrib4f(10, m_Inside.x, m_Inside.y, 0.0f, 0.0f);
+                Gfx::VertexAttrib(9, m_Edges);
+                Gfx::VertexAttrib(10, glm::vec4(m_Inside, 0.0f, 0.0f));
             }
             void Draw() const override { DrawPart(0, 0); }
             void DrawInstanced(uint32_t count) const override { DrawPart(0, count); }
@@ -769,18 +770,18 @@ namespace Engine {
             void DrawPart(uint32_t part, uint32_t instances) const {
                 if (part >= m_Set->First.size()) part = 0;
                 const uint32_t count = m_Set->Count[part];
-                const void* offset = (const void*)(uintptr_t(m_Set->First[part]) * sizeof(uint32_t));
+                const uint32_t first = m_Set->First[part];
                 BeforeDraw();
                 RenderStats::DrawCalls++;
                 m_VAO->Bind();
                 if (instances == 0) {
                     RenderStats::Triangles += count / 3;
-                    glDrawElements(GL_TRIANGLES, (GLsizei)count, GL_UNSIGNED_INT, offset);
+                    Gfx::DrawElements(Gfx::Primitive::Triangles, count, first);
                 }
                 else {
                     RenderStats::Triangles += count / 3 * instances;
                     RenderStats::Instances += instances;
-                    glDrawElementsInstanced(GL_TRIANGLES, (GLsizei)count, GL_UNSIGNED_INT, offset, (GLsizei)instances);
+                    Gfx::DrawElements(Gfx::Primitive::Triangles, count, first, instances);
                 }
             }
             std::shared_ptr<ChunkIndexSet> m_Set;

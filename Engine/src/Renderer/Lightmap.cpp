@@ -1,4 +1,5 @@
 #include "Renderer/Lightmap.h"
+#include "RHI/Gfx.h"
 
 #include "Core/Log.h"
 #include "Renderer/Buffer.h"
@@ -63,7 +64,7 @@ namespace Engine {
         RenderStats::Triangles += m_IndexCount / 3 * count;
         RenderStats::Instances += count;
         m_VAO->Bind();
-        glDrawElementsInstanced(GL_TRIANGLES, (GLsizei)m_IndexCount, GL_UNSIGNED_INT, nullptr, (GLsizei)count);
+        Gfx::DrawElements(Gfx::Primitive::Triangles, m_IndexCount, 0, count);
     }
 
     void LightmapGeometry::DrawSubmeshInstanced(uint32_t i, uint32_t count) const {
@@ -73,7 +74,7 @@ namespace Engine {
         RenderStats::Triangles += n / 3 * count;
         RenderStats::Instances += count;
         m_VAO->Bind();
-        glDrawElementsInstanced(GL_TRIANGLES, (GLsizei)n, GL_UNSIGNED_INT, (const void*)(uintptr_t)(first * sizeof(uint32_t)), (GLsizei)count);
+        Gfx::DrawElements(Gfx::Primitive::Triangles, n, first, count);
     }
 
     bool LightmapGeometry::GetIndexedDraw(int32_t part, IndexedDraw& out) const {

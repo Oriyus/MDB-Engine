@@ -104,13 +104,34 @@ if(EMSCRIPTEN)
     return()
 endif()
 
-FetchContent_MakeAvailable(glfw glm spdlog entt imgui assimp json JoltPhysics lua sol2 miniaudio meshoptimizer xatlas recastnavigation)
+
+# Vulkan (roadmap Phase 3 item 2; desktop only): the backend in Engine/src/RHI/Vulkan. No Vulkan SDK needed: the
+# headers, volk (loads vulkan-1.dll / libvulkan.so at run time, so the apps start without a Vulkan driver too), the
+# Vulkan Memory Allocator (header only) and glslang (GLSL -> SPIR-V at run time: shaders are read from disk and F5
+# reloads them) are fetched. Their own builds are skipped except glslang's; vendor/vulkan compiles volk + VMA.
+FetchContent_Declare(vulkanheaders GIT_REPOSITORY https://github.com/KhronosGroup/Vulkan-Headers.git GIT_TAG vulkan-sdk-1.4.304.0
+    SOURCE_SUBDIR no-cmake)
+FetchContent_Declare(volk GIT_REPOSITORY https://github.com/zeux/volk.git GIT_TAG vulkan-sdk-1.4.304.0
+    SOURCE_SUBDIR no-cmake)
+FetchContent_Declare(vma GIT_REPOSITORY https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator.git GIT_TAG v3.2.1
+    SOURCE_SUBDIR no-cmake)
+FetchContent_Declare(glslang GIT_REPOSITORY https://github.com/KhronosGroup/glslang.git GIT_TAG vulkan-sdk-1.4.304.0)
+set(ENABLE_OPT OFF CACHE BOOL "" FORCE)                 # no SPIRV-Tools optimizer (the driver optimises)
+set(ENABLE_HLSL OFF CACHE BOOL "" FORCE)
+set(ENABLE_GLSLANG_BINARIES OFF CACHE BOOL "" FORCE)
+set(ENABLE_SPVREMAPPER OFF CACHE BOOL "" FORCE)
+set(GLSLANG_TESTS OFF CACHE BOOL "" FORCE)
+set(GLSLANG_ENABLE_INSTALL OFF CACHE BOOL "" FORCE)
+set(BUILD_EXTERNAL OFF CACHE BOOL "" FORCE)
+
+FetchContent_MakeAvailable(glfw glm spdlog entt imgui assimp json JoltPhysics lua sol2 miniaudio meshoptimizer xatlas recastnavigation vulkanheaders volk vma glslang)
 
 add_subdirectory(vendor/glad)
 add_subdirectory(vendor/meshopt)
 add_subdirectory(vendor/xatlas)
 add_subdirectory(vendor/recast)
 add_subdirectory(vendor/bc7enc)
+add_subdirectory(vendor/vulkan)
 add_subdirectory(Engine)
 add_subdirectory(Editor)
 add_subdirectory(Game)

@@ -16,6 +16,9 @@ namespace Engine {
         bool StartHidden = false;      // created invisible (Show() later): Application does this behind a splash
         // A splash window with a load bar while the app starts (Core/SplashScreen.h). The main window stays hidden
         // through OnStart and the first frame. SplashTitle defaults to Title.
+        // The app can draw with Vulkan (RHI): --vulkan / MDB_RENDERER=vulkan then pick it (Gfx::ChooseBackend). The Game
+        // only, so far: the editor's windows still call OpenGL directly.
+        bool AllowVulkan = false;
         bool Splash = false;
         std::string SplashTitle, SplashSubtitle;
     };

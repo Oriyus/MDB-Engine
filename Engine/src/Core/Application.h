@@ -42,6 +42,7 @@ namespace Engine {
         bool ModalFrame(const std::function<void()>& ui);
 
     private:
+        void ClearWindow();
         bool Frame();                   // one pass of the loop; false when the app is done
         void Finish();                  // OnShutdown, once
 

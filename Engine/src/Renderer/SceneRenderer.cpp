@@ -1,4 +1,5 @@
 #include "Renderer/SceneRenderer.h"
+#include "RHI/Gfx.h"
 #include "Core/Mounts.h"
 #include "Core/SplashScreen.h"
 #include "Renderer/Shader.h"
@@ -874,6 +875,48 @@ namespace Engine {
         }
         ShadowContext* shadows = rendered ? &I.Shadows : nullptr;     // the editor's simple views have no shadows
         const Environment* env = rendered ? I.Env.get() : nullptr;
+        // Vulkan (roadmap Phase 3 item 2, first stage): the passes ported to the RHI so far, in the same order as below:
+        // shadow maps, the lit opaque scene, the sky, see-through parts, the tone map. The rest (pre-pass, grass, AO,
+        // TAA, bloom, fog, particles, decals, probes, the editor's overlays) are left out until they are ported.
+        if (Gfx::IsVulkan()) {
+            const uint32_t w = I.RenderW, h = I.RenderH;
+            scene.MipBias = 0.0f;
+            const glm::mat4 vp = camera.GetUnjitteredViewProjection();
+            for (Shader* s : { I.Lit.get(), I.LitArea.get() }) {
+                s->SetMat4("u_CurViewProjection", vp);
+                s->SetMat4("u_PrevViewProjection", vp);
+                s->SetFloat("u_SceneWindTimePrev", scene.WindTimePrev);
+                s->SetInt("u_ViewMode", 0);
+            }
+            I.HighlightSorted.clear();
+            I.Draws->Highlight = &I.HighlightSorted;
+            I.Draws->WantBoxes = false;
+            I.Draws->WantShadowBoxes = false;
+            I.Draws->Gpu = nullptr;
+            scene.GpuLightBinning = false;            // (the GPU binning compute pass is not ported yet)
+            I.Shadows.HiddenLights.clear();
+            { PROFILE_SCOPE("Build draw list"); scene.BuildDrawList(*I.Draws, camera, shadows); }
+            I.Draws->Probes.clear(); I.Draws->ProbeTexture = 0; I.Draws->Volumes.clear(); I.Draws->VolumeTexture = 0;
+            if (shadows) { PROFILE_SCOPE("Shadow passes"); scene.RenderShadows(I.Shadows, *I.Draws); }
+            I.HDR->Bind();
+            I.HDR->Clear(0.005f, 0.005f, 0.01f, 1.0f);
+            I.Shadows.ContactDepth = 0; I.Shadows.AOMap = 0; I.Shadows.SSRColor = 0;
+            Shader& lit = I.Draws->AreaLights ? *I.LitArea : *I.Lit;
+            { PROFILE_SCOPE("Opaque pass"); scene.Render(camera, lit, *I.Draws, shadows, env); }
+            if (env) I.Env->DrawSkybox(camera, scene.AmbientIntensity);
+            { PROFILE_SCOPE("See-through pass"); scene.Render(camera, lit, *I.Draws, shadows, env, Scene::RenderPass::Transparent); }
+            PostSettings post = Post;
+            post.AOEnabled = false;
+            post.BloomEnabled = false;
+            post.Chromatic = 0.0f;
+            post.ColorVision = ColorVision;
+            post.ColorVisionStrength = ColorVisionStrength;
+            post.ColorVisionSimulate = ColorVisionSimulate;
+            I.Final->Resize(w, h);
+            I.Final->Apply(I.HDR->GetColorAttachment(), 0, 0, *I.Post, post);
+            I.EndTimer();
+            return;
+        }
 
         // Temporal anti-aliasing (Rendered only: the editor's simple views stay crisp and steady). Everything is
         // drawn through `view`, the camera shifted by this frame's sub-pixel jitter; the motion vectors use the

@@ -32,6 +32,7 @@
 #include "Renderer/SceneRenderer.h"
 #include "Renderer/FlickerMeter.h"
 #include "Renderer/Thumbnail.h"
+#include "RHI/Gfx.h"
 #include "Renderer/MapBake.h"
 #include "Scene/Scene.h"
 #include "Scene/Entity.h"
@@ -94,6 +95,7 @@ namespace {
         const auto& args = Engine::Application::GetCommandLineArgs();
         GameConfig c;
         c.Window.Title = "MDB Game";
+        c.Window.AllowVulkan = true;           // --vulkan / MDB_RENDERER=vulkan (RHI/Gfx.h)
 
         // The project: --project, else project.json next to the executable (a packaged game), else the
         // source tree's Examples. The engine files: EngineAssets next to the executable, else the source tree's.
@@ -145,6 +147,7 @@ namespace {
             else if (a == "--quit-after" && hasValue) c.QuitAfter = std::stof(args[++i]);
             else if (a == "--save-dir" && hasValue) c.SaveDir = args[++i];
             else if (a == "--settings" && hasValue) c.SettingsFile = args[++i];
+            else if (a == "--vulkan" || a == "--opengl") {}   // the renderer (Application, Gfx::ChooseBackend)
             else LOG_WARN("Unknown argument '{}'", a);
         }
         // %APPDATA%/<title> (the title without characters Windows refuses in names): saves, settings, crash reports
@@ -476,7 +479,7 @@ public:
             if (const char* f = std::getenv("MDB_FLICKER"); f && *f) m_Flicker = std::make_unique<Engine::FlickerMeter>(f);
         }
         if (m_Flicker) { m_Flicker->Frame(m_Renderer->GetOutput(), w, h); if (m_Flicker->Done()) { m_Flicker.reset(); Close(); } }
-        glViewport(0, 0, (int)w, (int)h);
+        Engine::Gfx::Viewport(0, 0, (int)w, (int)h);
     }
 
     void OnImGui() override {

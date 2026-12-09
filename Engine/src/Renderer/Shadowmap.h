@@ -69,6 +69,7 @@ namespace Engine {
         void RestoreStatic(uint32_t cascade) const;
         void BindTexture(uint32_t slot) const;
         uint32_t GetSize() const { return m_Size; }
+        uint32_t Texture() const { return m_Tex; }
 
     private:
         uint32_t m_FBO = 0, m_Tex = 0, m_Size = 0;

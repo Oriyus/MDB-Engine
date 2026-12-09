@@ -1,5 +1,6 @@
 #include "Core/Window.h"
 #include "Core/Log.h"
+#include "RHI/Gfx.h"
 #include "Core/CrashHandler.h"
 #include "Core/Input.h"
 
@@ -158,27 +159,50 @@ namespace Engine {
         // (the WebGL version comes from the link flags: -sMIN/MAX_WEBGL_VERSION=2)
         glfwWindowHint(GLFW_CLIENT_API, GLFW_OPENGL_ES_API);
         glfwWindowHint(GLFW_SCALE_FRAMEBUFFER, GLFW_TRUE);
-#else
-        glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
-        glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 5);
-        glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
-        if (GlDebugWanted()) glfwWindowHint(GLFW_OPENGL_DEBUG_CONTEXT, GLFW_TRUE);
 #endif
         glfwWindowHint(GLFW_VISIBLE, props.StartHidden ? GLFW_FALSE : GLFW_TRUE);
 
-        m_Window = glfwCreateWindow((int)props.Width, (int)props.Height,
+        // Vulkan (RHI/Vulkan): a window without a GL context, the device started on it; OpenGL if that fails
+        if (Gfx::IsVulkan()) {
+            glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
+            m_Window = glfwCreateWindow((int)props.Width, (int)props.Height, props.Title.c_str(), nullptr, nullptr);
+            std::string error;
+            if (m_Window && Gfx::InitVulkan(m_Window, props.VSync, error)) {
+                Gfx::InstallGLStubs();   // code not ported to the RHI yet calls GL: harmless now
+                ENGINE_INFO("Renderer: Vulkan ({})", Gfx::DeviceName());
+                CrashHandler::SetContext("GPU", Gfx::DeviceName() + ", Vulkan");
+            }
+            else {
+                ENGINE_WARN("Vulkan didn't start ({}): OpenGL instead", error);
+                if (m_Window) glfwDestroyWindow(m_Window);
+                m_Window = nullptr;
+                Gfx::SetBackend(Gfx::Backend::OpenGL);
+                glfwDefaultWindowHints();
+                glfwWindowHint(GLFW_VISIBLE, props.StartHidden ? GLFW_FALSE : GLFW_TRUE);
+            }
+        }
+#ifndef __EMSCRIPTEN__
+        if (Gfx::IsGL()) {
+            glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
+            glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 5);
+            glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
+            if (GlDebugWanted()) glfwWindowHint(GLFW_OPENGL_DEBUG_CONTEXT, GLFW_TRUE);
+        }
+#endif
+        if (!m_Window) m_Window = glfwCreateWindow((int)props.Width, (int)props.Height,
             props.Title.c_str(), nullptr, nullptr);
         if (!m_Window) {
             ENGINE_ERROR("Failed to create GLFW window (does your GPU support OpenGL 4.5?)");
             std::abort();
         }
 
-        glfwMakeContextCurrent(m_Window);
+        if (Gfx::IsGL()) glfwMakeContextCurrent(m_Window);
 #ifdef __EMSCRIPTEN__
         // The canvas fills the browser window and follows its size (Game/web/shell.html styles it full window)
         emscripten_glfw_make_canvas_resizable(m_Window, "window", nullptr);
 #endif
 
+        if (Gfx::IsGL()) {
         if (!gladLoadGLLoader((GLADloadproc)glfwGetProcAddress)) {
             ENGINE_ERROR("Failed to initialize glad");
             std::abort();
@@ -196,6 +220,7 @@ namespace Engine {
         }
 #endif
         CrashHandler::SetContext("GPU", std::string((const char*)glGetString(GL_RENDERER)) + ", OpenGL " + (const char*)glGetString(GL_VERSION));
+        }
 
         // Lets callbacks find our Window object
         glfwSetWindowUserPointer(m_Window, this);
@@ -204,7 +229,7 @@ namespace Engine {
             auto* self = static_cast<Window*>(glfwGetWindowUserPointer(w));
             self->m_Data.Width = (uint32_t)width;
             self->m_Data.Height = (uint32_t)height;
-            glViewport(0, 0, width, height);
+            if (Gfx::IsGL()) glViewport(0, 0, width, height);
             });
 
         // Typing for text fields (Input::TextEvents). Installed before ImGui's backend, which calls these too.
@@ -219,9 +244,8 @@ namespace Engine {
         g_PrevProc = (WNDPROC)SetWindowLongPtrW(glfwGetWin32Window(m_Window), GWLP_WNDPROC, (LONG_PTR)&ImeProc);
 #endif
 
-        glEnable(GL_DEPTH_TEST);
-        glEnable(GL_CULL_FACE);
-        glCullFace(GL_BACK);
+        Gfx::SetDepthTest(true);
+        Gfx::SetCull(Gfx::Cull::Back);
         SetVSync(props.VSync);
 
         // The framebuffer can differ from the requested size (display scaling): use the real one
@@ -229,7 +253,7 @@ namespace Engine {
         glfwGetFramebufferSize(m_Window, &fbw, &fbh);
         m_Data.Width = (uint32_t)fbw;
         m_Data.Height = (uint32_t)fbh;
-        glViewport(0, 0, fbw, fbh);
+        Gfx::Viewport(0, 0, fbw, fbh);
 
         // Always created windowed, then switched: that way there is a windowed size to return to
         m_Data.Fullscreen = false;
@@ -287,6 +311,7 @@ namespace Engine {
     }
 
     Window::~Window() {
+        Gfx::Shutdown();
         glfwDestroyWindow(m_Window);
         glfwTerminate();
     }
@@ -296,7 +321,7 @@ namespace Engine {
         PlaceIme(m_Window);
 #endif
 #ifndef __EMSCRIPTEN__
-        glfwSwapBuffers(m_Window);         // (a browser shows the canvas when the frame callback returns)
+        if (Gfx::IsGL()) glfwSwapBuffers(m_Window);   // (Vulkan presents in Gfx::EndFrame; a browser shows the canvas when the frame callback returns)
 #endif
         glfwPollEvents();
     }
@@ -312,7 +337,8 @@ namespace Engine {
     }
 
     void Window::SetVSync(bool enabled) {
-        glfwSwapInterval(enabled ? 1 : 0);
+        if (Gfx::IsVulkan()) Gfx::SetVSync(enabled);
+        else glfwSwapInterval(enabled ? 1 : 0);
         m_Data.VSync = enabled;
     }
 

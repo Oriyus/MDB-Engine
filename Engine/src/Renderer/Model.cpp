@@ -1,4 +1,5 @@
 #include "Renderer/Model.h"
+#include "RHI/Gfx.h"
 #include "Core/Log.h"
 #include "Runtime/AssetPrefetch.h"
 #include "Renderer/MeshSimplify.h"
@@ -1224,10 +1225,8 @@ namespace Engine {
         }
 #ifndef __EMSCRIPTEN__
         if (!all.empty()) {
-            GLuint buffer = 0;
-            glCreateBuffers(1, &buffer);
-            glNamedBufferStorage(buffer, all.size() * sizeof(glm::vec4), all.data(), 0);
-            m_MorphBuffer = std::shared_ptr<uint32_t>(new uint32_t(buffer), [](uint32_t* b) { glDeleteBuffers(1, b); delete b; });
+            const uint32_t buffer = Gfx::CreateBuffer(all.size() * sizeof(glm::vec4), all.data(), Gfx::BufferStorage);
+            m_MorphBuffer = std::shared_ptr<uint32_t>(new uint32_t(buffer), [](uint32_t* b) { Gfx::DeleteBuffer(*b); delete b; });
         }
 #endif
         ENGINE_INFO("Model has {} blend shape(s) ({} KB of deltas)", m_MorphNames.size(), all.size() * sizeof(glm::vec4) / 1024);

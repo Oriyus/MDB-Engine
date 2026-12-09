@@ -8,6 +8,7 @@
 #include "Core/SplashScreen.h"
 #include "Renderer/RenderStats.h"
 #include "Renderer/Texture.h"
+#include "RHI/Gfx.h"
 #include <glad/glad.h>
 #include <GLFW/glfw3.h>
 #ifdef __EMSCRIPTEN__
@@ -23,6 +24,13 @@ namespace Engine {
         s_Instance = this;
 
         WindowProps wp = props;
+        {   // the renderer: Vulkan when asked for and allowed (RHI/Gfx.h), else OpenGL
+            std::vector<char*> argv;
+            for (auto& a : s_Args) argv.push_back(const_cast<char*>(a.c_str()));
+            const Gfx::Backend wanted = Gfx::ChooseBackend((int)argv.size(), argv.data());
+            if (wanted == Gfx::Backend::Vulkan && !props.AllowVulkan) ENGINE_WARN("Vulkan was asked for, but this app draws with OpenGL only so far");
+            Gfx::SetBackend(props.AllowVulkan ? wanted : Gfx::Backend::OpenGL);
+        }
         if (props.Splash) {
             // The splash first, so something shows at once; the main window waits, hidden, until the first frame
             Splash::Show(props.SplashTitle.empty() ? props.Title : props.SplashTitle, props.SplashSubtitle);
@@ -80,13 +88,15 @@ namespace Engine {
 
     bool Application::ModalFrame(const std::function<void()>& ui) {
         if (m_Window->ShouldClose()) return false;
-        glBindFramebuffer(GL_FRAMEBUFFER, 0);
-        glViewport(0, 0, (int)m_Window->GetWidth(), (int)m_Window->GetHeight());
-        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        Gfx::BeginFrame();
+        Gfx::BindFramebuffer(0);
+        Gfx::Viewport(0, 0, (int)m_Window->GetWidth(), (int)m_Window->GetHeight());
+        ClearWindow();
         Input::BeginTextFrame();
         m_ImGui->Begin();
         ui();
         m_ImGui->End();
+        Gfx::EndFrame();
         m_Window->OnUpdate();
         CrashHandler::Heartbeat();       // a paused script debugger is not a hang
         if (!m_Window->IsVisible()) { m_Window->Show(); Splash::Close(); }   // a pause in the very first frame
@@ -113,7 +123,8 @@ namespace Engine {
         }
 
         RenderStats::Reset();
-        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        Gfx::BeginFrame();             // (Vulkan: the window's image, this frame's command buffer)
+        ClearWindow();
 
         Input::PollGamepads();         // one gamepad snapshot per frame for the app and its scripts
         Rumble::Update(dt);            // effects count down, the active pad's motors follow
@@ -128,7 +139,7 @@ namespace Engine {
             { PROFILE_SCOPE("Draw"); m_ImGui->End(); }
         }
 
-        { PROFILE_SCOPE("Swap"); m_Window->OnUpdate(); }
+        { PROFILE_SCOPE("Swap"); Gfx::EndFrame(); m_Window->OnUpdate(); }
         Texture2D::EndFrame();
         if (!m_Window->IsVisible()) {   // the first frame is drawn: now the window can appear, and the splash go
             Splash::Report(1.0f, "Ready");
@@ -146,3 +157,12 @@ namespace Engine {
     }
 
 } // namespace Engine
+namespace Engine {
+    // The window cleared (OpenGL: colour and depth of the default framebuffer; Vulkan: its image)
+    void Application::ClearWindow() {
+        if (Gfx::IsGL()) { glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT); return; }
+        Gfx::BindFramebuffer(0);
+        Gfx::Viewport(0, 0, (int)m_Window->GetWidth(), (int)m_Window->GetHeight());
+        Gfx::ClearColor(0, glm::vec4(0.02f, 0.02f, 0.03f, 1.0f));
+    }
+}
