@@ -190,6 +190,7 @@ namespace Engine {
         uint32_t LightmapTexture = 0;       // the scene's lightmap pages when a drawn part uses them (unit 37; Renderer/Lightmap)
         int LightmapMaskLayer = 0;          // its first shadowmask layer (lamps; 0 = none)
         bool LightmapSunMask = false;       // the sun's shadowmask is in the pages' alpha
+        int LightmapDirLayer = 0;           // its first layer of light directions (0 = none: lit evenly)
         uint32_t Lightmapped = 0;           // parts drawn with a lightmap this build
         bool AreaLights = false;            // a tube or rect light this frame: SceneRenderer draws with the lit variant that has them
         uint32_t ShadowSkipped = 0;         // (caster, shadow view) pairs skipped: outside that light's view

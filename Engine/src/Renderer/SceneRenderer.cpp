@@ -605,12 +605,14 @@ namespace Engine {
             if (ParallaxVariant) d += "#define MDB_PARALLAX 1\n";
             if (CausticsVariant) d += "#define MDB_CAUSTICS 1\n";
             if (WebProbes) d += "#define MDB_WEB_PROBES 1\n";
+            if (WebLightmaps) d += "#define MDB_WEB_LIGHTMAPS 1\n";
             Lit->SetInjection(Shader::Injection{ d, "", "", "" });
             LitArea->SetInjection(Shader::Injection{ "#define MDB_AREA_LIGHTS 1\n" + d, "", "", "" });
             Lit->Reload();
             LitArea->Reload();
         }                 // Lit / LitArea are compiled with MDB_SSR (screen-space reflections on)
         bool WebProbes = false;                  // the web build: Lit / LitArea are lit.frag's MDB_WEB_PROBES variant (the level has probes)
+        bool WebLightmaps = false;               // the web build: lit.frag's MDB_WEB_LIGHTMAPS variant (lightmaps loaded; wins over probes)
         std::unique_ptr<ShadowAtlas> Atlas;
         std::unique_ptr<DirectionalShadowMap> SunShadow;
         ShadowContext Shadows;
@@ -890,10 +892,14 @@ namespace Engine {
 #ifdef __EMSCRIPTEN__
         {   // WebGL2: probes need the lit shaders' MDB_WEB_PROBES variant (no texture unit to spare otherwise): switch while the
             // level has probes (a recompile, about a second in a browser)
+            // Lightmaps take the same texture unit (the grass shade's): a level with both gets the lightmaps, not the probes
             auto pv = scene.Registry().view<ReflectionProbeComponent>();
-            const bool want = pv.begin() != pv.end();
-            if (want != I.WebProbes) {
+            const bool lightmaps = scene.Lightmaps && scene.Lightmap.Enabled && scene.Lightmaps->PageCount > 0;
+            const bool want = pv.begin() != pv.end() && !lightmaps;
+            if (want != I.WebProbes || lightmaps != I.WebLightmaps) {
                 I.WebProbes = want;
+                I.WebLightmaps = lightmaps;
+                ENGINE_INFO("Web lit shaders: probes {}, lightmaps {}", want, lightmaps);
                 I.ApplyLitInjections();
             }
         }

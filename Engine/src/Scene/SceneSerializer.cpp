@@ -225,6 +225,7 @@ namespace Engine {
             if (l.Bounces != d.Bounces) j["bounces"] = l.Bounces;
             if (l.PageSize != d.PageSize) j["pageSize"] = l.PageSize;
             if (l.Shadowmask != d.Shadowmask) j["shadowmask"] = l.Shadowmask;
+            if (l.Directional != d.Directional) j["directional"] = l.Directional;
         }
         if (const auto& n = sc.NavMesh; !(n == NavMeshSettings{})) {
             const NavMeshSettings d;
@@ -335,6 +336,7 @@ namespace Engine {
                 lightmaps.Bounces = std::clamp(it->value("bounces", lightmaps.Bounces), 0, 8);
                 lightmaps.PageSize = std::clamp(it->value("pageSize", lightmaps.PageSize), 128, 4096);
                 lightmaps.Shadowmask = it->value("shadowmask", true);
+                lightmaps.Directional = it->value("directional", true);
             }
             if (auto it = root.find("navMesh"); it != root.end() && it->is_object()) {
                 const json& j = *it;

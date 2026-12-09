@@ -42,7 +42,7 @@ const server = http.createServer((req, res) => {
   const shot = path.join(process.cwd(), name + '_web.png');
   await page.screenshot({ path: shot });
   for (const l of lines)
-    if (/FAIL|\[script\]|rror|WebGL:|GL_INVALID|PAGEERROR|abort/i.test(l) && !/PASS/.test(l)) console.log('  ' + l.slice(0, 260));
+    if (process.env.MDB_WEB_VERBOSE === '1' || (/FAIL|\[script\]|rror|WebGL:|GL_INVALID|PAGEERROR|abort/i.test(l) && !/PASS/.test(l))) console.log('  ' + l.slice(0, 260));   // MDB_WEB_VERBOSE=1: every line
   if (!result) console.log(`${name}: TIMEOUT after ${((Date.now() - t0) / 1000).toFixed(0)} s`);
   else console.log(`${name}: ${result[0].includes('done') ? 'done' : (result[2] === '0' ? 'PASS' : 'FAIL')} ${result[0]}  (${((Date.now() - t0) / 1000).toFixed(1)} s)`);
   await browser.close();

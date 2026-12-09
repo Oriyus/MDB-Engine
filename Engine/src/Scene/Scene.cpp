@@ -1471,10 +1471,6 @@ namespace Engine {
 
     Scene::LightmapUse Scene::LightmapFor(entt::entity e, const MeshRendererComponent& mr) {
         LightmapUse use;
-#ifdef __EMSCRIPTEN__
-        (void)e; (void)mr;
-        return use;                                   // (the web build draws without lightmaps: lit.frag has no samplers left)
-#endif
         if (!Lightmaps || !Lightmap.Enabled || mr.LightmapScale <= 0.0f || !mr.Geometry) return use;
         const auto* id = m_Registry.try_get<IDComponent>(e);
         if (!id) return use;
@@ -2509,11 +2505,10 @@ namespace Engine {
         }
 
         // Baked lighting: the pages go to every lit pass (GPU scene members use them too)
-#ifndef __EMSCRIPTEN__
         if (Lightmaps && Lightmap.Enabled && Lightmaps->PageCount > 0) list.LightmapTexture = Lightmaps->Texture();
         list.LightmapMaskLayer = list.LightmapTexture ? Lightmaps->MaskLayers() : 0;
         list.LightmapSunMask = list.LightmapTexture && Lightmaps->SunMask;
-#endif
+        list.LightmapDirLayer = (list.LightmapTexture && Lightmap.Directional) ? Lightmaps->DirLayer() : 0;
 
         PROFILE_SCOPE("Objects");
         static thread_local std::vector<DrawList::Item> selected;   // highlighted parts (editor outline)
@@ -3207,14 +3202,23 @@ namespace Engine {
             shader.SetVec4("u_WaterBox" + idx, list.Waters[i].Box);
             shader.SetVec4("u_WaterParams" + idx, list.Waters[i].Params);
         }
-        // Baked lighting (unit 37, the lightmap pages; desktop only, not in shader graph programs)
-#ifndef __EMSCRIPTEN__
-        shader.SetInt("u_Lightmaps", 37);
-        shader.SetInt("u_HasLightmaps", list.LightmapTexture ? 1 : 0);
-        shader.SetInt("u_LightmapMaskLayer", list.LightmapMaskLayer);     // the lamps' shadowmask pages (0 = none)
-        shader.SetInt("u_LightmapSunMask", list.LightmapSunMask ? 1 : 0); // the sun's in the pages' alpha
-        if (list.LightmapTexture) glBindTextureUnit(37, list.LightmapTexture);
+        // Baked lighting (the lightmap pages: unit 37; the web build unit 29, read only by lit.frag's MDB_WEB_LIGHTMAPS
+        // variant, which SceneRenderer uses while lightmaps are loaded; not in shader graph programs)
+#ifdef __EMSCRIPTEN__
+        constexpr int kLightmapUnit = 29;
+        const bool setLightmaps = shader.HasUniform("u_Lightmaps");   // (only the variant has them; unset, the sampler would share unit 0 with u_Texture)
+#else
+        constexpr int kLightmapUnit = 37;
+        const bool setLightmaps = true;
 #endif
+        if (setLightmaps) {
+            shader.SetInt("u_Lightmaps", kLightmapUnit);
+            shader.SetInt("u_HasLightmaps", list.LightmapTexture ? 1 : 0);
+            shader.SetInt("u_LightmapMaskLayer", list.LightmapMaskLayer);     // the lamps' shadowmask pages (0 = none)
+            shader.SetInt("u_LightmapSunMask", list.LightmapSunMask ? 1 : 0); // the sun's in the pages' alpha
+            shader.SetInt("u_LightmapDirLayer", list.LightmapDirLayer);       // the light's directions (0 = none)
+            if (list.LightmapTexture) glBindTextureUnit(kLightmapUnit, list.LightmapTexture);
+        }
         // Light probe volumes (unit 35, a 3D atlas; desktop only, not in shader graph programs)
 #ifndef __EMSCRIPTEN__
         shader.SetInt("u_LightVolumes", 35);

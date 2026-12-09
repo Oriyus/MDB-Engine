@@ -4629,6 +4629,7 @@ private:
                     (int)s.Entries.size(), s.PageCount, s.PageSize, s.TexelsPerMetre, s.Samples, s.Bounces, s.Seconds);
                 if (s.SunMask || s.MaskLayers())
                     ImGui::TextDisabled("Shadowmask: %s%d lamp(s)", s.SunMask ? "the sun, " : "", (int)s.MaskLamps.size());
+                if (s.DirLayer()) ImGui::TextDisabled("Directional");
                 static double hashAt = -10.0; static uint64_t hashNow = 0;   // (the hash walks the scene: twice a second)
                 if (ImGui::GetTime() - hashAt > 0.5) { hashAt = ImGui::GetTime(); hashNow = ReflectionProbes::WorldHash(m_Scene, &m_Renderer->GetEnvironment()); }
                 if (s.WorldHash != hashNow)
@@ -4646,6 +4647,9 @@ private:
             ImGui::SetItemTooltip("Also bake how much of the sun (and of lamps with Baked shadows) each texel sees: lightmapped\n"
                                   "surfaces keep their shadows past the sun's shadow distance, with shadows turned off, and\n"
                                   "from those lamps when they have no shadow maps.");
+            ImGui::Checkbox("Directional##lm", &l.Directional);
+            ImGui::SetItemTooltip("Also bake the direction the light mostly comes from, so normal maps shade the baked light\n"
+                                  "(off: it lights them evenly from every side). Unticking it also stops using a bake's directions.");
             if (b.Running) {
                 ImGui::ProgressBar(b.Progress, ImVec2(-80.0f, 0.0f));
                 ImGui::SameLine();

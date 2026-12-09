@@ -2269,7 +2269,7 @@ namespace Engine {
                 Scene& s = *ActiveScene;
                 std::string file;
                 if (opts) {
-                    static const std::set<std::string> known = { "file", "texels_per_metre", "samples", "bounces", "page_size", "shadowmask" };
+                    static const std::set<std::string> known = { "file", "texels_per_metre", "samples", "bounces", "page_size", "shadowmask", "directional" };
                     for (auto& [k, v] : *opts)
                         if (!k.is<std::string>() || !known.count(k.as<std::string>()))
                             throw std::runtime_error("lightmaps.bake: unknown key '" + (k.is<std::string>() ? k.as<std::string>() : std::string("?")) + "'");
@@ -2279,6 +2279,7 @@ namespace Engine {
                     s.Lightmap.Bounces = std::clamp(opts->get<sol::optional<int>>("bounces").value_or(s.Lightmap.Bounces), 0, 8);
                     s.Lightmap.PageSize = std::clamp(opts->get<sol::optional<int>>("page_size").value_or(s.Lightmap.PageSize), 128, 4096);
                     s.Lightmap.Shadowmask = opts->get<sol::optional<bool>>("shadowmask").value_or(s.Lightmap.Shadowmask);
+                    s.Lightmap.Directional = opts->get<sol::optional<bool>>("directional").value_or(s.Lightmap.Directional);
                 }
                 if (file.empty()) {
                     std::string level = Host ? Host->CurrentLevel() : std::string();
@@ -2298,6 +2299,12 @@ namespace Engine {
                 if (on) ActiveScene->Lightmap.Enabled = *on;
                 return ActiveScene->Lightmap.Enabled;
             });
+            // Use the bake's light directions on normal maps (and bake them next time); returns the setting
+            lm.set_function("directional", [this](sol::optional<bool> on) {
+                if (!ActiveScene) return false;
+                if (on) ActiveScene->Lightmap.Directional = *on;
+                return ActiveScene->Lightmap.Directional;
+            });
             lm.set_function("load", [this](const std::string& file) { if (ActiveScene) ActiveScene->Lightmap.File = file; });
             lm.set_function("info", [this](sol::this_state ts) {
                 sol::state_view L(ts);
@@ -2311,6 +2318,7 @@ namespace Engine {
                 t["bounces"] = s.Lightmap.Bounces;
                 t["page_size"] = s.Lightmap.PageSize;
                 t["shadowmask"] = s.Lightmap.Shadowmask;
+                t["directional"] = s.Lightmap.Directional;
                 t["loaded"] = (bool)s.Lightmaps;
                 t["error"] = s.LightmapError;
                 t["bake_error"] = s.LightmapBake.Error;
@@ -2324,6 +2332,7 @@ namespace Engine {
                     t["baked_texels_per_metre"] = s.Lightmaps->TexelsPerMetre;
                     t["sun_mask"] = s.Lightmaps->SunMask;
                     t["mask_lights"] = (int)s.Lightmaps->MaskLamps.size();
+                    t["directions"] = s.Lightmaps->DirLayer() > 0;
                 }
                 return t;
             });

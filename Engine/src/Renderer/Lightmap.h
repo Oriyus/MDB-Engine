@@ -15,6 +15,7 @@
 //   share of the sun the texel sees, 1 without a sun mask)
 //   (version 2) uint32 sun mask, uint32 n, n x (uint64 lamp ID, int32 channel 1..3), uint32 has mask pages, [page count x size x size x RGBA8: rgb
 //   = how much of each mask lamp the texel sees]
+//   (version 3) uint32 has direction pages, [page count x size x size x RGBA8: the light's mean direction x 0.5 + 0.5]
 //   (strings: uint32 length + bytes)
 //
 // At run time (both platforms) Scene::Lightmaps holds the file; BuildDrawList draws a part that has an entry with a
@@ -79,7 +80,7 @@ namespace Engine {
     };
 
     struct LightmapSet {
-        static constexpr uint32_t kVersion = 2;     // 2: the shadowmask (1 still loads, without one)
+        static constexpr uint32_t kVersion = 3;     // 2: the shadowmask, 3: directions (older ones still load)
         int PageSize = 1024, PageCount = 0;
         std::vector<uint16_t> Pages;         // PageCount x PageSize^2 x RGBA half
         std::vector<LightmapUnwrap> Unwraps;
@@ -95,6 +96,10 @@ namespace Engine {
         bool SunMask = false;
         std::vector<std::pair<uint64_t, int>> MaskLamps;
         std::vector<uint8_t> MaskPages;
+        // Directional (version 3): per texel the mean direction the light arrives from, weighted by brightness (rgb = d x 0.5 +
+        // 0.5; its length = how one-sided: 0 all round .. 1 one way), RGBA8 like MaskPages, layers after them. lit.frag shades
+        // normal-mapped surfaces by how they face it (Renderer/Lightmap.h: DirLayer).
+        std::vector<uint8_t> DirPages;
 
         ~LightmapSet();
         bool Save(const std::string& path, std::string* error = nullptr) const;
@@ -110,6 +115,7 @@ namespace Engine {
         glm::vec4 Mask(int page, int x, int y) const;   // sun, lamp 1..3 visibility 0..1 (1 where nothing was baked)
         int MaskChannel(uint64_t lightId) const;          // 1..3: the lamp's channel in the mask pages, 0 = none
         int MaskLayers() const { return MaskPages.empty() ? 0 : PageCount; }   // the first mask layer (0 = none)
+        int DirLayer() const { return DirPages.empty() ? 0 : PageCount * (MaskPages.empty() ? 1 : 2); }   // the first direction layer (0 = none)
 
     private:
         uint32_t m_Texture = 0;

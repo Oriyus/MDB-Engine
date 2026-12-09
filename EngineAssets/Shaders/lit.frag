@@ -626,12 +626,30 @@ void ProbeLighting(vec3 P, vec3 N, vec3 R, float rough, float ambient, inout vec
 // diffuse light (and what the reflection probes gave) inside the box, fading out over the blend distance; the most
 // specific (smallest) volumes come first, each taking its share of what the earlier left. Bakes hold the ambient
 // intensity like probe captures (divided out here). Desktop only, not in shader graph programs (samplers).
-#if !defined(MDB_WEB) && !defined(MDB_GRAPH)
-// Baked lighting (Renderer/Lightmap): the pages, RGBA16F, rgb = the mean radiance arriving (ambient intensity included)
-uniform sampler2DArray u_Lightmaps;      // unit 37
+// Baked lighting (Renderer/Lightmap): the pages, RGBA16F, rgb = the mean radiance arriving (ambient intensity included).
+// Desktop, and the web build's MDB_WEB_LIGHTMAPS variant (it gives up the grass shade's texture); not in shader graphs.
+#if (!defined(MDB_WEB) || defined(MDB_WEB_LIGHTMAPS)) && !defined(MDB_GRAPH)
+#define MDB_LIGHTMAPS 1
+uniform highp sampler2DArray u_Lightmaps;   // unit 37 (the web build: 29)
 uniform int u_HasLightmaps;
 uniform int u_LightmapMaskLayer;  // the lamps' shadowmask pages start at this layer (0 = none)
 uniform int u_LightmapSunMask;    // the sun's shadowmask is in the pages' alpha
+uniform int u_LightmapDirLayer;   // the light's mean directions start at this layer (0 = none)
+// The baked light on a surface whose normal is N (vertex normal Nv, which the bake used): with directions, it follows
+// how N faces where the light mostly comes from (d, length = how one-sided): (1 - |d| + N.d) / (1 - |d| + Nv.d), so light
+// from all round stays even and light from one side shades like a lamp
+vec3 LightmapLight(vec3 N, vec3 Nv) {
+    vec3 page = vec3(v_Lightmap.xy, v_Lightmap.z - 1.0);
+    vec3 light = texture(u_Lightmaps, page).rgb;
+    if (u_LightmapDirLayer > 0) {
+        vec3 d = texture(u_Lightmaps, page + vec3(0.0, 0.0, float(u_LightmapDirLayer))).rgb * 2.0 - 1.0;
+        float flat0 = 1.0 - min(length(d), 1.0);
+        light *= clamp((flat0 + max(dot(N, d), 0.0)) / max(flat0 + max(dot(Nv, d), 0.0), 0.05), 0.0, 3.0);
+    }
+    return light;
+}
+#endif
+#if !defined(MDB_WEB) && !defined(MDB_GRAPH)
 uniform sampler3D u_LightVolumes;        // unit 35
 uniform int  u_VolumeCount;
 uniform mat4 u_VolumeInv[4];
@@ -777,8 +795,8 @@ struct GrassShadeField {
     vec4 Params;        // strength, fade start, fade end (metres from the camera), height band (metres)
     vec4 Range;         // lowest and highest ground height in the field's space, cell data offset, 0
 };
-#if defined(MDB_WEB) && defined(MDB_WEB_PROBES)
-// (the probe variant on the web: no texture left for the grass shade)
+#if defined(MDB_WEB) && (defined(MDB_WEB_PROBES) || defined(MDB_WEB_LIGHTMAPS))
+// (the probe and lightmap variants on the web: no texture left for the grass shade)
 uint ShadeFieldCount() { return 0u; }
 GrassShadeField ShadeField(uint i) { GrassShadeField f; f.InvWorld = mat4(1.0); f.Area = vec4(1.0); f.Params = vec4(0.0); f.Range = vec4(0.0); return f; }
 uint ShadeCellWord(uint i) { return 0u; }
@@ -840,7 +858,7 @@ float GroundGrassShade(vec3 p, vec3 Ng) {
 // channels 1..3. 1 where nothing was baked (not lightmapped, no mask)
 vec4 LightmapMask() {
     vec4 m = vec4(1.0);
-#if !defined(MDB_WEB) && !defined(MDB_GRAPH)
+#ifdef MDB_LIGHTMAPS
     if (u_HasLightmaps == 1 && v_Lightmap.z > 0.5) {
         if (u_LightmapSunMask == 1) m.x = texture(u_Lightmaps, vec3(v_Lightmap.xy, v_Lightmap.z - 1.0)).a;
         if (u_LightmapMaskLayer > 0) m.yzw = texture(u_Lightmaps, vec3(v_Lightmap.xy, v_Lightmap.z - 1.0 + float(u_LightmapMaskLayer))).rgb;
@@ -1097,9 +1115,11 @@ void main() {
 #endif
 #if !defined(MDB_WEB) && !defined(MDB_GRAPH)
     VolumeLighting(v_WorldPos, N, u_Ambient, diffuseLight);
+#endif
+#ifdef MDB_LIGHTMAPS
     // A lightmapped surface: the baked light replaces the sky's, the probes' and the volumes' diffuse light
     if (u_HasLightmaps == 1 && v_Lightmap.z > 0.5)
-        diffuseLight = texture(u_Lightmaps, vec3(v_Lightmap.xy, v_Lightmap.z - 1.0)).rgb / max(u_Ambient, 1e-3);
+        diffuseLight = LightmapLight(N, Ng) / max(u_Ambient, 1e-3);
 #endif
     vec3 ambientSpec = specularLight * u_Ambient;
 #if defined(MDB_SSR) && !defined(MDB_WEB) && !defined(MDB_GRAPH)

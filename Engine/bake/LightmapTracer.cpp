@@ -345,9 +345,10 @@ namespace Engine::Bake {
 
     void TraceTexels(const World& world, const std::vector<Texel>& texels, const Options& opt,
                      std::vector<glm::vec3>& out, std::vector<uint8_t>& valid,
-                     std::atomic<size_t>* done, const std::atomic<bool>* cancel, std::vector<glm::vec4>* mask) {
+                     std::atomic<size_t>* done, const std::atomic<bool>* cancel, std::vector<glm::vec4>* mask, std::vector<glm::vec3>* dirs) {
         out.assign(texels.size(), glm::vec3(0.0f));
         if (mask) mask->assign(texels.size(), glm::vec4(1.0f));
+        if (dirs) dirs->assign(texels.size(), glm::vec3(0.0f));
         const bool wantMask = mask && (opt.SunMask || !opt.MaskLights[0].empty() || !opt.MaskLights[1].empty() || !opt.MaskLights[2].empty());
         int sun = -1;
         for (size_t l = 0; l < world.Data().Lights.size(); l++) if (world.Data().Lights[l].Sun) { sun = (int)l; break; }
@@ -366,21 +367,29 @@ namespace Engine::Bake {
                     Rng rng((uint32_t)i * 9781u + 1u);
                     // Hammersley points turned by a random offset per texel (less noise than plain random)
                     const float r1 = rng.Next(), r2 = rng.Next();
-                    glm::vec3 sum(0.0f);
+                    glm::vec3 sum(0.0f), dsum(0.0f);
+                    float lsum = 0.0f;
                     int backs = 0;
                     const glm::vec3 o = tx.Pos + tx.Normal * 0.003f;
                     for (int s = 0; s < samples; s++) {
                         float u1 = (s + 0.5f) / samples + r1, u2 = RadicalInverse((uint32_t)s) + r2;
                         u1 -= std::floor(u1); u2 -= std::floor(u2);
                         bool back;
-                        const glm::vec3 L = Radiance(world, o, CosineDir(tx.Normal, u1, u2), std::max(opt.Bounces, 0), rng, back);
-                        if (back) backs++; else sum += L;
+                        const glm::vec3 dir = CosineDir(tx.Normal, u1, u2);
+                        const glm::vec3 L = Radiance(world, o, dir, std::max(opt.Bounces, 0), rng, back);
+                        if (back) backs++;
+                        else {
+                            sum += L;
+                            const float lum = 0.2126f * L.x + 0.7152f * L.y + 0.0722f * L.z;
+                            dsum += dir * lum; lsum += lum;          // where the light comes from, weighted by brightness
+                        }
                     }
                     const int good = samples - backs;
                     // Inside geometry: a quarter of the rays or more hit back faces (a texel under a wall's foot)
                     valid[i] = backs * 4 < samples ? 1 : 0;
                     out[i] = good > 0 ? sum / (float)good : glm::vec3(0.0f);
                     if (wantMask) (*mask)[i] = MaskAt(world, tx, opt, sun, rng);
+                    if (dirs && lsum > 0.0f) (*dirs)[i] = dsum / lsum;     // length 0 (light from all round) .. 1 (one way)
                 }
                 if (done) done->fetch_add(last - first);
             }

@@ -133,6 +133,8 @@ namespace Engine {
             for (const auto& [id, ch] : MaskLamps) { Put(f, id); Put(f, (int32_t)ch); }
             Put(f, (uint32_t)(MaskPages.empty() ? 0 : 1));
             f.write(reinterpret_cast<const char*>(MaskPages.data()), (std::streamsize)MaskPages.size());
+            Put(f, (uint32_t)(DirPages.empty() ? 0 : 1));
+            f.write(reinterpret_cast<const char*>(DirPages.data()), (std::streamsize)DirPages.size());
             if (!f) { if (error) *error = "write failed: " + path; return false; }
         }
         std::remove(path.c_str());
@@ -196,17 +198,35 @@ namespace Engine {
                 if (!f.read(reinterpret_cast<char*>(s->MaskPages.data()), (std::streamsize)s->MaskPages.size())) return fail("lightmap file cut short: " + path);
             }
         }
+        if (version >= 3) {          // directions
+            uint32_t hasDir = 0;
+            if (!Get(f, hasDir)) return fail("lightmap file cut short: " + path);
+            if (hasDir) {
+                s->DirPages.resize((size_t)pages * size * size * 4);
+                if (!f.read(reinterpret_cast<char*>(s->DirPages.data()), (std::streamsize)s->DirPages.size())) return fail("lightmap file cut short: " + path);
+            }
+        }
         return s;
     }
 
     uint32_t LightmapSet::Texture() {
         if (m_Texture || PageCount <= 0) return m_Texture;
         glCreateTextures(GL_TEXTURE_2D_ARRAY, 1, &m_Texture);
-        const int layers = PageCount * (MaskPages.empty() ? 1 : 2);     // mask pages after the light pages
+        // layers: the light pages, then the mask pages, then the direction pages (when there are any)
+        const int layers = PageCount * (1 + (MaskPages.empty() ? 0 : 1) + (DirPages.empty() ? 0 : 1));
         glTextureStorage3D(m_Texture, 1, GL_RGBA16F, PageSize, PageSize, layers);
         glTextureSubImage3D(m_Texture, 0, 0, 0, 0, PageSize, PageSize, PageCount, GL_RGBA, GL_HALF_FLOAT, Pages.data());
-        if (!MaskPages.empty())
-            glTextureSubImage3D(m_Texture, 0, 0, 0, PageCount, PageSize, PageSize, PageCount, GL_RGBA, GL_UNSIGNED_BYTE, MaskPages.data());
+        // RGBA8 pages go up as half floats: WebGL2 takes only half floats or floats into an RGBA16F texture
+        auto upload = [&](const std::vector<uint8_t>& bytes, int first) {
+            if (bytes.empty()) return;
+            std::vector<uint16_t> half(bytes.size());
+            uint16_t table[256];
+            for (int v = 0; v < 256; v++) table[v] = glm::packHalf1x16(v / 255.0f);
+            for (size_t k = 0; k < bytes.size(); k++) half[k] = table[bytes[k]];
+            glTextureSubImage3D(m_Texture, 0, 0, 0, first, PageSize, PageSize, PageCount, GL_RGBA, GL_HALF_FLOAT, half.data());
+        };
+        upload(MaskPages, MaskLayers());
+        upload(DirPages, DirLayer());
         glTextureParameteri(m_Texture, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
         glTextureParameteri(m_Texture, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
         glTextureParameteri(m_Texture, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);

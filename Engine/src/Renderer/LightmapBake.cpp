@@ -430,6 +430,7 @@ namespace Engine {
         set->Bounces = job.Options.Bounces;
         set->SunMask = job.Options.SunMask;
         set->MaskLamps = maskLamps;
+        job.Options.Directional = settings.Directional;
         set->WorldHash = ReflectionProbes::WorldHash(scene, env);
         job.Set = set;
         m_Stats.Receivers = (int)receivers.size();
@@ -446,12 +447,17 @@ namespace Engine {
             std::vector<glm::vec3> light;
             std::vector<uint8_t> valid;
             std::vector<glm::vec4> mask;
-            Bake::TraceTexels(*j.World, j.Texels, j.Options, light, valid, &m_Done, &m_Cancel, &mask);
+            std::vector<glm::vec3> dirs;
+            Bake::TraceTexels(*j.World, j.Texels, j.Options, light, valid, &m_Done, &m_Cancel, &mask, j.Options.Directional ? &dirs : nullptr);
+            const bool directional = !dirs.empty();
             const bool sunMask = j.Set->SunMask, lampMask = !j.Set->MaskLamps.empty();
             if (!m_Cancel) {
                 const int size = j.Set->PageSize;
                 j.Set->Pages.assign((size_t)j.Set->PageCount * size * size * 4, glm::packHalf1x16(0.0f));
                 if (lampMask) j.Set->MaskPages.assign((size_t)j.Set->PageCount * size * size * 4, 255);
+                if (directional) j.Set->DirPages.assign((size_t)j.Set->PageCount * size * size * 4, 128);
+                std::vector<glm::vec3> dir;
+                std::vector<uint8_t> okD;
                 std::vector<glm::vec3> rgb, maskA, maskB;     // (masks: sun, lamp 1, lamp 2 | lamp 3, -, -)
                 std::vector<uint8_t> ok, okA, okB;
                 for (int p = 0; p < j.Set->PageCount; p++) {
@@ -459,18 +465,22 @@ namespace Engine {
                     ok.assign((size_t)size * size, 0);
                     maskA.assign((size_t)size * size, glm::vec3(1.0f));
                     maskB.assign((size_t)size * size, glm::vec3(1.0f));
+                    if (directional) dir.assign((size_t)size * size, glm::vec3(0.0f));
                     for (size_t k = 0; k < j.Texels.size(); k++)
                         if (j.Places[k].z == p && valid[k]) {
                             const size_t at = (size_t)j.Places[k].y * size + j.Places[k].x;
                             rgb[at] = light[k];
                             ok[at] = 1;
                             if (!mask.empty()) { maskA[at] = glm::vec3(mask[k].x, mask[k].y, mask[k].z); maskB[at] = glm::vec3(mask[k].w, 0.0f, 0.0f); }
+                            if (directional) dir[at] = dirs[k];
                         }
                     okA = ok; okB = ok;
+                    if (directional) okD = ok;
                     Bake::Smooth(rgb, ok, size);
                     Bake::Dilate(rgb, ok, size, 4);
                     if (sunMask || lampMask) { Bake::Smooth(maskA, okA, size); Bake::Dilate(maskA, okA, size, 4); }
                     if (lampMask) { Bake::Smooth(maskB, okB, size); Bake::Dilate(maskB, okB, size, 4); }
+                    if (directional) { Bake::Smooth(dir, okD, size); Bake::Dilate(dir, okD, size, 4); }
                     uint16_t* out = &j.Set->Pages[(size_t)p * size * size * 4];
                     for (size_t k = 0; k < (size_t)size * size; k++) {
                         out[k * 4 + 0] = glm::packHalf1x16(rgb[k].x);
@@ -486,6 +496,16 @@ namespace Engine {
                             mo[k * 4 + 1] = byte(maskA[k].z);
                             mo[k * 4 + 2] = byte(maskB[k].x);
                             mo[k * 4 + 3] = 255;
+                        }
+                    }
+                    if (directional) {
+                        uint8_t* d = &j.Set->DirPages[(size_t)p * size * size * 4];
+                        for (size_t k = 0; k < (size_t)size * size; k++) {
+                            glm::vec3 v = dir[k];
+                            const float len = glm::length(v);
+                            if (len > 1.0f) v /= len;
+                            for (int c = 0; c < 3; c++) d[k * 4 + c] = (uint8_t)std::lround(std::clamp(v[c] * 0.5f + 0.5f, 0.0f, 1.0f) * 255.0f);
+                            d[k * 4 + 3] = 255;
                         }
                     }
                 }

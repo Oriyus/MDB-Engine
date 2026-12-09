@@ -1622,6 +1622,10 @@ function lightmaps.cancel() end
 ---@param on? boolean
 function lightmaps.enabled(on) end
 
+--- Use the bake's light directions on normal maps (and bake them next time); returns the setting
+---@param on? boolean
+function lightmaps.directional(on) end
+
 ---@param file string
 function lightmaps.load(file) end
 

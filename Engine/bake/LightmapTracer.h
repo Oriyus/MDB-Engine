@@ -66,6 +66,7 @@ namespace Engine::Bake {
         // sharing a channel don't reach the same places, so a texel takes the one whose range holds it) each texel sees, from
         // MaskSamples shadow rays (soft by the sun's angle / the lamp's radius). 1 where nothing is asked.
         bool SunMask = false;
+        bool Directional = false;    // also the light's mean direction per texel (TraceTexels' dirs)
         std::vector<int> MaskLights[3];
         int MaskSamples = 32;
     };
@@ -95,7 +96,8 @@ namespace Engine::Bake {
     void TraceTexels(const World& world, const std::vector<Texel>& texels, const Options& opt,
                      std::vector<glm::vec3>& out, std::vector<uint8_t>& valid,
                      std::atomic<size_t>* done = nullptr, const std::atomic<bool>* cancel = nullptr,
-                     std::vector<glm::vec4>* mask = nullptr);   // the shadowmask per texel (Options::SunMask / MaskLights)
+                     std::vector<glm::vec4>* mask = nullptr,    // the shadowmask per texel (Options::SunMask / MaskLights)
+                     std::vector<glm::vec3>* dirs = nullptr);   // the light's mean direction (brightness-weighted; length = how one-sided)
 
     // The UV triangles of one object in its square of a page (texel coordinates), with the world positions / normals at their
     // corners: every texel whose centre is inside (or, for thin triangles, nearest) gets a Texel and its place (x, y).
