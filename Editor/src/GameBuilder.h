@@ -70,6 +70,12 @@ public:
     // images inside shipped .glb files; *missing counts the images that have none
     // The saved reflection probe captures (Library/ProbeCache/<id>.mdbprobe, Renderer/ReflectionProbes) and light probe
     // volume bakes (<id>.mdbvol, Renderer/LightProbeVolumes) of the shipped scenes that have one: paths relative to the project folder
+    // The project.json a build ships: the project's, with a profile's title / scene / "profile" written in and the
+    // "profiles" list left out (project.Profile = the profile, from Project::WithProfile; "" = the file as it is)
+    static std::string ShippedProjectJson(const Engine::Project& project);
+    // The DLC folders (<project>/DLC/<name>/ with a mod.json) the build ships, as (path in the game, absolute file)
+    // pairs: all of them, or the profile's "dlc" list
+    static std::vector<std::pair<std::string, std::string>> DlcFiles(const Engine::Project& project, std::vector<std::string>* names = nullptr);
     static std::vector<std::string> SavedProbes(const Engine::Project& project, const std::vector<std::string>& assets);
     // Generated levels of detail and impostor atlases (Library/MeshCache, Library/ImpostorCache) of the shipped models:
     // project-relative paths of the entries whose file name starts with a shipped model's key (DiskCache::FileKey)

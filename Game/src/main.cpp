@@ -17,6 +17,7 @@
 // Everything else belongs to the game's scripts.
 
 #include "Core/Application.h"
+#include "Core/Mounts.h"
 #include "Core/EntryPoint.h"
 #include "Core/Input.h"
 #include "Core/Rumble.h"
@@ -83,6 +84,8 @@ namespace {
         Engine::OnlineOptions Online;         // project.json "online" (Steam, cloud saves)
         std::string ProjectRoot;              // the project folder (online.steamDll is relative to it)
         std::string OnlineDir;                // the local online backend: %APPDATA%/<title>/Online
+        std::string UserModDir;               // players' mods: %APPDATA%/<title>/Mods (only with project.json "mods")
+        bool Mods = false;
         bool Packaged = false;                // project.json is next to the exe (a built game)
     };
 
@@ -121,6 +124,7 @@ namespace {
         c.Loading = project.Loading;
         c.Online = project.Online;
         c.ProjectRoot = project.Root;
+        c.Mods = project.Mods;
         if (!project.FontRegular.empty()) c.FontRegular = c.AssetDir + project.FontRegular;   // project.json "fonts"
         if (!project.FontBold.empty()) c.FontBold = c.AssetDir + project.FontBold;
         if (!project.FontCjk.empty()) c.FontCjk = c.AssetDir + project.FontCjk;
@@ -156,6 +160,7 @@ namespace {
 #endif
         c.CrashDir = (root / "Crashes").generic_string();
         c.OnlineDir = (root / "Online").generic_string();
+        c.UserModDir = (root / "Mods").generic_string();
         if (c.SaveDir.empty()) {
             c.SaveDir = (root / "Saves").generic_string();
             if (c.SettingsFile.empty()) c.SettingsFile = (root / "settings.json").generic_string();
@@ -242,6 +247,18 @@ public:
                 return;
             }
             Online::SetCloudSaves(m_Cfg.Online.CloudSaves);
+        }
+        // ... DLC and mods (Core/Mounts), before anything is loaded: <game>/DLC/* (a DLC's mod.json may name the Steam
+        // app id the player must own), and with project.json "mods" <game>/Mods/* and the player's %APPDATA%/<title>/Mods/*.
+        // MDB_MOUNT=<folder>[;...] mounts more (tests; relative = to the project).
+        {
+            static auto owned = [](uint32_t app) { return Online::DlcInstalled(app); };
+            Mounts::MountFolders(m_Cfg.ProjectRoot + "DLC", "dlc", +owned);
+            if (m_Cfg.Mods) {
+                Mounts::MountFolders(m_Cfg.ProjectRoot + "Mods", "mod");
+                Mounts::MountFolders(m_Cfg.UserModDir, "mod");
+            }
+            if (const char* v = std::getenv("MDB_MOUNT"); v && *v) Mounts::MountList(v, m_Cfg.ProjectRoot);
         }
         // ... and the language (before any script starts): the player's choice, else the system's if the game has it,
         // else the project's default (Runtime/Localization). MDB_LANGUAGE=<code> overrides (tests, screen captures).
@@ -797,6 +814,17 @@ public:
             b.Color = glm::vec3(0.35f, 0.16f, 0.16f);
             if (m_Menu.Button(muted ? Tr("menu.muted", "Muted") : Tr("menu.on", "On"), b)) { muted = !muted; changed = true; }
             m_Menu.EndRow();
+        }
+        {   // binaural 3D sound for headphones (AudioMix::Hrtf, saved with the volumes)
+            m_Menu.Space(6.0f);
+            UIButtonOptions hb;
+            hb.Fill = true;
+            hb.H = 40.0f;
+            hb.Size = 20.0f;
+            hb.Id = "hrtf";
+            const std::string text = Tr("menu.headphones", "Headphones (3D sound)") + ": " +
+                (mix.Hrtf ? Tr("menu.on", "On") : Tr("menu.off", "Off"));
+            if (m_Menu.Button(text, hb)) { mix.Hrtf = !mix.Hrtf; changed = true; }
         }
         if (changed) audio.SetMix(mix);
     }

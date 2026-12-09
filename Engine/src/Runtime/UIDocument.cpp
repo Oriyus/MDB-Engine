@@ -1,4 +1,5 @@
 #include "Runtime/UIDocument.h"
+#include "Core/Mounts.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -154,7 +155,7 @@ namespace Engine {
                 const std::string p = it->get<std::string>();
                 if (p.empty() || p.find("{=") != std::string::npos) continue;
                 std::error_code ec;
-                if (!std::filesystem::exists(std::filesystem::u8path(assetDir + p), ec))
+                if (!std::filesystem::exists(std::filesystem::u8path(Mounts::File(assetDir, p)), ec))
                     out.push_back(label(n) + ": no image " + p);
             }
         });

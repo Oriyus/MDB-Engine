@@ -1,0 +1,7 @@
+{
+  "items": [
+    { "id": "potion", "name": "Mod Potion", "kind": "consumable", "icon": "Textures/Icons/potion.png", "value": 7,
+      "stackable": true, "maxStack": 20, "consumable": true, "description": "The mod's stronger brew." },
+    { "id": "mod_gem", "name": "Mod Gem", "kind": "treasure", "value": 99, "description": "Only in the test mod." }
+  ]
+}

@@ -1,4 +1,5 @@
 #include "Runtime/Localization.h"
+#include "Core/Mounts.h"
 #include "Core/Log.h"
 
 #include <nlohmann/json.hpp>
@@ -84,6 +85,7 @@ namespace Engine {
 
     void Localization::Load(const std::string& assetDir) {
         m_AssetDir = assetDir;
+        m_MountRevision = Mounts::Revision();
         m_Tables.clear();
         m_Default = "en";
         {
@@ -103,6 +105,26 @@ namespace Engine {
             t.Stamp = StampOf(it->path());
             m_Tables[code] = std::move(t);
         }
+        // DLC / mods: their Localization/<code>.json add keys (and languages), theirs winning
+        {
+            std::vector<Mounts::Mount> mounts = Mounts::List();
+            ec.clear();
+            for (auto mt = mounts.rbegin(); mt != mounts.rend(); ++mt) {   // lowest first, so higher ones overwrite
+                const std::string mdir = mt->Folder + "Localization/";
+                for (auto it = fs::directory_iterator(fs::u8path(mdir), ec); !ec && it != fs::directory_iterator(); it.increment(ec)) {
+                    if (it->path().extension() != ".json") continue;
+                    Table extra;
+                    const auto s = it->path().stem().u8string();
+                    const std::string code(s.begin(), s.end());
+                    if (!ReadTable(mdir + code + ".json", extra)) continue;
+                    Table& into = m_Tables[code];
+                    if (into.Name.empty()) into.Name = extra.Name.empty() ? code : extra.Name;
+                    for (auto& [k, v] : extra.Strings) into.Strings[k] = v;
+                    for (auto& [k, v] : extra.Plurals) into.Plurals[k] = v;
+                }
+                ec.clear();
+            }
+        }
         m_FolderStamp = FolderStamp(dir);
         m_AssetPaths.clear();
         if (!m_Tables.count(m_Language)) m_Language = m_Tables.count(m_Default) || m_Tables.empty() ? m_Default : m_Tables.begin()->first;
@@ -111,7 +133,7 @@ namespace Engine {
 
     void Localization::Refresh() {
         if (m_AssetDir.empty()) return;
-        if (FolderStamp(m_AssetDir + "Localization/") == m_FolderStamp) return;
+        if (FolderStamp(m_AssetDir + "Localization/") == m_FolderStamp && m_MountRevision == Mounts::Revision()) return;
         Load(m_AssetDir);
         ENGINE_INFO("Localization: string tables re-read ({} languages)", m_Tables.size());
     }
@@ -226,13 +248,13 @@ namespace Engine {
 
     std::string Localization::AssetPath(const std::string& path) const {
         if (m_AssetDir.empty() || path.empty()) return path;
-        const std::string cacheKey = m_Language + "|" + path;
+        const std::string cacheKey = m_Language + "|" + std::to_string(Mounts::Revision()) + "|" + path;
         if (auto c = m_AssetPaths.find(cacheKey); c != m_AssetPaths.end()) return c->second;
         std::string out = path;
         for (const std::string* code : { &m_Language, &m_Default }) {
             const std::string candidate = "Localization/" + *code + "/" + path;
             std::error_code ec;
-            if (fs::is_regular_file(fs::u8path(m_AssetDir + candidate), ec)) { out = candidate; break; }
+            if (fs::is_regular_file(fs::u8path(Mounts::File(m_AssetDir, candidate)), ec)) { out = candidate; break; }
         }
         return m_AssetPaths[cacheKey] = out;
     }

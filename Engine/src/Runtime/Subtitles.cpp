@@ -1,4 +1,5 @@
 #include "Runtime/Subtitles.h"
+#include "Core/Mounts.h"
 #include "Runtime/Localization.h"
 #include "Core/SettingsFile.h"
 #include "Core/Log.h"
@@ -96,7 +97,7 @@ namespace Engine {
     // ---- the file
 
     void Subtitles::SetAssetDir(const std::string& assetDir) {
-        m_Path = assetDir + "Data/subtitles.json";
+        m_Path = Mounts::File(assetDir, "Data/subtitles.json");
         m_Exists = false;
         m_Stamp = {};
         Load();

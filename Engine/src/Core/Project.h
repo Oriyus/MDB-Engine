@@ -52,6 +52,17 @@ namespace Engine {
         bool CloudSaves = true, PauseOnOverlay = true, Toasts = true;
     };
 
+    // A packaging profile (project.json "profiles": { "<name>": { ... } }): a variant of the game Build Game can make
+    // (a demo, a store build): its exclude / include patterns added to the project's, its own title / start scene, and
+    // which DLC folders (<project>/DLC/<name>) ship with it (all, none, or a list)
+    struct BuildProfile {
+        std::string Name;
+        std::string Title, Scene;              // "" = the project's
+        std::vector<std::string> Exclude, Include;
+        bool AllDlc = true;                    // "dlc": true (default) / false / [names]
+        std::vector<std::string> Dlc;          // with AllDlc false: these only
+    };
+
     struct Project {
         std::string Root;                      // absolute, '/' separators, ending in '/'
         std::string Title = "MDB Game";
@@ -67,6 +78,15 @@ namespace Engine {
         std::string Language;                  // the default language of the string tables ("" = "en"; Runtime/Localization)
         LoadingScreen Loading;
         OnlineOptions Online;
+        // DLC and mods (Core/Mounts): a built game always mounts <game>/DLC/*; with Mods it also mounts <game>/Mods/*
+        // and %APPDATA%/<title>/Mods/* (players' mods)
+        bool Mods = false;
+        std::vector<BuildProfile> Profiles;
+        std::string Profile;                   // in a built game: the profile it was made with ("" = none)
+        const BuildProfile* FindProfile(const std::string& name) const;
+        // This project as the profile makes it (exclude / include added, title / scene replaced, Profile set);
+        // false for an unknown name
+        bool WithProfile(const std::string& name, Project& out) const;
 
         std::string AssetDir() const { return Root + "Assets/"; }
         std::string File() const { return Root + "project.json"; }

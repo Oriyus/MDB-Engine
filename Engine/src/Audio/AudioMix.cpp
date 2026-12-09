@@ -24,7 +24,7 @@ namespace Engine {
     }
 
     bool AudioMix::operator==(const AudioMix& o) const {
-        if (Master != o.Master || MasterMuted != o.MasterMuted) return false;
+        if (Master != o.Master || MasterMuted != o.MasterMuted || Hrtf != o.Hrtf) return false;
         for (int i = 0; i < kAudioBusCount; i++)
             if (Volume[i] != o.Volume[i] || Muted[i] != o.Muted[i]) return false;
         return true;
@@ -37,6 +37,7 @@ namespace Engine {
             AudioMix m;
             m.Master = std::clamp(a.value("master", 1.0f), 0.0f, 1.0f);
             m.MasterMuted = a.value("masterMuted", false);
+            m.Hrtf = a.value("hrtf", false);
             if (a.contains("buses") && a["buses"].is_object())
                 for (int i = 0; i < kAudioBusCount; i++) {
                     if (!a["buses"].contains(kNames[i]) || !a["buses"][kNames[i]].is_object()) continue;
@@ -55,6 +56,7 @@ namespace Engine {
 
     bool SaveAudioMix(const std::string& file, const AudioMix& mix) {
         json a = { { "master", mix.Master }, { "masterMuted", mix.MasterMuted } };
+        if (mix.Hrtf) a["hrtf"] = true;
         for (int i = 0; i < kAudioBusCount; i++)
             a["buses"][kNames[i]] = { { "volume", mix.Volume[i] }, { "muted", mix.Muted[i] } };
         return WriteSettingsSection(file, "audio", a);

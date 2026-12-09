@@ -1,6 +1,7 @@
 #include "Core/Application.h"
 #include "Core/Input.h"
 #include "Core/Rumble.h"
+#include "Core/Mounts.h"
 #include "Renderer/Thumbnail.h"
 #include "Renderer/MapBake.h"
 #include "Renderer/ReflectionProbes.h"
@@ -121,6 +122,15 @@ public:
 
     void OnStart() override {
         using namespace Engine;
+
+        // DLC and mods (Core/Mounts): the project's DLC/* folders always (so their content plays in the editor),
+        // Mods/* with project.json "mods", plus MDB_MOUNT=<folder>[;...] (tests)
+        {
+            const Engine::Project& p = Projects::Current();
+            Mounts::MountFolders(p.Root + "DLC", "dlc");
+            if (p.Mods) Mounts::MountFolders(p.Root + "Mods", "mod");
+            if (auto v = EnvVar("MDB_MOUNT"); !v.empty()) Mounts::MountList(v, p.Root);
+        }
 
         // Shared engine pieces: named resources, the render pipeline, and the play-mode systems
         Splash::Report(0.08f, "Compiling shaders");
@@ -541,12 +551,13 @@ public:
             // MDB_BUILD_WEB=1: the web build instead (Emscripten; see Tools/build_web.ps1)
             // MDB_BUILD_CHECK=1: only the check before building (logged), no build
             if (EnvVar("MDB_BUILD_WEB") == "1") m_BuildTarget = GameBuilder::Target::Web;
+            m_BuildProfile = EnvVar("MDB_BUILD_PROFILE");                // a project.json profile (a demo build)
             m_BuildOutput = out;
             RunBuildCheck();
             LogBuildCheck(*m_BuildCheck);
             if (EnvVar("MDB_BUILD_CHECK") == "1") { m_AskBuild = true; m_BuildCheckOnly = true; }   // shows its window too
             else {
-                if (m_BuildCheck->Ok()) m_Builder.Start(Projects::Current(), Projects::EngineDir(), out, m_BuildTarget, *m_BuildCheck);
+                if (m_BuildCheck->Ok()) m_Builder.Start(BuildProject(), Projects::EngineDir(), out, m_BuildTarget, *m_BuildCheck);
                 else LOG_ERROR("Build Game: not built, the check found errors");
             }
             m_ShowBuildGame = true;
@@ -1200,9 +1211,21 @@ public:
     }
 
     // The check before building (GameBuilder::CheckBuild), plus what only the editor knows: unsaved changes
-    void RunBuildCheck() {
+    // The project as Build Game makes it: with the chosen profile applied (Project::WithProfile)
+    Engine::Project BuildProject() const {
         const Engine::Project& project = Projects::Current();
-        if (m_BuildOutput.empty()) m_BuildOutput = project.Root + "Build";
+        Engine::Project p;
+        if (!m_BuildProfile.empty() && project.WithProfile(m_BuildProfile, p)) return p;
+        return project;
+    }
+
+    void RunBuildCheck() {
+        if (!m_BuildProfile.empty() && !Projects::Current().FindProfile(m_BuildProfile)) {
+            LOG_WARN("Build Game: no profile '{}' in project.json; building without one", m_BuildProfile);
+            m_BuildProfile.clear();
+        }
+        const Engine::Project project = BuildProject();
+        if (m_BuildOutput.empty()) m_BuildOutput = Projects::Current().Root + "Build";
         const auto t0 = std::chrono::steady_clock::now();
         m_BuildCheck = GameBuilder::CheckBuild(project, Projects::EngineDir(), m_BuildOutput, m_BuildTarget);
         const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
@@ -1336,7 +1359,7 @@ public:
             ImGui::BeginDisabled(!c.Ok() || m_Builder.Running());
             if (ImGui::Button(c.Warnings.empty() ? "Build" : "Build anyway", ImVec2(140, 0))) {
                 LogBuildCheck(c);
-                m_Builder.Start(project, Projects::EngineDir(), m_BuildOutput, m_BuildTarget, c);
+                m_Builder.Start(BuildProject(), Projects::EngineDir(), m_BuildOutput, m_BuildTarget, c);
                 ImGui::CloseCurrentPopup();
             }
             ImGui::EndDisabled();
@@ -1396,6 +1419,18 @@ public:
         if (changed) { std::string error; if (!project.Save(&error)) LOG_ERROR("{}", error); m_BuildCheck.reset(); }
 
         // Windows: an exe and its files. Web: a folder for a web host (WebGL2 in a browser; Game/web)
+        if (!project.Profiles.empty()) {   // project.json "profiles": variants of the game (a demo, a store build)
+            const std::string shown = m_BuildProfile.empty() ? std::string("(none: the whole project)") : m_BuildProfile;
+            if (ImGui::BeginCombo("Profile", shown.c_str())) {
+                if (ImGui::Selectable("(none: the whole project)", m_BuildProfile.empty())) { m_BuildProfile.clear(); m_BuildCheck.reset(); }
+                for (const auto& bp : project.Profiles)
+                    if (ImGui::Selectable(bp.Name.c_str(), bp.Name == m_BuildProfile)) { m_BuildProfile = bp.Name; m_BuildCheck.reset(); }
+                ImGui::EndCombo();
+            }
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("A profile adds its exclude / include patterns, may change the title and start scene,\n"
+                                  "and picks which DLC folders (<project>/DLC) ship. Set in project.json \"profiles\".");
+        }
         int target = m_BuildTarget == GameBuilder::Target::Web ? 1 : 0;
         if (ImGui::Combo("Platform", &target, "Windows\0Web (browser)\0")) m_BuildTarget = target == 1 ? GameBuilder::Target::Web : GameBuilder::Target::Windows;
         if (ImGui::IsItemHovered())
@@ -4793,6 +4828,10 @@ private:
             row("Master", "master", mix.Master, mix.MasterMuted, audio.VoiceCount(), true);
             for (int i = 0; i < kAudioBusCount; i++)
                 row(AudioBusLabel((AudioBus)i), AudioBusName((AudioBus)i), mix.Volume[i], mix.Muted[i], audio.VoiceCount((AudioBus)i), true);
+            if (ImGui::Checkbox("Binaural 3D sound (headphones)", &mix.Hrtf)) changed = true;
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("3D sounds get a delay and a head-shadow filter per ear (a spherical head model),\n"
+                                  "so they sound from left, right and behind on headphones. Players turn it on in the pause menu.");
             if (changed) {
                 audio.SetMix(mix);
                 if (m_PlayState != PlayState::Edit) m_PlayMix = mix;   // a change made here outlives Stop
@@ -10368,6 +10407,7 @@ private:
     std::string m_SwitchProject;                 // File > Open Project: restart with --project <this> when quitting
     GameBuilder m_Builder;                       // File > Build Game
     GameBuilder::Target m_BuildTarget = GameBuilder::Target::Windows;
+    std::string m_BuildProfile;          // project.json profile to build ("" = none)
     bool m_ShowBuildGame = false, m_BuildExcludeLoaded = false, m_BuildIncludeLoaded = false;
     std::optional<GameBuilder::Check> m_BuildCheck;   // the last check before building (its modal shows it)
     bool m_AskBuild = false, m_BuildCheckOnly = false, m_RecheckBuild = false;

@@ -1,4 +1,5 @@
 #include "Renderer/SceneRenderer.h"
+#include "Core/Mounts.h"
 #include "Core/SplashScreen.h"
 #include "Renderer/Shader.h"
 #include "Renderer/DrawList.h"
@@ -663,7 +664,7 @@ namespace Engine {
             if (Probes) Probes->RequestBakeAll();    // the captures show the sky
             if (Volumes) Volumes->RequestBakeAll();
             if (EnvRequested.empty()) Env->UseProcedural();
-            else if (!Env->LoadHDR(AssetDir + "Environments/" + EnvRequested)) {
+            else if (!Env->LoadHDR(Mounts::File(AssetDir, "Environments/" + EnvRequested))) {
                 ENGINE_WARN("Environment '{}' could not be loaded, using the procedural sky", EnvRequested);
                 Env->UseProcedural();
             }

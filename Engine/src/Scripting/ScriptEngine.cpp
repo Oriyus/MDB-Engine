@@ -1,4 +1,5 @@
 #include "Scripting/ScriptEngine.h"
+#include "Core/Mounts.h"
 #include "Scripting/ScriptDebugger.h"
 #include "Core/Profiler.h"
 #include "Scene/Scene.h"
@@ -2582,6 +2583,74 @@ namespace Engine {
         });
         // Crash and hang reports (Core/CrashHandler): write one now, list them, the watchdog's limit
         {
+            // DLC and mods (Core/Mounts): mounted folders that override and add asset files
+            sol::table mods = lua.create_named_table("mods");
+            auto mountTable = [this](const Mounts::Mount& m) {
+                sol::table o = Lua->create_table();
+                o["name"] = m.Name; o["title"] = m.Title; o["version"] = m.Version; o["folder"] = m.Folder;
+                o["kind"] = m.Kind; o["priority"] = m.Priority; o["dlc"] = m.DlcApp;
+                return o;
+            };
+            // list() -> { { name, title, version, folder, kind ("dlc" / "mod"), priority, dlc } }, highest priority first
+            mods.set_function("list", [this, mountTable]() {
+                sol::table out = Lua->create_table();
+                int i = 1;
+                for (const Mounts::Mount& m : Mounts::List()) out[i++] = mountTable(m);
+                return out;
+            });
+            // mount(folder [, { name, priority, kind }]) -> name or nil, error: a folder (relative = to the project) laid
+            // out like Assets/, with or without a mod.json. Files not loaded yet come from it; the database and string
+            // tables are merged again; libraries in its Scripts/Lib load at the next Start.
+            mods.set_function("mount", [this](const std::string& folder, sol::optional<sol::table> opts) -> std::tuple<sol::object, sol::object> {
+                namespace fs = std::filesystem;
+                fs::path p = fs::u8path(folder);
+                if (p.is_relative()) p = fs::u8path(AssetDir) / ".." / p;
+                std::error_code ec;
+                if (!fs::is_directory(p, ec)) return { sol::make_object(*Lua, sol::lua_nil), sol::make_object(*Lua, folder + " is not a folder") };
+                Mounts::Mount m;
+                const auto u = fs::weakly_canonical(p, ec).generic_u8string();
+                const std::string dir(u.begin(), u.end());
+                std::string err;
+                if (!Mounts::ReadInfo(dir, m, &err)) {
+                    if (!err.empty()) return { sol::make_object(*Lua, sol::lua_nil), sol::make_object(*Lua, "mod.json: " + err) };
+                    m.Folder = dir;
+                    m.Name = m.Title = fs::u8path(dir).filename().string();
+                }
+                if (opts) {
+                    for (auto& [k, v] : *opts) {
+                        const std::string key = k.as<std::string>();
+                        if (key == "name") m.Name = v.as<std::string>();
+                        else if (key == "priority") m.Priority = v.as<int>();
+                        else if (key == "kind") m.Kind = v.as<std::string>();
+                        else throw std::runtime_error("mods.mount: unknown option '" + key + "'");
+                    }
+                }
+                if (!Mounts::Add(m)) return { sol::make_object(*Lua, sol::lua_nil), sol::make_object(*Lua, "'" + m.Name + "' is mounted already") };
+                ENGINE_INFO("Mounted {} '{}' from {}", m.Kind, m.Title, m.Folder);
+                Localization::Get().Refresh();
+                RefreshDatabase();
+                return { sol::make_object(*Lua, m.Name), sol::make_object(*Lua, sol::lua_nil) };
+            });
+            mods.set_function("unmount", [this](const std::string& name) {      // true if it was mounted
+                const bool ok = Mounts::Remove(name);
+                if (ok) { Localization::Get().Refresh(); RefreshDatabase(); }
+                return ok;
+            });
+            // source(path) -> the name of the mount the asset comes from, nil = the project
+            mods.set_function("source", [this](const std::string& path) -> sol::optional<std::string> {
+                const std::string s = Mounts::Source(path);
+                if (s.empty()) return sol::nullopt;
+                return s;
+            });
+            mods.set_function("file", [this](const std::string& path) { return Mounts::File(AssetDir, path); });   // the file read for it
+            mods.set_function("copies", [this](const std::string& path) {   // every mount's copy, lowest first
+                sol::table out = Lua->create_table();
+                int i = 1;
+                for (const std::string& c : Mounts::Copies(path)) out[i++] = c;
+                return out;
+            });
+            mods.set_function("revision", []() { return (double)Mounts::Revision(); });
+
             sol::table crash = lua.create_named_table("crash");
             crash.set_function("report", [](sol::optional<std::string> reason) -> sol::optional<std::string> {   // the .txt path, nil if none
                 std::string p = CrashHandler::WriteReport(reason.value_or("Script report"));
@@ -3559,6 +3628,33 @@ namespace Engine {
             t["occlusion"] = Audio->SourceOcclusion(e.Handle);
             return t;
         });
+        // Binaural 3D sound (headphones; AudioMix::Hrtf): hrtf([on]) -> on. binaural(e) -> { on, azimuth, elevation,
+        // delay_left, delay_right (ms), alpha_left, alpha_right, left, right (output peaks) } or nil
+        audio.set_function("hrtf", [this](sol::optional<bool> on) {
+            if (!Audio) return false;
+            if (on) { AudioMix m = Audio->GetMix(); m.Hrtf = *on; Audio->SetMix(m); }
+            return Audio->GetMix().Hrtf;
+        });
+        audio.set_function("binaural", [this](const ScriptEntity& e, sol::this_state ts) -> sol::object {
+            sol::state_view L(ts);
+            AudioBinaural b;
+            if (!Audio || !e.Valid() || !Audio->Binaural(e.Handle, b)) return sol::make_object(L, sol::lua_nil);
+            sol::table t = L.create_table();
+            t["on"] = b.On; t["azimuth"] = b.Azimuth; t["elevation"] = b.Elevation;
+            t["delay_left"] = b.DelayLeft; t["delay_right"] = b.DelayRight;
+            t["alpha_left"] = b.AlphaLeft; t["alpha_right"] = b.AlphaRight;
+            t["left"] = b.PeakLeft; t["right"] = b.PeakRight;
+            return t;
+        });
+        // Streaming long files: stream_threshold([bytes]) -> bytes (files at least this big stream; 0 = never),
+        // streaming() -> voices reading from disk now, is_streaming(e)
+        audio.set_function("stream_threshold", [this](sol::optional<double> bytes) -> double {
+            if (!Audio) return 0.0;
+            if (bytes) Audio->SetStreamThreshold((uint64_t)std::max(*bytes, 0.0));
+            return (double)Audio->StreamThreshold();
+        });
+        audio.set_function("streaming", []() { return AudioEngine::StreamingVoices(); });
+        audio.set_function("is_streaming", [this](const ScriptEntity& e) { return Audio && e.Valid() && Audio->SourceStreaming(e.Handle); });
         BindMusic(lua);
         auto soundOpts = [](const sol::optional<sol::table>& o, float& volume, float& pitch, AudioBus& bus) {
             volume = o ? o->get<sol::optional<float>>("volume").value_or(1.0f) : 1.0f;
@@ -5044,7 +5140,7 @@ namespace Engine {
                 if (cues.is<sol::table>()) ls.Cues = cuesFromLua(cues.as<sol::table>());
                 else if (cues.is<std::string>()) {
                     const std::string path = cues.as<std::string>();
-                    std::ifstream in(std::filesystem::u8path(AssetDir + path), std::ios::binary);
+                    std::ifstream in(std::filesystem::u8path(Mounts::File(AssetDir, path)), std::ios::binary);
                     if (!in) throw std::runtime_error("play_cues: can't read '" + path + "'");
                     const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
                     auto c = std::make_shared<std::vector<LipSyncCue>>();
@@ -5104,7 +5200,7 @@ namespace Engine {
                 o.MapOnly = true;
                 Model::RetargetReport r;
                 std::string error;
-                m->RetargetClipsFrom(AssetDir + file, o, &error, &r);
+                m->RetargetClipsFrom(Mounts::File(AssetDir, file), o, &error, &r);
                 if (!error.empty()) throw std::runtime_error("retarget.map: " + file + ": " + error);
                 return reportToLua(r);
             });
@@ -5114,7 +5210,7 @@ namespace Engine {
                 Model* m = modelOf(e);
                 Model::RetargetReport r;
                 std::string error;
-                const int n = m->RetargetClipsFrom(AssetDir + file, options(opts, "retarget.clips"), &error, &r);
+                const int n = m->RetargetClipsFrom(Mounts::File(AssetDir, file), options(opts, "retarget.clips"), &error, &r);
                 if (!error.empty()) throw std::runtime_error("retarget.clips: " + file + ": " + error);
                 return std::make_tuple(n, reportToLua(r));
             });
@@ -7278,7 +7374,7 @@ namespace Engine {
         // ---- data files: any JSON under Assets as a Lua table (dialogues, item tables, quest lists)
         sol::table dataT = lua.create_named_table("data");
         dataT.set_function("load", [this](const std::string& path) -> std::tuple<sol::object, sol::object> {
-            std::ifstream in(AssetDir + Localization::Get().AssetPath(path));   // the language's copy if there is one
+            std::ifstream in(Mounts::File(AssetDir, Localization::Get().AssetPath(path)));   // the language's copy if there is one
             if (!in) return { sol::make_object(*Lua, sol::lua_nil), sol::make_object(*Lua, "can't open " + path) };
             try {
                 nlohmann::json j;
@@ -8597,7 +8693,12 @@ namespace Engine {
     // the dialogue runner), then the project's own (Assets/Scripts/Lib), which may build on them.
     void ScriptEngine::Impl::LoadLibraries() {
         namespace fs = std::filesystem;
-        for (const std::string& root : { EngineDir, AssetDir }) {
+        std::vector<std::string> roots = { EngineDir, AssetDir };
+        {   // then each DLC / mod's own (lowest priority first)
+            const auto mounts = Mounts::List();
+            for (auto it = mounts.rbegin(); it != mounts.rend(); ++it) roots.push_back(it->Folder);
+        }
+        for (const std::string& root : roots) {
             std::error_code ec;
             if (root.empty()) continue;
             const fs::path dir = fs::u8path(root) / "Scripts" / "Lib";
@@ -8693,7 +8794,7 @@ namespace Engine {
     void ScriptEngine::Impl::LoadInputMap() {
         std::string error;
         std::vector<std::string> warnings;
-        if (!BaseActions.LoadFile(AssetDir + InputMap::kPath, error, warnings)) ReportError("[input] " + error);
+        if (!BaseActions.LoadFile(Mounts::File(AssetDir, InputMap::kPath), error, warnings)) ReportError("[input] " + error);
         BaseActions.AddMissing(nlohmann::json::parse(InputMap::UIDefaultJson()), warnings);   // ui_up ... ui_secondary unless the file has them
         for (const auto& w : warnings) ReportError("[input] " + w);
         Actions = BaseActions;
@@ -8718,7 +8819,7 @@ namespace Engine {
         inst.Path = path;
         inst.Env = sol::environment(*Lua, sol::create, Lua->globals());   // own globals, falls back to shared ones
 
-        auto loaded = Lua->safe_script_file(AssetDir + path, inst.Env, sol::script_pass_on_error);
+        auto loaded = Lua->safe_script_file(Mounts::File(AssetDir, path), inst.Env, sol::script_pass_on_error);
         if (!loaded.valid()) {
             sol::error err = loaded;
             ReportError("[script] " + path + " (load): " + err.what());
@@ -9077,14 +9178,14 @@ namespace Engine {
         if (auto it = SequenceOverrides.find(path); it != SequenceOverrides.end()) return it->second;
         auto s = std::make_shared<Sequence>();
         std::string err;
-        if (!LoadSequenceFile(AssetDir + path, *s, &err)) throw std::runtime_error("sequence " + path + ": " + err);
+        if (!LoadSequenceFile(Mounts::File(AssetDir, path), *s, &err)) throw std::runtime_error("sequence " + path + ": " + err);
         return s;
     }
 
     std::shared_ptr<const Sequence> ScriptEngine::Impl::SubSequence(const std::string& path) {
         if (auto it = SequenceOverrides.find(path); it != SequenceOverrides.end()) return it->second;
         std::error_code ec;
-        const auto time = std::filesystem::last_write_time(AssetDir + path, ec);
+        const auto time = std::filesystem::last_write_time(Mounts::File(AssetDir, path), ec);
         if (ec) {
             if (SubWarned.insert(path).second) ENGINE_WARN("Sequence: no sub-sequence file {}", path);
             return nullptr;
@@ -9093,7 +9194,7 @@ namespace Engine {
         if (!c.Seq || c.Time != time) {
             auto s = std::make_shared<Sequence>();
             std::string err;
-            if (!LoadSequenceFile(AssetDir + path, *s, &err)) {
+            if (!LoadSequenceFile(Mounts::File(AssetDir, path), *s, &err)) {
                 if (SubWarned.insert(path).second) ENGINE_WARN("Sequence: sub-sequence {}: {}", path, err);
                 c.Seq = nullptr;
                 return nullptr;
@@ -9667,7 +9768,7 @@ namespace Engine {
         c.Checked = RealTime;
         namespace fs = std::filesystem;
         std::error_code ec;
-        const fs::path file = fs::u8path(AssetDir + path);
+        const fs::path file = fs::u8path(Mounts::File(AssetDir, path));
         const auto stamp = fs::last_write_time(file, ec);
         if (ec) { if (error) *error = "no file Assets/" + path; c.Tree = nullptr; return nullptr; }
         if (c.Tree && c.Stamp == stamp) return c.Tree;
@@ -10273,7 +10374,7 @@ namespace Engine {
             auto it = LipCues.find(key);
             if (it == LipCues.end()) {
                 std::shared_ptr<std::vector<LipSyncCue>> cues;
-                std::ifstream in(std::filesystem::u8path(AssetDir + LipSync::CuePath(clip)), std::ios::binary);
+                std::ifstream in(std::filesystem::u8path(Mounts::File(AssetDir, LipSync::CuePath(clip))), std::ios::binary);
                 if (in) {
                     const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
                     cues = std::make_shared<std::vector<LipSyncCue>>();

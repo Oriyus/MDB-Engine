@@ -28,6 +28,7 @@
     "sub.lose": "Die Zeit ist um. Noch einmal?",
     "boxes": { "one": "{n} Kiste", "other": "{n} Kisten" },
     "menu.vibration": "Vibration",
+    "menu.headphones": "Kopfhörer (3D-Klang)",
     "menu.on": "Ein",
     "menu.off": "Aus",
     "menu.language": "Sprache",

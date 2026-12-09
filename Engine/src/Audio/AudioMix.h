@@ -19,6 +19,7 @@ namespace Engine {
         bool  MasterMuted = false;
         float Volume[kAudioBusCount] = { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
         bool  Muted[kAudioBusCount] = {};
+        bool  Hrtf = false;                    // binaural 3D sound (headphones): AudioEngine's spatial voices
 
         bool operator==(const AudioMix& o) const;
         bool operator!=(const AudioMix& o) const { return !(*this == o); }

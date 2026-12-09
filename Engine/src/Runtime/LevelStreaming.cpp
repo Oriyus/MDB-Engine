@@ -1,4 +1,5 @@
 #include "Runtime/LevelStreaming.h"
+#include "Core/Mounts.h"
 #include "Runtime/LevelState.h"
 #include "Runtime/AssetPrefetch.h"
 #include "Runtime/ResourceLibrary.h"
@@ -109,7 +110,7 @@ namespace Engine {
         Slot& slot = m_Slots[streamId];
         if (slot.State == StreamState::Loaded) return true;
         if (slot.State == StreamState::Unloaded) {
-            slot.File = m_AssetDir + ls->Scene;
+            slot.File = Mounts::File(m_AssetDir, ls->Scene);
             if (!fs::exists(fs::u8path(slot.File))) {
                 ENGINE_ERROR("Level stream '{}': there is no {}", m_Scene.Registry().get<TagComponent>(e).Tag, ls->Scene);
                 m_Slots.erase(streamId);

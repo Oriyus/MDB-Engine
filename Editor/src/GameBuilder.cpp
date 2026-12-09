@@ -262,8 +262,22 @@ void GameBuilder::Run(Engine::Project project, std::string engineDir, std::strin
     Add("Copying the " + std::to_string(assets.size()) + " assets the game uses");
     for (const std::string& rel : assets)
         if (!copyOne(fs::u8path(project.AssetDir() + rel), out / "Assets" / fs::u8path(rel), rel)) return;
-    fs::copy_file(fs::u8path(project.File()), out / "project.json", ec);
-    if (ec) { fail("can't copy project.json: " + ec.message()); return; }
+    {   // project.json (a profile's title / scene written in)
+        std::ofstream pj(out / "project.json", std::ios::binary);
+        pj << ShippedProjectJson(project);
+        if (!pj) { fail("can't write project.json"); return; }
+    }
+    {   // DLC folders (mounted by the game: Core/Mounts)
+        std::vector<std::string> names;
+        const auto dlc = DlcFiles(project, &names);
+        if (!names.empty()) {
+            std::string list;
+            for (const auto& n : names) list += (list.empty() ? "" : ", ") + n;
+            Add("Copying " + std::to_string(names.size()) + " DLC folder(s): " + list + " (" + std::to_string(dlc.size()) + " files)");
+        }
+        for (const auto& [rel, abs] : dlc)
+            if (!copyOne(fs::u8path(abs), out / fs::u8path(rel), rel)) return;
+    }
 
     // 3. The compressed textures of the images shipped (Library/TextureCache, Renderer/TextureCompress), so players
     // don't wait for them to be compressed on the first start. Textures made at run time (packed material / terrain
@@ -330,6 +344,45 @@ std::vector<std::string> GameBuilder::GeneratedCaches(const Engine::Project& pro
         }
     }
     std::sort(out.begin(), out.end());
+    return out;
+}
+
+std::string GameBuilder::ShippedProjectJson(const Engine::Project& project) {
+    std::ifstream in(fs::u8path(project.File()), std::ios::binary);
+    std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    if (project.Profile.empty()) return text;
+    nlohmann::ordered_json j = nlohmann::ordered_json::parse(text, nullptr, false);
+    if (j.is_discarded() || !j.is_object()) return text;
+    j["title"] = project.Title;
+    j["scene"] = project.Scene;
+    j["exclude"] = project.Exclude;
+    if (!project.Include.empty()) j["include"] = project.Include;
+    j["profile"] = project.Profile;
+    j.erase("profiles");
+    return j.dump(2);
+}
+
+std::vector<std::pair<std::string, std::string>> GameBuilder::DlcFiles(const Engine::Project& project, std::vector<std::string>* names) {
+    std::vector<std::pair<std::string, std::string>> out;
+    const Engine::BuildProfile* bp = project.Profile.empty() ? nullptr : project.FindProfile(project.Profile);
+    std::error_code ec;
+    const fs::path root = fs::u8path(project.Root) / "DLC";
+    if (!fs::is_directory(root, ec)) return out;
+    std::vector<fs::path> dirs;
+    for (const auto& e : fs::directory_iterator(root, ec)) if (e.is_directory(ec) && fs::exists(e.path() / "mod.json", ec)) dirs.push_back(e.path());
+    std::sort(dirs.begin(), dirs.end());
+    for (const fs::path& d : dirs) {
+        const auto nu = d.filename().u8string();
+        const std::string name(nu.begin(), nu.end());
+        if (bp && !bp->AllDlc && std::find(bp->Dlc.begin(), bp->Dlc.end(), name) == bp->Dlc.end()) continue;
+        if (names) names->push_back(name);
+        for (auto it = fs::recursive_directory_iterator(d, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+            if (!it->is_regular_file(ec)) continue;
+            const auto ru = fs::relative(it->path(), root, ec).generic_u8string();
+            const auto au = it->path().generic_u8string();
+            out.emplace_back("DLC/" + std::string(ru.begin(), ru.end()), std::string(au.begin(), au.end()));
+        }
+    }
     return out;
 }
 
@@ -514,7 +567,15 @@ void GameBuilder::RunWeb(Engine::Project project, std::string engineDir, std::st
         files.emplace_back("EngineAssets/" + rel, Engine::Project::Normalize(engineDir) + rel);
     Add("Packing the engine files and the " + std::to_string(assets.size()) + " assets the game uses into game.pak");
     for (const std::string& rel : assets) files.emplace_back("Assets/" + rel, project.AssetDir() + rel);
-    files.emplace_back("project.json", project.File());
+    {   // project.json as shipped (a profile's title / scene written in), and the DLC folders
+        const fs::path pj = fs::u8path(outputDir) / ".project.json.tmp";
+        std::ofstream f(pj, std::ios::binary);
+        f << ShippedProjectJson(project);
+        f.close();
+        const auto u = pj.generic_u8string();
+        files.emplace_back("project.json", std::string(u.begin(), u.end()));
+        for (auto& d : DlcFiles(project)) files.push_back(d);
+    }
     // The compressed textures (BC7), used by browsers with EXT_texture_compression_bptc (desktop Chrome / Edge /
     // Firefox): no image decoding or mip making in the page, a quarter of the GPU memory. The images stay in the
     // package for browsers without it. The web player never compresses, so what has no entry here stays RGBA8.
@@ -548,6 +609,7 @@ void GameBuilder::RunWeb(Engine::Project project, std::string engineDir, std::st
     uintmax_t bytes = 0;
     std::string error;
     if (!WritePak(Engine::Project::PathString(out / "game.pak"), files, &bytes, &error)) { Fail(error); return; }
+    { std::error_code rm; fs::remove(fs::u8path(outputDir) / ".project.json.tmp", rm); }   // the shipped project.json is in the pak now
 
     // The page (titled after the game), the player and the launcher
     {

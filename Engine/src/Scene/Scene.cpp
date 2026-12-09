@@ -1,4 +1,5 @@
 #include "Scene/Scene.h"
+#include "Core/Mounts.h"
 #include "Core/Profiler.h"
 #include "Scene/Entity.h"
 #include "Scene/Components.h"
@@ -1467,7 +1468,7 @@ namespace Engine {
         Lightmaps.reset();
         LightmapError.clear();
         if (Lightmap.File.empty()) return;
-        Lightmaps = LightmapSet::Load(assetDir + Lightmap.File, &LightmapError);
+        Lightmaps = LightmapSet::Load(Mounts::File(assetDir, Lightmap.File), &LightmapError);
         if (!Lightmaps) ENGINE_WARN("Lightmaps: {}", LightmapError);
     }
 

@@ -1,4 +1,5 @@
 #include "Runtime/AssetPrefetch.h"
+#include "Core/Mounts.h"
 #include "Renderer/TextureCompress.h"
 #include "Renderer/Model.h"
 #include "Scene/SceneSerializer.h"
@@ -122,19 +123,19 @@ namespace Engine::AssetPrefetch {
                 if (s.rfind("model:", 0) == 0) {
                     std::string rel = s.substr(6);
                     if (const size_t h = rel.find('#'); h != std::string::npos) rel.resize(h);
-                    add(models, job.AssetDir + rel);
+                    add(models, Mounts::File(job.AssetDir, rel));
                     return;
                 }
-                if (s.rfind("texture:", 0) == 0) { add(images, job.AssetDir + s.substr(8)); return; }
-                if (s.rfind("normal:", 0) == 0) { add(images, job.AssetDir + s.substr(7)); return; }
+                if (s.rfind("texture:", 0) == 0) { add(images, Mounts::File(job.AssetDir, s.substr(8))); return; }
+                if (s.rfind("normal:", 0) == 0) { add(images, Mounts::File(job.AssetDir, s.substr(7))); return; }
                 const std::string ext = LowerExt(s);
-                if (ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".tga" || ext == ".bmp") add(images, job.AssetDir + s);
-                else if (ext == ".terrain") add(terrains, job.AssetDir + s);
-                else if (ext == ".glb" || ext == ".gltf" || ext == ".fbx" || ext == ".obj" || ext == ".dae") add(models, job.AssetDir + s);
+                if (ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".tga" || ext == ".bmp") add(images, Mounts::File(job.AssetDir, s));
+                else if (ext == ".terrain") add(terrains, Mounts::File(job.AssetDir, s));
+                else if (ext == ".glb" || ext == ".gltf" || ext == ".fbx" || ext == ".obj" || ext == ".dae") add(models, Mounts::File(job.AssetDir, s));
                 else if (ext == ".mat" || (ext == ".json" && key == "prefab")) {
-                    if (!walked.insert(Key(job.AssetDir + s)).second) return;
+                    if (!walked.insert(Key(Mounts::File(job.AssetDir, s))).second) return;
                     std::string text;
-                    if (!ReadAll(job.AssetDir + s, text)) return;
+                    if (!ReadAll(Mounts::File(job.AssetDir, s), text)) return;
                     const json inner = json::parse(text, nullptr, false);
                     if (!inner.is_discarded()) walk(inner, "");
                 }

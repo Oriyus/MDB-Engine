@@ -1,0 +1,6 @@
+{
+  "name": "English",
+  "strings": {
+    "mod.hello": "Hello from the test mod"
+  }
+}

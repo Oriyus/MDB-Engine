@@ -1,0 +1,7 @@
+{
+  "recipes": [
+    { "id": "mod_brew", "name": "Brew the mod's potion",
+      "inputs": [ { "item": "gem", "count": 1 } ],
+      "outputs": [ { "item": "potion", "count": 2 } ] }
+  ]
+}

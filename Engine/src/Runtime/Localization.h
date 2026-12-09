@@ -83,6 +83,7 @@ namespace Engine {
         std::unordered_map<std::string, Table> m_Tables;
         uint64_t m_Revision = 1;
         int64_t m_FolderStamp = 0;
+        uint64_t m_MountRevision = 0;   // Mounts::Revision the tables were read at (mods add keys)
     };
 
 } // namespace Engine

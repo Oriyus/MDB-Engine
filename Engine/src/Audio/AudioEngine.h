@@ -44,6 +44,17 @@ namespace Engine {
     // How a 3D source reaches the listener now. Around: the straight line is blocked and a way round one corner was found
     // (rays: a point both see), so it is heard from the corner's direction, as far away as the path is long, muffled by how
     // much the path bends instead of by the wall.
+    // How a source is rendered binaurally (AudioMix::Hrtf): its direction in the listener's space (azimuth: 0 ahead,
+    // + to the right; elevation: + up; degrees), each ear's delay (ms) and filter boost of the highs (alpha: 2 = +6 dB
+    // facing the ear, 0.1 = shadowed), and the left / right output peaks of its binaural node
+    struct AudioBinaural {
+        bool On = false;
+        float Azimuth = 0.0f, Elevation = 0.0f;
+        float DelayLeft = 0.0f, DelayRight = 0.0f;
+        float AlphaLeft = 1.0f, AlphaRight = 1.0f;
+        float PeakLeft = 0.0f, PeakRight = 0.0f;
+    };
+
     struct AudioSourcePath {
         bool Around = false;
         glm::vec3 Corner{ 0.0f };
@@ -180,6 +191,12 @@ namespace Engine {
         std::vector<AudioReverbSlot> ReverbSlots() const;   // the reverbs in use (Zone not null or still ringing)
 
         AudioSourcePath SourcePath(entt::entity e) const;
+        bool Binaural(entt::entity e, AudioBinaural& out) const;     // false: no voice for that source
+        // Files of at least this many bytes stream from disk instead of being decoded into memory (0 = never; default 2 MB)
+        void SetStreamThreshold(uint64_t bytes);
+        uint64_t StreamThreshold() const;
+        static int StreamingVoices();                // voices reading from disk now
+        bool SourceStreaming(entt::entity e) const;
 
         using VehicleQuery = std::function<bool(entt::entity, AudioVehicleInput&)>;   // false = not driving (silent)
         void SetVehicleQuery(VehicleQuery query);

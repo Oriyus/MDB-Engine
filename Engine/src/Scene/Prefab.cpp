@@ -1,4 +1,5 @@
 #include "Scene/Prefab.h"
+#include "Core/Mounts.h"
 #include "Scene/Scene.h"
 #include "Scene/Components.h"
 #include "Scene/EntityJson.h"
@@ -123,7 +124,7 @@ namespace Engine {
         bool DepsCurrent(const Cached& c) {
             for (const auto& [p, t] : c.Deps) {
                 std::error_code ec;
-                const auto now = fs::last_write_time(fs::path(AssetDir) / p, ec);
+                const auto now = fs::last_write_time(fs::u8path(Mounts::File(AssetDir, p)), ec);
                 if (ec || now != t) return false;
             }
             return true;
@@ -162,7 +163,7 @@ namespace Engine {
             }
             {
                 std::error_code ec;
-                deps.emplace_back(inner, fs::last_write_time(fs::path(AssetDir) / inner, ec));
+                deps.emplace_back(inner, fs::last_write_time(fs::u8path(Mounts::File(AssetDir, inner)), ec));
                 if (auto it = Cache.find(inner); it != Cache.end())
                     deps.insert(deps.end(), it->second.Deps.begin(), it->second.Deps.end());
             }
@@ -238,7 +239,7 @@ namespace Engine {
         // The parsed prefab, re-read if the file changed. Null if missing or malformed.
         const json* Get(const std::string& path) {
             std::error_code ec;
-            const fs::path full = fs::path(AssetDir) / path;
+            const fs::path full = fs::u8path(Mounts::File(AssetDir, path));
             const auto time = fs::last_write_time(full, ec);
             if (ec) {
                 if (Warned.insert(path).second) ENGINE_WARN("Prefab not found: {}", path);
@@ -282,7 +283,7 @@ namespace Engine {
 
         bool Write(const std::string& path, const json& j) {
             std::error_code ec;
-            const fs::path full = fs::path(AssetDir) / path;
+            const fs::path full = fs::path(AssetDir) / path;      // (writes go into the project, never a mod)
             fs::create_directories(full.parent_path(), ec);
             std::ofstream out(full);
             if (!out) { ENGINE_ERROR("Could not write prefab: {}", full.string()); return false; }
@@ -475,7 +476,7 @@ namespace Engine {
 
     bool PrefabLibrary::Exists(const std::string& path) const {
         std::error_code ec;
-        return fs::exists(fs::path(m_Impl->AssetDir) / path, ec);
+        return fs::exists(fs::u8path(Mounts::File(m_Impl->AssetDir, path)), ec);
     }
 
     std::vector<std::string> PrefabLibrary::List() const {

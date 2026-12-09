@@ -1,4 +1,5 @@
 #include "Scripting/ScriptDebugger.h"
+#include "Core/Mounts.h"
 #include "Core/Log.h"
 
 extern "C" {
@@ -464,7 +465,7 @@ namespace Engine {
 
     std::string ScriptDebugger::FilePath(const std::string& source) const {
         if (source.rfind("Engine/", 0) == 0) return m_EngineDir + source.substr(7);
-        return m_AssetDir + source;
+        return Mounts::File(m_AssetDir, source);
     }
 
     void ScriptDebugger::SetBreakpoint(const std::string& source, int line, bool on) {

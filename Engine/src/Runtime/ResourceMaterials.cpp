@@ -1,5 +1,6 @@
 // ResourceLibrary: material files (Renderer/MaterialAsset.h) and the data textures they use
 #include "Runtime/ResourceLibrary.h"
+#include "Core/Mounts.h"
 #include "Renderer/MaterialAsset.h"
 #include "Renderer/ShaderGraph.h"
 #include "Renderer/Texture.h"
@@ -39,7 +40,7 @@ namespace Engine {
         if (slot) return slot.get();
         slot = std::make_shared<CachedShaderGraph>();
         std::error_code ec;
-        const fs::path file = fs::u8path(m_AssetDir + path);
+        const fs::path file = fs::u8path(Mounts::File(m_AssetDir, path));
         slot->Stamp = fs::last_write_time(file, ec);
         slot->Missing = (bool)ec;
         if (slot->Missing) { ENGINE_WARN("Shader graph {}: no such file", path); return slot.get(); }
@@ -83,7 +84,7 @@ namespace Engine {
         for (auto& [path, c] : m_ShaderGraphs) {
             if (keep && keep(path)) continue;
             std::error_code ec;
-            const auto stamp = fs::last_write_time(fs::u8path(m_AssetDir + path), ec);
+            const auto stamp = fs::last_write_time(fs::u8path(Mounts::File(m_AssetDir, path)), ec);
             if (ec || (stamp == c->Stamp && !c->Live)) continue;
             changed.push_back(path);
         }
@@ -133,8 +134,8 @@ namespace Engine {
         if (!flipGreen) {
             // Straight from the file: cached by its bytes (a cache hit skips decoding; Build Game ships the entry)
             std::error_code ec;
-            if (std::filesystem::exists(std::filesystem::u8path(m_AssetDir + path), ec)) {
-                tex = std::make_shared<Texture2D>(m_AssetDir + path, false, true, normalMap);   // a normal map: BC5
+            if (std::filesystem::exists(std::filesystem::u8path(Mounts::File(m_AssetDir, path)), ec)) {
+                tex = std::make_shared<Texture2D>(Mounts::File(m_AssetDir, path), false, true, normalMap);   // a normal map: BC5
                 if (tex->GetID() == 0) tex = nullptr;
                 else tex->DropPixels();                   // data, never alpha-tested
             }
@@ -143,7 +144,7 @@ namespace Engine {
         }
         int w = 0, h = 0;
         std::vector<uint8_t> px;
-        if (ReadImage(m_AssetDir + path, w, h, px)) {
+        if (ReadImage(Mounts::File(m_AssetDir, path), w, h, px)) {
             if (flipGreen)                                // DirectX style: green points down the image
                 for (size_t i = 1; i < px.size(); i += 4) px[i] = (uint8_t)(255 - px[i]);
             tex = std::make_shared<Texture2D>((uint32_t)w, (uint32_t)h, px.data(), false, true, normalMap);   // compressed (BC7, or BC5 for a normal map)
@@ -164,7 +165,7 @@ namespace Engine {
         int W = 0, H = 0;
         for (int i = 0; i < 2; i++) {
             if (paths[i]->empty()) continue;
-            have[i] = ReadImage(m_AssetDir + *paths[i], w[i], h[i], px[i]);
+            have[i] = ReadImage(Mounts::File(m_AssetDir, *paths[i]), w[i], h[i], px[i]);
             if (!have[i]) { ENGINE_WARN("Material map {}: can't read it ({})", *paths[i], stbi_failure_reason()); continue; }
             W = std::max(W, w[i]); H = std::max(H, h[i]);
         }
@@ -193,9 +194,9 @@ namespace Engine {
         if (auto it = m_DataTextures.find(key); it != m_DataTextures.end()) return it->second;
         int wn = 0, hn = 0, wh = 0, hh = 0;
         std::vector<uint8_t> pn, ph;
-        const bool haveN = !normal.empty() && ReadImage(m_AssetDir + normal, wn, hn, pn);
+        const bool haveN = !normal.empty() && ReadImage(Mounts::File(m_AssetDir, normal), wn, hn, pn);
         if (!normal.empty() && !haveN) ENGINE_WARN("Material map {}: can't read it ({})", normal, stbi_failure_reason());
-        if (!ReadImage(m_AssetDir + height, wh, hh, ph)) {
+        if (!ReadImage(Mounts::File(m_AssetDir, height), wh, hh, ph)) {
             ENGINE_WARN("Material map {}: can't read it ({})", height, stbi_failure_reason());
             return m_DataTextures[key] = LoadDataTexture(normal, flipGreen, true);
         }
@@ -235,7 +236,7 @@ namespace Engine {
         namespace fs = std::filesystem;
         MaterialAsset& m = *c.Asset;
         std::error_code ec;
-        const fs::path file = fs::u8path(m_AssetDir + m.Path);
+        const fs::path file = fs::u8path(Mounts::File(m_AssetDir, m.Path));
         c.Stamp = fs::last_write_time(file, ec);
         m.Missing = (bool)ec;
         m.File = json::object();
@@ -411,7 +412,7 @@ namespace Engine {
         for (auto& [path, c] : m_Materials) {
             if (c.Virtual || (keep && keep(*c.Asset))) continue;   // in memory only, or held by the editor
             std::error_code ec;
-            const auto stamp = fs::last_write_time(fs::u8path(m_AssetDir + path), ec);
+            const auto stamp = fs::last_write_time(fs::u8path(Mounts::File(m_AssetDir, path)), ec);
             const bool missing = (bool)ec;
             if (missing == c.Asset->Missing && (missing || stamp == c.Stamp)) continue;
             ReadMaterialFile(c);
@@ -439,7 +440,7 @@ namespace Engine {
     bool ResourceLibrary::SaveMaterial(const std::string& path, const json& contents, std::string* error) {
         namespace fs = std::filesystem;
         if (path.empty()) { if (error) *error = "no path"; return false; }
-        const fs::path file = fs::u8path(m_AssetDir + path);
+        const fs::path file = fs::u8path(m_AssetDir + path);      // (saving writes into the project, never a mod)
         json out = json::object();
         out["version"] = 1;                              // (written in key order, like every JSON file here)
         if (contents.is_object()) {
@@ -449,7 +450,7 @@ namespace Engine {
         }
         std::error_code ec;
         fs::create_directories(file.parent_path(), ec);
-        const fs::path temp = fs::u8path(m_AssetDir + path + ".tmp");
+        const fs::path temp = fs::u8path(m_AssetDir + path + ".tmp");   // (writes go to the project)
         {
             std::ofstream f(temp, std::ios::binary | std::ios::trunc);
             if (f) f << out.dump(2) << "\n";

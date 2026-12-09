@@ -43,6 +43,29 @@ namespace Engine {
             if (j.contains("include") && j["include"].is_array())
                 for (const auto& e : j["include"]) if (e.is_string()) p.Include.push_back(e.get<std::string>());
             p.AllAssets = j.value("allAssets", false);
+            p.Mods = j.value("mods", false);
+            p.Profile = j.value("profile", std::string());
+            if (j.contains("profiles") && j["profiles"].is_object())
+                for (auto it = j["profiles"].begin(); it != j["profiles"].end(); ++it) {
+                    if (!it.value().is_object()) continue;
+                    const auto& o = it.value();
+                    BuildProfile bp;
+                    bp.Name = it.key();
+                    bp.Title = o.value("title", std::string());
+                    bp.Scene = o.value("scene", std::string());
+                    if (o.contains("exclude") && o["exclude"].is_array())
+                        for (const auto& e : o["exclude"]) if (e.is_string()) bp.Exclude.push_back(e.get<std::string>());
+                    if (o.contains("include") && o["include"].is_array())
+                        for (const auto& e : o["include"]) if (e.is_string()) bp.Include.push_back(e.get<std::string>());
+                    if (o.contains("dlc")) {
+                        if (o["dlc"].is_boolean()) bp.AllDlc = o["dlc"].get<bool>();
+                        else if (o["dlc"].is_array()) {
+                            bp.AllDlc = false;
+                            for (const auto& e : o["dlc"]) if (e.is_string()) bp.Dlc.push_back(e.get<std::string>());
+                        }
+                    }
+                    p.Profiles.push_back(std::move(bp));
+                }
             p.WebTextures = j.value("webTextures", true);
             p.Language = j.value("language", std::string());
             if (j.contains("fonts") && j["fonts"].is_object()) {
@@ -96,6 +119,21 @@ namespace Engine {
         j["exclude"] = Exclude;
         if (!Include.empty()) j["include"] = Include;
         if (AllAssets) j["allAssets"] = true;
+        if (Mods) j["mods"] = true;
+        if (!Profile.empty()) j["profile"] = Profile;
+        if (!Profiles.empty()) {
+            nlohmann::ordered_json ps = nlohmann::ordered_json::object();
+            for (const BuildProfile& bp : Profiles) {
+                nlohmann::ordered_json o = nlohmann::ordered_json::object();
+                if (!bp.Title.empty()) o["title"] = bp.Title;
+                if (!bp.Scene.empty()) o["scene"] = bp.Scene;
+                if (!bp.Exclude.empty()) o["exclude"] = bp.Exclude;
+                if (!bp.Include.empty()) o["include"] = bp.Include;
+                if (!bp.AllDlc) o["dlc"] = bp.Dlc;     // [] = none
+                ps[bp.Name] = o;
+            }
+            j["profiles"] = ps;
+        }
         if (!WebTextures) j["webTextures"] = false;
         if (!Language.empty()) j["language"] = Language;
         if (!FontRegular.empty() || !FontBold.empty() || !FontCjk.empty() || !FontRtl.empty()) {
@@ -174,6 +212,23 @@ namespace Engine {
     bool Project::IsExcluded(const std::string& path) const {
         for (const auto& pattern : Exclude) if (Matches(path, pattern)) return true;
         return false;
+    }
+
+    const BuildProfile* Project::FindProfile(const std::string& name) const {
+        for (const BuildProfile& bp : Profiles) if (bp.Name == name) return &bp;
+        return nullptr;
+    }
+
+    bool Project::WithProfile(const std::string& name, Project& out) const {
+        const BuildProfile* bp = FindProfile(name);
+        if (!bp) return false;
+        out = *this;
+        out.Exclude.insert(out.Exclude.end(), bp->Exclude.begin(), bp->Exclude.end());
+        out.Include.insert(out.Include.end(), bp->Include.begin(), bp->Include.end());
+        if (!bp->Title.empty()) out.Title = bp->Title;
+        if (!bp->Scene.empty()) out.Scene = bp->Scene;
+        out.Profile = name;
+        return true;
     }
 
     bool Project::IsIncluded(const std::string& path) const {

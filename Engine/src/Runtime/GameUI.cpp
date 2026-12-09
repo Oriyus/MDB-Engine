@@ -1,4 +1,5 @@
 #include "Runtime/GameUI.h"
+#include "Core/Mounts.h"
 #include <imgui_internal.h>
 #include "Renderer/Texture.h"
 #include "Core/Log.h"
@@ -220,7 +221,7 @@ namespace Engine {
         if (auto it = m_Textures.find(path); it != m_Textures.end()) return it->second.get();
         if (m_Failed.count(path)) return nullptr;
         const std::string file = outside ? asked.substr(5, asked.find('?') == std::string::npos ? std::string::npos : asked.find('?') - 5)
-                                         : m_AssetDir + local;
+                                         : Mounts::File(m_AssetDir, local);
         auto tex = std::make_shared<Texture2D>(file, false, false);   // UI: crisp, never compressed
         if (tex->GetID() == 0 || tex->GetWidth() == 0) {
             m_Failed.insert(path);

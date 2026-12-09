@@ -1,4 +1,5 @@
 #include "Audio/AudioEngine.h"
+#include "Core/Mounts.h"
 #include "Runtime/Localization.h"
 #include "Scene/Scene.h"
 #include "Scene/Components.h"
@@ -33,13 +34,102 @@ namespace Engine {
         AudioBus ValidBus(AudioBus b) { return (int)b < kAudioBusCount ? b : AudioBus::SFX; }
     }
 
+    // Binaural rendering of one 3D voice (Brown & Duda 1998, "A structural model for binaural sound synthesis"):
+    // a spherical head of radius 8.75 cm, per ear a delay (Woodworth's ITD) and a one-pole / one-zero head-shadow
+    // filter by the angle between the source and the ear's axis (+6 dB of highs facing it, -20 dB at 150 degrees),
+    // plus a gentle low-pass for sources behind (the pinna's shadow). The main thread writes the direction in the
+    // listener's space (x right, y up, z back); the audio thread glides the delays and swaps filter coefficients per block.
+    struct HrtfNode {
+        ma_node_base Base{};                  // first: miniaudio treats the node as its base
+        std::atomic<float> X{ 0.0f }, Y{ 0.0f }, Z{ -1.0f };
+        std::atomic<bool> On{ false };
+        std::atomic<float> PeakL{ 0.0f }, PeakR{ 0.0f };
+        uint32_t Rate = 48000;
+        float Delay[2] = { 0.0f, 0.0f };      // samples, gliding to the target
+        float X1[2] = { 0.0f, 0.0f }, Y1[2] = { 0.0f, 0.0f }, Back[2] = { 0.0f, 0.0f };
+        std::vector<float> Line;              // the mono input, a ring of kHrtfLine samples
+        size_t Pos = 0;
+    };
+    constexpr size_t kHrtfLine = 256;
+    constexpr float kHeadRadius = 0.0875f, kSoundSpeed = 343.0f;
+
+    // The per-ear values for a direction d (unit, listener space): delay in seconds and the shadow filter's alpha
+    void HrtfEar(const glm::vec3& d, int ear, float& delay, float& alpha, float* gain = nullptr) {
+        const float c = std::clamp(ear == 0 ? -d.x : d.x, -1.0f, 1.0f);
+        const float theta = std::acos(c);    // from the ear's axis
+        const float ac = kHeadRadius / kSoundSpeed;
+        delay = theta < 1.5707963f ? ac * (1.0f - c) : ac * (theta - 1.5707963f + 1.0f);
+        const float amin = 0.1f;
+        alpha = (1.0f + amin * 0.5f) + (1.0f - amin * 0.5f) * std::cos(theta * (180.0f / 150.0f));
+        if (gain) *gain = 1.0f + 0.3f * c;   // a broadband level difference too (+-3 dB): the shadow alone only moves the highs
+    }
+
+    void HrtfProcess(ma_node* node, const float** in, ma_uint32* inCount, float** out, ma_uint32* outCount) {
+        HrtfNode* h = reinterpret_cast<HrtfNode*>(node);
+        const ma_uint32 frames = std::min(*inCount, *outCount);
+        *outCount = frames;
+        const float* src = in[0];
+        float* dst = out[0];
+        float pl = h->PeakL.load(std::memory_order_relaxed) * 0.97f, pr = h->PeakR.load(std::memory_order_relaxed) * 0.97f;
+        if (!h->On.load(std::memory_order_relaxed)) {
+            for (ma_uint32 i = 0; i < frames; i++) {
+                dst[i * 2] = src[i * 2]; dst[i * 2 + 1] = src[i * 2 + 1];
+                pl = std::max(pl, std::fabs(src[i * 2])); pr = std::max(pr, std::fabs(src[i * 2 + 1]));
+            }
+            h->PeakL.store(pl, std::memory_order_relaxed); h->PeakR.store(pr, std::memory_order_relaxed);
+            return;
+        }
+        glm::vec3 d(h->X.load(std::memory_order_relaxed), h->Y.load(std::memory_order_relaxed), h->Z.load(std::memory_order_relaxed));
+        const float len = glm::length(d);
+        d = len > 1e-5f ? d / len : glm::vec3(0.0f, 0.0f, -1.0f);
+        const float fs = (float)h->Rate;
+        const float k = fs / (kSoundSpeed / kHeadRadius);          // bilinear transform of (1 + a s / 2w0) / (1 + s / 2w0)
+        float b0[2], b1[2], a1[2], target[2], gain[2];
+        for (int e = 0; e < 2; e++) {
+            float delay, alpha;
+            HrtfEar(d, e, delay, alpha, &gain[e]);
+            target[e] = std::min(delay * fs, (float)kHrtfLine - 2.0f);
+            b0[e] = (1.0f + alpha * k) / (1.0f + k);
+            b1[e] = (1.0f - alpha * k) / (1.0f + k);
+            a1[e] = (1.0f - k) / (1.0f + k);
+        }
+        const float back = std::clamp(d.z, 0.0f, 1.0f) * 0.45f;    // behind: some of the highs go
+        const float lp = 1.0f - std::exp(-2.0f * 3.14159265f * 4500.0f / fs);
+        for (ma_uint32 i = 0; i < frames; i++) {
+            const float m = 0.5f * (src[i * 2] + src[i * 2 + 1]);
+            h->Line[h->Pos] = m;
+            for (int e = 0; e < 2; e++) {
+                h->Delay[e] += std::clamp(target[e] - h->Delay[e], -0.25f, 0.25f);   // glide: no clicks when it turns
+                const float rp = (float)h->Pos - h->Delay[e] + (float)kHrtfLine;
+                const size_t i0 = (size_t)rp % kHrtfLine, i1 = (i0 + kHrtfLine - 1) % kHrtfLine;
+                const float f = rp - std::floor(rp);
+                const float x = h->Line[i0] * (1.0f - f) + h->Line[i1] * f;
+                float y = b0[e] * x + b1[e] * h->X1[e] - a1[e] * h->Y1[e];
+                h->X1[e] = x; h->Y1[e] = y;
+                h->Back[e] += lp * (y - h->Back[e]);
+                y += (h->Back[e] - y) * back;
+                dst[i * 2 + e] = y * gain[e];
+            }
+            pl = std::max(pl, std::fabs(dst[i * 2])); pr = std::max(pr, std::fabs(dst[i * 2 + 1]));
+            h->Pos = (h->Pos + 1) % kHrtfLine;
+        }
+        h->PeakL.store(pl, std::memory_order_relaxed); h->PeakR.store(pr, std::memory_order_relaxed);
+    }
+    ma_node_vtable g_HrtfVtable = { HrtfProcess, nullptr, 1, 1, MA_NODE_FLAG_CONTINUOUS_PROCESSING };
+
+    std::atomic<int> g_Streaming{ 0 };        // voices streaming from disk now
+
     // A ma_sound must not move after init, so every voice lives on the heap. A 3D voice plays through its own low-pass
     // node (occlusion) into its bus.
     struct Voice {
         ma_sound Sound{};
         ma_lpf_node Lpf{};
         ma_splitter_node Split{};             // 3D voices: after the filter, one output to the bus and one to the reverb send
-        bool Initialized = false, LpfReady = false, SplitReady = false;
+        HrtfNode Hrtf;                        // 3D voices (stereo output): sound -> binaural -> low-pass
+        bool Initialized = false, LpfReady = false, SplitReady = false, HrtfReady = false;
+        bool Streamed = false;                // read from disk while playing (a long file), not decoded into memory
+        bool HasWorld = false;                // World holds where a 3D one-shot is (re-placed every frame for binaural)
+        glm::vec3 World{ 0.0f };
         float Send = 1.0f;                    // the source's reverb amount
         float SendSet = -1.0f;                // what the splitter's send output is set to
         AudioBus Bus = AudioBus::SFX;
@@ -51,6 +141,8 @@ namespace Engine {
         float Probe = 0.0f;                   // seconds to the next search for a way round
         ~Voice() {
             if (Initialized) ma_sound_uninit(&Sound);
+            if (HrtfReady) ma_node_uninit(&Hrtf.Base, nullptr);
+            if (Streamed) g_Streaming--;
             if (LpfReady) ma_lpf_node_uninit(&Lpf, nullptr);
             if (SplitReady) ma_splitter_node_uninit(&Split, nullptr);
         }
@@ -341,13 +433,21 @@ namespace Engine {
             bus = ValidBus(bus);
             auto v = std::make_unique<Voice>();
             v->Bus = bus;
-            const ma_uint32 flags = MA_SOUND_FLAG_DECODE | (spatial ? 0 : MA_SOUND_FLAG_NO_SPATIALIZATION);
-            const std::string path = AssetDir + Localization::Get().AssetPath(clip);   // a voice line in the player's language
+            const std::string path = Mounts::File(AssetDir, Localization::Get().AssetPath(clip));   // a voice line in the player's language
+            // Long files (music, ambience, voice-overs) stream from disk instead of being decoded into memory
+            bool stream = false;
+            if (StreamBytes > 0) {
+                std::error_code ec;
+                const auto size = std::filesystem::file_size(std::filesystem::u8path(path), ec);
+                stream = !ec && size >= StreamBytes;
+            }
+            const ma_uint32 flags = (stream ? MA_SOUND_FLAG_STREAM : MA_SOUND_FLAG_DECODE) | (spatial ? 0 : MA_SOUND_FLAG_NO_SPATIALIZATION);
             if (ma_sound_init_from_file(&Engine, path.c_str(), flags, &Groups[(int)bus], nullptr, &v->Sound) != MA_SUCCESS) {
                 if (Missing.insert(clip).second) ENGINE_WARN("Audio: can't load '{}'", path);
                 return nullptr;
             }
             v->Initialized = true;
+            if (stream) { v->Streamed = true; g_Streaming++; }
             if (spatial) {                                       // sound -> low-pass (occlusion) -> bus
                 v->Cutoff = std::min(kOpenCutoff, ma_engine_get_sample_rate(&Engine) * 0.45f);
                 const ma_lpf_node_config c = ma_lpf_node_config_init(ma_engine_get_channels(&Engine), ma_engine_get_sample_rate(&Engine), v->Cutoff, 2);
@@ -355,6 +455,21 @@ namespace Engine {
                     v->LpfReady = true;
                     ma_node_attach_output_bus(&v->Lpf, 0, &Groups[(int)bus], 0);
                     ma_node_attach_output_bus(&v->Sound, 0, &v->Lpf, 0);
+                    // sound -> binaural (stereo endpoints only; passes through while it is off) -> low-pass
+                    if (ma_engine_get_channels(&Engine) == 2) {
+                        const ma_uint32 ch = 2;
+                        ma_node_config hc = ma_node_config_init();
+                        hc.vtable = &g_HrtfVtable;
+                        hc.pInputChannels = &ch;
+                        hc.pOutputChannels = &ch;
+                        v->Hrtf.Rate = ma_engine_get_sample_rate(&Engine);
+                        v->Hrtf.Line.assign(kHrtfLine, 0.0f);
+                        if (ma_node_init(ma_engine_get_node_graph(&Engine), &hc, nullptr, &v->Hrtf.Base) == MA_SUCCESS) {
+                            v->HrtfReady = true;
+                            ma_node_attach_output_bus(&v->Hrtf.Base, 0, &v->Lpf, 0);
+                            ma_node_attach_output_bus(&v->Sound, 0, &v->Hrtf.Base, 0);
+                        }
+                    }
                     // ... -> splitter: output 0 to the bus, output 1 to the reverb send (volume = the send amount)
                     if (SendReady) {
                         const ma_splitter_node_config sc = ma_splitter_node_config_init(ma_engine_get_channels(&Engine));
@@ -538,6 +653,37 @@ namespace Engine {
             return false;
         }
 
+        // Where a 3D voice is heard from. Binaural (Mix.Hrtf): miniaudio's spatializer only attenuates (the voice is put
+        // straight ahead at its distance, relative to the listener) and the voice's HrtfNode turns it towards its real
+        // direction; else miniaudio places and pans it as usual.
+        glm::vec3 ListenerUp{ 0.0f, 1.0f, 0.0f };
+        glm::vec3 ToListenerSpace(const glm::vec3& dir) const {
+            glm::vec3 f = glm::length(ListenerFwd) > 1e-5f ? glm::normalize(ListenerFwd) : glm::vec3(0.0f, 0.0f, -1.0f);
+            glm::vec3 r = glm::cross(f, ListenerUp);
+            r = glm::length(r) > 1e-5f ? glm::normalize(r) : glm::vec3(1.0f, 0.0f, 0.0f);
+            const glm::vec3 u = glm::cross(r, f);
+            return glm::vec3(glm::dot(dir, r), glm::dot(dir, u), -glm::dot(dir, f));
+        }
+        void Place(Voice& v, const glm::vec3& p) {
+            v.World = p;
+            v.HasWorld = true;
+            const bool binaural = Mix.Hrtf && v.HrtfReady && ma_sound_is_spatialization_enabled(&v.Sound);
+            if (binaural) {
+                const glm::vec3 rel = p - Listener;
+                const float d = glm::length(rel);
+                const glm::vec3 local = d > 1e-4f ? ToListenerSpace(rel / d) : glm::vec3(0.0f, 0.0f, -1.0f);
+                v.Hrtf.X.store(local.x); v.Hrtf.Y.store(local.y); v.Hrtf.Z.store(local.z);
+                ma_sound_set_positioning(&v.Sound, ma_positioning_relative);
+                ma_sound_set_position(&v.Sound, 0.0f, 0.0f, -d);
+            }
+            else {
+                ma_sound_set_positioning(&v.Sound, ma_positioning_absolute);
+                ma_sound_set_position(&v.Sound, p.x, p.y, p.z);
+            }
+            if (v.HrtfReady) v.Hrtf.On.store(binaural);
+        }
+        uint64_t StreamBytes = 2u * 1024u * 1024u;   // files this big or bigger stream (0 = never)
+
         // Occlusion and the way round for a 3D voice at `pos` (strength = its Occlusion; 0 = neither); places the voice
         // where it is heard and returns the volume factor of its muffling
         float Spatialize(Voice& v, const glm::vec3& pos, float strength, bool around, float maxDistance, bool playing, float dt) {
@@ -571,7 +717,7 @@ namespace Engine {
             SetOcclusion(v, v.Occlusion + (target - v.Occlusion) * k);
             v.HeardOffset += (offset - v.HeardOffset) * k;
             p.Heard = pos + v.HeardOffset;
-            ma_sound_set_position(&v.Sound, p.Heard.x, p.Heard.y, p.Heard.z);
+            Place(v, p.Heard);
             return 1.0f - (1.0f - kClosedGain) * v.Occlusion;
         }
 
@@ -642,7 +788,7 @@ namespace Engine {
             std::string ext = std::filesystem::path(path).extension().string();
             for (char& c : ext) c = (char)std::tolower((unsigned char)c);
             if (ext != ".json") { def.Layers.push_back({ "main", path }); return true; }
-            std::ifstream f(std::filesystem::u8path(AssetDir + path), std::ios::binary);
+            std::ifstream f(std::filesystem::u8path(Mounts::File(AssetDir, path)), std::ios::binary);
             if (!f) { if (error) *error = "no music file '" + path + "'"; return false; }
             try {
                 const nlohmann::json j = nlohmann::json::parse(f);
@@ -921,7 +1067,7 @@ namespace Engine {
         I.ReapOneShots();
         if (I.OneShots.size() >= kMaxOneShots) return;
         if (auto v = I.Load(clip, true, bus)) {
-            ma_sound_set_position(&v->Sound, position.x, position.y, position.z);
+            I.Place(*v, position);
             ma_sound_set_min_distance(&v->Sound, 2.0f);       // one-shots carry well: full volume nearby
             ma_sound_set_max_distance(&v->Sound, 40.0f);
             const float occ = I.Blocked(position);            // tested once, as it starts
@@ -987,6 +1133,8 @@ namespace Engine {
             else if (resume) ma_sound_start(&src.V->Sound);
         }
         I.PendingPlay.clear();
+        for (auto& v : I.OneShots)               // 3D one-shots: binaural follows the listener turning
+            if (v && v->HasWorld) I.Place(*v, v->World);
         I.UpdateVehicles(scene, dt);
         I.UpdateMusic(dt);
     }
@@ -1019,7 +1167,7 @@ namespace Engine {
 
     bool AudioEngine::DecodeMono(const std::string& clip, uint32_t rate, std::vector<float>& out) const {
         out.clear();
-        const std::string path = m_Impl->AssetDir + Localization::Get().AssetPath(clip);
+        const std::string path = Mounts::File(m_Impl->AssetDir, Localization::Get().AssetPath(clip));
         ma_decoder_config cfg = ma_decoder_config_init(ma_format_f32, 1, rate);
         ma_decoder dec;
         if (ma_decoder_init_file(path.c_str(), &cfg, &dec) != MA_SUCCESS) return false;
@@ -1090,6 +1238,7 @@ namespace Engine {
     void AudioEngine::SetListener(const glm::vec3& position, const glm::vec3& forward, const glm::vec3& up) {
         m_Impl->Listener = position;
         m_Impl->ListenerFwd = forward;
+        m_Impl->ListenerUp = up;
         if (!m_Impl->Ready) return;
         ma_engine_listener_set_position(&m_Impl->Engine, 0, position.x, position.y, position.z);
         ma_engine_listener_set_direction(&m_Impl->Engine, 0, forward.x, forward.y, forward.z);
@@ -1175,6 +1324,35 @@ namespace Engine {
     AudioSourcePath AudioEngine::SourcePath(entt::entity e) const {
         auto it = m_Impl->Sources.find(e);
         return it != m_Impl->Sources.end() && it->second.V ? it->second.V->Path : AudioSourcePath{};
+    }
+
+    bool AudioEngine::Binaural(entt::entity e, AudioBinaural& out) const {
+        auto it = m_Impl->Sources.find(e);
+        if (it == m_Impl->Sources.end() || !it->second.V) return false;
+        const Voice& v = *it->second.V;
+        out = AudioBinaural{};
+        out.On = v.HrtfReady && v.Hrtf.On.load();
+        glm::vec3 d(v.Hrtf.X.load(), v.Hrtf.Y.load(), v.Hrtf.Z.load());
+        if (!out.On && v.HasWorld) {             // what it would be
+            const glm::vec3 rel = v.World - m_Impl->Listener;
+            if (glm::length(rel) > 1e-4f) d = m_Impl->ToListenerSpace(glm::normalize(rel));
+        }
+        if (glm::length(d) > 1e-5f) d = glm::normalize(d);
+        out.Azimuth = glm::degrees(std::atan2(d.x, -d.z));
+        out.Elevation = glm::degrees(std::asin(std::clamp(d.y, -1.0f, 1.0f)));
+        float delay, alpha;
+        HrtfEar(d, 0, delay, alpha); out.DelayLeft = delay * 1000.0f; out.AlphaLeft = alpha;
+        HrtfEar(d, 1, delay, alpha); out.DelayRight = delay * 1000.0f; out.AlphaRight = alpha;
+        out.PeakLeft = v.Hrtf.PeakL.load();
+        out.PeakRight = v.Hrtf.PeakR.load();
+        return true;
+    }
+    void AudioEngine::SetStreamThreshold(uint64_t bytes) { m_Impl->StreamBytes = bytes; }
+    uint64_t AudioEngine::StreamThreshold() const { return m_Impl->StreamBytes; }
+    int AudioEngine::StreamingVoices() { return g_Streaming.load(); }
+    bool AudioEngine::SourceStreaming(entt::entity e) const {
+        auto it = m_Impl->Sources.find(e);
+        return it != m_Impl->Sources.end() && it->second.V && it->second.V->Streamed;
     }
 
     void AudioEngine::SetVehicleQuery(VehicleQuery query) { m_Impl->VehicleQ = std::move(query); }

@@ -71,7 +71,7 @@ namespace Engine {
         // The editor's live copy of a graph (it edits it while the game runs): what LoadAnimGraph returns from now on
         void SetAnimGraph(const std::string& path, std::shared_ptr<const AnimGraph> graph);
         // The game database (GameDatabase::kPath), cached until the file changes; an empty one if there is none
-        std::shared_ptr<const GameDatabase> LoadDatabase();
+        std::shared_ptr<const GameDatabase> LoadDatabase();   // Data/database.json, with DLC / mod copies merged in by id
         // The editor's live copy (edited while the game runs): what LoadDatabase returns until the file changes again
         void SetDatabase(std::shared_ptr<const GameDatabase> db);
         // The quests (QuestBook::kPath), the same way: cached until the file changes, the editor's live copy until then
@@ -153,6 +153,7 @@ namespace Engine {
         std::vector<std::string> m_GraphsResolving;                               // (a graph that uses itself)
         std::shared_ptr<const GameDatabase> m_Database;
         std::filesystem::file_time_type m_DatabaseStamp{};
+        uint64_t m_DatabaseMounts = 0;                   // Mounts::Revision the database was merged at
         bool m_DatabaseLive = false;
         std::shared_ptr<const QuestBook> m_Quests;
         std::filesystem::file_time_type m_QuestsStamp{};

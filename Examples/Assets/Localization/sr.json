@@ -11,6 +11,7 @@
     "menu.controls": "Контроле",
     "boxes": { "one": "{n} кутија", "few": "{n} кутије", "other": "{n} кутија" },
     "menu.vibration": "Вибрација",
+    "menu.headphones": "Слушалице (3D звук)",
     "menu.on": "Укључено",
     "menu.off": "Искључено",
     "menu.language": "Језик",

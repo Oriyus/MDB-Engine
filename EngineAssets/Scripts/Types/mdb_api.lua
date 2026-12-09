@@ -1700,6 +1700,41 @@ function lightmaps.has(e) end
 ---@return vec3
 function lightmaps.at(e, u, v) end
 
+-- ---------------------------------------------------------------- mods
+
+---@class mdb.mods
+mods = {}
+
+--- list() -> { { name, title, version, folder, kind ("dlc" / "mod"), priority, dlc } }, highest priority first
+function mods.list() end
+
+--- mount(folder [, { name, priority, kind }]) -> name or nil, error: a folder (relative = to the project) laid
+--- out like Assets/, with or without a mod.json. Files not loaded yet come from it; the database and string
+--- tables are merged again; libraries in its Scripts/Lib load at the next Start.
+---@param folder string
+---@param opts? table
+---@return any, any
+function mods.mount(folder, opts) end
+
+--- true if it was mounted
+---@param name string
+function mods.unmount(name) end
+
+--- source(path) -> the name of the mount the asset comes from, nil = the project
+---@param path string
+---@return string
+function mods.source(path) end
+
+--- the file read for it
+---@param path string
+function mods.file(path) end
+
+--- every mount's copy, lowest first
+---@param path string
+function mods.copies(path) end
+
+function mods.revision() end
+
 -- ---------------------------------------------------------------- crash
 
 ---@class mdb.crash
@@ -2269,6 +2304,26 @@ function audio.reverbs() end
 --- straight rays blocked), bend (degrees), heard (where the voice is placed), occlusion }
 ---@param e Entity
 function audio.path(e) end
+
+--- Binaural 3D sound (headphones; AudioMix::Hrtf): hrtf([on]) -> on. binaural(e) -> { on, azimuth, elevation,
+--- delay_left, delay_right (ms), alpha_left, alpha_right, left, right (output peaks) } or nil
+---@param on? boolean
+function audio.hrtf(on) end
+
+---@param e Entity
+---@return any
+function audio.binaural(e) end
+
+--- Streaming long files: stream_threshold([bytes]) -> bytes (files at least this big stream; 0 = never),
+--- streaming() -> voices reading from disk now, is_streaming(e)
+---@param bytes? number
+---@return number
+function audio.stream_threshold(bytes) end
+
+function audio.streaming() end
+
+---@param e Entity
+function audio.is_streaming(e) end
 
 --- audio.play(clip [, { volume, pitch, bus = "sfx" }])  2D one-shot, e.g. "Sounds/coin.wav"
 ---@param clip string

@@ -1,4 +1,5 @@
 #include "Runtime/GameSession.h"
+#include "Core/Mounts.h"
 #include "Core/Profiler.h"
 #include "Runtime/LevelState.h"
 #include "Runtime/Online.h"
@@ -101,7 +102,7 @@ namespace Engine {
             auto it = Bases.find(level);
             if (it != Bases.end()) return it->second;
             LevelBase base;
-            if (!ReadLevelBase(AssetDir + "Scenes/" + level, Resources, prefabs, base))
+            if (!ReadLevelBase(Mounts::File(AssetDir, "Scenes/" + level), Resources, prefabs, base))
                 ENGINE_WARN("Save games: could not read Scenes/{}; its entities are saved in full", level);
             return Bases.emplace(level, std::move(base)).first->second;
         }
@@ -612,7 +613,7 @@ namespace Engine {
             json out = json::array();
             if (!save.contains("levels") || !save["levels"].is_object()) return out;   // version 1: unknown
             for (auto& [level, hash] : save["levels"].items())
-                if (!hash.is_string() || SceneFileHash(assetDir + "Scenes/" + level) != hash.get<std::string>()) out.push_back(level);
+                if (!hash.is_string() || SceneFileHash(Mounts::File(assetDir, "Scenes/" + level)) != hash.get<std::string>()) out.push_back(level);
             return out;
         }
     }
@@ -645,13 +646,13 @@ namespace Engine {
         c.PendingLevel = scene;
         c.PendingEntry = entry;
         c.PendingCarry = carry;
-        c.PendingFile = PreloadLevel(scene) ? c.AssetDir + "Scenes/" + scene : std::string();
+        c.PendingFile = PreloadLevel(scene) ? Mounts::File(c.AssetDir, "Scenes/" + scene) : std::string();
     }
 
     // Read a level's files ahead on worker threads (Runtime/AssetPrefetch); level.change waits for it
     bool GameSession::PreloadLevel(const std::string& scene) {
         Campaign& c = *m_Campaign;
-        const std::string file = c.AssetDir + "Scenes/" + scene;
+        const std::string file = Mounts::File(c.AssetDir, "Scenes/" + scene);
         std::error_code ec;
         if (scene.empty() || !fs::is_regular_file(file, ec)) return false;
         if (AssetPrefetch::Enabled())
@@ -678,7 +679,7 @@ namespace Engine {
             const json save = json::parse(in, nullptr, false);
             if (save.is_object()) {
                 const std::string level = save.value("level", std::string());
-                if (PreloadLevel(level)) c.PendingFile = c.AssetDir + "Scenes/" + level;
+                if (PreloadLevel(level)) c.PendingFile = Mounts::File(c.AssetDir, "Scenes/" + level);
             }
         }
         return true;
@@ -716,7 +717,7 @@ namespace Engine {
             json levels = json::object();
             auto note = [&](const std::string& level) {
                 if (level.empty() || levels.contains(level)) return;
-                const std::string h = SceneFileHash(c.AssetDir + "Scenes/" + level);
+                const std::string h = SceneFileHash(Mounts::File(c.AssetDir, "Scenes/" + level));
                 if (!h.empty()) levels[level] = h;
             };
             note(c.Level);
@@ -859,7 +860,7 @@ namespace Engine {
             enter = c.EntryState;
         }
         else if (what == PendingKind::Level) {
-            if (!fs::exists(c.AssetDir + "Scenes/" + c.PendingLevel)) {
+            if (!fs::exists(Mounts::File(c.AssetDir, "Scenes/" + c.PendingLevel))) {
                 ENGINE_ERROR("level.change: there is no Scenes/{}", c.PendingLevel);
                 return false;
             }
@@ -966,7 +967,7 @@ namespace Engine {
         Stop();
         bool ok = true;
         if (!level.empty())
-            ok = SceneSerializer(m_Scene, c.Resources, m_Prefabs.get()).Load(c.AssetDir + "Scenes/" + level, &settings);
+            ok = SceneSerializer(m_Scene, c.Resources, m_Prefabs.get()).Load(Mounts::File(c.AssetDir, "Scenes/" + level), &settings);
         else
             m_Scene.Clear();             // an unsaved scene: the diff holds every entity
         if (ok) {

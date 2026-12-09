@@ -1,4 +1,5 @@
 #include "Runtime/ResourceLibrary.h"
+#include "Core/Mounts.h"
 #include "Renderer/ShaderGraph.h"
 #include "Core/SplashScreen.h"
 #include "Renderer/MaterialAsset.h"
@@ -92,14 +93,14 @@ namespace Engine {
             IesProfile profile;
             std::string error;
             std::shared_ptr<Texture2D> tex;
-            if (LoadIesProfile(m_AssetDir + path, profile, &error)) {
+            if (LoadIesProfile(Mounts::File(m_AssetDir, path), profile, &error)) {
                 const std::vector<uint8_t> px = profile.Bake(256, 128);
                 tex = std::make_shared<Texture2D>(256u, 128u, px.data(), true);
                 if (tex->GetID() == 0) tex = nullptr;
             } else ENGINE_WARN("Light profile {}: {}", path, error);
             return m_Textures[path] = tex;
         }
-        auto tex = std::make_shared<Texture2D>(m_AssetDir + path);
+        auto tex = std::make_shared<Texture2D>(Mounts::File(m_AssetDir, path));
         if (tex->GetID() == 0) tex = nullptr;            // remembered too: don't retry every frame
         return m_Textures[path] = tex;
     }
@@ -107,7 +108,7 @@ namespace Engine {
     std::shared_ptr<TerrainData> ResourceLibrary::LoadTerrain(const std::string& path) {
         namespace fs = std::filesystem;
         std::error_code ec;
-        const fs::path file = fs::u8path(m_AssetDir + path);
+        const fs::path file = fs::u8path(Mounts::File(m_AssetDir, path));
         const auto stamp = fs::last_write_time(file, ec);
         if (ec) return nullptr;                           // no file (yet): the caller makes a flat terrain
         auto it = m_Terrains.find(path);
@@ -127,7 +128,7 @@ namespace Engine {
         fs::file_time_type stamps[3]{};
         for (int i = 0; i < 3; i++) {
             std::error_code ec;
-            if (!paths[i].empty()) stamps[i] = fs::last_write_time(fs::u8path(m_AssetDir + paths[i]), ec);
+            if (!paths[i].empty()) stamps[i] = fs::last_write_time(fs::u8path(Mounts::File(m_AssetDir, paths[i])), ec);
         }
         if (auto it = m_Surfaces.find(key); it != m_Surfaces.end() &&
             it->second.Stamps[0] == stamps[0] && it->second.Stamps[1] == stamps[1] && it->second.Stamps[2] == stamps[2])
@@ -143,7 +144,7 @@ namespace Engine {
         for (int i = 0; i < 3; i++) {
             if (paths[i].empty()) continue;
             int w = 0, h = 0, channels = 0;
-            uint8_t* data = stbi_load((m_AssetDir + paths[i]).c_str(), &w, &h, &channels, 4);
+            uint8_t* data = stbi_load((Mounts::File(m_AssetDir, paths[i])).c_str(), &w, &h, &channels, 4);
             if (!data) { ENGINE_WARN("Terrain {} map {}: can't read it ({})", kWhat[i], paths[i], stbi_failure_reason()); continue; }
             img[i].W = w; img[i].H = h; img[i].Px.assign(data, data + size_t(w) * h * 4);
             stbi_image_free(data);
@@ -195,7 +196,7 @@ namespace Engine {
     bool ResourceLibrary::SaveTerrain(const std::string& path, const std::shared_ptr<TerrainData>& data) {
         namespace fs = std::filesystem;
         if (!data || path.empty()) return false;
-        const fs::path file = fs::u8path(m_AssetDir + path);
+        const fs::path file = fs::u8path(Mounts::File(m_AssetDir, path));
         if (!data->Save(file.string())) return false;
         std::error_code ec;
         m_Terrains[path] = { data, fs::last_write_time(file, ec) };
@@ -211,7 +212,7 @@ namespace Engine {
         CachedGraph& c = m_Graphs[path];
         if (!c.Live) {                                   // the editor's copy wins until replaced
             std::error_code ec;
-            const fs::path file = fs::u8path(m_AssetDir + path);
+            const fs::path file = fs::u8path(Mounts::File(m_AssetDir, path));
             const auto stamp = fs::last_write_time(file, ec);
             if (ec) {
                 if (!c.Raw && c.Stamp == fs::file_time_type{}) { ENGINE_WARN("AnimGraph {}: no such file", path); c.Stamp = fs::file_time_type::min(); }
@@ -264,13 +265,43 @@ namespace Engine {
         std::error_code ec;
         const fs::path file = fs::u8path(m_AssetDir + GameDatabase::kPath);
         const auto stamp = fs::last_write_time(file, ec);
-        if (ec) {                                        // no file: the editor's copy, else an empty database
+        const std::vector<std::string> mods = Mounts::Copies(GameDatabase::kPath);   // DLC / mods: merged in by id
+        if (ec && mods.empty()) {                        // no file: the editor's copy, else an empty database
             if (!m_Database) m_Database = std::make_shared<GameDatabase>();
             return m_Database;
         }
-        if (m_Database && stamp == m_DatabaseStamp) return m_Database;   // also the live copy, until the file is written
+        if (m_Database && stamp == m_DatabaseStamp && m_DatabaseMounts == Mounts::Revision()) return m_Database;   // also the live copy
+        m_DatabaseMounts = Mounts::Revision();
         std::string error;
-        auto db = GameDatabase::Load(file.string(), &error);
+        std::shared_ptr<GameDatabase> db;
+        if (mods.empty()) db = GameDatabase::Load(file.string(), &error);
+        else {
+            nlohmann::json merged = nlohmann::json::object();
+            auto read = [&](const fs::path& p) -> bool {
+                std::ifstream in(p, std::ios::binary);
+                if (!in) return false;
+                try {
+                    const nlohmann::json j = nlohmann::json::parse(in);
+                    if (!j.is_object()) return false;
+                    for (auto it = j.begin(); it != j.end(); ++it) {
+                        if (!it.value().is_array() || !merged.contains(it.key()) || !merged[it.key()].is_array()) { merged[it.key()] = it.value(); continue; }
+                        auto& list = merged[it.key()];          // arrays of records: by "id" (a mod's replaces, new ones added)
+                        for (const auto& rec : it.value()) {
+                            bool replaced = false;
+                            if (rec.is_object() && rec.contains("id"))
+                                for (auto& old : list) if (old.is_object() && old.value("id", nlohmann::json()) == rec["id"]) { old = rec; replaced = true; break; }
+                            if (!replaced) list.push_back(rec);
+                        }
+                    }
+                    return true;
+                }
+                catch (const std::exception& e) { error = p.string() + ": " + e.what(); return false; }
+            };
+            if (!ec) read(file);
+            for (const std::string& m : mods) read(fs::u8path(m));
+            auto d = std::make_shared<GameDatabase>();
+            if (GameDatabase::FromJson(merged, *d, &error)) db = d;
+        }
         if (!db) {
             ENGINE_WARN("Database {}: {}", GameDatabase::kPath, error);
             if (!m_Database) m_Database = std::make_shared<GameDatabase>();
@@ -292,7 +323,7 @@ namespace Engine {
     std::shared_ptr<const QuestBook> ResourceLibrary::LoadQuests() {
         namespace fs = std::filesystem;
         std::error_code ec;
-        const fs::path file = fs::u8path(m_AssetDir + QuestBook::kPath);
+        const fs::path file = fs::u8path(Mounts::File(m_AssetDir, QuestBook::kPath));
         const auto stamp = fs::last_write_time(file, ec);
         if (ec) {
             if (!m_Quests) m_Quests = std::make_shared<QuestBook>();
@@ -314,13 +345,13 @@ namespace Engine {
         if (!book) return;
         m_Quests = std::move(book);
         std::error_code ec;
-        m_QuestsStamp = std::filesystem::last_write_time(std::filesystem::u8path(m_AssetDir + QuestBook::kPath), ec);
+        m_QuestsStamp = std::filesystem::last_write_time(std::filesystem::u8path(Mounts::File(m_AssetDir, QuestBook::kPath)), ec);
     }
 
     std::shared_ptr<const UIDocument> ResourceLibrary::LoadUIDocument(const std::string& path) {
         namespace fs = std::filesystem;
         std::error_code ec;
-        const fs::path file = fs::u8path(m_AssetDir + path);
+        const fs::path file = fs::u8path(Mounts::File(m_AssetDir, path));
         const auto stamp = fs::last_write_time(file, ec);
         auto it = m_UIDocs.find(path);
         if (ec) {                                        // no file: the editor's copy (a new layout), else nothing
@@ -337,14 +368,14 @@ namespace Engine {
 
     void ResourceLibrary::SetUIDocument(const std::string& path, std::shared_ptr<const UIDocument> doc) {
         std::error_code ec;
-        const auto stamp = std::filesystem::last_write_time(std::filesystem::u8path(m_AssetDir + path), ec);
+        const auto stamp = std::filesystem::last_write_time(std::filesystem::u8path(Mounts::File(m_AssetDir, path)), ec);
         m_UIDocs[path] = { std::move(doc), stamp, false };   // until the file is written again
     }
 
     // A clip library: <model name>.clips.json beside the model, { "clips": [ "Animations/Walks.glb", ... ] } (paths
     // in Assets), adds those files' clips to it (Model::AddClipsFrom), in that order; the model's own come first.
     void ResourceLibrary::AddClipLibrary(Model& model, const std::string& path) {
-        std::string libPath = m_AssetDir + path;            // Models/Rig.glb -> Models/Rig.clips.json
+        std::string libPath = Mounts::File(m_AssetDir, path);            // Models/Rig.glb -> Models/Rig.clips.json
         const size_t dot = libPath.find_last_of('.');
         if (dot != std::string::npos && libPath.find_first_of("/\\", dot) == std::string::npos) libPath.resize(dot);
         libPath += ".clips.json";
@@ -376,7 +407,7 @@ namespace Engine {
                 opt.Fps = c.value("fps", opt.Fps);
                 std::string error;
                 Model::RetargetReport report;
-                const int n = model.RetargetClipsFrom(m_AssetDir + source, opt, &error, &report);
+                const int n = model.RetargetClipsFrom(Mounts::File(m_AssetDir, source), opt, &error, &report);
                 if (!error.empty()) ENGINE_ERROR("{}: {}: {}", libName, source, error);
                 else {
                     files++; clips += n;
@@ -387,7 +418,7 @@ namespace Engine {
             }
             if (c.is_object() && c.contains("file") && c["file"].is_string()) {        // "retarget": false: by name only
                 std::string error;
-                const int n = model.AddClipsFrom(m_AssetDir + c["file"].get<std::string>(), &error, false);
+                const int n = model.AddClipsFrom(Mounts::File(m_AssetDir, c["file"].get<std::string>()), &error, false);
                 if (!error.empty()) ENGINE_ERROR("{}: {}: {}", libName, c["file"].get<std::string>(), error);
                 else { files++; clips += n; }
                 continue;
@@ -395,7 +426,7 @@ namespace Engine {
             if (!c.is_string()) continue;
             const std::string source = c.get<std::string>();
             std::string error;
-            const int n = model.AddClipsFrom(m_AssetDir + source, &error);
+            const int n = model.AddClipsFrom(Mounts::File(m_AssetDir, source), &error);
             if (!error.empty()) ENGINE_ERROR("{}: {}: {}", libName, source, error);
             else { files++; clips += n; }
         }
@@ -405,14 +436,14 @@ namespace Engine {
     std::shared_ptr<Model> ResourceLibrary::LoadModel(const std::string& path) {
         if (auto it = m_Models.find(path); it != m_Models.end()) return it->second;
         Splash::Status("Loading " + path);               // while the app starts (nothing otherwise)
-        auto model = std::make_shared<Model>(m_AssetDir + path);
+        auto model = std::make_shared<Model>(Mounts::File(m_AssetDir, path));
         if (!model->IsValid()) model = nullptr;          // remembered too: don't retry every frame
         else {
             // A kit piece: its folder holds kit.json (see Model::NativeSize)
             std::error_code ec;
-            const auto folder = std::filesystem::u8path(m_AssetDir + path).parent_path();
+            const auto folder = std::filesystem::u8path(Mounts::File(m_AssetDir, path)).parent_path();
             model->NativeSize = std::filesystem::exists(folder / "kit.json", ec);
-            model->SetCacheKey(DiskCache::FileKey(m_AssetDir + path, path));   // for its generated levels and impostor (Library)
+            model->SetCacheKey(DiskCache::FileKey(Mounts::File(m_AssetDir, path), path));   // for its generated levels and impostor (Library)
             if (model->IsSkinned()) AddClipLibrary(*model, path);
         }
         return m_Models[path] = model;
@@ -513,9 +544,9 @@ namespace Engine {
         r.LoadedAssets = [this]() {
             std::unordered_set<std::string> out;
             if (m_Model) out.insert(m_EngineDir + "Models/BoomBox.glb");
-            for (const auto& [path, m] : m_Models) out.insert(m_AssetDir + path);    // failed ones too: not retried
-            for (const auto& [path, t] : m_Textures) if (t) out.insert(m_AssetDir + path);
-            for (const auto& [key, t] : m_DataTextures) if (t) out.insert(m_AssetDir + key.substr(0, key.find('|')));   // the file (not "|normal" etc.)
+            for (const auto& [path, m] : m_Models) out.insert(Mounts::File(m_AssetDir, path));    // failed ones too: not retried
+            for (const auto& [path, t] : m_Textures) if (t) out.insert(Mounts::File(m_AssetDir, path));
+            for (const auto& [key, t] : m_DataTextures) if (t) out.insert(Mounts::File(m_AssetDir, key.substr(0, key.find('|'))));   // the file (not "|normal" etc.)
             return out;
         };
         return r;
