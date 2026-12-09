@@ -879,6 +879,7 @@ namespace Engine {
         if (auto* c = m_Registry.try_get<BehaviorTreeComponent>(handle))     s.Behavior = *c;
         if (auto* c = m_Registry.try_get<LevelStreamComponent>(handle))      s.LevelStream = *c;
         if (auto* c = m_Registry.try_get<ReverbZoneComponent>(handle))       s.ReverbZone = *c;
+        if (auto* c = m_Registry.try_get<PerceptionComponent>(handle)) { s.Perception = *c; s.Perception->Known.clear(); s.Perception->Clock = s.Perception->NextLook = 0.0f; s.Perception->HeardTime = -1.0f; s.Perception->Heard = 0; }
         if (auto* c = m_Registry.try_get<LipSyncComponent>(handle))          { s.LipSync = *c; s.LipSync->Weights.clear(); s.LipSync->Own = false; s.LipSync->Cues.reset(); }
         if (auto* c = m_Registry.try_get<WaterComponent>(handle))            s.Water = *c;
         if (auto* c = m_Registry.try_get<SplineComponent>(handle))           s.Spline = *c;
@@ -929,6 +930,7 @@ namespace Engine {
         if (s.Behavior)         m_Registry.emplace<BehaviorTreeComponent>(e, *s.Behavior);
         if (s.LevelStream)      m_Registry.emplace<LevelStreamComponent>(e, *s.LevelStream);
         if (s.ReverbZone)       m_Registry.emplace<ReverbZoneComponent>(e, *s.ReverbZone);
+        if (s.Perception)       m_Registry.emplace<PerceptionComponent>(e, *s.Perception);
         if (s.LipSync)          m_Registry.emplace<LipSyncComponent>(e, *s.LipSync);
         if (s.Water)            m_Registry.emplace<WaterComponent>(e, *s.Water);
         if (s.Spline)           m_Registry.emplace<SplineComponent>(e, *s.Spline);

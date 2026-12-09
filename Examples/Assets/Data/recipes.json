@@ -1,0 +1,13 @@
+{
+  "recipes": [
+    { "id": "reforge", "name": "Reforge the dagger", "station": "anvil",
+      "inputs": [ { "item": "rusty_dagger", "count": 1 }, { "item": "gold", "count": 10 } ],
+      "outputs": [ { "item": "sword", "count": 1 } ] },
+    { "id": "sell_gem", "name": "Trade an emerald for coin",
+      "inputs": [ { "item": "gem", "count": 1 } ],
+      "outputs": [ { "item": "gold", "count": 25 } ] },
+    { "id": "brew", "name": "Brew healing potions",
+      "inputs": [ { "item": "gem", "count": 1 }, { "item": "potion", "count": 1 } ],
+      "outputs": [ { "item": "potion", "count": 3 } ] }
+  ]
+}

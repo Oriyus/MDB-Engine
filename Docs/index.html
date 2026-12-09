@@ -1388,6 +1388,25 @@ function on_event(self, name, data) if name == "stream_loaded" then log(data.sce
 </section>
 
 <section class="doc" data-group="Engine" id="engine-dialogue">
+<h2>Inventories and crafting</h2>
+<p><code>EngineAssets/Scripts/Lib/inventory.lua</code> (loaded for every script) keeps <b>inventories</b>: named containers of item stacks in <code>game.inventories</code>, so they are saved with the game and carried from level to level. Items are the game database's (Window &gt; Database): their name, icon, slot, <b>stackable</b> and <b>max stack</b>, <b>consumable</b> and description. A bag has numbered slots; an inventory may also have <b>equipment slots</b> (keys such as "head", "weapon") that take only items whose database slot matches. Wherever a slot is asked for, a number means the bag and a string an equipment slot.</p>
+<pre><code class="lua">inventory.create("hero", { slots = 16, equip = { "head", "weapon", "shield" } })   -- kept if it exists
+local added, left = inventory.add("hero", "potion", 25)     -- onto its stacks (up to max stack), then empty slots
+inventory.remove("hero", "potion", 3); inventory.count("hero", "potion"); inventory.has("hero", "gem", 2)
+inventory.space_for("hero", "potion"); inventory.free_slots("hero"); inventory.slots("hero")  -- { slot, id, count }
+inventory.slot("hero", 3)                 -- { id, count } or nil
+inventory.move("hero", 3, "hero", 5)      -- stacks the same item, swaps different ones; "chest", nil = anywhere there
+inventory.equip("hero", 3); inventory.unequip("hero", "weapon"); inventory.equipped("hero", "weapon")
+inventory.use("hero", 4)                  -- a consumable: one taken away, event item_used { inventory, item, slot }
+inventory.take("hero", 2, 1); inventory.sort("hero"); inventory.clear("hero"); inventory.resize("hero", 20)</code></pre>
+<p><b>Crafting</b> recipes live in <code>Assets/Data/recipes.json</code> (shipped with the game) or come from <code>crafting.define</code>:</p>
+<pre><code class="json">{ "recipes": [ { "id": "reforge", "name": "Reforge the dagger", "station": "anvil",
+                 "inputs": [ { "item": "rusty_dagger", "count": 1 }, { "item": "gold", "count": 10 } ],
+                 "outputs": [ { "item": "sword", "count": 1 } ] } ] }</code></pre>
+<pre><code class="lua">crafting.recipes("anvil")                 -- those for the anvil and those with no station
+crafting.missing("hero", "reforge")       -- { { item, need, have } }: empty = it can be made
+local ok, why = crafting.craft("hero", "reforge", 1)   -- all or nothing: no room for the outputs = nothing changes</code></pre>
+<p>Gold is <code>game.gold</code> (as the tactics example keeps it), not a bag item. Events: <code>inventory_changed</code> { inventory, item, delta }, <code>item_used</code>, <code>item_crafted</code> { inventory, recipe, times }. <b>The window</b>: call <code>inventory.update{ title, columns = 4, x, y, station }</code> every frame from one script; after <code>inventory.open("hero")</code> (or <code>toggle</code>) it shows the equipment slots and the bag (drag to move, stack, swap or equip; click equips; right-click uses; tooltips from the database) and a <b>Crafting</b> tab with a Craft button per recipe, greyed out with what is missing. The close button, Escape or the pad's Back closes it.</p>
 <h2>Dialogue format</h2>
 <p>Dialogues are JSON files in <code>Assets/Dialogues</code>, edited visually in the editor's <a href="#editor-dialogue">Dialogue Editor</a> and played by <code>Scripts/Lib/dialogue.lua</code>.</p>
 <table>
@@ -1428,6 +1447,30 @@ function on_event(self, name, data) if name == "stream_loaded" then log(data.sce
 </section>
 
 <section class="doc" data-group="Engine" id="engine-behavior">
+<h2>AI perception: sight and hearing</h2>
+<p>A <b>Perception</b> component (Add Component &gt; Perception, or <code>add_perception{}</code>) lets an entity see and hear, and makes it something others can perceive. Its <b>Team</b> says who it is: perceivers notice entities of <i>other</i> teams (an empty team is never perceived, though it can still perceive). Give the player a team (with sight and hearing off) and the guards another.</p>
+<ul>
+  <li><b>Sight</b>: a cone of <b>Sight angle</b> degrees round the entity's forward (+Z), on the level, out to <b>Sight range</b>, plus all round within <b>Near range</b> (someone right behind is felt). Three rays from the eye (<b>Eye height</b> above its origin) to a quarter, half and nine tenths of the target's <b>Target height</b> say how visible it is (0, a third, two thirds, all); walls, crates and other bodies block them. It looks ten times a second.</li>
+  <li><b>Awareness</b> of a target grows while it is seen, by its visibility over the <b>Notice time</b> a second (twice as fast within the near range, a third as fast at the edge of sight), and fades while it isn't. At 1 the target is <b>noticed</b>: event <code>perception_noticed</code> { entity, target, sense = "sight" | "hearing", position }. A noticed target unseen and unheard for <b>Memory</b> seconds is <b>lost</b>: <code>perception_lost</code> { entity, target, position = where it was last perceived }.</li>
+  <li><b>Hearing</b>: 3D sound effects that start (the SFX bus: footsteps, impacts, gunshots) are heard within half their reach times <b>Hearing scale</b>, and only half as far through walls; scripts make noises with <code>perception.noise(pos, radius, { source, kind })</code>. Each is <code>perception_heard</code> { entity, position, source, kind ("sound" for sounds, with clip), ... }; a heard source of another team gains half an awareness and its position (two noises notice it).</li>
+</ul>
+<p>It runs before the behaviour trees each frame, so a tree's condition can ask <code>#self.perception.noticed &gt; 0</code>. The Inspector shows what it knows while playing, and the Viewport draws a selected entity's sight cone, near circle and lines to what it knows (red noticed, yellow seen, grey remembered) with the awareness. What it knows isn't saved with the game.</p>
+<pre><code class="lua">local p = self:add_perception{ team = "guards", sight_range = 15, sight_angle = 120, near_range = 1.5,
+                               eye_height = 1.6, notice = 0.6, hearing_scale = 1, memory = 5 }
+player:add_perception{ team = "player", sight = false, hearing = false, target_height = 1.8 }
+
+function on_event(self, name, data)
+    if name == "perception_noticed" and data.entity == self then shared.alarm = data.target end
+    if name == "perception_lost" and data.entity == self then bb.search = data.position end
+end
+for _, k in ipairs(self.perception.known) do    -- target, awareness, visibility, seen, noticed, position, since
+    log(k.target.name, k.awareness)
+end
+self.perception.noticed                          -- the entities it has noticed
+self.perception.heard                            -- { position, since, count } of the last noise, or nil
+self.perception:awareness(player); self.perception:forget([player])
+perception.noise(pos, 8, { source = self, kind = "step" })
+perception.can_see(self, player)                 -- 0..1 right now (teams ignored)</code></pre>
 <h2>Behaviour trees</h2>
 <p>A behaviour tree decides what an AI does, one tick a frame. It is a file in <code>Assets/BehaviorTrees/&lt;name&gt;.json</code>, made in the editor's <a href="#editor-behavior">Behavior Tree Editor</a>, and an entity runs it with a <b>Behavior Tree</b> component (Inspector &gt; Add Component, or <a href="#script-behavior"><code>e:add_behavior</code></a>). Trees tick during Play, after every script's <code>on_update</code> (so scripts can set the blackboard first) and before sequences. Each node ends a tick <i>running</i>, or finishes with <i>success</i> or <i>failure</i>; a finished root starts again next tick.</p>
 <table>
@@ -1682,6 +1725,8 @@ end</code></pre>
 <tr><td><code>goblin_ai_test.lua</code></td><td>The tactics goblins' behaviour tree on <code>tactics_test.json</code>. A goblin closes in and strikes for real damage. Badly hurt, it drinks a potion, or backs away without one. Armour comes from equipment, and the hero falls at 0 health (14).</td></tr>
 <tr><td><code>bt_subtree_test.lua</code></td><td>Sub-trees nested two deep: the blackboard is shared, the outer value wins, inner nodes are found by name, a missing file is a problem and a tree using itself fails. Then a tree saved in the middle of a wait goes on after a load, with its vec3 and entity blackboard values (15; <code>MDB_SCENE=demo.json</code>, <code>MDB_SAVE_DIR</code>)</td></tr>
 <tr><td><code>bt_test.lua</code></td><td>Behaviour trees: sequence, selector, reactive selector, parallel, inverter, repeat, timeout, cooldown, if, set, action code and script functions with <code>mem</code>, wait, move to (plain and with a character), look at, set param, play state, enabled, remove, a broken condition, issues, and the <code>fox_guard.json</code> example patrolling, chasing and going back (32; <code>MDB_SCENE=demo.json</code>)</td></tr>
+<tr><td><code>perception_test.lua</code></td><td>AI perception: unseen behind, seen and noticed in front after about the notice time, hidden by a wall and lost after the memory time with its last position, teammates never perceived, the near range all round; noises heard within reach (half through a wall), a 3D sound heard, half an awareness of the source; disabled, unknown keys, has / remove (24; <code>MDB_SCENE=demo.json</code>)</td></tr>
+<tr><td><code>inventory_lib_test.lua</code></td><td>The inventory and crafting library: stacks up to the max, a full bag, removing from the last stacks, equipment slots, moves (stack, swap, between inventories), using, sorting; recipes from Data/recipes.json and define, stations, missing inputs and gold, crafting all or nothing; the window; events (34; <code>MDB_SCENE=demo.json</code>)</td></tr>
 <tr><td><code>profiler_threads_test.lua</code></td><td>Threads and memory: Main's timeline (nested events in the frame, busy time), kept frames, a level read ahead on worker rows, rows reused by name, live / peak / totals, thread_allocs around spawning, the frame's, a scope's and an event's allocations, frees (19, 17 on the web)</td></tr>
 <tr><td><code>profiler_spike_test.lua</code></td><td>Spike capture: a slow script frame caught with its Scripts time, ordinary frames not, the auto limit, the newest 8 kept with every one counted and the slowest remembered, off (15; <code>MDB_SCENE=demo.json</code>)</td></tr>
 <tr><td><code>debugger_test.lua</code></td><td>The script debugger: set / list / remove breakpoints, a bad line; a break in another script with its stack, locals, upvalues and a table's fields; evaluating in the frame, an assignment the script goes on with, globals, a syntax error; step into, step out, step over; break_here with a label and stepping on from it; pause; break on an error with the stack; stop (27; <code>MDB_SCENE=demo.json</code>)</td></tr>

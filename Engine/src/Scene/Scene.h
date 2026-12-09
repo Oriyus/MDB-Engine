@@ -56,6 +56,7 @@ namespace Engine {
         std::optional<BehaviorTreeComponent>        Behavior;
         std::optional<LevelStreamComponent>         LevelStream;
         std::optional<ReverbZoneComponent>          ReverbZone;
+        std::optional<PerceptionComponent>          Perception;
         std::optional<LipSyncComponent>             LipSync;
         std::optional<WaterComponent>               Water;
         std::optional<SplineComponent>              Spline;

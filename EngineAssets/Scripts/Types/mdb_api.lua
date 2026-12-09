@@ -330,6 +330,7 @@ function Body:add_impulse(i) end
 ---@field spline Spline (read only)
 ---@field road Road (read only)
 ---@field reverb_zone ReverbZone (read only)
+---@field perception Perception (read only)
 ---@field lip_sync LipSync (read only)
 ---@field map_marker MapMarker (read only)
 ---@field nav_link NavLink (read only)
@@ -405,6 +406,11 @@ function Entity:add_road(opts) end
 
 ---@param opts? table
 function Entity:add_reverb_zone(opts) end
+
+--- add_perception{ team, sight, sight_range, sight_angle, near_range, eye_height, target_height, notice,
+--- hearing, hearing_scale, memory, enabled } (unknown key = error)
+---@param opts? table
+function Entity:add_perception(opts) end
 
 --- add_lip_sync{ source = "Speaker", strength = 1, smoothing = 0.05, auto = true, visemes = { A = { closed = 1 } } }
 ---@param opts? table
@@ -1070,6 +1076,33 @@ function LipSync:speak(sound, opts) end
 function LipSync:play_cues(cues) end
 
 function LipSync:stop() end
+
+-- ---------------------------------------------------------------- Perception
+
+---@class Perception
+---@field enabled boolean
+---@field team string
+---@field sight boolean
+---@field sight_range number
+---@field sight_angle number
+---@field near_range number
+---@field eye_height number
+---@field target_height number
+---@field notice number
+---@field hearing boolean
+---@field hearing_scale number
+---@field memory number
+---@field known any (read only) { { target, awareness, visibility, seen, noticed, position, since } } (since: seconds since last seen or heard)
+---@field noticed any (read only) entities
+---@field heard table (read only) the last noise heard: { position, since, count } or nil
+local Perception = {}
+
+---@param t Entity
+---@return number
+function Perception:awareness(t) end
+
+---@param t? Entity
+function Perception:forget(t) end
 
 -- ---------------------------------------------------------------- ReverbZone
 
@@ -2787,6 +2820,21 @@ function nav.cover(at, from) end
 ---@param range number
 ---@param opts? table
 function nav.visible_cells(from, range, opts) end
+
+-- ---------------------------------------------------------------- perception
+
+---@class mdb.perception
+perception = {}
+
+---@param pos vec3
+---@param radius number
+---@param opts? table
+function perception.noise(pos, radius, opts) end
+
+---@param e Entity
+---@param target Entity
+---@return number
+function perception.can_see(e, target) end
 
 -- ---------------------------------------------------------------- fog
 

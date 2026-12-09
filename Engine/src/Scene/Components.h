@@ -490,6 +490,45 @@ namespace Engine {
         uint64_t Stream = 0;         // the stream entity's IDComponent
     };
 
+    // AI perception (AI/Perception, Lua e.perception / perception.*): what an entity sees and hears, and how it can be
+    // seen. Team: others perceive it when their team differs ("" = never perceived; it can still perceive). Sight: a
+    // horizontal cone of SightAngle degrees round its +Z out to SightRange, and all round within NearRange; rays from
+    // the eye (EyeHeight above its origin) to three points on a target (up to its own TargetHeight) give how visible it
+    // is, and awareness of it grows by visibility / Notice a second (slower far away: a third at the edge of sight),
+    // fading when unseen; at 1 it is noticed (event perception_noticed), and lost when unseen for Memory seconds
+    // (perception_lost, with its last known position). Hearing: sounds that start (3D, SFX bus) within half their reach
+    // x Hearing (halved again through walls) and perception.noise calls are heard (perception_heard); a heard target
+    // of another team gains half an awareness and its position.
+    struct PerceivedTarget {
+        uint64_t Target = 0;           // its IDComponent
+        float Awareness = 0.0f;        // 0..1
+        float Visibility = 0.0f;       // 0..1: share of the rays that reach it, at the last look
+        bool  Seen = false;            // in sight at the last look
+        bool  Noticed = false;         // awareness reached 1 (until lost)
+        glm::vec3 Position{ 0.0f };    // where it was last seen or heard
+        float LastSensed = 0.0f;       // perception clock (seconds) when it was last seen or heard
+    };
+    struct PerceptionComponent {
+        bool  Enabled = true;
+        std::string Team;
+        bool  Sight = true;
+        float SightRange = 15.0f;
+        float SightAngle = 120.0f;
+        float NearRange = 1.5f;
+        float EyeHeight = 1.6f;
+        float TargetHeight = 1.6f;     // how tall it is to others' eyes (the rays aim at a quarter, half and nine tenths of it)
+        float Notice = 0.6f;           // seconds to notice a fully visible target close up
+        bool  Hearing = true;
+        float HearingScale = 1.0f;
+        float Memory = 5.0f;
+        // Runtime (not saved)
+        std::vector<PerceivedTarget> Known;
+        float Clock = 0.0f, NextLook = 0.0f;
+        glm::vec3 HeardPosition{ 0.0f };
+        float HeardTime = -1.0f;
+        uint32_t Heard = 0;
+    };
+
     struct ReflectionProbeComponent {
         glm::vec3 Size{ 10.0f, 4.0f, 10.0f };
         float BlendDistance = 1.0f;

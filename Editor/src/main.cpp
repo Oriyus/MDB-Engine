@@ -2664,6 +2664,49 @@ public:
         }
     }
 
+    // AI perception of the selected entities: the sight cone (an arc at its range, the near circle) and, while playing,
+    // a line to each target it knows (red noticed, yellow seen, grey remembered) with its awareness
+    void DrawPerception(const ImVec2& origin, const ImVec2& size) {
+        using namespace Engine;
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        for (auto [e, p] : m_Scene.Registry().view<PerceptionComponent>().each()) {
+            if (m_Scene.IsEditorHidden(e) || !IsSelected(e)) continue;
+            const glm::mat4 M = m_Scene.GetWorldMatrix(e);
+            const glm::vec3 eye = glm::vec3(M[3]) + glm::vec3(0.0f, p.EyeHeight, 0.0f);
+            glm::vec2 f(M[2].x, M[2].z);
+            if (glm::length(f) < 1e-5f) f = glm::vec2(0, 1);
+            f = glm::normalize(f);
+            const float yaw = std::atan2(f.x, f.y);
+            const ImU32 col = IM_COL32(255, 210, 90, 200), faint = IM_COL32(255, 210, 90, 90);
+            auto at = [&](float a, float r) { return eye + glm::vec3(std::sin(a) * r, 0.0f, std::cos(a) * r); };
+            auto line = [&](const glm::vec3& a, const glm::vec3& b, ImU32 c, float th) {
+                ImVec2 pa, pb;
+                if (ProjectToViewport(a, origin, size, pa) && ProjectToViewport(b, origin, size, pb)) dl->AddLine(pa, pb, c, th);
+            };
+            if (p.Sight) {
+                const float half = glm::radians(std::min(p.SightAngle, 360.0f) * 0.5f);
+                const int n = 24;
+                for (int i = 0; i < n; i++) {
+                    const float a0 = yaw - half + 2.0f * half * i / n, a1 = yaw - half + 2.0f * half * (i + 1) / n;
+                    line(at(a0, p.SightRange), at(a1, p.SightRange), col, 1.5f);
+                }
+                if (p.SightAngle < 360.0f) { line(eye, at(yaw - half, p.SightRange), col, 1.5f); line(eye, at(yaw + half, p.SightRange), col, 1.5f); }
+                for (int i = 0; i < 24; i++)
+                    line(at(6.2831853f * i / 24, p.NearRange), at(6.2831853f * (i + 1) / 24, p.NearRange), faint, 1.0f);
+            }
+            for (const PerceivedTarget& k : p.Known) {
+                const ImU32 c = k.Noticed ? IM_COL32(255, 70, 60, 230) : (k.Seen ? IM_COL32(255, 230, 80, 230) : IM_COL32(170, 170, 170, 180));
+                line(eye, k.Position + glm::vec3(0, 1, 0), c, 2.0f);
+                ImVec2 pp;
+                if (ProjectToViewport(k.Position + glm::vec3(0, 1, 0), origin, size, pp)) {
+                    char text[32];
+                    std::snprintf(text, sizeof(text), "%.0f%%", k.Awareness * 100.0f);
+                    dl->AddText(ImVec2(pp.x + 4, pp.y - 14), c, text);
+                }
+            }
+        }
+    }
+
     // Water: its box (cyan; the surface brighter), the waves' height as a label when selected
     void DrawWaters(const ImVec2& origin, const ImVec2& size) {
         using namespace Engine;
@@ -7460,6 +7503,7 @@ private:
         if (!m_ViewingGame && m_ShowGrassBlockers) DrawGrassBlockers(origin, size);
         if (!m_ViewingGame) DrawLevelStreams(origin, size);
         if (!m_ViewingGame) DrawReverbZones(origin, size);
+        if (!m_ViewingGame) DrawPerception(origin, size);
         if (!m_ViewingGame) DrawWaters(origin, size);
         if (!m_ViewingGame) DrawSplines(origin, size);
         if (!m_ViewingGame) DrawNavLinks(origin, size);
@@ -9120,6 +9164,47 @@ private:
             if (ImGui::Button("Remove##road")) e.Remove<RoadComponent>();
             ImGui::PopID();
         }
+        if (e.Has<PerceptionComponent>() && ImGui::CollapsingHeader("Perception", ImGuiTreeNodeFlags_DefaultOpen)) {
+            auto& p = e.Get<PerceptionComponent>();
+            ImGui::PushID("perception");
+            ImGui::Checkbox("Enabled", &p.Enabled);
+            ImGui::SetItemTooltip("Off: it perceives nothing (others can still perceive it)");
+            char team[64];
+            std::snprintf(team, sizeof(team), "%s", p.Team.c_str());
+            if (ImGui::InputText("Team", team, sizeof(team))) p.Team = team;
+            ImGui::SetItemTooltip("Perceivers notice those of other teams. Empty: nobody perceives it (it may still perceive)");
+            ImGui::Checkbox("Sight", &p.Sight);
+            if (p.Sight) {
+                ImGui::DragFloat("Sight range", &p.SightRange, 0.1f, 0.0f, 500.0f, "%.1f m");
+                ImGui::DragFloat("Sight angle", &p.SightAngle, 0.5f, 0.0f, 360.0f, "%.0f deg");
+                ImGui::SetItemTooltip("The whole cone round its +Z (forward), on the level");
+                ImGui::DragFloat("Near range", &p.NearRange, 0.05f, 0.0f, 50.0f, "%.2f m");
+                ImGui::SetItemTooltip("Within this it notices all round (behind it too), twice as fast");
+                ImGui::DragFloat("Eye height", &p.EyeHeight, 0.01f, -10.0f, 10.0f, "%.2f m");
+                ImGui::DragFloat("Notice time", &p.Notice, 0.01f, 0.01f, 30.0f, "%.2f s");
+                ImGui::SetItemTooltip("Seconds to notice a fully visible target up close (3x at the edge of its range;\nlonger when partly hidden)");
+            }
+            ImGui::Checkbox("Hearing", &p.Hearing);
+            if (p.Hearing) {
+                ImGui::DragFloat("Hearing scale", &p.HearingScale, 0.01f, 0.0f, 10.0f, "%.2f");
+                ImGui::SetItemTooltip("x how far sounds carry (3D sound effects: half their reach; through walls half that)");
+            }
+            ImGui::DragFloat("Memory", &p.Memory, 0.05f, 0.0f, 600.0f, "%.1f s");
+            ImGui::SetItemTooltip("How long a noticed target is remembered unseen and unheard (then perception_lost)");
+            ImGui::DragFloat("Target height", &p.TargetHeight, 0.01f, 0.0f, 20.0f, "%.2f m");
+            ImGui::SetItemTooltip("How tall it is to others' eyes: they look at a quarter, half and nine tenths of it");
+            if (m_PlayState != PlayState::Edit) {
+                for (const PerceivedTarget& k : p.Known) {
+                    const entt::entity te = m_Scene.FindByID(k.Target);
+                    const char* name = te != entt::null ? m_Scene.Registry().get<TagComponent>(te).Tag.c_str() : "?";
+                    ImGui::Text("%s: %.0f%%%s%s", name, k.Awareness * 100.0f, k.Seen ? ", seen" : "", k.Noticed ? ", noticed" : "");
+                }
+                if (p.HeardTime >= 0.0f) ImGui::TextDisabled("Heard %u noises, the last %.1f s ago", p.Heard, p.Clock - p.HeardTime);
+            }
+            if (ImGui::Button("Remove##perception")) e.Remove<PerceptionComponent>();
+            ImGui::PopID();
+        }
+
         if (e.Has<ReverbZoneComponent>() && ImGui::CollapsingHeader("Reverb Zone", ImGuiTreeNodeFlags_DefaultOpen)) {
             auto& z = e.Get<ReverbZoneComponent>();
             ImGui::PushID("reverbzone");
@@ -9910,6 +9995,7 @@ private:
             if (!e.Has<BehaviorTreeComponent>() && ImGui::MenuItem("Behavior Tree")) e.Add<BehaviorTreeComponent>();
             if (!e.Has<LevelStreamComponent>() && ImGui::MenuItem("Level Stream")) e.Add<LevelStreamComponent>();
             if (!e.Has<ReverbZoneComponent>() && ImGui::MenuItem("Reverb Zone")) e.Add<ReverbZoneComponent>();
+            if (!e.Has<PerceptionComponent>() && ImGui::MenuItem("Perception")) e.Add<PerceptionComponent>();
             if (!e.Has<LipSyncComponent>() && ImGui::MenuItem("Lip Sync")) e.Add<LipSyncComponent>();
             if (!e.Has<WaterComponent>() && ImGui::MenuItem("Water")) e.Add<WaterComponent>();
             if (!e.Has<SplineComponent>() && ImGui::MenuItem("Spline")) e.Add<SplineComponent>();

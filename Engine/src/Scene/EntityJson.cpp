@@ -359,6 +359,21 @@ namespace Engine {
             if (r.EchoWet > 0.0f) jr["echo"] = { r.EchoWet, r.EchoDelay, r.EchoDecay };
             j["reverbZone"] = jr;
         }
+        if (e.Has<PerceptionComponent>()) {
+            const auto& p = e.Get<PerceptionComponent>();
+            const PerceptionComponent d;
+            json jp = json::object();
+            if (!p.Team.empty()) jp["team"] = p.Team;
+            if (!p.Enabled) jp["enabled"] = false;
+            if (!p.Sight) jp["sight"] = false;
+            if (!p.Hearing) jp["hearing"] = false;
+            auto opt = [&](const char* key, float v, float dv) { if (v != dv) jp[key] = v; };
+            opt("sightRange", p.SightRange, d.SightRange); opt("sightAngle", p.SightAngle, d.SightAngle);
+            opt("nearRange", p.NearRange, d.NearRange); opt("eyeHeight", p.EyeHeight, d.EyeHeight);
+            opt("targetHeight", p.TargetHeight, d.TargetHeight); opt("notice", p.Notice, d.Notice);
+            opt("hearingScale", p.HearingScale, d.HearingScale); opt("memory", p.Memory, d.Memory);
+            j["perception"] = jp;
+        }
         if (e.Has<WaterComponent>()) {
             const auto& w = e.Get<WaterComponent>();
             const WaterComponent d;
@@ -1135,6 +1150,23 @@ namespace Engine {
             }
             e.Add<ReverbZoneComponent>(r);
         }
+        if (j.contains("perception") && j["perception"].is_object()) {
+            const auto& jp = j["perception"];
+            PerceptionComponent p;
+            p.Team = jp.value("team", std::string());
+            p.Enabled = jp.value("enabled", true);
+            p.Sight = jp.value("sight", true);
+            p.Hearing = jp.value("hearing", true);
+            p.SightRange = std::max(jp.value("sightRange", p.SightRange), 0.0f);
+            p.SightAngle = std::clamp(jp.value("sightAngle", p.SightAngle), 0.0f, 360.0f);
+            p.NearRange = std::max(jp.value("nearRange", p.NearRange), 0.0f);
+            p.EyeHeight = jp.value("eyeHeight", p.EyeHeight);
+            p.TargetHeight = std::max(jp.value("targetHeight", p.TargetHeight), 0.0f);
+            p.Notice = std::max(jp.value("notice", p.Notice), 0.01f);
+            p.HearingScale = std::max(jp.value("hearingScale", p.HearingScale), 0.0f);
+            p.Memory = std::max(jp.value("memory", p.Memory), 0.0f);
+            e.Add<PerceptionComponent>(p);
+        }
         if (j.contains("decal") && j["decal"].is_object()) {
             const auto& jd = j["decal"];
             DecalComponent d;
@@ -1328,6 +1360,7 @@ namespace Engine {
         if (e.Has<BehaviorTreeComponent>())     e.Remove<BehaviorTreeComponent>();
         if (e.Has<LevelStreamComponent>())      e.Remove<LevelStreamComponent>();
         if (e.Has<ReverbZoneComponent>())       e.Remove<ReverbZoneComponent>();
+        if (e.Has<PerceptionComponent>())       e.Remove<PerceptionComponent>();
         if (e.Has<LipSyncComponent>())          e.Remove<LipSyncComponent>();
         if (e.Has<WaterComponent>())            e.Remove<WaterComponent>();
         if (e.Has<SplineComponent>())           e.Remove<SplineComponent>();

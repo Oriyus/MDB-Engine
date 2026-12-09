@@ -8,6 +8,7 @@
 #include "Scene/Terrain.h"
 #include "Animation/AnimGraph.h"
 #include "AI/BehaviorTree.h"
+#include "AI/Perception.h"
 #include "Scene/SceneSerializer.h"
 #include "Physics/PhysicsWorld.h"
 #include "Audio/AudioEngine.h"
@@ -167,6 +168,7 @@ namespace Engine {
         struct ProbeRef { ScriptEntity E; };
         struct LightVolumeRef { ScriptEntity E; };
         struct ReverbZoneRef { ScriptEntity E; };
+        struct PerceptionRef { ScriptEntity E; };
         struct LipSyncRef { ScriptEntity E; };
         struct WaterRef { ScriptEntity E; };
         struct SplineRef { ScriptEntity E; };
@@ -438,6 +440,46 @@ namespace Engine {
         BehaviorRun* BehaviorOf(entt::entity h);           // made (or moved to a changed tree) as needed; null if it can't run
         sol::table BehaviorEnv(entt::entity h, BehaviorRun& run);
         void UpdateBehaviors(Scene& scene, float dt);
+        // AI perception (PerceptionComponent): sight and hearing, before the trees; events perception_*
+        PerceptionSystem Percept;
+        std::vector<PerceptionEvent> PerceptOut;
+        PerceptionSystem::RayClear PerceptRay(Scene& scene) {
+            if (!Physics) return {};
+            return [this, &scene](const glm::vec3& a, const glm::vec3& b, entt::entity self, entt::entity target) {
+                const glm::vec3 d = b - a;
+                const float len = glm::length(d);
+                if (len < 1e-4f) return true;
+                RayHit hit;
+                if (!Physics->Raycast(a, d, len, hit, self)) return true;
+                if (hit.Distance >= len - 0.05f) return true;
+                for (entt::entity x = hit.Entity; x != entt::null; x = scene.GetParent(x))
+                    if (x == target || x == self) return true;   // the target (or its parts), or a part of the looker
+                return false;
+            };
+        }
+        void UpdatePerception(Scene& scene, float dt) {
+            PerceptOut.clear();
+            Percept.Update(scene, dt, PerceptRay(scene), PerceptOut);
+            auto& reg = scene.Registry();
+            auto ent = [&](entt::entity h) { return (h != entt::null && reg.valid(h)) ? MakeEntity(h) : sol::make_object(*Lua, sol::lua_nil); };
+            for (const PerceptionEvent& ev : PerceptOut) {
+                if (Events.size() >= 1024) break;
+                sol::table d = Lua->create_table();
+                d["entity"] = ent(ev.Entity);
+                d["position"] = ev.Position;
+                if (ev.What == PerceptionEvent::Type::Heard) {
+                    d["source"] = ent(ev.Target);
+                    d["kind"] = ev.Kind;
+                    if (!ev.Clip.empty()) d["clip"] = ev.Clip;
+                    Events.push_back({ "perception_heard", d });
+                }
+                else {
+                    d["target"] = ent(ev.Target);
+                    if (ev.What == PerceptionEvent::Type::Noticed) { d["sense"] = ev.Sense; Events.push_back({ "perception_noticed", d }); }
+                    else Events.push_back({ "perception_lost", d });
+                }
+            }
+        }
         // Lip sync (LipSyncComponent): each frame the viseme of the line followed, eased into the mouth blend shapes
         void UpdateLipSync(Scene& scene, float dt);
         std::shared_ptr<const std::vector<LipSyncCue>> LipCuesFor(const std::string& clip, bool analyze, bool fileFirst = true);
@@ -1634,6 +1676,39 @@ namespace Engine {
                 e.Owner->Registry().emplace_or_replace<ReverbZoneComponent>(e.Handle, z);
                 return ReverbZoneRef{ e };
             },
+            "perception", sol::readonly_property([](const ScriptEntity& e) -> sol::optional<PerceptionRef> {
+                if (e.Has<PerceptionComponent>()) return PerceptionRef{ e };
+                return sol::nullopt;
+            }),
+            // add_perception{ team, sight, sight_range, sight_angle, near_range, eye_height, target_height, notice,
+            //                 hearing, hearing_scale, memory, enabled } (unknown key = error)
+            "add_perception", [](const ScriptEntity& e, sol::optional<sol::table> opts) {
+                if (!e.Valid()) throw std::runtime_error("entity no longer exists");
+                PerceptionComponent p;
+                if (opts) {
+                    for (auto& [k, v] : *opts) {
+                        const std::string key = k.is<std::string>() ? k.as<std::string>() : std::string("?");
+                        static const char* known[] = { "team", "sight", "sight_range", "sight_angle", "near_range", "eye_height",
+                                                       "target_height", "notice", "hearing", "hearing_scale", "memory", "enabled" };
+                        if (std::find_if(std::begin(known), std::end(known), [&](const char* n) { return key == n; }) == std::end(known))
+                            throw std::runtime_error("add_perception: unknown key '" + key + "'");
+                    }
+                    p.Team = opts->get<sol::optional<std::string>>("team").value_or(p.Team);
+                    p.Sight = opts->get<sol::optional<bool>>("sight").value_or(p.Sight);
+                    p.SightRange = std::max(opts->get<sol::optional<float>>("sight_range").value_or(p.SightRange), 0.0f);
+                    p.SightAngle = std::clamp(opts->get<sol::optional<float>>("sight_angle").value_or(p.SightAngle), 0.0f, 360.0f);
+                    p.NearRange = std::max(opts->get<sol::optional<float>>("near_range").value_or(p.NearRange), 0.0f);
+                    p.EyeHeight = opts->get<sol::optional<float>>("eye_height").value_or(p.EyeHeight);
+                    p.TargetHeight = std::max(opts->get<sol::optional<float>>("target_height").value_or(p.TargetHeight), 0.0f);
+                    p.Notice = std::max(opts->get<sol::optional<float>>("notice").value_or(p.Notice), 0.01f);
+                    p.Hearing = opts->get<sol::optional<bool>>("hearing").value_or(p.Hearing);
+                    p.HearingScale = std::max(opts->get<sol::optional<float>>("hearing_scale").value_or(p.HearingScale), 0.0f);
+                    p.Memory = std::max(opts->get<sol::optional<float>>("memory").value_or(p.Memory), 0.0f);
+                    p.Enabled = opts->get<sol::optional<bool>>("enabled").value_or(p.Enabled);
+                }
+                e.Owner->Registry().emplace_or_replace<PerceptionComponent>(e.Handle, p);
+                return PerceptionRef{ e };
+            },
             "lip_sync", sol::readonly_property([](const ScriptEntity& e) -> sol::optional<LipSyncRef> {
                 if (e.Has<LipSyncComponent>()) return LipSyncRef{ e };
                 return sol::nullopt;
@@ -1945,6 +2020,7 @@ namespace Engine {
                 if (kind == "probe") return e.Has<ReflectionProbeComponent>();
                 if (kind == "light_volume") return e.Has<LightProbeVolumeComponent>();
                 if (kind == "reverb_zone") return e.Has<ReverbZoneComponent>();
+                if (kind == "perception") return e.Has<PerceptionComponent>();
                 if (kind == "lip_sync") return e.Has<LipSyncComponent>();
                 if (kind == "water") return e.Has<WaterComponent>();
                 if (kind == "spline") return e.Has<SplineComponent>();
@@ -1979,6 +2055,7 @@ namespace Engine {
                 else if (kind == "probe") reg.remove<ReflectionProbeComponent>(e.Handle);
                 else if (kind == "light_volume") reg.remove<LightProbeVolumeComponent>(e.Handle);
                 else if (kind == "reverb_zone") reg.remove<ReverbZoneComponent>(e.Handle);
+                else if (kind == "perception") reg.remove<PerceptionComponent>(e.Handle);
                 else if (kind == "lip_sync") reg.remove<LipSyncComponent>(e.Handle);
                 else if (kind == "water") reg.remove<WaterComponent>(e.Handle);
                 else if (kind == "spline") reg.remove<SplineComponent>(e.Handle);
@@ -5065,6 +5142,58 @@ namespace Engine {
                 return t;
             });
         }
+        // e.perception: the settings (as add_perception), read-only known / heard, awareness(target), forget([target])
+        {
+            auto pc = [](const PerceptionRef& r) -> PerceptionComponent& { return r.E.Get<PerceptionComponent>(); };
+            auto knownTable = [this](const PerceptionRef& r, bool noticedOnly) {
+                auto& p = r.E.Get<PerceptionComponent>();
+                sol::table out = Lua->create_table();
+                int n = 0;
+                for (const PerceivedTarget& k : p.Known) {
+                    if (noticedOnly && !k.Noticed) continue;
+                    const entt::entity te = ActiveScene->FindByID(k.Target);
+                    if (te == entt::null) continue;
+                    if (noticedOnly) { out[++n] = MakeEntity(te); continue; }
+                    out[++n] = Lua->create_table_with("target", MakeEntity(te), "awareness", k.Awareness, "visibility", k.Visibility,
+                        "seen", k.Seen, "noticed", k.Noticed, "position", k.Position, "since", p.Clock - k.LastSensed);
+                }
+                return out;
+            };
+            lua.new_usertype<PerceptionRef>("Perception", sol::no_constructor,
+                "enabled", sol::property([pc](const PerceptionRef& r) { return pc(r).Enabled; }, [pc](const PerceptionRef& r, bool v) { pc(r).Enabled = v; }),
+                "team", sol::property([pc](const PerceptionRef& r) { return pc(r).Team; }, [pc](const PerceptionRef& r, const std::string& v) { pc(r).Team = v; }),
+                "sight", sol::property([pc](const PerceptionRef& r) { return pc(r).Sight; }, [pc](const PerceptionRef& r, bool v) { pc(r).Sight = v; }),
+                "sight_range", sol::property([pc](const PerceptionRef& r) { return pc(r).SightRange; }, [pc](const PerceptionRef& r, float v) { pc(r).SightRange = std::max(v, 0.0f); }),
+                "sight_angle", sol::property([pc](const PerceptionRef& r) { return pc(r).SightAngle; }, [pc](const PerceptionRef& r, float v) { pc(r).SightAngle = std::clamp(v, 0.0f, 360.0f); }),
+                "near_range", sol::property([pc](const PerceptionRef& r) { return pc(r).NearRange; }, [pc](const PerceptionRef& r, float v) { pc(r).NearRange = std::max(v, 0.0f); }),
+                "eye_height", sol::property([pc](const PerceptionRef& r) { return pc(r).EyeHeight; }, [pc](const PerceptionRef& r, float v) { pc(r).EyeHeight = v; }),
+                "target_height", sol::property([pc](const PerceptionRef& r) { return pc(r).TargetHeight; }, [pc](const PerceptionRef& r, float v) { pc(r).TargetHeight = std::max(v, 0.0f); }),
+                "notice", sol::property([pc](const PerceptionRef& r) { return pc(r).Notice; }, [pc](const PerceptionRef& r, float v) { pc(r).Notice = std::max(v, 0.01f); }),
+                "hearing", sol::property([pc](const PerceptionRef& r) { return pc(r).Hearing; }, [pc](const PerceptionRef& r, bool v) { pc(r).Hearing = v; }),
+                "hearing_scale", sol::property([pc](const PerceptionRef& r) { return pc(r).HearingScale; }, [pc](const PerceptionRef& r, float v) { pc(r).HearingScale = std::max(v, 0.0f); }),
+                "memory", sol::property([pc](const PerceptionRef& r) { return pc(r).Memory; }, [pc](const PerceptionRef& r, float v) { pc(r).Memory = std::max(v, 0.0f); }),
+                // { { target, awareness, visibility, seen, noticed, position, since } } (since: seconds since last seen or heard)
+                "known", sol::readonly_property([knownTable](const PerceptionRef& r) { return knownTable(r, false); }),
+                "noticed", sol::readonly_property([knownTable](const PerceptionRef& r) { return knownTable(r, true); }),   // entities
+                // the last noise heard: { position, since, count } or nil
+                "heard", sol::readonly_property([this](const PerceptionRef& r) -> sol::object {
+                    const auto& p = r.E.Get<PerceptionComponent>();
+                    if (p.HeardTime < 0.0f) return sol::make_object(*Lua, sol::lua_nil);
+                    return sol::make_object(*Lua, Lua->create_table_with("position", p.HeardPosition, "since", p.Clock - p.HeardTime, "count", p.Heard));
+                }),
+                "awareness", [](const PerceptionRef& r, const ScriptEntity& t) -> float {
+                    const auto* id = t.Valid() ? t.Owner->Registry().try_get<IDComponent>(t.Handle) : nullptr;
+                    if (!id) return 0.0f;
+                    for (const PerceivedTarget& k : r.E.Get<PerceptionComponent>().Known) if (k.Target == id->ID) return k.Awareness;
+                    return 0.0f;
+                },
+                "forget", [](const PerceptionRef& r, sol::optional<ScriptEntity> t) {
+                    auto& known = r.E.Get<PerceptionComponent>().Known;
+                    if (!t) { known.clear(); return; }
+                    const auto* id = t->Valid() ? t->Owner->Registry().try_get<IDComponent>(t->Handle) : nullptr;
+                    if (id) known.erase(std::remove_if(known.begin(), known.end(), [&](const PerceivedTarget& k) { return k.Target == id->ID; }), known.end());
+                });
+        }
         lua.new_usertype<ReverbZoneRef>("ReverbZone", sol::no_constructor,
             "size", sol::property(
                 [](const ReverbZoneRef& z) { return z.E.Get<ReverbZoneComponent>().Size; },
@@ -6167,6 +6296,28 @@ namespace Engine {
         });
 
         // ---- fog of war (Navigation/FogOfWar): needs the nav grid (baked on first use)
+        // perception.noise(pos, radius [, { source, kind }]): something perceivers within radius (x their hearing_scale)
+        // hear; perception.can_see(e, target) -> visibility 0..1 now (its sight settings, teams ignored)
+        sol::table perceptionT = lua.create_named_table("perception");
+        perceptionT.set_function("noise", [this](const glm::vec3& pos, float radius, sol::optional<sol::table> opts) {
+            PerceptionNoise n;
+            n.Position = pos;
+            n.Radius = std::max(radius, 0.0f);
+            n.Kind = "noise";
+            if (opts) {
+                for (auto& [k, v] : *opts) {
+                    const std::string key = k.is<std::string>() ? k.as<std::string>() : std::string("?");
+                    if (key != "source" && key != "kind") throw std::runtime_error("perception.noise: unknown key '" + key + "'");
+                }
+                if (auto s = opts->get<sol::optional<ScriptEntity>>("source"); s && s->Valid()) n.Source = s->Handle;
+                n.Kind = opts->get<sol::optional<std::string>>("kind").value_or(n.Kind);
+            }
+            Percept.Noise(n);
+        });
+        perceptionT.set_function("can_see", [this](const ScriptEntity& e, const ScriptEntity& target) -> float {
+            if (!e.Valid() || !target.Valid() || !e.Has<PerceptionComponent>()) throw std::runtime_error("perception.can_see: an entity with perception and a target");
+            return PerceptionSystem::Visibility(*ActiveScene, e.Handle, e.Get<PerceptionComponent>(), target.Handle, PerceptRay(*ActiveScene));
+        });
         sol::table fog = lua.create_named_table("fog");
         fog.set_function("enable", [this](sol::optional<sol::table> opts) {
             if (!Fog || !EnsureNav()) return false;
@@ -9270,6 +9421,7 @@ namespace Engine {
             m.Check(it->second.OnUpdate(it->second.Self, dt), it->second, "on_update");
         }
 
+        m.UpdatePerception(scene, dt);  // what the AI sees and hears, before its trees decide
         m.UpdateBehaviors(scene, dt);   // after on_update (scripts set the blackboard), before sequences
         m.UpdateDoors(dt);              // door links: open when asked (after the walkers asked), close when unused
         m.UpdateSequences(scene, dt);   // after on_update: a cutscene wins over scripts moving the same things
