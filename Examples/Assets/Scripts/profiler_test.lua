@@ -35,7 +35,11 @@ function on_update(self, dt)
         local g = profiler.gpu()
         local stages = 0
         for _ in pairs(g) do stages = stages + 1 end
-        check("GPU stages arrive", stages > 2 and (g["GPU frame (all stages)"] or 0) > 0, stages)
+        if profiler.gpu_supported() then
+            check("GPU stages arrive", stages > 2 and (g["GPU frame (all stages)"] or 0) > 0, stages)
+        else
+            check("GPU stages: this driver has no working timestamps (not timed)", true)
+        end
         local rep = profiler.report()
         check("the report lists scopes", rep:find("Scripts", 1, true) ~= nil and rep:find("ms a frame", 1, true) ~= nil)
         profiler.reset()

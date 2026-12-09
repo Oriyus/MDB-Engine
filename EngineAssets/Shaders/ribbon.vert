@@ -18,8 +18,8 @@ RibbonVertex FetchVertex(int i) {
     return r;
 }
 #else
-layout(std430, binding = 2) readonly buffer Ribbon { RibbonVertex u_Ribbon[]; };
-RibbonVertex FetchVertex(int i) { return u_Ribbon[i]; }
+layout(std430, binding = 2) readonly buffer Ribbon { RibbonVertex u_RibbonVerts[]; };
+RibbonVertex FetchVertex(int i) { return u_RibbonVerts[i]; }
 #endif
 
 uniform mat4 u_ViewProjection;

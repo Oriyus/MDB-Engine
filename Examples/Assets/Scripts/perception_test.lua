@@ -37,8 +37,10 @@ function on_event(self, name, data)
     end
 end
 
+local heard_for = 0
 function on_update(self, dt)
     frame = frame + 1
+    heard_for = heard_for + dt
     t = t + dt
     if phase == 1 then
         guard = scene.spawn("Guard", O)
@@ -95,13 +97,15 @@ function on_update(self, dt)
         guard.perception:forget()
         events = {}
         perception.noise(O + vec3(-6, 0, 0), 8, { source = thief, kind = "step" })
-        phase, frame = 6, 0
+        phase, frame, heard_for = 6, 0, 0
     elseif phase == 6 and frame == 3 then
         local ev = last("perception_heard")
         check("a noise within reach is heard", ev and ev.data.entity == guard and ev.data.kind == "step" and ev.data.source == thief)
         local h = guard.perception.heard
         check("heard: count and position", h and h.count == 1 and (h.position - (O + vec3(-6, 0, 0))):length() < 0.01, h and h.count)
-        check("its source is half noticed", math.abs(guard.perception:awareness(thief) - 0.5) < 0.05, guard.perception:awareness(thief))
+        -- (+0.5 when heard, then fading 0.5 a second while unseen: slow frames fade it more before this frame)
+        local want = 0.5 - 0.5 * math.max(heard_for - dt, 0)
+        check("its source is half noticed", math.abs(guard.perception:awareness(thief) - want) < 0.05, string.format("%.3f, %.3f expected", guard.perception:awareness(thief), want))
         events = {}
         perception.noise(O + vec3(-6, 0, 0), 4)                       -- out of reach
         perception.noise(O + vec3(0, 0, 4), 6)                        -- through the wall, beyond half its reach

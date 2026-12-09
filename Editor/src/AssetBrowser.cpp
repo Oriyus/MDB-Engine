@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
+#include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -150,40 +151,52 @@ std::string AssetBrowser::AcceptDrop(std::initializer_list<Kind> kinds) {
 }
 
 // ------------------------------------------------------------------ scanning
-void AssetBrowser::Rescan() {
-    m_LastScan = ImGui::GetTime();
-    m_ForceScan = false;
-    const fs::path root = fs::u8path(m_AssetDir);
+AssetBrowser::ScanResult AssetBrowser::Scan(const std::string& assetDir, const std::string& folder, const std::string& search) {
+    ScanResult r;
+    const fs::path root = fs::u8path(assetDir);
     std::error_code ec;
-    if (!m_Folder.empty() && !fs::is_directory(root / fs::u8path(m_Folder), ec)) m_Folder.clear();
+    std::string shown = folder;
+    if (!shown.empty() && !fs::is_directory(root / fs::u8path(shown), ec)) { r.FolderGone = true; shown.clear(); }
 
-    m_Folders.clear();
     for (auto it = fs::recursive_directory_iterator(root, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec))
-        if (it->is_directory(ec)) m_Folders.push_back(Rel(it->path(), root));
-    std::sort(m_Folders.begin(), m_Folders.end());
+        if (it->is_directory(ec)) r.Folders.push_back(Rel(it->path(), root));
+    std::sort(r.Folders.begin(), r.Folders.end());
 
-    m_Entries.clear();
-    const bool searching = m_Search[0] != '\0';
-    const std::string needle = Lower(m_Search);
+    const std::string needle = Lower(search);
     auto add = [&](const fs::directory_entry& d) {
         Entry e;
         e.Name = U8(d.path().filename().u8string());
         e.Path = Rel(d.path(), root);
         e.Type = d.is_directory(ec) ? Kind::Folder : KindOf(e.Path);
         e.Size = e.Type == Kind::Folder ? 0 : d.file_size(ec);
-        m_Entries.push_back(std::move(e));
+        r.Entries.push_back(std::move(e));
     };
-    if (searching) {                                   // the whole tree, by name
+    if (!search.empty()) {                             // the whole tree, by name
         for (auto it = fs::recursive_directory_iterator(root, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec))
             if (Lower(U8(it->path().filename().u8string())).find(needle) != std::string::npos) add(*it);
     }
     else {
-        for (const auto& d : fs::directory_iterator(root / fs::u8path(m_Folder), ec)) add(d);
+        for (const auto& d : fs::directory_iterator(root / fs::u8path(shown), ec)) add(d);
     }
-    std::sort(m_Entries.begin(), m_Entries.end(), [](const Entry& a, const Entry& b) {
+    std::sort(r.Entries.begin(), r.Entries.end(), [](const Entry& a, const Entry& b) {
         if ((a.Type == Kind::Folder) != (b.Type == Kind::Folder)) return a.Type == Kind::Folder;
         return Lower(a.Name) < Lower(b.Name);
     });
+    return r;
+}
+
+void AssetBrowser::ApplyScan(ScanResult&& r) {
+    if (r.FolderGone) m_Folder.clear();
+    m_Folders = std::move(r.Folders);
+    m_Entries = std::move(r.Entries);
+}
+
+void AssetBrowser::Rescan() {
+    m_LastScan = ImGui::GetTime();
+    m_ForceScan = false;
+    m_BackgroundKey = "\x01stale";                    // a background one still running: its result is no longer wanted
+                                                       // (not waited for: dropping a std::async future would wait)
+    ApplyScan(Scan(m_AssetDir, m_Folder, m_Search));
 }
 
 std::string AssetBrowser::UniqueName(const std::string& folder, const std::string& base, const std::string& ext) const {
@@ -200,7 +213,19 @@ std::vector<AssetBrowser::Action> AssetBrowser::Draw(bool* open, const std::func
     m_Actions.clear();
     if (m_ShowMissing) DrawMissingWindow();
     if (!ImGui::Begin("Assets", open)) { ImGui::End(); return {}; }
-    if (m_ForceScan || ImGui::GetTime() - m_LastScan > 1.0) Rescan();    // picks up files changed outside
+    if (m_ForceScan) Rescan();
+    else {                                             // files changed outside: looked for once a second, on a worker
+        const std::string key = m_Folder + '\n' + m_Search;
+        if (m_BackgroundScan.valid() && m_BackgroundScan.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+            ScanResult r = m_BackgroundScan.get();
+            if (m_BackgroundKey == key) ApplyScan(std::move(r));
+            m_LastScan = ImGui::GetTime();             // the next one a second after this one ended
+        }
+        else if (!m_BackgroundScan.valid() && ImGui::GetTime() - m_LastScan > 1.0) {
+            m_BackgroundKey = key;
+            m_BackgroundScan = std::async(std::launch::async, &AssetBrowser::Scan, m_AssetDir, m_Folder, std::string(m_Search));
+        }
+    }
 
     // ---- top row: breadcrumb (left), search, view toggle and tile size (right)
     ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0, 0, 0, 0));

@@ -16,6 +16,18 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#elif !defined(__EMSCRIPTEN__)
+#include <dlfcn.h>
+#include <cstdlib>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
+#endif
+
+// Steam runs wherever its library can be loaded: the desktop (Windows: steam_api64.dll; Linux: libsteam_api.so;
+// macOS: libsteam_api.dylib), not the web
+#ifndef __EMSCRIPTEN__
+#define MDB_STEAM 1
 #endif
 
 namespace Engine::Online {
@@ -72,11 +84,47 @@ namespace Engine::Online {
         }
 
         // ---------------------------------------------------------------- Steam (flat C API, loaded at run time)
-#ifdef _WIN32
+#ifdef MDB_STEAM
         struct CallbackMsg { int32_t User; int Callback; uint8_t* Param; int ParamSize; };
 
+        // The library, the platform's way
+#ifdef _WIN32
+        using LibHandle = HMODULE;
+        constexpr const char* kSteamLib = "steam_api64.dll";
+        LibHandle LibOpen(const fs::path& p) { return LoadLibraryW(p.wstring().c_str()); }
+        void* LibSym(LibHandle h, const char* name) { return reinterpret_cast<void*>(GetProcAddress(h, name)); }
+        void LibClose(LibHandle h) { FreeLibrary(h); }
+        void SetEnv(const char* name, const std::string& v) { _putenv_s(name, v.c_str()); }
+        fs::path ExeFolder() {
+            wchar_t exe[MAX_PATH] = {};
+            GetModuleFileNameW(nullptr, exe, MAX_PATH);
+            return fs::path(exe).parent_path();
+        }
+#else
+        using LibHandle = void*;
+#ifdef __APPLE__
+        constexpr const char* kSteamLib = "libsteam_api.dylib";
+#else
+        constexpr const char* kSteamLib = "libsteam_api.so";
+#endif
+        LibHandle LibOpen(const fs::path& p) { return dlopen(p.string().c_str(), RTLD_NOW | RTLD_LOCAL); }
+        void* LibSym(LibHandle h, const char* name) { return dlsym(h, name); }
+        void LibClose(LibHandle h) { dlclose(h); }
+        void SetEnv(const char* name, const std::string& v) { setenv(name, v.c_str(), 1); }
+        fs::path ExeFolder() {
+            std::error_code ec;
+#ifdef __APPLE__
+            char buf[4096];
+            uint32_t size = sizeof buf;
+            return _NSGetExecutablePath(buf, &size) == 0 ? fs::path(buf).parent_path() : fs::current_path(ec);
+#else
+            return fs::read_symlink("/proc/self/exe", ec).parent_path();
+#endif
+        }
+#endif
+
         struct SteamApi {
-            HMODULE Dll = nullptr;
+            LibHandle Dll = nullptr;
             bool Running = false;
             int32_t Pipe = 0;
             void* UserStats = nullptr; void* Storage = nullptr; void* Friends = nullptr;
@@ -133,7 +181,7 @@ namespace Engine::Online {
             const char* (*GameLanguage)(void*) = nullptr;
 
             template <class F> bool Get(F& f, const char* name) {
-                f = reinterpret_cast<F>(reinterpret_cast<void*>(GetProcAddress(Dll, name)));
+                f = reinterpret_cast<F>(LibSym(Dll, name));
                 return f != nullptr;
             }
             // The first interface version the DLL has (newest first)
@@ -152,7 +200,7 @@ namespace Engine::Online {
             std::string BackendName = "off";
             std::string SteamErr;
             bool UsingSteam = false;
-#ifdef _WIN32
+#ifdef MDB_STEAM
             SteamApi S;
 #endif
             std::vector<AchievementDef> Defs;
@@ -224,21 +272,19 @@ namespace Engine::Online {
             g.Toasts.push_back(std::move(t));
         }
 
-#ifdef _WIN32
+#ifdef MDB_STEAM
         // ---- Steam start-up
         bool StartSteam() {
             SteamApi& s = g.S;
             // MDB_STEAM_DLL, else the one next to the exe (a built game), else the project's (Options::Dll)
-            wchar_t exe[MAX_PATH] = {};
-            GetModuleFileNameW(nullptr, exe, MAX_PATH);
-            const fs::path exeDir = fs::path(exe).parent_path();
+            const fs::path exeDir = ExeFolder();
             std::error_code ec;
-            fs::path path = exeDir / "steam_api64.dll";
+            fs::path path = exeDir / kSteamLib;
             if (!fs::exists(path, ec) && !g.Opt.Dll.empty()) path = U8(g.Opt.Dll);
             if (const char* e = std::getenv("MDB_STEAM_DLL"); e && *e)
-                path = std::string(e) == "fake" ? exeDir / "FakeSteam" / "steam_api64.dll" : U8(e);
+                path = std::string(e) == "fake" ? exeDir / "FakeSteam" / kSteamLib : U8(e);
             if (!fs::exists(path, ec)) { g.SteamErr = "no " + Utf8(path); return false; }
-            s.Dll = LoadLibraryW(path.wstring().c_str());
+            s.Dll = LibOpen(path);
             if (!s.Dll) { g.SteamErr = "could not load " + Utf8(path); return false; }
             s.Get(s.RestartAppIfNecessary, "SteamAPI_RestartAppIfNecessary");
             s.Get(s.InitFlat, "SteamAPI_InitFlat");
@@ -249,13 +295,13 @@ namespace Engine::Online {
                 s.Get(s.NextCallback, "SteamAPI_ManualDispatch_GetNextCallback") && s.Get(s.FreeLast, "SteamAPI_ManualDispatch_FreeLastCallback");
             if (!core || !(s.InitFlat || s.InitSafe || s.InitPlain)) {
                 g.SteamErr = Utf8(path) + " is too old (no flat API / manual dispatch: Steamworks SDK 1.48 or newer)";
-                FreeLibrary(s.Dll); s.Dll = nullptr;
+                LibClose(s.Dll); s.Dll = nullptr;
                 return false;
             }
             if (g.Opt.SetAppIdEnv && g.Opt.AppId) {
                 const std::string id = std::to_string(g.Opt.AppId);
-                _putenv_s("SteamAppId", id.c_str());
-                _putenv_s("SteamGameId", id.c_str());
+                SetEnv("SteamAppId", id);
+                SetEnv("SteamGameId", id);
             }
             if (g.Opt.RestartViaSteam && g.Opt.AppId && s.RestartAppIfNecessary && s.RestartAppIfNecessary(g.Opt.AppId)) {
                 g.SteamErr = "restarting through Steam";
@@ -272,7 +318,7 @@ namespace Engine::Online {
                 ok = s.InitSafe ? s.InitSafe() : s.InitPlain();
                 if (!ok) g.SteamErr = "SteamAPI_Init failed (is Steam running? is the app id known: steam_appid.txt or online.appIdFile?)";
             }
-            if (!ok) { FreeLibrary(s.Dll); s.Dll = nullptr; return false; }
+            if (!ok) { LibClose(s.Dll); s.Dll = nullptr; return false; }
             s.DispatchInit();
             s.Pipe = s.GetPipe();
             s.UserStats = s.Interface({ "SteamAPI_SteamUserStats_v013", "SteamAPI_SteamUserStats_v012", "SteamAPI_SteamUserStats_v011" });
@@ -367,7 +413,7 @@ namespace Engine::Online {
         g.Warned.clear();
         LoadLocal();
         ReloadDefinitions();
-#ifdef _WIN32
+#ifdef MDB_STEAM
         g.S = SteamApi();
         if (options.Steam) {
             if (StartSteam()) {
@@ -393,7 +439,7 @@ namespace Engine::Online {
     void Shutdown() {
         if (g.BackendName == "off") return;
         if (g.LocalDirty) SaveLocal();
-#ifdef _WIN32
+#ifdef MDB_STEAM
         if (g.UsingSteam && g.S.Running) {
             if (g.StatsDirty && g.S.StoreStats && g.S.UserStats) g.S.StoreStats(g.S.UserStats);
             g.S.ShutdownFn();
@@ -414,7 +460,7 @@ namespace Engine::Online {
             const bool has = !g.Opt.AssetDir.empty() && fs::exists(p, ec);
             if (has != g.HasDefsFile || (has && fs::last_write_time(p, ec) != g.DefsTime)) ReloadDefinitions();
         }
-#ifdef _WIN32
+#ifdef MDB_STEAM
         if (g.UsingSteam && g.S.Running) {
             SteamCallbacks();
             g.StoreWait -= dt;
@@ -437,7 +483,7 @@ namespace Engine::Online {
     const char* Backend() { return g.BackendName.c_str(); }
     const std::string& SteamError() { return g.SteamErr; }
     uint32_t AppId() {
-#ifdef _WIN32
+#ifdef MDB_STEAM
         if (g.UsingSteam && g.S.Utils && g.S.GetAppId) return g.S.GetAppId(g.S.Utils);
 #endif
         return g.Opt.AppId;
@@ -491,7 +537,7 @@ namespace Engine::Online {
         std::vector<Achievement> out;
         auto fill = [](Achievement& a) {
             a.Unlocked = IsUnlocked(a.Def.Id);
-#ifdef _WIN32
+#ifdef MDB_STEAM
             if (a.Unlocked && SteamStats() && g.S.GetAchievementTime) {
                 bool got = false; uint32_t t = 0;
                 if (g.S.GetAchievementTime(g.S.UserStats, a.Def.Id.c_str(), &got, &t)) a.Time = t;
@@ -502,7 +548,7 @@ namespace Engine::Online {
             if (!a.Def.Stat.empty() && a.Def.Target > 0.0 && GetStat(a.Def.Stat, v)) a.Progress = std::clamp(v / a.Def.Target, 0.0, 1.0);
         };
         for (const auto& d : g.Defs) { Achievement a; a.Def = d; fill(a); out.push_back(std::move(a)); }
-#ifdef _WIN32
+#ifdef MDB_STEAM
         if (SteamStats() && g.S.NumAchievements && g.S.AchievementName) {   // Steam's that the file doesn't list
             const uint32_t n = g.S.NumAchievements(g.S.UserStats);
             for (uint32_t i = 0; i < n; i++) {
@@ -532,7 +578,7 @@ namespace Engine::Online {
         if (g.BackendName == "off" || id.empty()) return false;
         const AchievementDef* def = FindDef(id);
         const std::string name = def ? def->Name : id;
-#ifdef _WIN32
+#ifdef MDB_STEAM
         if (SteamStats()) {
             bool was = false;
             if (g.S.GetAchievement) g.S.GetAchievement(g.S.UserStats, id.c_str(), &was);
@@ -561,7 +607,7 @@ namespace Engine::Online {
     }
 
     bool Clear(const std::string& id) {
-#ifdef _WIN32
+#ifdef MDB_STEAM
         if (SteamStats()) {
             if (!g.S.ClearAchievement || !g.S.ClearAchievement(g.S.UserStats, id.c_str())) return false;
             g.StatsDirty = true;
@@ -574,7 +620,7 @@ namespace Engine::Online {
     }
 
     bool IsUnlocked(const std::string& id) {
-#ifdef _WIN32
+#ifdef MDB_STEAM
         if (SteamStats()) {
             bool got = false;
             return g.S.GetAchievement && g.S.GetAchievement(g.S.UserStats, id.c_str(), &got) && got;
@@ -586,7 +632,7 @@ namespace Engine::Online {
     bool IndicateProgress(const std::string& id, uint32_t current, uint32_t max) {
         if (max == 0) return false;
         const AchievementDef* def = FindDef(id);
-#ifdef _WIN32
+#ifdef MDB_STEAM
         if (SteamStats()) return g.S.IndicateProgress && g.S.IndicateProgress(g.S.UserStats, id.c_str(), current, max);
 #endif
         if (g.BackendName == "off" || (g.HasDefsFile && !def) || IsUnlocked(id)) return false;
@@ -597,7 +643,7 @@ namespace Engine::Online {
 
     bool GetStat(const std::string& id, double& out) {
         const StatDef* def = FindStat(id);
-#ifdef _WIN32
+#ifdef MDB_STEAM
         if (SteamStats()) {
             if (def && def->Float) { float f = 0; if (g.S.GetStatFloat && g.S.GetStatFloat(g.S.UserStats, id.c_str(), &f)) { out = f; return true; } return false; }
             int32_t i = 0;
@@ -620,7 +666,7 @@ namespace Engine::Online {
             value = std::clamp(value, def->Min, def->Max);
             if (!def->Float) value = std::round(value);
         }
-#ifdef _WIN32
+#ifdef MDB_STEAM
         if (SteamStats()) {
             bool ok;
             if (def && def->Float) ok = g.S.SetStatFloat && g.S.SetStatFloat(g.S.UserStats, id.c_str(), (float)value);
@@ -645,7 +691,7 @@ namespace Engine::Online {
     }
 
     bool StoreStats() {
-#ifdef _WIN32
+#ifdef MDB_STEAM
         if (SteamStats()) {
             g.StatsDirty = false;
             g.StoreWait = 1.0f;
@@ -658,7 +704,7 @@ namespace Engine::Online {
     }
 
     bool ResetAll(bool achievementsToo) {
-#ifdef _WIN32
+#ifdef MDB_STEAM
         if (SteamStats()) {
             if (!g.S.ResetAllStats || !g.S.ResetAllStats(g.S.UserStats, achievementsToo)) return false;
             g.StatsDirty = true;
@@ -674,7 +720,7 @@ namespace Engine::Online {
 
     // ---------------------------------------------------------------- cloud
     bool CloudAvailable() {
-#ifdef _WIN32
+#ifdef MDB_STEAM
         if (g.UsingSteam) {
             if (!SteamCloud()) return false;
             const bool acc = !g.S.CloudForAccount || g.S.CloudForAccount(g.S.Storage);
@@ -687,7 +733,7 @@ namespace Engine::Online {
 
     bool CloudWrite(const std::string& name, const std::string& bytes) {
         if (!ValidCloudName(name) || !CloudAvailable()) return false;
-#ifdef _WIN32
+#ifdef MDB_STEAM
         if (g.UsingSteam) return bytes.size() < 0x7fffffff && g.S.FileWrite(g.S.Storage, name.c_str(), bytes.data(), (int32_t)bytes.size());
 #endif
         return WriteFileAtomic(CloudRoot() / U8(name), bytes);
@@ -695,7 +741,7 @@ namespace Engine::Online {
 
     bool CloudRead(const std::string& name, std::string& bytes) {
         if (!ValidCloudName(name) || !CloudAvailable()) return false;
-#ifdef _WIN32
+#ifdef MDB_STEAM
         if (g.UsingSteam) {
             if (!g.S.FileExists || !g.S.FileExists(g.S.Storage, name.c_str()) || !g.S.FileSize || !g.S.FileRead) return false;
             const int32_t n = g.S.FileSize(g.S.Storage, name.c_str());
@@ -709,7 +755,7 @@ namespace Engine::Online {
 
     bool CloudDelete(const std::string& name) {
         if (!ValidCloudName(name) || !CloudAvailable()) return false;
-#ifdef _WIN32
+#ifdef MDB_STEAM
         if (g.UsingSteam) return g.S.FileDelete && g.S.FileDelete(g.S.Storage, name.c_str());
 #endif
         std::error_code ec;
@@ -718,7 +764,7 @@ namespace Engine::Online {
 
     bool CloudExists(const std::string& name) {
         if (!ValidCloudName(name) || !CloudAvailable()) return false;
-#ifdef _WIN32
+#ifdef MDB_STEAM
         if (g.UsingSteam) return g.S.FileExists && g.S.FileExists(g.S.Storage, name.c_str());
 #endif
         std::error_code ec;
@@ -728,7 +774,7 @@ namespace Engine::Online {
     std::vector<CloudFile> CloudFiles() {
         std::vector<CloudFile> out;
         if (!CloudAvailable()) return out;
-#ifdef _WIN32
+#ifdef MDB_STEAM
         if (g.UsingSteam) {
             if (!g.S.FileCount || !g.S.FileNameAndSize) return out;
             const int32_t n = g.S.FileCount(g.S.Storage);
@@ -763,7 +809,7 @@ namespace Engine::Online {
 
     namespace {
         int64_t CloudTimeOf(const std::string& name) {
-#ifdef _WIN32
+#ifdef MDB_STEAM
             if (g.UsingSteam) return g.S.FileTime ? g.S.FileTime(g.S.Storage, name.c_str()) : 0;
 #endif
             std::error_code ec;
@@ -831,7 +877,7 @@ namespace Engine::Online {
 
     // ---------------------------------------------------------------- overlay, player, presence, DLC
     bool OverlayEnabled() {
-#ifdef _WIN32
+#ifdef MDB_STEAM
         if (g.UsingSteam) return g.S.Utils && g.S.OverlayEnabledFn && g.S.OverlayEnabledFn(g.S.Utils);
 #endif
         return false;
@@ -839,7 +885,7 @@ namespace Engine::Online {
     bool OverlayActive() { return g.Overlay; }
 
     bool OpenOverlay(const std::string& dialog) {
-#ifdef _WIN32
+#ifdef MDB_STEAM
         if (g.UsingSteam && g.S.Friends && g.S.ActivateOverlay) {
             static const char* known[] = { "friends", "community", "players", "settings", "officialgamegroup", "stats", "achievements" };
             const char* d = dialog.empty() ? "friends" : dialog.c_str();
@@ -854,14 +900,14 @@ namespace Engine::Online {
         return false;
     }
     bool OpenUrl(const std::string& url) {
-#ifdef _WIN32
+#ifdef MDB_STEAM
         if (g.UsingSteam && g.S.Friends && g.S.OverlayWebPage) { g.S.OverlayWebPage(g.S.Friends, url.c_str(), 0); return true; }
 #endif
         (void)url;
         return false;
     }
     bool OpenStore(uint32_t appId) {
-#ifdef _WIN32
+#ifdef MDB_STEAM
         if (g.UsingSteam && g.S.Friends && g.S.OverlayStore) { g.S.OverlayStore(g.S.Friends, appId ? appId : AppId(), 0); return true; }
 #endif
         (void)appId;
@@ -869,7 +915,7 @@ namespace Engine::Online {
     }
 
     std::string UserName() {
-#ifdef _WIN32
+#ifdef MDB_STEAM
         if (g.UsingSteam && g.S.Friends && g.S.PersonaName) if (const char* n = g.S.PersonaName(g.S.Friends)) return n;
 #endif
         for (const char* v : { "USERNAME", "USER" })
@@ -877,7 +923,7 @@ namespace Engine::Online {
         return "Player";
     }
     uint64_t UserId() {
-#ifdef _WIN32
+#ifdef MDB_STEAM
         if (g.UsingSteam && g.S.User && g.S.SteamId) return g.S.SteamId(g.S.User);
 #endif
         return 0;
@@ -887,28 +933,28 @@ namespace Engine::Online {
         if (key.empty() || g.BackendName == "off") return false;
         if (value.empty()) g.Presence.erase(key);
         else g.Presence[key] = value;
-#ifdef _WIN32
+#ifdef MDB_STEAM
         if (g.UsingSteam && g.S.Friends && g.S.SetPresence) return g.S.SetPresence(g.S.Friends, key.c_str(), value.empty() ? nullptr : value.c_str());
 #endif
         return true;
     }
     void ClearRichPresence() {
         g.Presence = json::object();
-#ifdef _WIN32
+#ifdef MDB_STEAM
         if (g.UsingSteam && g.S.Friends && g.S.ClearPresence) g.S.ClearPresence(g.S.Friends);
 #endif
     }
     nlohmann::json RichPresence() { return g.Presence; }
 
     bool DlcInstalled(uint32_t appId) {
-#ifdef _WIN32
+#ifdef MDB_STEAM
         if (g.UsingSteam && g.S.Apps && g.S.DlcInstalledFn) return g.S.DlcInstalledFn(g.S.Apps, appId);
 #endif
         return g.SimDlc.count(appId) > 0;
     }
 
     std::string Language() {
-#ifdef _WIN32
+#ifdef MDB_STEAM
         if (g.UsingSteam && g.S.Apps && g.S.GameLanguage) if (const char* l = g.S.GameLanguage(g.S.Apps)) return l;
 #endif
         return "";

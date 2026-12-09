@@ -1,5 +1,6 @@
 #include "Runtime/GameUI.h"
 #include "Core/Mounts.h"
+#include "Core/SystemFonts.h"
 #include <imgui_internal.h>
 #include "Renderer/Texture.h"
 #include "Core/Log.h"
@@ -128,10 +129,16 @@ namespace Engine {
                 return;
             }
         };
-#ifdef __EMSCRIPTEN__
+#if defined(__EMSCRIPTEN__)
         merge(glyphs.Cjk, { cjkFile });
         merge(glyphs.Hangul, { cjkFile });
         merge(glyphs.Rtl, { rtlFile });
+#elif !defined(_WIN32)          // Linux / macOS: what fontconfig has for the language (Noto CJK, DejaVu, ...)
+        const std::string b = bold ? ":bold" : "";
+        merge(glyphs.Rtl, { rtlFile, SystemFont(":lang=ar" + b), SystemFont(":lang=ar"), SystemFont(":lang=he") });
+        if (glyphs.Kana) merge(glyphs.Cjk, { cjkFile, SystemFont(":lang=ja" + b), SystemFont(":lang=ja"), SystemFont(":lang=zh-cn") });
+        else merge(glyphs.Cjk, { cjkFile, SystemFont(":lang=zh-cn" + b), SystemFont(":lang=zh-cn"), SystemFont(":lang=ja") });
+        merge(glyphs.Hangul, { cjkFile, SystemFont(":lang=ko" + b), SystemFont(":lang=ko") });
 #else
         merge(glyphs.Rtl, { rtlFile, std::string("C:/Windows/Fonts/") + (bold ? "segoeuib.ttf" : "segoeui.ttf"), std::string("C:/Windows/Fonts/") + (bold ? "tahomabd.ttf" : "tahoma.ttf"), std::string("C:/Windows/Fonts/") + "arial.ttf" });
         const std::string w = "C:/Windows/Fonts/";
@@ -175,6 +182,9 @@ namespace Engine {
 #ifdef __EMSCRIPTEN__
         fonts.Bold = load({ boldFile, "/game/EngineAssets/Fonts/Roboto-Medium.ttf" }, &boldPath);
         fonts.Regular = load({ regularFile, "/game/EngineAssets/Fonts/DroidSans.ttf" });
+#elif !defined(_WIN32)
+        fonts.Bold = load({ boldFile, SystemFont("sans-serif:bold") }, &boldPath);
+        fonts.Regular = load({ regularFile, SystemFont("sans-serif") });
 #else
         fonts.Bold = load({ boldFile, "C:/Windows/Fonts/segoeuib.ttf", "C:/Windows/Fonts/arialbd.ttf" }, &boldPath);
         fonts.Regular = load({ regularFile, "C:/Windows/Fonts/segoeui.ttf", "C:/Windows/Fonts/arial.ttf" });

@@ -152,18 +152,23 @@ void Update(uint slot) {
                 float d = textureLod(u_Depth, uv, 0.0).r;
                 vec3 surf = WorldAt(uv, d);
                 float behind = clip.w - (u_ViewProj * vec4(surf, 1.0)).w;
-                if (d < 1.0 && behind > 0.0 && behind < 0.25 + 0.02 * clip.w + length(v) * u_Dt) {
+                // How far it went in is measured across the surface (its normal), not along the view: seen at a grazing
+                // angle, a particle a step under a floor is metres behind it along the view (long frames missed them all)
+                float reach = 0.25 + 0.02 * clip.w + length(v) * u_Dt;
+                if (d < 1.0 && behind > 0.0 && behind < reach * 12.0) {
                     vec3 px = WorldAt(uv + vec2(u_DepthTexel.x, 0.0), textureLod(u_Depth, uv + vec2(u_DepthTexel.x, 0.0), 0.0).r);
                     vec3 py = WorldAt(uv + vec2(0.0, u_DepthTexel.y), textureLod(u_Depth, uv + vec2(0.0, u_DepthTexel.y), 0.0).r);
                     vec3 n = cross(px - surf, py - surf);
                     n = length(n) > 1e-9 ? normalize(n) : vec3(0, 1, 0);
                     if (dot(n, u_CamPos - surf) < 0.0) n = -n;
-                    vec3 wv = u_WorldSpace == 1 ? v : mat3(u_World) * v;
-                    float into = dot(wv, n);
-                    if (into < 0.0) wv = (wv - n * into) * 0.85 - n * into * u_Bounce;   // a little friction along it
-                    wp = surf + n * 0.01;
-                    if (u_WorldSpace == 1) { pos = wp; v = wv; }
-                    else { mat4 inv = inverse(u_World); pos = (inv * vec4(wp, 1.0)).xyz; v = mat3(inv) * wv; }
+                    if (behind < reach || dot(surf - wp, n) < reach) {
+                        vec3 wv = u_WorldSpace == 1 ? v : mat3(u_World) * v;
+                        float into = dot(wv, n);
+                        if (into < 0.0) wv = (wv - n * into) * 0.85 - n * into * u_Bounce;   // a little friction along it
+                        wp = surf + n * 0.01;
+                        if (u_WorldSpace == 1) { pos = wp; v = wv; }
+                        else { mat4 inv = inverse(u_World); pos = (inv * vec4(wp, 1.0)).xyz; v = mat3(inv) * wv; }
+                    }
                 }
             }
         }

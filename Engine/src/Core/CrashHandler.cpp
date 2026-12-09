@@ -1,4 +1,5 @@
 #include "Core/CrashHandler.h"
+#include "Core/Env.h"
 #include "Core/Log.h"
 
 #include <algorithm>
@@ -21,6 +22,34 @@
 #include <csignal>
 #include <exception>
 #include <crtdbg.h>
+#elif !defined(__EMSCRIPTEN__)
+#include <chrono>
+#include <csignal>
+#include <cxxabi.h>
+#include <exception>
+#include <dlfcn.h>
+#include <cstring>
+#include <memory>
+#ifdef __linux__
+#include <elf.h>
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#endif
+#include <execinfo.h>
+#include <map>
+#include <thread>
+#include <pthread.h>
+#include <semaphore.h>
+#include <sys/syscall.h>
+#include <sys/time.h>
+#include <sys/utsname.h>
+#include <typeinfo>
+#include <unistd.h>
+#include <vector>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
 #endif
 
 namespace Engine::CrashHandler {
@@ -549,7 +578,7 @@ namespace Engine::CrashHandler {
         {
             std::string dir = Env("MDB_CRASH_DIR");
             if (dir.empty()) {
-                const std::string app = Env("APPDATA");
+                const std::string app = UserDataDir();
                 if (!app.empty()) dir = (fs::path(app) / "MDB Engine" / "Crashes").generic_string();
             }
             std::lock_guard<std::mutex> lock(g_DirMutex);
@@ -645,7 +674,484 @@ namespace Engine::CrashHandler {
         else ENGINE_WARN("MDB_TEST_CRASH: unknown kind '{}' (access, abort, terminate, exception, stack, divide, purecall, invalid, hang)", kind);
     }
 
-#else   // not Windows: nothing (the web build reports errors to the browser console)
+#elif !defined(__EMSCRIPTEN__)   // Linux / macOS: signal handlers, backtrace() and a reporter thread (no minidump)
+    namespace {
+        enum class Kind { Crash, Hang, Report };
+        constexpr int kMaxFrames = 128;
+
+        // What a thread hands to the reporter: its own stack (captured where it happened) and the reason
+        struct Request {
+            Kind K = Kind::Crash;
+            void* Frames[kMaxFrames] = {};
+            int Count = 0;
+            int Skip = 0;                     // frames of the handler itself at the top
+            pid_t Thread = 0;
+            char Reason[1024] = {};
+        };
+
+        struct ContextLine { char Key[32]; char Value[256]; };
+        ContextLine g_Context[16] = {};
+        std::mutex g_ContextMutex;
+
+        std::string g_App = "MDB";
+        sem_t g_Wake, g_Done, g_HangDone;
+        pthread_t g_Thread{}, g_Main{};
+        bool g_Started = false;
+        pid_t g_MainTid = 0, g_ReporterTid = 0;
+        Request g_Req;
+        Request g_HangReq;                    // filled by the main thread's SIGUSR2 handler
+        std::string g_LastReport;
+        std::mutex g_RequestMutex;
+        std::atomic<bool> g_Crashing{ false };
+        std::atomic<uint64_t> g_Beat{ 0 };
+        std::atomic<int> g_Paused{ 0 };
+        std::atomic<float> g_Hang{ 20.0f };
+        std::atomic<uint32_t> g_Count{ 0 };
+        bool g_Quiet = false;
+        std::string g_TestCrash;
+        uint64_t g_Frames = 0;
+        std::vector<char> g_AltStack;
+
+        pid_t ThisThread() {
+#ifdef __linux__
+            return (pid_t)syscall(SYS_gettid);
+#else
+            uint64_t id = 0;
+            pthread_threadid_np(nullptr, &id);
+            return (pid_t)id;
+#endif
+        }
+
+        std::string TimeText(bool forFile) {
+            timeval tv{};
+            gettimeofday(&tv, nullptr);
+            std::tm tm{};
+            const time_t t = tv.tv_sec;
+            localtime_r(&t, &tm);
+            char b[64];
+            if (forFile) snprintf(b, sizeof b, "%04d%02d%02d-%02d%02d%02d-%03d", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday,
+                                  tm.tm_hour, tm.tm_min, tm.tm_sec, (int)(tv.tv_usec / 1000));
+            else snprintf(b, sizeof b, "%04d-%02d-%02d %02d:%02d:%02d", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec);
+            return b;
+        }
+
+        std::string OsText() {
+            utsname u{};
+            uname(&u);
+            const long cpus = sysconf(_SC_NPROCESSORS_ONLN);
+            double total = 0, avail = 0;
+#ifdef __linux__
+            std::ifstream mi("/proc/meminfo");
+            std::string key;
+            double kb = 0;
+            std::string unit;
+            while (mi >> key >> kb >> unit) {
+                if (key == "MemTotal:") total = kb / 1048576.0;
+                else if (key == "MemAvailable:") avail = kb / 1048576.0;
+            }
+#endif
+            char b[256];
+            snprintf(b, sizeof b, "%s %s (%s), %ld logical processors, %.1f GB memory (%.1f GB free)",
+                     u.sysname, u.release, u.machine, cpus, total, avail);
+            return b;
+        }
+
+        std::string ExePath() {
+            std::error_code ec;
+#ifdef __linux__
+            return fs::read_symlink("/proc/self/exe", ec).string();
+#else
+            char buf[4096];
+            uint32_t size = sizeof buf;
+            return _NSGetExecutablePath(buf, &size) == 0 ? std::string(buf) : std::string();
+#endif
+        }
+
+        // "module(function+0x12) [0x...]" -> demangled "function+0x12 (module)"
+        std::string FrameText(const char* raw) {
+            std::string s = raw ? raw : "?";
+            const size_t open = s.find('('), plus = s.find('+', open == std::string::npos ? 0 : open), close = s.find(')', open == std::string::npos ? 0 : open);
+            if (open == std::string::npos || plus == std::string::npos || close == std::string::npos || plus <= open + 1) return s;
+            const std::string mangled = s.substr(open + 1, plus - open - 1);
+            int status = 0;
+            char* name = abi::__cxa_demangle(mangled.c_str(), nullptr, nullptr, &status);
+            std::string out = (status == 0 && name ? std::string(name) : mangled) + s.substr(plus, close - plus) + "  (" +
+                              fs::path(s.substr(0, open)).filename().string() + ")";
+            std::free(name);
+            return out;
+        }
+
+#ifdef __linux__
+        // The executable's load address (dladdr of a function in it)
+        void* dladdr_exe_base() {
+            static void* base = [] { Dl_info i{}; return dladdr((void*)&dladdr_exe_base, &i) ? i.dli_fbase : nullptr; }();
+            return base;
+        }
+
+        // A module's function symbols from its ELF symbol table (.symtab: every function, not only the exported ones
+        // dladdr / backtrace_symbols see), read once through mmap (only those pages are read: fast even for a 600 MB
+        // Debug binary, where addr2line took 17 s a report). Sorted by address; cached per module.
+        struct ElfSymbols {
+            struct Sym { uintptr_t Addr, Size; const char* Name; };
+            std::vector<Sym> Syms;
+            void* Map = nullptr;
+            size_t MapSize = 0;
+            bool Load(const char* path) {
+                const int fd = open(path, O_RDONLY | O_CLOEXEC);
+                if (fd < 0) return false;
+                struct stat st{};
+                if (fstat(fd, &st) != 0 || st.st_size < (off_t)sizeof(Elf64_Ehdr)) { close(fd); return false; }
+                Map = mmap(nullptr, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
+                close(fd);
+                if (Map == MAP_FAILED) { Map = nullptr; return false; }
+                MapSize = (size_t)st.st_size;
+                const uint8_t* base = (const uint8_t*)Map;
+                const auto* eh = (const Elf64_Ehdr*)base;
+                if (std::memcmp(eh->e_ident, ELFMAG, SELFMAG) != 0 || eh->e_ident[EI_CLASS] != ELFCLASS64) return false;
+                if (eh->e_shoff == 0 || eh->e_shoff + (size_t)eh->e_shnum * sizeof(Elf64_Shdr) > MapSize) return false;
+                const auto* sh = (const Elf64_Shdr*)(base + eh->e_shoff);
+                for (int pass = 0; pass < 2 && Syms.empty(); pass++)       // .symtab, else .dynsym
+                    for (int i = 0; i < eh->e_shnum; i++) {
+                        if (sh[i].sh_type != (pass == 0 ? SHT_SYMTAB : SHT_DYNSYM) || sh[i].sh_link >= eh->e_shnum) continue;
+                        const Elf64_Shdr& strs = sh[sh[i].sh_link];
+                        if (sh[i].sh_offset + sh[i].sh_size > MapSize || strs.sh_offset + strs.sh_size > MapSize) continue;
+                        const auto* sym = (const Elf64_Sym*)(base + sh[i].sh_offset);
+                        const size_t count = sh[i].sh_size / sizeof(Elf64_Sym);
+                        const char* names = (const char*)(base + strs.sh_offset);
+                        for (size_t k = 0; k < count; k++)
+                            if (ELF64_ST_TYPE(sym[k].st_info) == STT_FUNC && sym[k].st_value && sym[k].st_name < strs.sh_size)
+                                Syms.push_back({ (uintptr_t)sym[k].st_value, (uintptr_t)sym[k].st_size, names + sym[k].st_name });
+                    }
+                std::sort(Syms.begin(), Syms.end(), [](const Sym& x, const Sym& y) { return x.Addr < y.Addr; });
+                return !Syms.empty();
+            }
+            // The function holding a module-relative address (its symbol's offset), null if none
+            const Sym* Find(uintptr_t at) const {
+                auto it = std::upper_bound(Syms.begin(), Syms.end(), at, [](uintptr_t v, const Sym& s) { return v < s.Addr; });
+                if (it == Syms.begin()) return nullptr;
+                --it;
+                return (it->Size == 0 || at < it->Addr + it->Size) ? &*it : nullptr;
+            }
+        };
+        ElfSymbols* SymbolsOf(const std::string& module) {
+            static std::map<std::string, std::unique_ptr<ElfSymbols>> cache;       // (the reporter thread only)
+            auto& slot = cache[module];
+            if (!slot) { slot = std::make_unique<ElfSymbols>(); slot->Load(module.c_str()); }
+            return slot->Syms.empty() ? nullptr : slot.get();
+        }
+#endif
+
+        // Each frame's text: "function+0x12  (module)", demangled. Linux reads the module's symbol table (every function);
+        // elsewhere backtrace_symbols (exported ones only)
+        std::vector<std::string> FrameTexts(const Request& r) {
+            const int n = r.Count - r.Skip;
+            std::vector<std::string> out(std::max(n, 0));
+            if (n <= 0) return out;
+            char** names = backtrace_symbols(r.Frames + r.Skip, n);
+            for (int i = 0; i < n; i++) out[i] = FrameText(names ? names[i] : nullptr);
+            std::free(names);
+#ifdef __linux__
+            for (int i = 0; i < n; i++) {
+                Dl_info info{};
+                void* pc = r.Frames[r.Skip + i];
+                if (!dladdr(pc, &info) || !info.dli_fname || !info.dli_fname[0]) continue;
+                // the executable itself: dladdr names it by argv[0], which may be relative
+                const std::string module = info.dli_fbase == dladdr_exe_base() ? ExePath() : std::string(info.dli_fname);
+                const ElfSymbols* syms = SymbolsOf(module);
+                if (!syms) continue;
+                // a return address points after the call: look up the byte before (not for the faulting frame)
+                const uintptr_t at = (uintptr_t)pc - (uintptr_t)info.dli_fbase - (i > 0 || r.K != Kind::Crash ? 1 : 0);
+                const ElfSymbols::Sym* s = syms->Find(at);
+                if (!s) continue;
+                int status = 0;
+                char* dem = abi::__cxa_demangle(s->Name, nullptr, nullptr, &status);
+                char off[32];
+                std::snprintf(off, sizeof off, "+0x%llx", (unsigned long long)(at + (i > 0 || r.K != Kind::Crash ? 1 : 0) - s->Addr));
+                out[i] = std::string(status == 0 && dem ? dem : s->Name) + off + "  (" + fs::path(module).filename().string() + ")";
+                std::free(dem);
+            }
+#endif
+            return out;
+        }
+
+        void WriteStack(FILE* f, const Request& r, const std::vector<std::string>& texts) {
+            if (r.Count <= r.Skip) { fprintf(f, "  (none)\n"); return; }
+            int same = 0;
+            for (int i = r.Skip; i < r.Count; i++) {
+                if (i > r.Skip && r.Frames[i] == r.Frames[i - 1]) { same++; continue; }
+                if (same) { fprintf(f, "    (x%d, the same frame)\n", same + 1); same = 0; }
+                fprintf(f, "  %2d  %s\n", i - r.Skip, texts[i - r.Skip].c_str());
+            }
+            if (same) fprintf(f, "    (x%d, the same frame)\n", same + 1);
+        }
+
+        std::string Write(const Request& r) {
+            std::string dir = ReportDir();
+            if (dir.empty()) return {};
+            std::error_code ec;
+            fs::create_directories(dir, ec);
+            const char* kindName = r.K == Kind::Crash ? "crash" : r.K == Kind::Hang ? "hang" : "report";
+            std::string stem = (fs::path(dir) / (TimeText(true) + "_" + kindName)).generic_string();
+            for (int k = 0; fs::exists(stem + ".txt", ec) && k < 50; k++) {    // one already this millisecond: the next
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                stem = (fs::path(dir) / (TimeText(true) + "_" + kindName)).generic_string();
+            }
+            const std::vector<std::string> texts = FrameTexts(r);
+            FILE* f = std::fopen((stem + ".txt").c_str(), "w");
+            if (!f) return {};
+            fprintf(f, "MDB Engine %s report\n", kindName);
+            fprintf(f, "Reason: %s\n", r.Reason[0] ? r.Reason : "unknown");
+            fprintf(f, "Kind: %s\n", kindName);
+            fprintf(f, "Time: %s\n", TimeText(false).c_str());
+            fprintf(f, "App: %s\n", g_App.c_str());
+            fprintf(f, "Exe: %s\n", ExePath().c_str());
+#ifdef NDEBUG
+            fprintf(f, "Build: Release, %s %s\n", __DATE__, __TIME__);
+#else
+            fprintf(f, "Build: Debug, %s %s\n", __DATE__, __TIME__);
+#endif
+            fprintf(f, "System: %s\n", OsText().c_str());
+            fprintf(f, "Thread: %s (id %d)\n", r.Thread == g_MainTid ? "main" : "other", (int)r.Thread);
+            if (!texts.empty()) fprintf(f, "Where: %s\n", texts[0].c_str());
+            fprintf(f, "Dump: (none on this system: the stack below)\n");
+            for (const ContextLine& c : g_Context)
+                if (c.Key[0] && c.Value[0]) fprintf(f, "%s: %s\n", c.Key, c.Value);
+            fprintf(f, "\nStack:\n");
+            WriteStack(f, r, texts);
+            fprintf(f, "\nLast log lines:\n");
+            std::vector<LogEntry> lines;
+            if (Log::TryHistory(lines, 300)) {
+                static const char* levels[] = { "trace", "debug", "info", "warn", "error", "critical", "off" };
+                for (const LogEntry& e : lines)
+                    fprintf(f, "[%s] %s %s: %s\n", e.Time.c_str(), e.Logger.c_str(), levels[std::clamp(e.Level, 0, 6)], e.Text.c_str());
+            }
+            else fprintf(f, "  (the log was busy: see the console output)\n");
+            fclose(f);
+            g_Count++;
+            Prune(dir);
+            return stem + ".txt";
+        }
+
+        void AskToOpen(const std::string& text) {
+            if (g_Quiet || text.empty()) return;
+            const std::string folder = fs::path(text).parent_path().string();
+            const std::string cmd = "command -v zenity >/dev/null 2>&1 && zenity --question --title='" + g_App +
+                " crashed' --text='" + g_App + " has stopped working. A crash report was saved to:\n" + text +
+                "\n\nOpen its folder?' 2>/dev/null && xdg-open '" + folder + "' >/dev/null 2>&1";
+            if (std::system(cmd.c_str()) != 0) fprintf(stderr, "%s crashed: the report is %s\n", g_App.c_str(), text.c_str());
+        }
+
+        bool WaitFor(sem_t& s, int ms) {
+            timespec ts{};
+            clock_gettime(CLOCK_REALTIME, &ts);
+            ts.tv_sec += ms / 1000;
+            ts.tv_nsec += (long)(ms % 1000) * 1000000L;
+            if (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
+            while (sem_timedwait(&s, &ts) != 0) if (errno != EINTR) return false;
+            return true;
+        }
+
+        // The watchdog asks the main thread for its stack with SIGUSR2
+        void OnHangSignal(int) {
+            g_HangReq.Count = backtrace(g_HangReq.Frames, kMaxFrames);
+            g_HangReq.Skip = 2;               // this handler and the signal trampoline
+            g_HangReq.Thread = ThisThread();
+            sem_post(&g_HangDone);
+        }
+
+        void* ReporterMain(void*) {
+            g_ReporterTid = ThisThread();
+            uint64_t lastBeat = 0;
+            auto lastChange = std::chrono::steady_clock::now();
+            bool reported = false;
+            for (;;) {
+                if (WaitFor(g_Wake, 250)) {
+                    g_LastReport = Write(g_Req);
+                    if (g_Req.K == Kind::Crash) AskToOpen(g_LastReport);
+                    sem_post(&g_Done);
+                    continue;
+                }
+                const uint64_t beat = g_Beat.load();
+                const auto now = std::chrono::steady_clock::now();
+                if (beat != lastBeat || g_Paused.load() > 0) { lastBeat = beat; lastChange = now; reported = false; continue; }
+                const float limit = g_Hang.load();
+                if (beat == 0 || limit <= 0.0f || reported || g_Crashing.load()) continue;
+                if (std::chrono::duration<float>(now - lastChange).count() >= limit) {
+                    reported = true;
+                    g_HangReq = Request{};
+                    g_HangReq.K = Kind::Hang;
+                    snprintf(g_HangReq.Reason, sizeof g_HangReq.Reason, "The main thread hasn't finished a frame for %.0f seconds", limit);
+                    if (pthread_kill(g_Main, SIGUSR2) == 0 && WaitFor(g_HangDone, 2000)) {
+                        const std::string path = Write(g_HangReq);
+                        ENGINE_WARN("Hang report written: {}", path);
+                    }
+                }
+            }
+            return nullptr;
+        }
+
+        // From the thread that crashed: its stack, then hand over and wait
+        void ReportFatal(const char* reason, int skip) {
+            if (g_Crashing.exchange(true)) { for (;;) pause(); }   // another thread is already reporting
+            if (!g_Started || ThisThread() == g_ReporterTid) return;
+            g_Req.K = Kind::Crash;
+            g_Req.Count = backtrace(g_Req.Frames, kMaxFrames);
+            g_Req.Skip = skip;
+            g_Req.Thread = ThisThread();
+            snprintf(g_Req.Reason, sizeof g_Req.Reason, "%s", reason ? reason : "unknown");
+            sem_post(&g_Wake);
+            WaitFor(g_Done, g_Quiet ? 60000 : 600000);
+        }
+
+        void OnSignal(int sig, siginfo_t* info, void*) {
+            char reason[256];
+            const char* name = sig == SIGSEGV ? "Access violation (SIGSEGV)" : sig == SIGBUS ? "Bus error (SIGBUS)" :
+                               sig == SIGFPE ? (info && (info->si_code == FPE_INTDIV) ? "Integer divide by zero (SIGFPE)" : "Arithmetic error (SIGFPE)") :
+                               sig == SIGILL ? "Illegal instruction (SIGILL)" : sig == SIGABRT ? "abort() was called (SIGABRT)" : "Fatal signal";
+            if ((sig == SIGSEGV || sig == SIGBUS) && info) snprintf(reason, sizeof reason, "%s at address %p", name, info->si_addr);
+            else snprintf(reason, sizeof reason, "%s", name);
+            ReportFatal(reason, 2);
+            signal(sig, SIG_DFL);             // then the default: the process ends with that signal
+            raise(sig);
+        }
+
+        void OnTerminate() {
+            static char reason[1024];
+            snprintf(reason, sizeof reason, "std::terminate was called");
+            if (std::exception_ptr e = std::current_exception()) {
+                try { std::rethrow_exception(e); }
+                catch (const std::exception& x) { snprintf(reason, sizeof reason, "Uncaught C++ exception (%s): %s", typeid(x).name(), x.what()); }
+                catch (...) { snprintf(reason, sizeof reason, "Uncaught C++ exception of an unknown type"); }
+            }
+            ReportFatal(reason, 1);
+            signal(SIGABRT, SIG_DFL);
+            _exit(3);
+        }
+
+        struct PureBase {
+            PureBase() { Call(); }
+            void Call() { Pure(); }
+            virtual void Pure() = 0;
+            virtual ~PureBase() = default;
+        };
+        struct PureDerived : PureBase { void Pure() override {} };
+
+        __attribute__((noinline)) int Recurse(int n) {
+            volatile char pad[4096];
+            pad[0] = (char)n;
+            pad[4095] = (char)Recurse(n + 1);
+            return pad[0] + pad[4095];
+        }
+    }
+
+    void Install(const char* appName) {
+        if (g_Started) return;
+        if (appName && *appName) g_App = appName;
+        else g_App = fs::path(ExePath()).stem().string();
+        g_Quiet = !Env("MDB_CRASH_QUIET").empty() || !Env("MDB_TEST_SCRIPT").empty();
+        g_TestCrash = Env("MDB_TEST_CRASH");
+        if (const std::string h = Env("MDB_HANG_SECONDS"); !h.empty()) g_Hang = (float)std::atof(h.c_str());
+        {
+            std::string dir = Env("MDB_CRASH_DIR");
+            if (dir.empty()) {
+                const std::string app = UserDataDir();
+                if (!app.empty()) dir = (fs::path(app) / "MDB Engine" / "Crashes").generic_string();
+            }
+            std::lock_guard<std::mutex> lock(g_DirMutex);
+            g_Dir = dir;
+        }
+        g_Main = pthread_self();
+        g_MainTid = ThisThread();
+        sem_init(&g_Wake, 0, 0);
+        sem_init(&g_Done, 0, 0);
+        sem_init(&g_HangDone, 0, 0);
+        {   // the reporter: its own 1 MB stack
+            pthread_attr_t attr;
+            pthread_attr_init(&attr);
+            pthread_attr_setstacksize(&attr, 1 << 20);
+            g_Started = pthread_create(&g_Thread, &attr, ReporterMain, nullptr) == 0;
+            pthread_attr_destroy(&attr);
+        }
+        // An alternate stack for the handlers, so a stack overflow can still be reported
+        g_AltStack.resize(256 * 1024);
+        stack_t ss{};
+        ss.ss_sp = g_AltStack.data();
+        ss.ss_size = g_AltStack.size();
+        sigaltstack(&ss, nullptr);
+        struct sigaction sa{};
+        sa.sa_sigaction = OnSignal;
+        sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
+        sigemptyset(&sa.sa_mask);
+        for (int sig : { SIGSEGV, SIGBUS, SIGFPE, SIGILL, SIGABRT }) sigaction(sig, &sa, nullptr);
+        struct sigaction hang{};
+        hang.sa_handler = OnHangSignal;
+        sigemptyset(&hang.sa_mask);
+        sigaction(SIGUSR2, &hang, nullptr);
+        std::set_terminate(OnTerminate);
+    }
+
+    void SetReportDir(const std::string& dir) {
+        if (Env("MDB_CRASH_DIR").empty()) {
+            std::lock_guard<std::mutex> lock(g_DirMutex);
+            g_Dir = dir;
+        }
+        FindPrevious(ReportDir());
+    }
+
+    void SetContext(const char* key, const std::string& value) {
+        if (!key) return;
+        std::lock_guard<std::mutex> lock(g_ContextMutex);
+        ContextLine* slot = nullptr;
+        for (ContextLine& c : g_Context) if (std::strcmp(c.Key, key) == 0) { slot = &c; break; }
+        if (!slot) for (ContextLine& c : g_Context) if (!c.Key[0]) { slot = &c; break; }
+        if (!slot) return;
+        if (std::strcmp(slot->Value, value.c_str()) == 0 && slot->Key[0]) return;
+        snprintf(slot->Value, sizeof slot->Value, "%s", value.c_str());
+        snprintf(slot->Key, sizeof slot->Key, "%s", key);
+    }
+
+    void Heartbeat() {
+        g_Beat++;
+        if (!g_TestCrash.empty() && ++g_Frames == 60) {
+            const std::string kind = g_TestCrash;
+            g_TestCrash.clear();
+            ENGINE_WARN("MDB_TEST_CRASH: crashing now ({})", kind);
+            TestCrash(kind);
+        }
+    }
+    void SetHangSeconds(float seconds) { g_Hang = std::max(seconds, 0.0f); }
+    float HangSeconds() { return g_Hang.load(); }
+    WatchdogPause::WatchdogPause() { g_Paused++; }
+    WatchdogPause::~WatchdogPause() { g_Paused--; }
+    uint32_t ReportsThisRun() { return g_Count.load(); }
+
+    std::string WriteReport(const std::string& reason) {
+        if (!g_Started || g_Crashing.load() || ThisThread() == g_ReporterTid) return {};
+        std::lock_guard<std::mutex> lock(g_RequestMutex);
+        g_Req = Request{};
+        g_Req.K = Kind::Report;
+        g_Req.Count = backtrace(g_Req.Frames, kMaxFrames);
+        g_Req.Skip = 0;                       // (WriteReport itself on top, as on Windows: who asked is the next frame)
+        g_Req.Thread = ThisThread();
+        snprintf(g_Req.Reason, sizeof g_Req.Reason, "%s", reason.empty() ? "Report" : reason.c_str());
+        sem_post(&g_Wake);
+        if (!WaitFor(g_Done, 60000)) return {};
+        return g_LastReport;
+    }
+
+    void TestCrash(const std::string& kind) {
+        if (kind == "access") { volatile int* p = nullptr; *p = 1; }
+        else if (kind == "abort") std::abort();
+        else if (kind == "terminate") std::terminate();
+        else if (kind == "exception") throw std::runtime_error("MDB_TEST_CRASH: an exception nobody catches");
+        else if (kind == "stack") Recurse(0);
+        else if (kind == "divide") { volatile int z = 0; volatile int x = 1 / z; (void)x; }
+        else if (kind == "purecall") { PureDerived d; (void)d; }
+        else if (kind == "hang") usleep((useconds_t)((g_Hang.load() + 3.0f) * 1000000.0f));
+        else ENGINE_WARN("MDB_TEST_CRASH: unknown kind '{}' (access, abort, terminate, exception, stack, divide, purecall, hang)", kind);
+    }
+
+#else   // the web: nothing (errors go to the browser console)
     void Install(const char*) {}
     void SetReportDir(const std::string& dir) { { std::lock_guard<std::mutex> lock(g_DirMutex); g_Dir = dir; } FindPrevious(dir); }
     void SetContext(const char*, const std::string&) {}

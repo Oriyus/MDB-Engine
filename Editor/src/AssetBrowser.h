@@ -3,6 +3,7 @@
 #include "AssetReferences.h"
 #include <cstdint>
 #include <functional>
+#include <future>
 #include <string>
 #include <vector>
 
@@ -89,7 +90,15 @@ private:
         uintmax_t Size = 0;
     };
 
-    void Rescan();
+    // A scan of the Assets folder: every folder (the tree) and the shown folder's entries (or the search's matches)
+    struct ScanResult {
+        std::vector<std::string> Folders;
+        std::vector<Entry> Entries;
+        bool FolderGone = false;           // the shown folder no longer exists
+    };
+    static ScanResult Scan(const std::string& assetDir, const std::string& folder, const std::string& search);
+    void Rescan();                     // now (after our own changes: what was done shows at once)
+    void ApplyScan(ScanResult&& r);
     void DrawFolderTree(const std::string& folder, int depth);
     void DrawTile(const Entry& e, float size, const std::function<uint32_t(const std::string&)>& thumbnail);
     void DrawListRow(const Entry& e);
@@ -112,6 +121,10 @@ private:
     std::vector<Entry> m_Entries;      // the current folder's contents (folders first)
     std::vector<std::string> m_Folders;// every folder, for the tree (relative)
     double m_LastScan = -1.0;
+    // The once-a-second look for changes made outside runs on a worker (a slow disk, a network or WSL drive, made the
+    // main thread wait 170 ms every second); its result is dropped if the folder or search changed meanwhile
+    std::future<ScanResult> m_BackgroundScan;
+    std::string m_BackgroundKey;
     bool m_ForceScan = true;
     float m_TileSize = 84.0f;
     bool m_ListView = false;

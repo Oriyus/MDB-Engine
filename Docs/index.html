@@ -168,6 +168,20 @@ cmake --build build --config Release --target package_editor # build/dist/MDB En
   <li>In Visual Studio, F5 starts the editor (it is the startup project).</li>
 </ul>
 <p>Dependencies: GLFW, glad, GLM, spdlog, EnTT, Dear ImGui (docking), ImGuizmo, assimp, nlohmann/json, stb_image, Jolt Physics, Lua 5.4, sol2, miniaudio, meshoptimizer.</p>
+<h3>Linux</h3>
+<p>The engine, the editor and the game build on Linux too (GCC 13 and Ninja; tested on Ubuntu 24.04, also inside WSL2 on Windows). Packages: <code>build-essential cmake ninja-build git pkg-config libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libxext-dev libxkbcommon-dev libwayland-dev libgl-dev libasound2-dev libpulse-dev libssl-dev fontconfig</code>, plus fonts (<code>fonts-noto-core fonts-noto-cjk fonts-dejavu-core</code> cover every script the examples use).</p>
+<pre><code class="sh">Tools/build_linux.sh [Debug|Release] [build dir] [jobs]   # default ~/mdb-build/&lt;config&gt;
+~/mdb-build/Debug/bin/MDBEditor [--project folder]
+~/mdb-build/Debug/bin/Game [--project folder] [--scene x.json]
+Tools/run_tests.sh [-c Debug|Release] [-f "ui_*"] [-t 150] [-e editor]   # every *_test.lua, logs in ~/mdb-build/test-logs</code></pre>
+<ul>
+  <li><b>What differs.</b> Fonts come from fontconfig (<code>fc-match sans-serif</code>, <code>monospace</code>, and <code>:lang=ja</code> / <code>zh-cn</code> / <code>ko</code> / <code>ar</code> / <code>he</code> for the scripts a project's texts use) instead of Segoe UI and the Windows CJK fonts. Secure WebSockets (<code>wss://</code>) use OpenSSL (when found; a self-signed certificate is made in memory) instead of Schannel. Steam loads <code>libsteam_api.so</code>; the test DLL is <code>bin/FakeSteam/libsteam_api.so</code>. Settings and saves go to <code>$XDG_DATA_HOME</code> (else <code>~/.local/share</code>) instead of <code>%APPDATA%</code>. <code>scene.platform()</code> says <code>"linux"</code>.</li>
+  <li><b>Crash reports</b> are written like on Windows (reason, threads, stack with function names from the executable's symbol table, the last log lines) but without a minidump: read the <code>.txt</code>. The hang watchdog works the same.</li>
+  <li><b>Build the folder inside Linux</b> (<code>~/mdb-build</code>): a build on <code>/mnt/d</code> is many times slower. The sources can stay on the Windows drive.</li>
+  <li><b>WSL and the GPU.</b> Mesa picks its software renderer (llvmpipe) unless told otherwise; <code>GALLIUM_DRIVER=d3d12</code> runs OpenGL 4.6 on the real GPU through Direct3D 12 (<code>run_tests.sh</code> sets it when <code>/dev/dxg</code> exists). That layer has no working timestamp queries, so the profiler has no GPU stage times there (<code>profiler.gpu_supported()</code> is false). Keep the distro's disk off a full system drive: <code>wsl --manage &lt;distro&gt; --move D:\WSL\&lt;distro&gt;</code>.</li>
+  <li><b>Mesa is stricter than NVIDIA's driver</b>: a uniform and a storage block of the same name in one program, for example, fail to link there. <code>MDB_GL_DEBUG=1</code> (both platforms) makes a debug context and logs every GL error and warning once.</li>
+  <li>Stopping a stuck editor from a script: <code>pkill -x MDBEditor</code>, not <code>pkill -f</code> (that also matches the shell running it).</li>
+</ul>
 </section>
 
 <section class="doc" data-group="Engine" id="engine-layout">
@@ -3382,6 +3396,7 @@ if s then log(s.avg, s.max, s.last, s.calls) end
 for _, sc in ipairs(profiler.scopes()) do log(string.rep("  ", sc.depth) .. sc.name, sc.avg) end
 local hist = profiler.frame_times()      -- the last 240 frame times, oldest first
 local gpu = profiler.gpu()               -- { ["Shadow passes"] = ms, ... } (desktop)
+profiler.gpu_supported()                 -- false on the web and where timestamps don't work (WSL's D3D12 layer)
 log(profiler.report())                   -- the whole thing as text
 profiler.reset()
 

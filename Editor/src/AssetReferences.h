@@ -121,7 +121,7 @@ namespace AssetRefs {
         std::vector<std::string> Files;               // relative to Assets, as on disk, sorted
         std::map<std::string, std::string> Why;      // file -> what brought it in ("Scenes/a.json:12", "always read")
         std::vector<std::string> Unused;              // every other file under Assets
-        std::vector<Missing> Missing;
+        std::vector<AssetRefs::Missing> Missing;
         std::vector<std::string> Notes;               // folders kept whole, ...
         // The built-in sample model (geometry "model": EngineAssets/Models/BoomBox.glb) is used: a JSON "geometry"
         // value or a Lua string "model". BuiltinModelWhy: where ("Assets/Scenes/scene.json:40").

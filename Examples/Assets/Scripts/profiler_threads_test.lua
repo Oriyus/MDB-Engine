@@ -63,7 +63,8 @@ function on_update(self, dt)
             spawned[#spawned + 1] = e
         end
         made = profiler.thread_allocs() - a0
-        check("thread_allocs brackets a piece of script", made >= 60, tostring(made))
+        -- (MSVC's Debug library allocates for every container; GCC's grows pools in chunks: about 11 here)
+        check("thread_allocs brackets a piece of script", made >= 8, tostring(made))
         check("live bytes grow", profiler.memory().live > live0)
         phase, frame = 3, 0
     elseif phase == 3 and frame == 1 then

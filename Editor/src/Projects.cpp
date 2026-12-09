@@ -1,4 +1,5 @@
 #include "Projects.h"
+#include "Core/Env.h"
 #include "Platform.h"
 
 #include "Core/Application.h"
@@ -15,17 +16,10 @@ namespace fs = std::filesystem;
 namespace Projects {
 
     namespace {
-        std::string Env(const char* name) {
-            char* value = nullptr;
-            size_t len = 0;
-            std::string out;
-            if (_dupenv_s(&value, &len, name) == 0 && value) out = value;
-            std::free(value);
-            return out;
-        }
+        std::string Env(const char* name) { return Engine::GetEnv(name); }
 
         fs::path RecentFile() {
-            const std::string app = Env("APPDATA");
+            const std::string app = Engine::UserDataDir();
             return app.empty() ? fs::path("projects.json") : fs::u8path(app) / "MDB Engine" / "projects.json";
         }
 

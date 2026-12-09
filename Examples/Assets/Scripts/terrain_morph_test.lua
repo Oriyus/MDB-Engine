@@ -16,7 +16,7 @@ local cam
 local t, phase = 0, 1
 local points = {}
 local last = {}
-local maxJump, morphSeen, reducedSeen = 0, 0, 0
+local maxJump, morphSeen, reducedSeen, maxDt = 0, 0, 0, 0
 local jumpOff = 0
 local FLY = 5.0
 
@@ -66,16 +66,19 @@ function on_update(self, dt)
         end
     elseif phase == 4 and t > 1.5 then
         sample()
-        maxJump = 0
+        maxJump, maxDt = 0, 0
         phase = 5; t = 0
     elseif phase == 5 then                       -- flight 2: morphing on
         place(t)
+        maxDt = math.max(maxDt, dt)
         maxJump = math.max(maxJump, sample())
         local s = scene.render_stats()
         morphSeen = math.max(morphSeen, s.terrain_lod_morphing)
         reducedSeen = math.max(reducedSeen, s.terrain_lod_reduced)
         if t > FLY then
-            check("with morphing, the surface slides instead", maxJump < jumpOff * 0.35, string.format("%.3f vs %.3f m", maxJump, jumpOff))
+            -- a morph moves a level change over 0.2 s (x4 when far behind): the most one frame shows grows with the frame time
+        local share = math.max(0.35, math.min(0.8, 4 * maxDt / 0.2))
+        check("with morphing, the surface slides instead", maxJump < jumpOff * share, string.format("%.3f vs %.3f m (frames up to %.0f ms)", maxJump, jumpOff, maxDt * 1000))
             check("chunks were seen morphing", morphSeen > 0, morphSeen)
             check("coarser levels still used", reducedSeen > 0, reducedSeen)
             phase = 6; t = 0

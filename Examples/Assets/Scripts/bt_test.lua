@@ -153,7 +153,8 @@ function on_update(self, dt)
         for _, e in pairs(E) do if e:has("behavior") then e.behavior.bb.clock = t end end
         if phase_t > 0.05 and frames >= 4 and not F.early then
             F.early = true
-            check("sequence: the first set ran, the wait holds the rest", E.seq.behavior.bb.x == 1 and E.seq.behavior.bb.y == nil)
+            -- (the wait is 0.3 s: after a frame longer than that, y may already be set)
+            check("sequence: the first set ran, the wait holds the rest", E.seq.behavior.bb.x == 1 and (E.seq.behavior.bb.y == nil or phase_t >= 0.3), string.format("%.2f s", phase_t))
             check("selector: a failing condition falls through to the action", E.sel.behavior.bb.second == true)
             check("reactive selector idles while there is no alarm", E.react.behavior:running("Idle") and not E.react.behavior:running("Alarm"))
             check("action call: count_up runs over three ticks with its mem", E.call.behavior.bb.counted == 3 and calls >= 3, calls)
@@ -171,7 +172,9 @@ function on_update(self, dt)
             check("set_param: the animator's speed is 2.5", math.abs(E.fox.animator:get("speed") - 2.5) < 1e-4, E.fox.animator:get("speed"))
             check("play_state: the fox plays Look", E.fox.animator:state() == "Look", E.fox.animator:state())
             check("repeat 3 (one a tick), then the sequence goes on (n = 3)", E.repeat_.behavior.bb.n == 3, E.repeat_.behavior.bb.n)
-            check("cooldown: one hit, then it fails", E.cool.behavior.bb.hits == 1, E.cool.behavior.bb.hits)
+            -- (slow frames: once the 0.3 s cooldown is over, a second hit is right)
+            local hits = E.cool.behavior.bb.hits
+            check("cooldown: one hit, then it fails", hits == 1 or (phase_t >= 0.3 and hits == 2), (hits or "nil") .. " at " .. f2(phase_t) .. " s")
         end
         if phase_t > 0.5 and not F.late then
             F.late = true

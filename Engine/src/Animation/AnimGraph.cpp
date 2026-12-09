@@ -665,6 +665,21 @@ namespace Engine {
             an.Fired.emplace_back("enter", to.Name);
         }
 
+        // A machine state just entered: its inside starts at its entry state now, down every level (so state_path and the
+        // "enter" events are right in the same update, whatever the frame rate; the pose follows in the next one)
+        void EnterEntries(AnimatorComponent& an, AnimGraphLayerState* r, const AnimState* s) {
+            for (int d = 0; s && s->IsMachine() && !s->Sub.empty() && d < kMaxMachineDepth; d++) {
+                const AnimGraphLayer& inner = s->Sub.front();
+                if (inner.States.empty()) break;
+                const AnimState* entry = inner.Find(inner.Entry);
+                if (!entry) entry = &inner.States.front();
+                r->Sub.assign(1, AnimGraphLayerState{});
+                r = &r->Sub.front();
+                Enter(an, *r, *entry, 0.0f, -1, true);
+                s = entry;
+            }
+        }
+
         // Scratch poses per machine level (RunMachine recurses: each level writes only its own and its caller's)
         struct LevelScratch {
             std::vector<Model::NodePose> From, Tmp;
@@ -821,7 +836,10 @@ namespace Engine {
                     for (const AnimCondition& c : t.Conditions)                    // triggers are used up
                         if (const AnimParam* p = g.FindParam(c.Param); p && p->Type == AnimParamType::Trigger) an.Params[c.Param] = 0.0f;
                     if (exit) { rt.Exited = true; an.Fired.emplace_back("exit", state.Name); }
-                    else Enter(an, rt, *to, t.Duration, (int)ti, dt == 0.0f);
+                    else {
+                        Enter(an, rt, *to, t.Duration, (int)ti, dt == 0.0f);
+                        EnterEntries(an, &rt, to);
+                    }
                     taken = true;
                     break;
                 }
@@ -949,18 +967,7 @@ namespace Engine {
             if (r->Sub.empty()) r->Sub.resize(1);
             r = &r->Sub.front();
         }
-        // A machine played: its inside starts at its entry state now (state_path says so at once), down every level
-        const AnimState* s = states.back();
-        for (int d = 0; s->IsMachine() && d < kMaxMachineDepth; d++) {
-            const AnimGraphLayer& inner = s->Sub.front();
-            if (inner.States.empty()) break;
-            const AnimState* entry = inner.Find(inner.Entry);
-            if (!entry) entry = &inner.States.front();
-            r->Sub.assign(1, AnimGraphLayerState{});
-            r = &r->Sub.front();
-            Enter(an, *r, *entry, 0.0f, -1, true);
-            s = entry;
-        }
+        EnterEntries(an, r, states.back());                // a machine played: its inside starts at its entry state now
         return true;
     }
 

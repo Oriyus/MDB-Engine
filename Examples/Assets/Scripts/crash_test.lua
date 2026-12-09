@@ -22,6 +22,9 @@ local function count_kind(kind)
     return n
 end
 
+local windows = scene.platform() == "windows"
+local system = ({ windows = "Windows", linux = "Linux", macos = "Darwin" })[scene.platform()] or "?"
+
 add{ run = function()
     if scene.platform() == "web" then
         check("web: no reports", crash.report("x") == nil and #crash.reports() == 0)
@@ -34,11 +37,11 @@ add{ run = function()
     check("crash.report writes one", path ~= nil and crash.count() == 1, path)
     local r = crash.reports()[1]
     check("listed: kind, reason, time, a dump", r and r.kind == "report" and r.reason == "crash_test asked for this" and
-        r.time ~= "" and r.dump ~= "" and r.path == path)
+        r.time ~= "" and (r.dump ~= "") == windows and r.path == path)     -- (minidumps: Windows only)
     check("the context lines", has(r.text, "Scene: demo.json") and has(r.text, "Mode: ") and has(r.text, "GPU: ") and has(r.text, "Project: "))
     check("a stack trace with names", has(r.text, "Stack:") and has(r.text, "WriteReport") and has(r.text, "lua"), r.text:match("Stack:\n([^\n]*\n[^\n]*)"))
     check("the last log lines", has(r.text, "Last log lines:") and has(r.text, "a marker line 4711"))
-    check("the system", has(r.text, "System: Windows") and has(r.text, "Thread: main"))
+    check("the system", has(r.text, "System: " .. system) and has(r.text, "Thread: main"))
     -- the watchdog: stop the main thread for 2.5 s with the limit at 1.5 s
     check("hang_seconds sets the limit", crash.hang_seconds(1.5) == 1.5)
 end }

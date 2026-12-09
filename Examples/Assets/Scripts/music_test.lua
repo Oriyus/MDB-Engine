@@ -35,8 +35,8 @@ local function next_phase() phase = phase + 1; t = 0 end
 function on_update(self, dt)
     t = t + dt
     if phase == 0 then
-        played_at = profiler.clock()
         local ok, err = music.play("explore", { fade = 0, sync = "now", intensity = 0 })
+        played_at = profiler.clock()                     -- (after: loading the layers takes a while from a slow disk)
         if not ok and err == "no audio device" then
             log("music_test: no audio device: skipped")
             phase = finish()

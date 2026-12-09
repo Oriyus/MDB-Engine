@@ -60,7 +60,7 @@ function on_update(self, dt)
         lightmaps.enabled(true)
         check("turning lightmaps off changes the picture", on and off and math.abs(sum(on) - sum(off)) > 0.02,
               string.format("%.3f / %.3f", sum(on), sum(off)))
-        if scene.platform() ~= "windows" then return finish() end
+        if scene.platform() == "web" then return finish() end
         -- desktop: only baked light from here on (no sun, the lamp off), then a bake with directions and one without
         local sun = scene.find("Sun")
         if sun then sun:remove("sun") end

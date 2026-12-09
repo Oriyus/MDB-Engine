@@ -337,6 +337,13 @@ namespace Engine {
         }
         Voice* Lead() const { for (const auto& v : Voices) if (v) return v.get(); return nullptr; }
         double Time() const { return Loops * Length + LastCursor; }
+        // The time now, from the lead voice's cursor (Time() is as of the last Update: a long frame leaves it behind)
+        double LiveTime() const {
+            float cur = 0.0f;
+            if (Voice* lead = Lead(); lead && ma_sound_get_cursor_in_seconds(&lead->Sound, &cur) == MA_SUCCESS)
+                return (Loops + (cur + 0.5 * Length < LastCursor ? 1 : 0)) * Length + cur;
+            return Time();
+        }
     };
 
     float MusicLayerWeight(const MusicLayerDef& l, float intensity) {
@@ -842,12 +849,7 @@ namespace Engine {
             const ma_uint64 now = Now();
             if (sync == MusicSync::Now || !Music || Music->Stopping) return now;
             if (!Music->Started) return std::max(now, Music->StartAt);
-            double t = Music->Time();                     // the cursor now, not as of the last Update (a frame late)
-            if (Voice* lead = Music->Lead()) {
-                float cur = 0.0f;
-                if (ma_sound_get_cursor_in_seconds(&lead->Sound, &cur) == MA_SUCCESS)
-                    t = (Music->Loops + (cur + 0.5 * Music->Length < Music->LastCursor ? 1 : 0)) * Music->Length + cur;
-            }
+            const double t = Music->LiveTime();           // the cursor now, not as of the last Update (a frame late)
             const double beat = 60.0 / Music->Def.Bpm;
             const double unit = sync == MusicSync::Beat ? beat : sync == MusicSync::Bar ? beat * Music->Def.BeatsPerBar
                               : std::max(Music->Length, 0.01);
@@ -902,7 +904,8 @@ namespace Engine {
                 if (current && m.Started) {
                     const double bar = 60.0 / m.Def.Bpm * m.Def.BeatsPerBar;
                     const int b = (int)std::floor(m.Time() / bar + 1e-6);
-                    if (b != m.LastBar) { m.LastBar = b; MusicEvents.push_back({ "music_bar", m.Def.Path, b }); }
+                    // (a bar reached while paused: the tail of what the device still held when it stopped; not reported)
+                    if (b != m.LastBar) { m.LastBar = b; if (!Paused) MusicEvents.push_back({ "music_bar", m.Def.Path, b }); }
                 }
                 if (m.Started && !m.Def.Loop) {
                     bool all = true;
@@ -1218,6 +1221,7 @@ namespace Engine {
         Impl& I = *m_Impl;
         if (!I.Ready || paused == I.Paused) return;
         const ma_uint64 engineNow = ma_engine_get_time_in_pcm_frames(&I.Engine);
+        if (paused) I.UpdateMusic(0.0f);         // bars / starts that played before the pause are reported now, not during it
         if (paused) I.PauseAt = engineNow;
         else I.ShiftMusic(engineNow > I.PauseAt ? engineNow - I.PauseAt : 0);   // before Paused changes (PauseAt = where it stood)
         I.Paused = paused;
@@ -1456,9 +1460,10 @@ namespace Engine {
         if (!I.Music) return s;
         const MusicTrack& m = *I.Music;
         s.Track = m.Def.Path;
-        s.Pending = !m.Started;
-        s.Playing = m.Started && !m.Stopping;
-        s.Time = m.Started ? m.Time() : 0.0;
+        const bool started = m.Started || I.Now() >= m.StartAt;   // (now, not as of the last Update)
+        s.Pending = !started;
+        s.Playing = started && !m.Stopping;
+        s.Time = started ? m.LiveTime() : 0.0;
         s.Length = (float)m.Length;
         s.Bpm = m.Def.Bpm;
         s.BeatsPerBar = m.Def.BeatsPerBar;

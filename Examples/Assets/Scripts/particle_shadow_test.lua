@@ -21,7 +21,7 @@ local WAIT = 40
 local phase, frame = 1, 0
 local cam, cloud
 local r = {}
-local desktop = scene.platform() == "windows"
+local desktop = scene.platform() ~= "web"
 
 local function shadow_cloud(gpu, cast, density)
     if cloud then cloud:destroy() end
@@ -44,7 +44,11 @@ local function lit_cloud(per_pixel)
 end
 local function floor_colour() return scene.screen_color(0.5, 0.5, 0.02) end
 local function sides()
-    local L, R = scene.screen_color(0.42, 0.5, 0.015), scene.screen_color(0.58, 0.5, 0.015)
+    -- 0.7 m either side of the cloud's middle (the same place on the ball whatever the view's shape: fixed screen
+    -- spots landed nearer its rim in a wider view)
+    local lu, lv = scene.world_to_screen(BLOB - vec3(0.7, 0, 0))
+    local ru, rv = scene.world_to_screen(BLOB + vec3(0.7, 0, 0))
+    local L, R = scene.screen_color(lu, lv, 0.015), scene.screen_color(ru, rv, 0.015)
     return L, R
 end
 local function redness(c) return c and (c.x - (c.y + c.z) / 2) or 0 end

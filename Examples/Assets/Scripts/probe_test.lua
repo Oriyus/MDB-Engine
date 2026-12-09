@@ -71,7 +71,7 @@ function on_update(self, dt)
         b:add_probe({})
         next_phase(95)
     elseif phase == 95 and frame == 6 then
-        if scene.platform() == "windows" then
+        if scene.platform() ~= "web" then
             check("the same probe back: its saved capture, no new one", bakes == 0 and loads == 1 and used == 2, bakes .. " captures, " .. loads .. " loads")
         else     -- (the web build saves no captures: no readback there)
             check("the same probe back: captured again (the web saves none)", bakes == 1 and loads == 0 and used == 2, bakes .. " captures, " .. loads .. " loads")

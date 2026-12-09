@@ -1,4 +1,6 @@
 #include "Core/Application.h"
+#include "Core/Env.h"
+#include "Core/SystemFonts.h"
 #include "Core/Input.h"
 #include "Core/Rumble.h"
 #include "Core/Mounts.h"
@@ -157,7 +159,7 @@ public:
             o.SetAppIdEnv = true;
             std::string title;
             for (char ch : p.Title) if (std::string("<>:\"/\\|?*").find(ch) == std::string::npos) title += ch;
-            const std::string app = EnvVar("APPDATA");
+            const std::string app = Engine::UserDataDir();
             if (!app.empty()) o.LocalDir = (std::filesystem::path(app) / "MDB Engine" / "Online" / std::filesystem::u8path(title.empty() ? "Project" : title)).generic_string();
             if (const std::string v = EnvVar("MDB_SAVE_DIR"); !v.empty()) o.LocalDir = v + "/Online";   // tests: kept with their saves
             if (const std::string v = EnvVar("MDB_ONLINE_DIR"); !v.empty()) o.LocalDir = v;
@@ -168,7 +170,7 @@ public:
             Online::SetCloudSaves(p.Online.CloudSaves);
         }
         {   // crash and hang reports: %APPDATA%/MDB Engine/Crashes (Core/CrashHandler); one the last run left is shown
-            const std::string app = EnvVar("APPDATA");
+            const std::string app = Engine::UserDataDir();
             if (!app.empty()) CrashHandler::SetReportDir((std::filesystem::path(app) / "MDB Engine" / "Crashes").generic_string());
             if (!app.empty()) {        // Play > Accessibility (the editor's own copy of the player's settings; not in tests)
                 m_AccessibilityFile = (std::filesystem::path(app) / "MDB Engine" / "accessibility.json").generic_string();
@@ -195,7 +197,7 @@ public:
         {   // save slots while play-testing: MDB_SAVE_DIR, else %APPDATA%/MDB Engine/Editor Saves/<project title>
             std::string dir = EnvVar("MDB_SAVE_DIR");
             if (dir.empty()) {
-                const std::string app = EnvVar("APPDATA"), title = GameBuilder::SafeName(Projects::Current().Title);
+                const std::string app = Engine::UserDataDir(), title = GameBuilder::SafeName(Projects::Current().Title);
                 dir = app.empty() ? std::string("Saves") : app + "/MDB Engine/Editor Saves/" + title;
             }
             m_Session->SetSaveDirectory(dir);
@@ -311,8 +313,13 @@ public:
             // the project's languages (the game fonts' ranges, Runtime/GameUI)
             static const ImWchar kEditorRanges[] = { 0x0020, 0x00FF, 0x0100, 0x024F, 0x0370, 0x03FF, 0x0400, 0x052F, 0x1E00, 0x1EFF,
                                                      0x2000, 0x206F, 0x20A0, 0x20CF, 0x2100, 0x214F, 0x2190, 0x21FF, 0 };
-            if (std::filesystem::exists("C:/Windows/Fonts/segoeui.ttf"))
-                io.Fonts->AddFontFromFileTTF("C:/Windows/Fonts/segoeui.ttf", 17.0f, nullptr, kEditorRanges);
+            std::string uiFont = "C:/Windows/Fonts/segoeui.ttf", monoFont = "C:/Windows/Fonts/consola.ttf";
+#ifndef _WIN32
+            uiFont = Engine::SystemFont("sans-serif");          // (fontconfig: DejaVu Sans, Noto Sans, ...)
+            monoFont = Engine::SystemFont("monospace");
+#endif
+            if (!uiFont.empty() && std::filesystem::exists(uiFont))
+                io.Fonts->AddFontFromFileTTF(uiFont.c_str(), 17.0f, nullptr, kEditorRanges);
             else io.Fonts->AddFontDefault();
             {   // the project's Chinese / Japanese / Korean characters too (String Tables, dialogues, the Console)
                 const auto& project = Projects::Current();
@@ -320,8 +327,8 @@ public:
                                 project.FontCjk.empty() ? std::string() : project.AssetDir() + project.FontCjk,
                                 project.FontRtl.empty() ? std::string() : project.AssetDir() + project.FontRtl);
             }
-            if (std::filesystem::exists("C:/Windows/Fonts/consola.ttf"))
-                m_MonoFont = io.Fonts->AddFontFromFileTTF("C:/Windows/Fonts/consola.ttf", 15.0f);
+            if (!monoFont.empty() && std::filesystem::exists(monoFont))
+                m_MonoFont = io.Fonts->AddFontFromFileTTF(monoFont.c_str(), 15.0f);
             ApplyEditorStyle();
         }
         {   // the project's UI fonts (project.json "fonts"), else the engine's; before the first ImGui frame builds the atlas
@@ -1184,7 +1191,7 @@ public:
 
     // %APPDATA%/MDB Engine/audio.json (not per project: these are the developer's ears)
     static std::string EditorAudioFile() {
-        const std::string app = EnvVar("APPDATA");
+        const std::string app = Engine::UserDataDir();
         return app.empty() ? std::string("audio.json") : app + "/MDB Engine/audio.json";
     }
 
@@ -2322,14 +2329,7 @@ public:
         return true;
     }
 
-    static std::string EnvVar(const char* name) {
-        char* value = nullptr;
-        size_t len = 0;
-        std::string out;
-        if (_dupenv_s(&value, &len, name) == 0 && value) out = value;
-        std::free(value);
-        return out;
-    }
+    static std::string EnvVar(const char* name) { return Engine::GetEnv(name); }
 
     // ------------------------------------------------------------ example levels (DemoLevels.cpp)
     LevelAssets MakeLevelAssets() {

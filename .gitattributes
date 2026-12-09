@@ -1,0 +1,2 @@
+# Shell scripts run under bash (Linux, WSL): keep LF even on Windows checkouts (core.autocrlf)
+*.sh text eol=lf

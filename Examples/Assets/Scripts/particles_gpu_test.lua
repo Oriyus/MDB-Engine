@@ -13,7 +13,7 @@ local function check(name, ok, detail)
 end
 
 local O = vec3(900, 0, 0)
-local desktop = scene.platform() == "windows"
+local desktop = scene.platform() ~= "web"
 local phase, t, frame = 1, 0, 0
 local A, B, C, D, E, F, G, T
 local gid, E0, F0

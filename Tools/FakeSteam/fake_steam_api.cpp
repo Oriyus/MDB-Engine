@@ -13,7 +13,11 @@
 #include <string>
 #include <vector>
 
+#ifdef _WIN32
 #define FAKE_API extern "C" __declspec(dllexport)
+#else
+#define FAKE_API extern "C" __attribute__((visibility("default")))
+#endif
 
 namespace {
     struct CallbackMsg { int32_t User; int Callback; uint8_t* Param; int ParamSize; };

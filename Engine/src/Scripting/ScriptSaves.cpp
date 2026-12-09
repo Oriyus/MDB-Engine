@@ -1,5 +1,6 @@
 // Lua <-> JSON, save games, networking (net.*) (part of ScriptEngine: see ScriptEngineImpl.h)
 #include "Scripting/ScriptEngineImpl.h"
+#include "Renderer/GpuTimer.h"
 
 namespace Engine {
 
@@ -888,6 +889,14 @@ namespace Engine {
             sol::table t = Lua->create_table();
             for (const auto& g : Profiler::GpuStages()) t[std::string(g.Name)] = g.AvgMs;
             return t;
+        });
+        // GPU stage times exist here (false on the web and on drivers whose timestamps don't work, e.g. WSL's D3D12 layer)
+        prof.set_function("gpu_supported", []() {
+#ifdef __EMSCRIPTEN__
+            return false;
+#else
+            return GpuTimer::Supported();
+#endif
         });
         prof.set_function("reset", []() { Profiler::Reset(); });
         prof.set_function("report", []() { return Profiler::Report(); });

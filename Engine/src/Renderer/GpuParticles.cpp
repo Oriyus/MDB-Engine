@@ -79,6 +79,8 @@ namespace Engine {
         uint32_t Ring[kRing] = {};
         const int* Mapped[kRing] = {};
         std::vector<uint32_t> RingKeys[kRing];
+        GLsync RingFence[kRing] = {};   // the copies into a slot are done (a driver may run more than 4 frames behind:
+                                        // WSL's D3D12 layer, llvmpipe; read before then, a slot held older frames' numbers)
 
         Shader* Get() {
             if (!Program && !Failed) {
@@ -178,7 +180,7 @@ namespace Engine {
         ~Impl() {
             for (auto& [k, em] : Emitters) Free(em);
             if (Ring[0]) {
-                for (int i = 0; i < kRing; i++) glUnmapNamedBuffer(Ring[i]);
+                for (int i = 0; i < kRing; i++) { glUnmapNamedBuffer(Ring[i]); if (RingFence[i]) glDeleteSync(RingFence[i]); }
                 glDeleteBuffers(kRing, Ring);
             }
         }
@@ -208,9 +210,17 @@ namespace Engine {
         m->Frame++;
         m->EnsureRing();
 
-        // what came back from 4 frames ago (the copies in this slot were made then; no fence: they are long done)
+        // what came back from 4 frames ago: only once its fence says the copies are done (not waited for: a slot
+        // the GPU hasn't reached yet is skipped, the values stay as they were)
         const int slot = (int)(m->Frame % kRing);
-        {
+        bool landed = false;
+        if (GLsync& fence = m->RingFence[slot]) {
+            const GLenum s = glClientWaitSync(fence, 0, 0);
+            landed = s == GL_ALREADY_SIGNALED || s == GL_CONDITION_SATISFIED;
+            glDeleteSync(fence);
+            fence = nullptr;
+        }
+        if (landed) {
             const auto& keys = m->RingKeys[slot];
             for (size_t i = 0; i < keys.size(); i++) {
                 const entt::entity e = (entt::entity)keys[i];
@@ -220,8 +230,8 @@ namespace Engine {
                 pe->GpuAlive = (uint32_t)std::max(0, m->Mapped[slot][i * 2]);
                 pe->GpuLowest = pe->GpuAlive ? FromOrdered(m->Mapped[slot][i * 2 + 1]) : 0.0f;
             }
-            m->RingKeys[slot].clear();
         }
+        m->RingKeys[slot].clear();                       // (landed or not: the slot is filled again below)
 
         Shader* sh = any ? m->Get() : nullptr;
         bool anyLit = false;
@@ -347,6 +357,7 @@ namespace Engine {
             }
             ++it;
         }
+        if (!keys.empty()) m->RingFence[slot] = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
     }
 #endif
 

@@ -12,7 +12,7 @@ local function check(name, ok, detail)
     log("light_volume_test: " .. (ok and "PASS " or "FAIL ") .. name .. (detail and ("  (" .. detail .. ")") or ""))
 end
 
-local windows = scene.platform() == "windows"
+local windows = scene.platform() ~= "web"
 local cam, v
 local frame, phase = 0, 1
 local points, used, maxPerFrame = 0, 0, 0

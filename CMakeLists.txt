@@ -117,12 +117,23 @@ add_subdirectory(Game)
 
 # A stand-in for steam_api64.dll (tests of Runtime/Online's Steam backend: MDB_STEAM_DLL=fake). Never shipped:
 # it goes to bin/<config>/FakeSteam, where nothing but that test hook looks.
-if(WIN32)
+# (Linux: FakeSteam/libsteam_api.so, the name Runtime/Online loads there.)
+if(NOT EMSCRIPTEN)
     add_library(fake_steam_api SHARED Tools/FakeSteam/fake_steam_api.cpp)
-    set_target_properties(fake_steam_api PROPERTIES OUTPUT_NAME steam_api64 DEBUG_POSTFIX ""
-        RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin/$<CONFIG>/FakeSteam)
+    if(WIN32)
+        set_target_properties(fake_steam_api PROPERTIES OUTPUT_NAME steam_api64 DEBUG_POSTFIX ""
+            RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin/$<CONFIG>/FakeSteam)
+    else()
+        set_target_properties(fake_steam_api PROPERTIES OUTPUT_NAME steam_api PREFIX "lib" DEBUG_POSTFIX ""
+            LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin/FakeSteam)
+    endif()
     add_dependencies(MDBEditor fake_steam_api)
     add_dependencies(Game fake_steam_api)
+endif()
+
+# Linux / macOS crash reports name functions through backtrace_symbols, which only sees exported symbols (-rdynamic)
+if(UNIX AND NOT EMSCRIPTEN)
+    set_target_properties(MDBEditor Game PROPERTIES ENABLE_EXPORTS ON)
 endif()
 
 # Debug builds of the code that runs every frame inline what is declared inline (/Ob1 instead of /Ob0): glm,

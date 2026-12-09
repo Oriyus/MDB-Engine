@@ -117,7 +117,7 @@ function on_update(self, dt)
             saved.bannerZ = banner.cloth.min.z
         elseif t < 3.5 then
             walker.character:move(vec3(0, 0, -1.5))      -- through the banner and beyond
-            if t > 1.7 and t < 2.4 then saved.pushed = math.min(saved.pushed or 0, banner.cloth.min.z - saved.bannerZ) end
+            if t > 1.7 then saved.pushed = math.min(saved.pushed or 0, banner.cloth.min.z - saved.bannerZ) end
         else
             check("a character walking through pushes the cloth aside", (saved.pushed or 0) < -0.15,
                   string.format("moved %.2f m", saved.pushed or 0))

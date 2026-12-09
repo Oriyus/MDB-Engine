@@ -27,6 +27,13 @@ local function count(name, track)
     for _, e in ipairs(events) do if e.name == name and (not track or e.track == track) then n = n + 1 end end
     return n
 end
+-- bar events for bars after the one playing when the pause began (one reached in the pause's own frame arrives a frame
+-- later, and it is still from before the pause)
+local function bars_after(bar)
+    local n = 0
+    for _, e in ipairs(events) do if e.name == "music_bar" and (e.bar or -1) > bar then n = n + 1 end end
+    return n
+end
 local function first(name, track)
     for _, e in ipairs(events) do if e.name == name and e.track == track then return e end end
 end
@@ -51,7 +58,7 @@ function on_update(self, dt)
         t0 = music.state().time
         audio.simulate_pause(true)
         paused_at = profiler.clock()
-        bars_at_pause = count("music_bar")
+        bars_at_pause = math.floor(music.state().time / 2.5 + 1e-6)   -- the bar playing (2.5 s bars), after the pause's flush
         check("paused", audio.paused() == true)
         next_phase()
     elseif phase == 2 and wall > 0.4 then
@@ -68,7 +75,7 @@ function on_update(self, dt)
         check("still pending after a pause longer than the bar", s.pending and count("music_started", "Music/danger.json") == 0,
             f2(profiler.clock() - paused_at) .. " s paused, " .. f2(expect_wait) .. " s of bar left")
         check("the old track's fade hasn't run out", s.fading == 1, s.fading)
-        check("no bar events while paused", count("music_bar") == bars_at_pause, count("music_bar") - bars_at_pause)
+        check("no bar events while paused", bars_after(bars_at_pause) == 0, bars_after(bars_at_pause))
         audio.simulate_pause(false)
         resumed_at = profiler.clock()
         check("resumed", audio.paused() == false)

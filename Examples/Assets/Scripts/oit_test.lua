@@ -66,7 +66,7 @@ function on_update(self, dt)
         log("oit_test: sorted left " .. fmt(sorted.left) .. " right " .. fmt(sorted.right) .. " single " .. fmt(sorted.single))
         log("oit_test: OIT    left " .. fmt(oit.left) .. " right " .. fmt(oit.right) .. " single " .. fmt(oit.single))
         check("sorted: no layers drawn order-independently", sorted.layers == 0, sorted.layers)
-        if scene.platform() ~= "windows" then
+        if scene.platform() == "web" then
             check("the web build sorts", oit.layers == 0, oit.layers)
         else
             check("order-independent: the see-through layers counted", oit.layers >= 1, oit.layers)

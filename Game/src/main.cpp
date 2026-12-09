@@ -17,6 +17,7 @@
 // Everything else belongs to the game's scripts.
 
 #include "Core/Application.h"
+#include "Core/Env.h"
 #include "Core/Mounts.h"
 #include "Core/EntryPoint.h"
 #include "Core/Input.h"
@@ -153,10 +154,8 @@ namespace {
 #ifdef __EMSCRIPTEN__
         const fs::path root = fs::path("/persist") / title;   // IndexedDB, kept by the browser per site
 #else
-        char* appData = nullptr;
-        size_t len = 0;
-        const fs::path root = (_dupenv_s(&appData, &len, "APPDATA") == 0 && appData) ? fs::path(appData) / title : exeDir;
-        std::free(appData);
+        const std::string userData = Engine::UserDataDir();   // %APPDATA% (Windows), ~/.local/share (Linux)
+        const fs::path root = !userData.empty() ? fs::u8path(userData) / title : exeDir;
 #endif
         c.CrashDir = (root / "Crashes").generic_string();
         c.OnlineDir = (root / "Online").generic_string();

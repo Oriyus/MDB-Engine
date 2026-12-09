@@ -1,8 +1,10 @@
 # The editor app (MDBEditor.exe): the engine plus its editing UI
 add_executable(MDBEditor src/main.cpp src/DemoLevels.cpp src/DemoLevels.h src/EditorHistory.cpp src/EditorHistory.h
-    src/AssetBrowser.cpp src/AssetBrowser.h src/AssetReferences.cpp src/AssetReferences.h src/Platform.cpp src/Platform.h src/DialogueEditor.cpp src/DialogueEditor.h
-    src/Projects.cpp src/Projects.h src/GameBuilder.cpp src/GameBuilder.h src/TerrainEditor.cpp src/TerrainEditor.h src/AnimGraphEditor.cpp src/AnimGraphEditor.h src/BehaviorTreeEditor.cpp src/BehaviorTreeEditor.h src/DatabaseEditor.cpp src/DatabaseEditor.h src/QuestEditor.cpp src/QuestEditor.h src/StringTableEditor.cpp src/StringTableEditor.h src/ProfilerWindow.cpp src/ProfilerWindow.h src/ScriptDebuggerWindow.cpp src/ScriptDebuggerWindow.h src/CodeEditor.cpp src/CodeEditor.h src/LuaApi.cpp src/LuaApi.h src/UIEditor.cpp src/UIEditor.h src/SequenceEditor.cpp src/SequenceEditor.h src/ModelPreview.cpp src/ModelPreview.h src/AssetThumbnails.cpp src/AssetThumbnails.h src/MaterialEditor.cpp src/MaterialEditor.h src/ShaderGraphEditor.cpp src/ShaderGraphEditor.h src/ReplayWindow.cpp src/ReplayWindow.h src/NetworkWindow.cpp src/NetworkWindow.h
-    resources/editor.rc)                                    # the icon
+    src/AssetBrowser.cpp src/AssetBrowser.h src/AssetReferences.cpp src/AssetReferences.h src/Platform.cpp src/PlatformPosix.cpp src/Platform.h src/DialogueEditor.cpp src/DialogueEditor.h
+    src/Projects.cpp src/Projects.h src/GameBuilder.cpp src/GameBuilder.h src/TerrainEditor.cpp src/TerrainEditor.h src/AnimGraphEditor.cpp src/AnimGraphEditor.h src/BehaviorTreeEditor.cpp src/BehaviorTreeEditor.h src/DatabaseEditor.cpp src/DatabaseEditor.h src/QuestEditor.cpp src/QuestEditor.h src/StringTableEditor.cpp src/StringTableEditor.h src/ProfilerWindow.cpp src/ProfilerWindow.h src/ScriptDebuggerWindow.cpp src/ScriptDebuggerWindow.h src/CodeEditor.cpp src/CodeEditor.h src/LuaApi.cpp src/LuaApi.h src/UIEditor.cpp src/UIEditor.h src/SequenceEditor.cpp src/SequenceEditor.h src/ModelPreview.cpp src/ModelPreview.h src/AssetThumbnails.cpp src/AssetThumbnails.h src/MaterialEditor.cpp src/MaterialEditor.h src/ShaderGraphEditor.cpp src/ShaderGraphEditor.h src/ReplayWindow.cpp src/ReplayWindow.h src/NetworkWindow.cpp src/NetworkWindow.h)
+if(WIN32)
+    target_sources(MDBEditor PRIVATE resources/editor.rc)          # the icon
+endif()
 target_link_libraries(MDBEditor PRIVATE Engine)
 
 if(MSVC)

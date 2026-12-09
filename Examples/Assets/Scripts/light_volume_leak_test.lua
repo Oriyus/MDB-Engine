@@ -32,7 +32,7 @@ local function baked() return frame > 3 and lv.ready and not lv.baking end
 function on_update(self, dt)
     frame = frame + 1
     if phase == 1 then
-        if scene.platform() ~= "windows" then
+        if scene.platform() == "web" then
             log("light_volume_leak_test: done (desktop only)")
             phase = 99
             return

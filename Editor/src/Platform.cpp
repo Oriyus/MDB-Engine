@@ -1,3 +1,4 @@
+#ifdef _WIN32   // (PlatformPosix.cpp: Linux / macOS)
 #include "Platform.h"
 #include "Core/CrashHandler.h"
 
@@ -259,3 +260,4 @@ namespace Platform {
     }
 
 } // namespace Platform
+#endif

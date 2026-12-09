@@ -40,6 +40,14 @@ static void WsNonBlocking(WsSocket s) { u_long nb = 1; ioctlsocket(s, FIONBIO, &
 #   include <sys/socket.h>
 #   include <unistd.h>
 #   define MDB_WS_SOCKETS 1
+#   ifdef MDB_OPENSSL                  // wss:// through OpenSSL (CMake defines it when it finds the library)
+#   include <openssl/err.h>
+#   include <openssl/pkcs12.h>
+#   include <openssl/ssl.h>
+#   include <openssl/x509v3.h>
+#   include <cstdio>
+#   define MDB_WS_TLS 1
+#   endif
 using WsSocket = int;
 static const WsSocket kNoWs = -1;
 static int WsLastError() { return errno; }
@@ -157,8 +165,8 @@ namespace Engine {
         return Base64(d, 20);
     }
 
-    // ------------------------------------------------------------------ TLS (Windows: Schannel)
-#ifdef MDB_WS_TLS
+    // ------------------------------------------------------------------ TLS (Windows: Schannel; OpenSSL below)
+#if defined(MDB_WS_TLS) && defined(_WIN32)
     namespace {
         std::string SecError(SECURITY_STATUS s) {
             switch (s) {
@@ -384,6 +392,172 @@ namespace Engine {
             }
         };
     }
+#elif defined(MDB_WS_TLS)   // OpenSSL (Linux / macOS): the same Tls over memory BIOs, the server's SSL_CTX in WsServer
+    namespace {
+        std::string OsslError(const char* what) {
+            std::string out = what;
+            char b[256];
+            bool first = true;
+            while (unsigned long e = ERR_get_error()) {
+                ERR_error_string_n(e, b, sizeof b);
+                out += first ? ": " : "; ";
+                out += b;
+                first = false;
+            }
+            return out;
+        }
+
+        // A server certificate: a .pfx (PKCS #12) file, or a self-signed one made now (CN=localhost, also for 127.0.0.1)
+        SSL_CTX* MakeServerCtx(const WsTls& tls, std::string& error) {
+            EVP_PKEY* key = nullptr;
+            X509* cert = nullptr;
+            STACK_OF(X509)* chain = nullptr;
+            if (tls.Certificate == "self-signed") {
+                key = EVP_RSA_gen(2048);
+                cert = X509_new();
+                if (!key || !cert) { error = OsslError("can't make a key"); EVP_PKEY_free(key); X509_free(cert); return nullptr; }
+                X509_set_version(cert, 2);
+                ASN1_INTEGER_set(X509_get_serialNumber(cert), (long)(std::random_device{}() & 0x7fffffff));
+                X509_gmtime_adj(X509_getm_notBefore(cert), -86400L);          // a year from yesterday
+                X509_gmtime_adj(X509_getm_notAfter(cert), 365L * 86400L);
+                X509_set_pubkey(cert, key);
+                X509_NAME* name = X509_get_subject_name(cert);
+                X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC, (const unsigned char*)"localhost", -1, -1, 0);
+                X509_set_issuer_name(cert, name);
+                X509V3_CTX v3;
+                X509V3_set_ctx_nodb(&v3);
+                X509V3_set_ctx(&v3, cert, cert, nullptr, nullptr, 0);
+                if (X509_EXTENSION* san = X509V3_EXT_conf_nid(nullptr, &v3, NID_subject_alt_name, "DNS:localhost,IP:127.0.0.1")) {
+                    X509_add_ext(cert, san, -1);
+                    X509_EXTENSION_free(san);
+                }
+                if (!X509_sign(cert, key, EVP_sha256())) { error = OsslError("can't sign the certificate"); EVP_PKEY_free(key); X509_free(cert); return nullptr; }
+            }
+            else {
+                FILE* f = std::fopen(tls.Certificate.c_str(), "rb");
+                if (!f) { error = "can't open the certificate file " + tls.Certificate; return nullptr; }
+                PKCS12* p12 = d2i_PKCS12_fp(f, nullptr);
+                std::fclose(f);
+                if (!p12) { error = OsslError("not a .pfx (PKCS #12) file"); return nullptr; }
+                const bool ok = PKCS12_parse(p12, tls.Password.c_str(), &key, &cert, &chain) == 1;
+                PKCS12_free(p12);
+                if (!ok || !key || !cert) { error = OsslError("can't read the certificate (wrong password?)"); return nullptr; }
+            }
+            SSL_CTX* ctx = SSL_CTX_new(TLS_server_method());
+            bool ok = ctx && SSL_CTX_set_min_proto_version(ctx, TLS1_2_VERSION) == 1 &&
+                      SSL_CTX_use_certificate(ctx, cert) == 1 && SSL_CTX_use_PrivateKey(ctx, key) == 1 &&
+                      SSL_CTX_check_private_key(ctx) == 1;
+            if (ok && chain)
+                for (int i = 0; i < sk_X509_num(chain); i++) SSL_CTX_add1_chain_cert(ctx, sk_X509_value(chain, i));
+            if (!ok) { error = OsslError("can't use the certificate"); SSL_CTX_free(ctx); ctx = nullptr; }
+            EVP_PKEY_free(key);
+            X509_free(cert);
+            sk_X509_pop_free(chain, X509_free);
+            return ctx;
+        }
+
+        struct Tls {
+            SSL_CTX** Cred = nullptr;                // the server's (shared)
+            SSL_CTX* OwnCtx = nullptr;               // a client's
+            SSL* S = nullptr;
+            BIO* Rb = nullptr;                       // what came in (encrypted)
+            BIO* Wb = nullptr;                       // what to send (encrypted)
+            bool Server = false, Verify = true, Done = false, Failed = false;
+            std::string Host, Error;
+            std::vector<uint8_t> RawIn;              // encrypted bytes not handed to OpenSSL yet
+
+            ~Tls() {
+                if (S) SSL_free(S);                  // (frees both BIOs)
+                if (OwnCtx) SSL_CTX_free(OwnCtx);
+            }
+            bool MakeClient(const std::string& host, bool verify, std::string& error) {
+                OwnCtx = SSL_CTX_new(TLS_client_method());
+                if (!OwnCtx) { error = OsslError("can't start TLS"); return false; }
+                SSL_CTX_set_min_proto_version(OwnCtx, TLS1_2_VERSION);
+                if (verify) { SSL_CTX_set_default_verify_paths(OwnCtx); SSL_CTX_set_verify(OwnCtx, SSL_VERIFY_PEER, nullptr); }
+                else SSL_CTX_set_verify(OwnCtx, SSL_VERIFY_NONE, nullptr);
+                Host = host;
+                Verify = verify;
+                return true;
+            }
+            bool Start() {
+                if (S) return true;
+                SSL_CTX* ctx = Server ? (Cred ? *Cred : nullptr) : OwnCtx;
+                if (!ctx || !(S = SSL_new(ctx))) { Failed = true; Error = OsslError("can't start TLS"); return false; }
+                Rb = BIO_new(BIO_s_mem());
+                Wb = BIO_new(BIO_s_mem());
+                BIO_set_mem_eof_return(Rb, -1);      // empty = "wait for more", not the end
+                SSL_set_bio(S, Rb, Wb);
+                if (Server) SSL_set_accept_state(S);
+                else {
+                    SSL_set_connect_state(S);
+                    SSL_set_tlsext_host_name(S, Host.c_str());
+                    if (Verify) SSL_set1_host(S, Host.c_str());
+                }
+                return true;
+            }
+            void Feed() {
+                if (RawIn.empty()) return;
+                BIO_write(Rb, RawIn.data(), (int)RawIn.size());
+                RawIn.clear();
+            }
+            void Drain(std::vector<uint8_t>& out) {
+                char buf[16384];
+                int n;
+                while ((n = BIO_read(Wb, buf, sizeof buf)) > 0) out.insert(out.end(), buf, buf + n);
+            }
+            void Fail(int r) {
+                Failed = true;
+                const long v = SSL_get_verify_result(S);
+                if (!Server && v != X509_V_OK) {
+                    Error = v == X509_V_ERR_DEPTH_ZERO_SELF_SIGNED_CERT || v == X509_V_ERR_SELF_SIGNED_CERT_IN_CHAIN ||
+                            v == X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT_LOCALLY
+                        ? "the server's certificate isn't trusted (self-signed? join with verify = false to test)"
+                        : v == X509_V_ERR_CERT_HAS_EXPIRED ? "the server's certificate has expired"
+                        : v == X509_V_ERR_HOSTNAME_MISMATCH ? "the server's certificate is for another name"
+                        : std::string("the server's certificate can't be checked: ") + X509_verify_cert_error_string(v);
+                }
+                else Error = OsslError(r == 0 ? "the other side closed the connection" : "the TLS handshake failed");
+            }
+            bool Handshake(std::vector<uint8_t>& out) {
+                if (Failed || !Start()) return false;
+                if (Done) return true;
+                Feed();
+                const int r = SSL_do_handshake(S);
+                Drain(out);
+                if (r == 1) { Done = true; return true; }
+                const int e = SSL_get_error(S, r);
+                if (e == SSL_ERROR_WANT_READ || e == SSL_ERROR_WANT_WRITE) return true;
+                Fail(r);
+                return false;
+            }
+            bool Decrypt(std::vector<uint8_t>& plain, std::vector<uint8_t>& out) {
+                if (!Done || !S) return !Failed;
+                Feed();
+                char buf[16384];
+                for (;;) {
+                    const int n = SSL_read(S, buf, sizeof buf);
+                    if (n > 0) { plain.insert(plain.end(), buf, buf + n); continue; }
+                    const int e = SSL_get_error(S, n);
+                    Drain(out);                       // (key updates, session tickets)
+                    if (e == SSL_ERROR_WANT_READ || e == SSL_ERROR_WANT_WRITE) return true;
+                    if (e == SSL_ERROR_ZERO_RETURN) return false;   // a close_notify
+                    Failed = true;
+                    Error = OsslError("TLS: can't decrypt");
+                    return false;
+                }
+            }
+            void Encrypt(const uint8_t* p, size_t n, std::vector<uint8_t>& out) {
+                while (n > 0) {
+                    const int w = SSL_write(S, p, (int)std::min<size_t>(n, 16384));
+                    if (w <= 0) { Failed = true; Error = "TLS: can't encrypt"; return; }
+                    p += w;
+                    n -= (size_t)w;
+                }
+                Drain(out);
+            }
+        };
+    }
 #endif
 
     // ------------------------------------------------------------------ one connection (desktop): frames both ways
@@ -505,7 +679,11 @@ namespace Engine {
         std::map<uint32_t, Conn> Conns;
         uint32_t NextId = 1;
 #endif
-#ifdef MDB_WS_TLS
+#if defined(MDB_WS_TLS) && !defined(_WIN32)
+        SSL_CTX* Cred = nullptr;
+        bool HasCred = false;
+        void FreeTls() { if (Cred) SSL_CTX_free(Cred); Cred = nullptr; HasCred = false; }
+#elif defined(MDB_WS_TLS)
         PCCERT_CONTEXT Cert = nullptr;
         CredHandle Cred{};
         bool HasCred = false, Imported = false;            // Imported: from a .pfx (its stored key is removed at the end)
@@ -530,7 +708,11 @@ namespace Engine {
 #ifdef MDB_WS_SOCKETS
         Impl& I = *m_Impl;
         if (tls && !tls->Certificate.empty()) {
-#ifdef MDB_WS_TLS
+#if defined(MDB_WS_TLS) && !defined(_WIN32)
+            I.Cred = MakeServerCtx(*tls, error);
+            if (!I.Cred) return false;
+            I.HasCred = true;
+#elif defined(MDB_WS_TLS)
             I.Cert = LoadServerCertificate(*tls, error);
             if (!I.Cert) return false;
             I.Imported = tls->Certificate != "self-signed";

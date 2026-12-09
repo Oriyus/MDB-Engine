@@ -1,10 +1,14 @@
 #include "Renderer/GpuTimer.h"
 #include "Core/Profiler.h"
+#include "Core/Log.h"
 
 #include <glad/glad.h>
 #include <algorithm>
 
 namespace Engine {
+
+    namespace { bool g_TimestampsWork = true; }
+    bool GpuTimer::Supported() { return g_TimestampsWork; }
 
     GpuTimer::GpuTimer() {}
 
@@ -14,8 +18,15 @@ namespace Engine {
     }
 
     void GpuTimer::BeginFrame() {
-        if (!Profiler::Enabled()) return;
+        if (!Profiler::Enabled() || !g_TimestampsWork) return;
         if (!m_Ready) {
+            GLint bits = 0;
+            glGetQueryiv(GL_TIMESTAMP, GL_QUERY_COUNTER_BITS, &bits);
+            if (bits == 0) {
+                g_TimestampsWork = false;
+                ENGINE_INFO("GPU timers: this driver has no timestamp queries (no GPU stage times)");
+                return;
+            }
             for (auto& f : m_Frames) glGenQueries(kMarks, f.Queries);
             m_Ready = true;
         }
@@ -36,6 +47,11 @@ namespace Engine {
                     prev = t;
                 }
                 Profiler::AddGpu("GPU frame (all stages)", (double)(prev - first) * 1e-9);
+                if (prev == first && ++m_ZeroFrames == 3) {     // every stage 0 ns, frames in a row: the driver doesn't really time
+                    g_TimestampsWork = false;
+                    ENGINE_INFO("GPU timers: this driver's timestamps don't advance (no GPU stage times)");
+                }
+                if (prev != first) m_ZeroFrames = 0;
             }
             f.Pending = false;
         }

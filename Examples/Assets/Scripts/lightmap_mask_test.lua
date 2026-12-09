@@ -80,7 +80,7 @@ function on_update(self, dt)
         phase, frame = 2, 0
     elseif phase == 2 and (not lightmaps.baking() or frame > 20000) then
         local info = lightmaps.info()
-        if scene.platform() ~= "windows" then
+        if scene.platform() == "web" then
             check("the web build can't bake", info.bake_error ~= "" and not info.loaded, info.bake_error)
             return finish()
         end

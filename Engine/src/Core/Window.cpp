@@ -5,6 +5,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
+#include <mutex>
+#include <set>
 #include <string>
 
 #ifdef _WIN32
@@ -30,6 +33,24 @@
 #endif
 
 namespace Engine {
+#ifndef __EMSCRIPTEN__
+    namespace {
+        bool GlDebugWanted() { const char* e = std::getenv("MDB_GL_DEBUG"); return e && *e && *e != '0'; }
+        // The driver's messages: errors, warnings and performance notes (not the notifications), each text once
+        void APIENTRY OnGlDebug(GLenum source, GLenum type, GLuint id, GLenum severity, GLsizei, const GLchar* message, const void*) {
+            (void)source;
+            if (severity == GL_DEBUG_SEVERITY_NOTIFICATION) return;
+            static std::set<std::string> seen;
+            static std::mutex lock;
+            std::lock_guard<std::mutex> g(lock);
+            if (seen.size() > 500 || !seen.insert(message).second) return;
+            const char* kind = type == GL_DEBUG_TYPE_ERROR ? "error" : type == GL_DEBUG_TYPE_PERFORMANCE ? "performance"
+                             : type == GL_DEBUG_TYPE_UNDEFINED_BEHAVIOR ? "undefined behaviour" : type == GL_DEBUG_TYPE_DEPRECATED_BEHAVIOR ? "deprecated" : "note";
+            if (type == GL_DEBUG_TYPE_ERROR || severity == GL_DEBUG_SEVERITY_HIGH) ENGINE_ERROR("GL {} ({}): {}", kind, id, message);
+            else ENGINE_WARN("GL {} ({}): {}", kind, id, message);
+        }
+    }
+#endif
 
 #ifdef _WIN32
     // IME composition for game text fields (Input::SetImeCaret): while one wants it, the composition is read here and
@@ -141,6 +162,7 @@ namespace Engine {
         glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
         glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 5);
         glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
+        if (GlDebugWanted()) glfwWindowHint(GLFW_OPENGL_DEBUG_CONTEXT, GLFW_TRUE);
 #endif
         glfwWindowHint(GLFW_VISIBLE, props.StartHidden ? GLFW_FALSE : GLFW_TRUE);
 
@@ -165,6 +187,14 @@ namespace Engine {
         ENGINE_INFO("OpenGL vendor:   {}", (const char*)glGetString(GL_VENDOR));
         ENGINE_INFO("OpenGL renderer: {}", (const char*)glGetString(GL_RENDERER));
         ENGINE_INFO("OpenGL version:  {}", (const char*)glGetString(GL_VERSION));
+#ifndef __EMSCRIPTEN__
+        if (GlDebugWanted()) {                   // MDB_GL_DEBUG=1: the driver's own errors and warnings, in the log
+            glEnable(GL_DEBUG_OUTPUT);
+            glEnable(GL_DEBUG_OUTPUT_SYNCHRONOUS);
+            glDebugMessageCallback(OnGlDebug, nullptr);
+            ENGINE_INFO("OpenGL debug output on (MDB_GL_DEBUG): each message is logged once");
+        }
+#endif
         CrashHandler::SetContext("GPU", std::string((const char*)glGetString(GL_RENDERER)) + ", OpenGL " + (const char*)glGetString(GL_VERSION));
 
         // Lets callbacks find our Window object

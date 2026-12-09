@@ -3,7 +3,7 @@
 #include <string>
 #include <vector>
 
-// Small Windows shell helpers for the editor. Kept in their own file so <windows.h> and its macros
+// Small shell helpers for the editor (Platform.cpp: Windows; PlatformPosix.cpp: Linux / macOS). Kept apart so <windows.h> and its macros
 // (min, max, near, far...) never reach the rest of the editor. Paths are absolute, UTF-8.
 namespace Platform {
 
