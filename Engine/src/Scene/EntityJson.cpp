@@ -82,6 +82,7 @@ namespace Engine {
             if (l.Range > 0.0f) j["pointLight"]["range"] = l.Range;
             if (l.Radius > 0.0f) j["pointLight"]["radius"] = l.Radius;
             if (!l.ContactShadows) j["pointLight"]["contactShadows"] = false;
+            if (l.BakedShadows) j["pointLight"]["bakedShadows"] = true;
             if (l.Shape != LightShape::Sphere) {
                 j["pointLight"]["shape"] = l.Shape == LightShape::Tube ? "tube" : "rect";
                 j["pointLight"]["size"] = { l.Size.x, l.Size.y };
@@ -646,6 +647,7 @@ namespace Engine {
             l.Range = std::max(j["pointLight"].value("range", 0.0f), 0.0f);
             l.Radius = std::clamp(j["pointLight"].value("radius", 0.0f), 0.0f, 5.0f);
             l.ContactShadows = j["pointLight"].value("contactShadows", true);
+            l.BakedShadows = j["pointLight"].value("bakedShadows", false);
             {
                 const std::string shape = j["pointLight"].value("shape", std::string("sphere"));
                 l.Shape = shape == "tube" ? LightShape::Tube : shape == "rect" ? LightShape::Rect : LightShape::Sphere;

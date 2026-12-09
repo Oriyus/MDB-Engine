@@ -93,6 +93,14 @@ namespace Engine::Bake {
         return glm::vec3(p[0], p[1], p[2]) * Scale;
     }
 
+    glm::vec4 Texture::At(const glm::vec2& uv) const {
+        if (Width <= 0 || Height <= 0) return glm::vec4(1.0f);
+        int x = (int)std::floor(uv.x * Width) % Width, y = (int)std::floor(uv.y * Height) % Height;
+        if (x < 0) x += Width;
+        if (y < 0) y += Height;
+        return Texels[(size_t)y * Width + x];
+    }
+
     // ---------------------------------------------------------------- the hierarchy
     World::World(Scene scene) : m_Scene(std::move(scene)) { Build(); }
 
@@ -162,7 +170,7 @@ namespace Engine::Bake {
         }
     }
 
-    int World::Intersect(const glm::vec3& o, const glm::vec3& d, float tMax, float& tOut, bool& back) const {
+    int World::Intersect(const glm::vec3& o, const glm::vec3& d, float tMax, float& tOut, bool& back, glm::vec2* bary) const {
         const glm::vec3 inv = 1.0f / glm::vec3(std::abs(d.x) > 1e-12f ? d.x : 1e-12f, std::abs(d.y) > 1e-12f ? d.y : 1e-12f,
                                                 std::abs(d.z) > 1e-12f ? d.z : 1e-12f);
         uint32_t stack[64];
@@ -170,6 +178,7 @@ namespace Engine::Bake {
         stack[sp++] = 0;
         int hit = -1;
         float best = tMax;
+        glm::vec2 hitUv(0.0f);
         while (sp > 0) {
             const Node& nd = m_Nodes[stack[--sp]];
             float tn;
@@ -188,7 +197,14 @@ namespace Engine::Bake {
                     const float v = glm::dot(d, q) * id;
                     if (v < 0.0f || u + v > 1.0f) continue;
                     const float tt = glm::dot(m_E2[t], q) * id;
-                    if (tt > 1e-5f && tt < best) { best = tt; hit = (int)t; back = det < 0.0f; }
+                    if (tt > 1e-5f && tt < best) {
+                        const Triangle& tr = m_Scene.Triangles[t];
+                        if (tr.Cutoff >= 0.0f && tr.Texture >= 0) {          // a cut-out: through where its alpha is low
+                            const glm::vec2 uv = tr.Uv0 * (1.0f - u - v) + tr.Uv1 * u + tr.Uv2 * v;
+                            if (m_Scene.Textures[(size_t)tr.Texture].At(uv).a < tr.Cutoff) continue;
+                        }
+                        best = tt; hit = (int)t; back = det < 0.0f; hitUv = glm::vec2(u, v);
+                    }
                 }
             }
             else if (sp < 62) {
@@ -206,6 +222,7 @@ namespace Engine::Bake {
             }
         }
         tOut = best;
+        if (bary) *bary = hitUv;
         return hit;
     }
 
@@ -251,7 +268,8 @@ namespace Engine::Bake {
             for (int b = 0; ; b++) {
                 float t;
                 bool back = false;
-                const int hit = w.Intersect(o, d, 1e5f, t, back);
+                glm::vec2 bary;
+                const int hit = w.Intersect(o, d, 1e5f, t, back, &bary);
                 if (hit < 0) { total += through * w.Data().SkyLight.At(d); break; }
                 const Triangle& tri = w.Data().Triangles[(size_t)hit];
                 if (back && !tri.DoubleSided) { if (b == 0) backHit = true; break; }
@@ -260,7 +278,12 @@ namespace Engine::Bake {
                 const glm::vec3 p = o + d * t;
                 glm::vec3 n = glm::normalize(glm::cross(tri.P1 - tri.P0, tri.P2 - tri.P0));
                 if (glm::dot(n, d) > 0.0f) n = -n;
-                through *= tri.Albedo;
+                glm::vec3 albedo = tri.Albedo;
+                if (tri.Texture >= 0) {                     // the material's texture where the ray landed
+                    const glm::vec2 uv = tri.Uv0 * (1.0f - bary.x - bary.y) + tri.Uv1 * bary.x + tri.Uv2 * bary.y;
+                    albedo *= glm::vec3(w.Data().Textures[(size_t)tri.Texture].At(uv));
+                }
+                through *= albedo;
                 total += through * DirectAt(w, p, n);
                 if (std::max(through.x, std::max(through.y, through.z)) < 0.01f) break;
                 o = p + n * 0.002f;
@@ -268,12 +291,66 @@ namespace Engine::Bake {
             }
             return total;
         }
+
+        // The shadowmask of a texel: the share of shadow rays that reach the sun (x) and each mask lamp (y, z, w). Rays to
+        // the sun spread over its disc, to a lamp over a ball of its radius. A light the surface faces away from, or out of a
+        // lamp's reach, counts as seen (the real-time shading gives nothing there anyway).
+        glm::vec4 MaskAt(const World& w, const Texel& tx, const Options& opt, int sun, Rng& rng) {
+            glm::vec4 m(1.0f);
+            const int n = std::max(opt.MaskSamples, 1);
+            const glm::vec3 o = tx.Pos + tx.Normal * 0.003f;
+            const auto& lights = w.Data().Lights;
+            if (opt.SunMask && sun >= 0) {
+                const Light& l = lights[(size_t)sun];
+                const glm::vec3 L = -glm::normalize(l.Dir);
+                if (glm::dot(tx.Normal, L) > 0.0f) {
+                    glm::vec3 t, b;
+                    Basis(L, t, b);
+                    const float spread = std::tan(std::max(l.Radius, 0.0f));
+                    int seen = 0;
+                    for (int s = 0; s < n; s++) {
+                        const float r = spread * std::sqrt((s + rng.Next()) / n), phi = 2.0f * kPi * RadicalInverse((uint32_t)s);
+                        const glm::vec3 d = glm::normalize(L + t * (r * std::cos(phi)) + b * (r * std::sin(phi)));
+                        if (!w.Occluded(o, d, 1e5f)) seen++;
+                    }
+                    m.x = (float)seen / n;
+                }
+            }
+            for (int c = 0; c < 3; c++) {
+                int li = -1;                         // the channel's lamp that reaches this texel
+                for (int k : opt.MaskLights[c])
+                    if (k >= 0 && k < (int)lights.size() && glm::distance(lights[(size_t)k].Pos, tx.Pos) < lights[(size_t)k].Range) { li = k; break; }
+                if (li < 0) continue;
+                const Light& l = lights[(size_t)li];
+                const glm::vec3 toL = l.Pos - tx.Pos;
+                const float dist = glm::length(toL);
+                if (dist < 1e-4f || glm::dot(tx.Normal, toL) <= 0.0f) continue;
+                const float rad = std::min(std::max(l.Radius, 0.02f), dist * 0.5f);
+                int seen = 0;
+                for (int s = 0; s < n; s++) {
+                    // a point in the lamp's ball (cube rejection-free: a direction and a radius)
+                    const float z = 1.0f - 2.0f * rng.Next(), phi = 2.0f * kPi * rng.Next(), rr = std::sqrt(std::max(0.0f, 1.0f - z * z));
+                    const glm::vec3 p = l.Pos + glm::vec3(rr * std::cos(phi), z, rr * std::sin(phi)) * (rad * std::cbrt(rng.Next()));
+                    glm::vec3 d = p - o;
+                    const float len = glm::length(d);
+                    if (len < 1e-4f) { seen++; continue; }
+                    d /= len;
+                    if (!w.Occluded(o, d, std::max(len - rad - 0.05f, 0.0f))) seen++;   // (a bulb round the lamp doesn't hide it)
+                }
+                m[c + 1] = (float)seen / n;
+            }
+            return m;
+        }
     }
 
     void TraceTexels(const World& world, const std::vector<Texel>& texels, const Options& opt,
                      std::vector<glm::vec3>& out, std::vector<uint8_t>& valid,
-                     std::atomic<size_t>* done, const std::atomic<bool>* cancel) {
+                     std::atomic<size_t>* done, const std::atomic<bool>* cancel, std::vector<glm::vec4>* mask) {
         out.assign(texels.size(), glm::vec3(0.0f));
+        if (mask) mask->assign(texels.size(), glm::vec4(1.0f));
+        const bool wantMask = mask && (opt.SunMask || !opt.MaskLights[0].empty() || !opt.MaskLights[1].empty() || !opt.MaskLights[2].empty());
+        int sun = -1;
+        for (size_t l = 0; l < world.Data().Lights.size(); l++) if (world.Data().Lights[l].Sun) { sun = (int)l; break; }
         valid.assign(texels.size(), 0);
         const int samples = std::max(opt.Samples, 1);
         std::atomic<size_t> next{ 0 };
@@ -303,6 +380,7 @@ namespace Engine::Bake {
                     // Inside geometry: a quarter of the rays or more hit back faces (a texel under a wall's foot)
                     valid[i] = backs * 4 < samples ? 1 : 0;
                     out[i] = good > 0 ? sum / (float)good : glm::vec3(0.0f);
+                    if (wantMask) (*mask)[i] = MaskAt(world, tx, opt, sun, rng);
                 }
                 if (done) done->fetch_add(last - first);
             }

@@ -138,7 +138,7 @@ namespace Engine {
             const PointLightData& l = *m_Kept[i];
             m_Lights[i] = { glm::vec4(l.Pos, l.Range), glm::vec4(l.Color, l.CosInner), glm::vec4(l.Dir, l.CosOuter),
                              glm::vec4((float)l.AtlasSpot, (float)l.AtlasCube, (float)CookieLayer(l.Cookie), l.CookieRoll),
-                             glm::vec4((float)CookieLayer(l.Profile), frames(l)), glm::vec4(l.Radius, l.Contact ? 1.0f : 0.0f, (float)l.Shape, l.Extent), glm::vec4(l.AreaX, l.AreaHalfY) };
+                             glm::vec4((float)CookieLayer(l.Profile), frames(l)), glm::vec4(l.Radius, (l.Contact ? 1.0f : 0.0f) + 2.0f * (float)l.MaskChannel, (float)l.Shape, l.Extent), glm::vec4(l.AreaX, l.AreaHalfY) };
         }
         // The shadow slot lights (shaded from uniforms, Scene::SetLightingUniforms) take their layers here too, so
         // UploadCookies copies their images with the rest

@@ -1201,6 +1201,8 @@ namespace Engine {
             d.Range = l.Range > 0.0f ? l.Range : AutoPointLightRange(d.Color);
             d.Radius = std::max(l.Radius, 0.0f);
             d.Contact = l.ContactShadows && l.CastShadows;   // only with shadow maps: alone, the short rays shaded just the first 0.25 m of a shadow (a cut-off crescent)
+            if (scene.Lightmaps && scene.Lightmap.Enabled)            // a shadowmask channel in the baked lightmaps
+                if (const auto* idc = scene.Registry().try_get<IDComponent>(entity)) d.MaskChannel = scene.Lightmaps->MaskChannel(idc->ID);
             const bool cookie = l.Cookie && l.Cookie->GetID(), profile = l.Profile && l.Profile->GetID();
             if (l.IsSpot() || cookie || profile) {     // shines along local -Z, like the sun (points: the cookie's aim; area lights below)
                 const glm::vec3 fwd = -glm::vec3(world[2]);
@@ -2509,6 +2511,8 @@ namespace Engine {
         // Baked lighting: the pages go to every lit pass (GPU scene members use them too)
 #ifndef __EMSCRIPTEN__
         if (Lightmaps && Lightmap.Enabled && Lightmaps->PageCount > 0) list.LightmapTexture = Lightmaps->Texture();
+        list.LightmapMaskLayer = list.LightmapTexture ? Lightmaps->MaskLayers() : 0;
+        list.LightmapSunMask = list.LightmapTexture && Lightmaps->SunMask;
 #endif
 
         PROFILE_SCOPE("Objects");
@@ -3207,6 +3211,8 @@ namespace Engine {
 #ifndef __EMSCRIPTEN__
         shader.SetInt("u_Lightmaps", 37);
         shader.SetInt("u_HasLightmaps", list.LightmapTexture ? 1 : 0);
+        shader.SetInt("u_LightmapMaskLayer", list.LightmapMaskLayer);     // the lamps' shadowmask pages (0 = none)
+        shader.SetInt("u_LightmapSunMask", list.LightmapSunMask ? 1 : 0); // the sun's in the pages' alpha
         if (list.LightmapTexture) glBindTextureUnit(37, list.LightmapTexture);
 #endif
         // Light probe volumes (unit 35, a 3D atlas; desktop only, not in shader graph programs)
@@ -3242,7 +3248,7 @@ namespace Engine {
             shader.SetVec4("u_PointColor" + idx, glm::vec4(l.Color, l.CosInner));
             shader.SetVec4("u_PointSpot" + idx, glm::vec4(l.Dir, l.CosOuter));
             shader.SetIVec4("u_PointShadow" + idx, glm::ivec4(l.AtlasSpot, l.AtlasCube, 0, 0));
-            shader.SetVec4("u_PointExtra" + idx, glm::vec4(l.Radius, l.Contact ? 1.0f : 0.0f, (float)l.Shape, l.Extent));
+            shader.SetVec4("u_PointExtra" + idx, glm::vec4(l.Radius, (l.Contact ? 1.0f : 0.0f) + 2.0f * (float)l.MaskChannel, (float)l.Shape, l.Extent));
             shader.SetVec4("u_PointArea" + idx, glm::vec4(l.AreaX, l.AreaHalfY));
             shader.SetVec4("u_PointCookie" + idx, list.Clusters.DirectCookie(i));
             shader.SetVec4("u_PointFrames" + idx, list.Clusters.DirectFrames(i));

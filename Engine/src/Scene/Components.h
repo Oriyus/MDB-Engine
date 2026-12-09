@@ -542,6 +542,7 @@ namespace Engine {
         // and shadows that soften with the gap between caster and receiver (PCSS). Points and spots.
         float Radius = 0.0f;
         bool  ContactShadows = true;   // a short screen-space ray towards the light darkens what shadow maps miss (ShadowSettings::ContactLength)
+        bool  BakedShadows = false;    // a lightmap bake keeps its shadows on lightmapped surfaces (a shadowmask channel; Renderer/Lightmap)
         // A spot light: SpotAngle = the cone's full angle in degrees (1..179) along local -Z, like the sun; 0 = a point
         // light (every way). SpotBlend = the share of the cone's edge (0..1) over which it fades out.
         float SpotAngle = 0.0f;

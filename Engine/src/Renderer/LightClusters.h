@@ -18,6 +18,7 @@ namespace Engine {
         float Range = 0.0f;          // metres: the light fades to nothing there (0 = a placeholder)
         float Radius = 0.0f;         // its size (PointLightComponent::Radius)
         bool Contact = true;         // contact shadows (PointLightComponent::ContactShadows)
+        int MaskChannel = 0;         // its shadowmask channel in the scene's lightmaps (1..3; 0 = none: Renderer/Lightmap)
         // An area light (PointLightComponent::Shape: 0 sphere, 1 tube, 2 rect): AreaX = its local X axis x half the
         // width (a tube's half length), AreaHalfY = a rect's half height, Extent = how far it reaches past its middle.
         // Dir is its -Z (a rect shines that way)
@@ -143,7 +144,7 @@ namespace Engine {
         void UploadCookies();
         void ReadGpuStats();
 
-        struct GpuLight { glm::vec4 PosRange; glm::vec4 Color; glm::vec4 Spot; glm::vec4 Shadow; glm::vec4 Cookie; glm::vec4 Extra; glm::vec4 Area; };   // std430: 112 bytes (Extra = radius, contact shadows 1 / 0, shape, extent; Area = X axis x half width, half height) (Color.w cos inner, Spot = dir, cos outer, Shadow = spot map layer, far cube layer, cookie layer (-1 = none), cookie roll, Cookie = profile layer, columns, rows, frame)
+        struct GpuLight { glm::vec4 PosRange; glm::vec4 Color; glm::vec4 Spot; glm::vec4 Shadow; glm::vec4 Cookie; glm::vec4 Extra; glm::vec4 Area; };   // std430: 112 bytes (Extra = radius, contact shadows 1 / 0 + 2 x shadowmask channel, shape, extent; Area = X axis x half width, half height) (Color.w cos inner, Spot = dir, cos outer, Shadow = spot map layer, far cube layer, cookie layer (-1 = none), cookie roll, Cookie = profile layer, columns, rows, frame)
         glm::vec4 m_DirectCookie[MaxDirect]{}, m_DirectFrames[MaxDirect]{};
         std::vector<GpuLight> m_Lights;
         std::vector<ShadowTileGpu> m_Tiles;

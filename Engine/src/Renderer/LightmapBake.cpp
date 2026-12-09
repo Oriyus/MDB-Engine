@@ -78,6 +78,44 @@ namespace Engine {
             return avg;
         }
 
+        // A texture as the bake reads it: the largest mip at most 128 texels a side, read back as linear rgb + alpha (sRGB decoded).
+        // Index into Bake::Scene::Textures, -1 if it can't be read (cached per texture).
+        int BakeTexture(const Texture2D* tex, Bake::Scene& world, std::unordered_map<const Texture2D*, int>& cache) {
+            if (!tex) return -1;
+            if (auto it = cache.find(tex); it != cache.end()) return it->second;
+            int index = -1;
+            if (const uint32_t id = tex->GetID()) {
+                GLint levels = 0, fmt = 0;
+                glGetTextureParameteriv(id, GL_TEXTURE_IMMUTABLE_LEVELS, &levels);
+                glGetTextureLevelParameteriv(id, 0, GL_TEXTURE_INTERNAL_FORMAT, &fmt);
+                if (levels <= 0) levels = 1;
+                for (int level = 0; level < levels; level++) {
+                    GLint w = 0, h = 0;
+                    glGetTextureLevelParameteriv(id, level, GL_TEXTURE_WIDTH, &w);
+                    glGetTextureLevelParameteriv(id, level, GL_TEXTURE_HEIGHT, &h);
+                    if (w <= 0 || h <= 0) break;
+                    if (std::max(w, h) > 128 && level + 1 < levels) continue;
+                    std::vector<float> px((size_t)w * h * 4);
+                    glGetTextureImage(id, level, GL_RGBA, GL_FLOAT, (GLsizei)(px.size() * sizeof(float)), px.data());
+                    const bool srgb = fmt == GL_SRGB8_ALPHA8 || fmt == GL_SRGB8 || fmt == GL_COMPRESSED_SRGB_ALPHA_BPTC_UNORM;
+                    Bake::Texture t;
+                    t.Width = w; t.Height = h;
+                    t.Texels.resize((size_t)w * h);
+                    for (size_t i = 0; i < t.Texels.size(); i++) {
+                        glm::vec3 c(px[i * 4], px[i * 4 + 1], px[i * 4 + 2]);
+                        if (srgb) c = ToLinear(c);
+                        // GL rows run bottom-up and UV v = 0 is the bottom: the image rows line up with v as they are
+                        t.Texels[i] = glm::vec4(c, px[i * 4 + 3]);
+                    }
+                    index = (int)world.Textures.size();
+                    world.Textures.push_back(std::move(t));
+                    break;
+                }
+            }
+            cache[tex] = index;
+            return index;
+        }
+
         // One geometry's unwrap (xatlas): parts in order, UVs in a 0..1 square; Side = how many local units that square spans
         struct Unwrapped { LightmapUnwrap Data; float Side = 1.0f; bool Ok = false; };
 
@@ -177,6 +215,7 @@ namespace Engine {
 
         Bake::Scene world;
         std::unordered_map<const Texture2D*, glm::vec3> texAvg;
+        std::unordered_map<const Texture2D*, int> texIndex;
 
         // ---- the sky
         world.SkyLight.Scale = scene.AmbientIntensity;
@@ -197,8 +236,12 @@ namespace Engine {
         glm::vec3 sunDir, sunColor;
         if (scene.SunLight(sunDir, sunColor) && glm::length(sunColor) > 0.0f) {
             Bake::Light l; l.Sun = true; l.Dir = glm::normalize(sunDir); l.Color = sunColor;
+            l.Radius = 0.012f;                                       // (radians: a little wider than the real sun, as the shadow maps' filter is)
+            job.Options.SunMask = settings.Shadowmask;
             world.Lights.push_back(l);
         }
+        struct MaskCandidate { uint64_t Id; int Light; glm::vec3 Pos; float Reach; };
+        std::vector<MaskCandidate> maskWanted;                      // lamps with Baked shadows
         for (auto [e, t, pl] : reg.view<TransformComponent, PointLightComponent>().each()) {
             const glm::mat4 m = scene.GetWorldMatrix(e);
             Bake::Light l;
@@ -206,6 +249,7 @@ namespace Engine {
             l.Color = pl.Color * pl.Intensity;
             if (glm::length(l.Color) <= 0.0f) continue;
             l.Range = pl.Range > 0.0f ? pl.Range : AutoPointLightRange(l.Color);
+            l.Radius = pl.Radius;
             if (pl.IsSpot()) {
                 PointLightData d;
                 d.SetCone(pl.SpotAngle, pl.SpotBlend);
@@ -214,7 +258,29 @@ namespace Engine {
                 if (glm::length(fwd) > 1e-6f) l.Dir = glm::normalize(fwd);
             }
             world.Lights.push_back(l);
+            if (pl.BakedShadows && settings.Shadowmask)
+                if (const auto* idc = reg.try_get<IDComponent>(e)) maskWanted.push_back({ idc->ID, (int)world.Lights.size() - 1, l.Pos, l.Range });
         }
+
+        // ---- shadowmask channels for the lamps that want one: lamps whose reaches overlap need different channels (three)
+        std::vector<std::pair<uint64_t, int>> maskLamps;
+        {
+            std::vector<std::pair<const MaskCandidate*, int>> given;
+            for (const MaskCandidate& m : maskWanted) {
+                int channel = 0;
+                for (int c = 1; c <= 3 && !channel; c++) {
+                    bool clash = false;
+                    for (const auto& [o, oc] : given) if (oc == c && glm::distance(o->Pos, m.Pos) < o->Reach + m.Reach) { clash = true; break; }
+                    if (!clash) channel = c;
+                }
+                if (!channel) { ENGINE_WARN("Lightmaps: more than three lamps with Baked shadows reach the same place; one is left out of the shadowmask"); continue; }
+                given.emplace_back(&m, channel);
+                job.Options.MaskLights[channel - 1].push_back(m.Light);
+                maskLamps.emplace_back(m.Id, channel);
+            }
+        }
+        const bool hasSun = std::any_of(world.Lights.begin(), world.Lights.end(), [](const Bake::Light& l) { return l.Sun; });
+        if (!hasSun) job.Options.SunMask = false;
 
         // ---- occluders: static mesh parts and terrains
         std::vector<Vertex> verts;
@@ -231,7 +297,12 @@ namespace Engine {
                 Bake::Triangle tri;
                 const glm::vec3 color = mr.Overrides.Color.value_or(mat.Color);                  // (a script's colour override wins, as when drawn)
                 const float metallic = mr.Overrides.Metallic.value_or(mat.Metallic);
-                tri.Albedo = ToLinear(color) * AverageColor(mat.Albedo.get(), texAvg) * (1.0f - std::clamp(metallic, 0.0f, 1.0f));
+                // textured: the colour where a ray lands (and cut-outs let light through their holes); else the material's
+                const int texture = BakeTexture(mat.Albedo.get(), world, texIndex);
+                tri.Texture = texture;
+                tri.Albedo = ToLinear(color) * (texture >= 0 ? glm::vec3(1.0f) : AverageColor(mat.Albedo.get(), texAvg)) * (1.0f - std::clamp(metallic, 0.0f, 1.0f));
+                const bool cutout = mat.Mode == AlphaMode::Cutout || mr.Alpha == AlphaMode::Cutout;
+                tri.Cutoff = (cutout && texture >= 0) ? (mr.Alpha == AlphaMode::Cutout ? mr.AlphaCutoff : mat.AlphaCutoff) : -1.0f;
                 tri.Albedo = glm::clamp(tri.Albedo, glm::vec3(0.0f), glm::vec3(0.95f));
                 tri.Emission = mr.Overrides.Emissive.value_or(mat.EmissiveColor);
                 if (mat.Unlit) { tri.Emission += ToLinear(color); tri.Albedo = glm::vec3(0.0f); }
@@ -240,6 +311,9 @@ namespace Engine {
                     tri.P0 = glm::vec3(world4 * glm::vec4(verts[idx[k]].Position, 1.0f));
                     tri.P1 = glm::vec3(world4 * glm::vec4(verts[idx[k + 1]].Position, 1.0f));
                     tri.P2 = glm::vec3(world4 * glm::vec4(verts[idx[k + 2]].Position, 1.0f));
+                    tri.Uv0 = verts[idx[k]].TexCoord * mat.UVScale + mat.UVOffset;
+                    tri.Uv1 = verts[idx[k + 1]].TexCoord * mat.UVScale + mat.UVOffset;
+                    tri.Uv2 = verts[idx[k + 2]].TexCoord * mat.UVScale + mat.UVOffset;
                     world.Triangles.push_back(tri);
                 }
             }
@@ -354,6 +428,8 @@ namespace Engine {
         set->TexelsPerMetre = settings.TexelsPerMetre;
         set->Samples = job.Options.Samples;
         set->Bounces = job.Options.Bounces;
+        set->SunMask = job.Options.SunMask;
+        set->MaskLamps = maskLamps;
         set->WorldHash = ReflectionProbes::WorldHash(scene, env);
         job.Set = set;
         m_Stats.Receivers = (int)receivers.size();
@@ -369,29 +445,48 @@ namespace Engine {
             Job& j = *m_Job;
             std::vector<glm::vec3> light;
             std::vector<uint8_t> valid;
-            Bake::TraceTexels(*j.World, j.Texels, j.Options, light, valid, &m_Done, &m_Cancel);
+            std::vector<glm::vec4> mask;
+            Bake::TraceTexels(*j.World, j.Texels, j.Options, light, valid, &m_Done, &m_Cancel, &mask);
+            const bool sunMask = j.Set->SunMask, lampMask = !j.Set->MaskLamps.empty();
             if (!m_Cancel) {
                 const int size = j.Set->PageSize;
                 j.Set->Pages.assign((size_t)j.Set->PageCount * size * size * 4, glm::packHalf1x16(0.0f));
-                std::vector<glm::vec3> rgb;
-                std::vector<uint8_t> ok;
+                if (lampMask) j.Set->MaskPages.assign((size_t)j.Set->PageCount * size * size * 4, 255);
+                std::vector<glm::vec3> rgb, maskA, maskB;     // (masks: sun, lamp 1, lamp 2 | lamp 3, -, -)
+                std::vector<uint8_t> ok, okA, okB;
                 for (int p = 0; p < j.Set->PageCount; p++) {
                     rgb.assign((size_t)size * size, glm::vec3(0.0f));
                     ok.assign((size_t)size * size, 0);
+                    maskA.assign((size_t)size * size, glm::vec3(1.0f));
+                    maskB.assign((size_t)size * size, glm::vec3(1.0f));
                     for (size_t k = 0; k < j.Texels.size(); k++)
                         if (j.Places[k].z == p && valid[k]) {
                             const size_t at = (size_t)j.Places[k].y * size + j.Places[k].x;
                             rgb[at] = light[k];
                             ok[at] = 1;
+                            if (!mask.empty()) { maskA[at] = glm::vec3(mask[k].x, mask[k].y, mask[k].z); maskB[at] = glm::vec3(mask[k].w, 0.0f, 0.0f); }
                         }
+                    okA = ok; okB = ok;
                     Bake::Smooth(rgb, ok, size);
                     Bake::Dilate(rgb, ok, size, 4);
+                    if (sunMask || lampMask) { Bake::Smooth(maskA, okA, size); Bake::Dilate(maskA, okA, size, 4); }
+                    if (lampMask) { Bake::Smooth(maskB, okB, size); Bake::Dilate(maskB, okB, size, 4); }
                     uint16_t* out = &j.Set->Pages[(size_t)p * size * size * 4];
                     for (size_t k = 0; k < (size_t)size * size; k++) {
                         out[k * 4 + 0] = glm::packHalf1x16(rgb[k].x);
                         out[k * 4 + 1] = glm::packHalf1x16(rgb[k].y);
                         out[k * 4 + 2] = glm::packHalf1x16(rgb[k].z);
-                        out[k * 4 + 3] = glm::packHalf1x16(1.0f);
+                        out[k * 4 + 3] = glm::packHalf1x16(sunMask ? std::clamp(maskA[k].x, 0.0f, 1.0f) : 1.0f);
+                    }
+                    if (lampMask) {
+                        uint8_t* mo = &j.Set->MaskPages[(size_t)p * size * size * 4];
+                        auto byte = [](float v) { return (uint8_t)std::lround(std::clamp(v, 0.0f, 1.0f) * 255.0f); };
+                        for (size_t k = 0; k < (size_t)size * size; k++) {
+                            mo[k * 4 + 0] = byte(maskA[k].y);
+                            mo[k * 4 + 1] = byte(maskA[k].z);
+                            mo[k * 4 + 2] = byte(maskB[k].x);
+                            mo[k * 4 + 3] = 255;
+                        }
                     }
                 }
             }

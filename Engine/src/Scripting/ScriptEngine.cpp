@@ -984,6 +984,9 @@ namespace Engine {
             "contact_shadows", sol::property(    // a short screen-space ray darkens what shadow maps miss
                 [](const LightRef& l) { return l.E.Get<PointLightComponent>().ContactShadows; },
                 [](const LightRef& l, bool v) { l.E.Get<PointLightComponent>().ContactShadows = v; }),
+            "baked_shadows", sol::property(      // lightmap bakes keep its shadows (a shadowmask channel)
+                [](const LightRef& l) { return l.E.Get<PointLightComponent>().BakedShadows; },
+                [](const LightRef& l, bool v) { l.E.Get<PointLightComponent>().BakedShadows = v; }),
             "spot_angle", sol::property(         // the cone's full angle in degrees along local -Z; 0 = a point light
                 [](const LightRef& l) { return l.E.Get<PointLightComponent>().SpotAngle; },
                 [](const LightRef& l, float v) { l.E.Get<PointLightComponent>().SpotAngle = std::clamp(v, 0.0f, 179.0f); }),
@@ -2101,6 +2104,7 @@ namespace Engine {
                     l.Range = std::max(opts->get<sol::optional<float>>("range").value_or(0.0f), 0.0f);
                     l.Radius = std::clamp(opts->get<sol::optional<float>>("radius").value_or(0.0f), 0.0f, 5.0f);
                     l.ContactShadows = opts->get<sol::optional<bool>>("contact_shadows").value_or(true);
+                    l.BakedShadows = opts->get<sol::optional<bool>>("baked_shadows").value_or(false);
                     if (auto shape = opts->get<sol::optional<std::string>>("shape")) {
                         if (*shape != "sphere" && *shape != "tube" && *shape != "rect") throw std::runtime_error("add_light: shape is \"sphere\", \"tube\" or \"rect\"");
                         l.Shape = *shape == "tube" ? LightShape::Tube : *shape == "rect" ? LightShape::Rect : LightShape::Sphere;
@@ -2265,7 +2269,7 @@ namespace Engine {
                 Scene& s = *ActiveScene;
                 std::string file;
                 if (opts) {
-                    static const std::set<std::string> known = { "file", "texels_per_metre", "samples", "bounces", "page_size" };
+                    static const std::set<std::string> known = { "file", "texels_per_metre", "samples", "bounces", "page_size", "shadowmask" };
                     for (auto& [k, v] : *opts)
                         if (!k.is<std::string>() || !known.count(k.as<std::string>()))
                             throw std::runtime_error("lightmaps.bake: unknown key '" + (k.is<std::string>() ? k.as<std::string>() : std::string("?")) + "'");
@@ -2274,6 +2278,7 @@ namespace Engine {
                     s.Lightmap.Samples = std::clamp(opts->get<sol::optional<int>>("samples").value_or(s.Lightmap.Samples), 1, 8192);
                     s.Lightmap.Bounces = std::clamp(opts->get<sol::optional<int>>("bounces").value_or(s.Lightmap.Bounces), 0, 8);
                     s.Lightmap.PageSize = std::clamp(opts->get<sol::optional<int>>("page_size").value_or(s.Lightmap.PageSize), 128, 4096);
+                    s.Lightmap.Shadowmask = opts->get<sol::optional<bool>>("shadowmask").value_or(s.Lightmap.Shadowmask);
                 }
                 if (file.empty()) {
                     std::string level = Host ? Host->CurrentLevel() : std::string();
@@ -2305,6 +2310,7 @@ namespace Engine {
                 t["samples"] = s.Lightmap.Samples;
                 t["bounces"] = s.Lightmap.Bounces;
                 t["page_size"] = s.Lightmap.PageSize;
+                t["shadowmask"] = s.Lightmap.Shadowmask;
                 t["loaded"] = (bool)s.Lightmaps;
                 t["error"] = s.LightmapError;
                 t["bake_error"] = s.LightmapBake.Error;
@@ -2316,6 +2322,8 @@ namespace Engine {
                     t["geometries"] = (int)s.Lightmaps->Unwraps.size();
                     t["seconds"] = s.Lightmaps->Seconds;
                     t["baked_texels_per_metre"] = s.Lightmaps->TexelsPerMetre;
+                    t["sun_mask"] = s.Lightmaps->SunMask;
+                    t["mask_lights"] = (int)s.Lightmaps->MaskLamps.size();
                 }
                 return t;
             });
@@ -2332,6 +2340,27 @@ namespace Engine {
                 for (int y = (int)r.w; y < (int)(r.w + r.y); y++)
                     for (int x = (int)r.z; x < (int)(r.z + r.x); x++) { sum += set.Texel(it->second.Page, x, y); n++; }
                 return n ? sum / (float)n : glm::vec3(0.0f);
+            });
+            // The shadowmask over the entity's square: the mean sun visibility and each mask lamp's (nil without a lightmap)
+            lm.set_function("mask_mean", [this](const ScriptEntity& e) -> sol::optional<sol::table> {
+                if (!ActiveScene || !e.Valid() || !ActiveScene->Lightmaps) return sol::nullopt;
+                const auto* id = ActiveScene->Registry().try_get<IDComponent>(e.Handle);
+                if (!id) return sol::nullopt;
+                const LightmapSet& set = *ActiveScene->Lightmaps;
+                const auto it = set.Entries.find(id->ID);
+                if (it == set.Entries.end()) return sol::nullopt;
+                const glm::vec4 r = it->second.Rect * (float)set.PageSize;
+                glm::vec4 sum(0.0f); int n = 0;
+                for (int y = (int)r.w; y < (int)(r.w + r.y); y++)
+                    for (int x = (int)r.z; x < (int)(r.z + r.x); x++) { sum += set.Mask(it->second.Page, x, y); n++; }
+                if (n) sum /= (float)n;
+                return Lua->create_table_with("sun", sum.x, "lamp1", sum.y, "lamp2", sum.z, "lamp3", sum.w);
+            });
+            // A lamp's shadowmask channel in the loaded bake: 1..3, 0 = none
+            lm.set_function("mask_channel", [this](const ScriptEntity& e) {
+                if (!ActiveScene || !e.Valid() || !ActiveScene->Lightmaps) return 0;
+                const auto* id = ActiveScene->Registry().try_get<IDComponent>(e.Handle);
+                return id ? ActiveScene->Lightmaps->MaskChannel(id->ID) : 0;
             });
             lm.set_function("has", [this](const ScriptEntity& e) {
                 if (!ActiveScene || !e.Valid() || !ActiveScene->Registry().all_of<MeshRendererComponent>(e.Handle)) return false;

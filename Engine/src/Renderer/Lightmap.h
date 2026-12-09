@@ -11,7 +11,10 @@
 //   uint32 unwraps: { string geometry name, uint32 parts: { uint32 n: n x (uint32 source vertex, float u, float v),
 //                     uint32 m: m x uint32 index } }
 //   uint32 entries: { uint64 entity ID, uint32 unwrap, int32 page, float scale x, scale y, offset x, offset y }
-//   pages: page count x size x size x RGBA half floats (rgb: the mean radiance arriving, ambient intensity included; a: 1)
+//   pages: page count x size x size x RGBA half floats (rgb: the mean radiance arriving, ambient intensity included; a: the
+//   share of the sun the texel sees, 1 without a sun mask)
+//   (version 2) uint32 sun mask, uint32 n, n x (uint64 lamp ID, int32 channel 1..3), uint32 has mask pages, [page count x size x size x RGBA8: rgb
+//   = how much of each mask lamp the texel sees]
 //   (strings: uint32 length + bytes)
 //
 // At run time (both platforms) Scene::Lightmaps holds the file; BuildDrawList draws a part that has an entry with a
@@ -76,7 +79,7 @@ namespace Engine {
     };
 
     struct LightmapSet {
-        static constexpr uint32_t kVersion = 1;
+        static constexpr uint32_t kVersion = 2;     // 2: the shadowmask (1 still loads, without one)
         int PageSize = 1024, PageCount = 0;
         std::vector<uint16_t> Pages;         // PageCount x PageSize^2 x RGBA half
         std::vector<LightmapUnwrap> Unwraps;
@@ -84,6 +87,14 @@ namespace Engine {
         uint64_t WorldHash = 0;
         float TexelsPerMetre = 0.0f, Seconds = 0.0f;
         int Samples = 0, Bounces = 0;
+        // Shadowmask (version 2): how much of the sun each texel sees is the pages' alpha (SunMask; else alpha is 1), and up to
+        // three channels of lamps (MaskLamps: IDComponent, channel 1..3; lamps sharing a channel never reach the same texels) are
+        // rgb of MaskPages (PageCount x size^2 x RGBA8, after the light pages in
+        // Texture()'s layers). lit.frag uses them where the real-time shadow isn't there: past the sun's shadow distance (or
+        // with sun shadows off), for a mask lamp without shadow maps this frame.
+        bool SunMask = false;
+        std::vector<std::pair<uint64_t, int>> MaskLamps;
+        std::vector<uint8_t> MaskPages;
 
         ~LightmapSet();
         bool Save(const std::string& path, std::string* error = nullptr) const;
@@ -96,6 +107,9 @@ namespace Engine {
         const LightmapGeometry* GeometryFor(uint32_t unwrap, const std::shared_ptr<Renderable>& source);
         // The light at a page texel (tests, lightmaps.texel)
         glm::vec3 Texel(int page, int x, int y) const;
+        glm::vec4 Mask(int page, int x, int y) const;   // sun, lamp 1..3 visibility 0..1 (1 where nothing was baked)
+        int MaskChannel(uint64_t lightId) const;          // 1..3: the lamp's channel in the mask pages, 0 = none
+        int MaskLayers() const { return MaskPages.empty() ? 0 : PageCount; }   // the first mask layer (0 = none)
 
     private:
         uint32_t m_Texture = 0;

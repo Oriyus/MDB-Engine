@@ -1,0 +1,6 @@
+{
+  "albedoMap": "Textures/Test/red_blue.png",
+  "roughness": 0.9,
+  "uvScale": [0.5, 1.0],
+  "version": 1
+}

@@ -219,6 +219,7 @@ function Mesh:clear_blend_shapes() end
 ---@field width number
 ---@field height number
 ---@field contact_shadows boolean
+---@field baked_shadows boolean
 ---@field spot_angle number
 ---@field spot_blend number
 ---@field cookie string
@@ -1630,6 +1631,15 @@ function lightmaps.info() end
 ---@param e Entity
 ---@return vec3
 function lightmaps.mean(e) end
+
+--- The shadowmask over the entity's square: the mean sun visibility and each mask lamp's (nil without a lightmap)
+---@param e Entity
+---@return table
+function lightmaps.mask_mean(e) end
+
+--- A lamp's shadowmask channel in the loaded bake: 1..3, 0 = none
+---@param e Entity
+function lightmaps.mask_channel(e) end
 
 ---@param e Entity
 function lightmaps.has(e) end

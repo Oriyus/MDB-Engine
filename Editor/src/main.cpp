@@ -4627,6 +4627,8 @@ private:
                 const LightmapSet& s = *m_Scene.Lightmaps;
                 ImGui::TextDisabled("%d objects, %d page(s) of %d, %.0f texels/m, %d samples, %d bounces, %.1f s",
                     (int)s.Entries.size(), s.PageCount, s.PageSize, s.TexelsPerMetre, s.Samples, s.Bounces, s.Seconds);
+                if (s.SunMask || s.MaskLayers())
+                    ImGui::TextDisabled("Shadowmask: %s%d lamp(s)", s.SunMask ? "the sun, " : "", (int)s.MaskLamps.size());
                 static double hashAt = -10.0; static uint64_t hashNow = 0;   // (the hash walks the scene: twice a second)
                 if (ImGui::GetTime() - hashAt > 0.5) { hashAt = ImGui::GetTime(); hashNow = ReflectionProbes::WorldHash(m_Scene, &m_Renderer->GetEnvironment()); }
                 if (s.WorldHash != hashNow)
@@ -4640,6 +4642,10 @@ private:
             ImGui::SliderInt("Bounces##lm", &l.Bounces, 0, 4);
             int page = l.PageSize == 512 ? 0 : l.PageSize == 2048 ? 2 : l.PageSize == 4096 ? 3 : 1;
             if (ImGui::Combo("Page size##lm", &page, "512\0" "1024\0" "2048\0" "4096\0")) l.PageSize = 512 << page;
+            ImGui::Checkbox("Shadowmask##lm", &l.Shadowmask);
+            ImGui::SetItemTooltip("Also bake how much of the sun (and of lamps with Baked shadows) each texel sees: lightmapped\n"
+                                  "surfaces keep their shadows past the sun's shadow distance, with shadows turned off, and\n"
+                                  "from those lamps when they have no shadow maps.");
             if (b.Running) {
                 ImGui::ProgressBar(b.Progress, ImVec2(-80.0f, 0.0f));
                 ImGui::SameLine();
@@ -7934,6 +7940,11 @@ private:
                 ImGui::SetTooltip("A short ray through the screen's depth towards the light darkens what shadow maps miss:\n"
                                   "small things and the gap under an object. Only for lights that cast shadows.\n"
                                   "Length: Scene Settings > Shadows > Contact shadows.");
+            ImGui::Checkbox("Baked shadows", &l.BakedShadows);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("A lightmap bake keeps this light's shadows on lightmapped surfaces (a shadowmask channel):\n"
+                                  "they show where it has no shadow maps (Cast shadows off, or past the shadow atlas's lights).\n"
+                                  "Up to three such lights may overlap; the bake warns about the rest.");
             // Area lights: a tube along local X, or a rect (local X by Y) shining along -Z
             {
                 static const char* shapes[] = { "Sphere (point)", "Tube", "Rectangle" };

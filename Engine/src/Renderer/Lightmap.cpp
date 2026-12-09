@@ -128,6 +128,11 @@ namespace Engine {
                 Put(f, e.Rect.x); Put(f, e.Rect.y); Put(f, e.Rect.z); Put(f, e.Rect.w);
             }
             f.write(reinterpret_cast<const char*>(Pages.data()), (std::streamsize)(Pages.size() * sizeof(uint16_t)));
+            Put(f, (uint32_t)(SunMask ? 1 : 0));
+            Put(f, (uint32_t)MaskLamps.size());
+            for (const auto& [id, ch] : MaskLamps) { Put(f, id); Put(f, (int32_t)ch); }
+            Put(f, (uint32_t)(MaskPages.empty() ? 0 : 1));
+            f.write(reinterpret_cast<const char*>(MaskPages.data()), (std::streamsize)MaskPages.size());
             if (!f) { if (error) *error = "write failed: " + path; return false; }
         }
         std::remove(path.c_str());
@@ -144,7 +149,7 @@ namespace Engine {
         auto s = std::make_shared<LightmapSet>();
         uint32_t version = 0, size = 0, pages = 0, count = 0;
         int32_t samples = 0, bounces = 0;
-        if (!Get(f, version) || version != kVersion) return fail("lightmap file version " + std::to_string(version) + " (expected " + std::to_string(kVersion) + "): bake again");
+        if (!Get(f, version) || version < 1 || version > kVersion) return fail("lightmap file version " + std::to_string(version) + " (expected " + std::to_string(kVersion) + "): bake again");
         if (!Get(f, size) || !Get(f, pages) || !Get(f, s->WorldHash) || !Get(f, s->TexelsPerMetre) || !Get(f, samples) ||
             !Get(f, bounces) || !Get(f, s->Seconds) || size == 0 || size > 8192 || pages > 256) return fail("bad lightmap header: " + path);
         s->PageSize = (int)size; s->PageCount = (int)pages; s->Samples = samples; s->Bounces = bounces;
@@ -176,14 +181,32 @@ namespace Engine {
         s->Pages.resize((size_t)pages * size * size * 4);
         if (!s->Pages.empty() && !f.read(reinterpret_cast<char*>(s->Pages.data()), (std::streamsize)(s->Pages.size() * sizeof(uint16_t))))
             return fail("lightmap file cut short: " + path);
+        if (version >= 2) {          // the shadowmask: the sun in the pages' alpha, up to three lamps in mask pages
+            uint32_t sun = 0, hasMask = 0, lamps = 0;
+            if (!Get(f, sun) || !Get(f, lamps) || lamps > 65536) return fail("lightmap file cut short: " + path);
+            for (uint32_t k = 0; k < lamps; k++) {
+                uint64_t id = 0; int32_t ch = 0;
+                if (!Get(f, id) || !Get(f, ch)) return fail("lightmap file cut short: " + path);
+                if (ch >= 1 && ch <= 3) s->MaskLamps.emplace_back(id, (int)ch);
+            }
+            if (!Get(f, hasMask)) return fail("lightmap file cut short: " + path);
+            s->SunMask = sun != 0;
+            if (hasMask) {
+                s->MaskPages.resize((size_t)pages * size * size * 4);
+                if (!f.read(reinterpret_cast<char*>(s->MaskPages.data()), (std::streamsize)s->MaskPages.size())) return fail("lightmap file cut short: " + path);
+            }
+        }
         return s;
     }
 
     uint32_t LightmapSet::Texture() {
         if (m_Texture || PageCount <= 0) return m_Texture;
         glCreateTextures(GL_TEXTURE_2D_ARRAY, 1, &m_Texture);
-        glTextureStorage3D(m_Texture, 1, GL_RGBA16F, PageSize, PageSize, PageCount);
+        const int layers = PageCount * (MaskPages.empty() ? 1 : 2);     // mask pages after the light pages
+        glTextureStorage3D(m_Texture, 1, GL_RGBA16F, PageSize, PageSize, layers);
         glTextureSubImage3D(m_Texture, 0, 0, 0, 0, PageSize, PageSize, PageCount, GL_RGBA, GL_HALF_FLOAT, Pages.data());
+        if (!MaskPages.empty())
+            glTextureSubImage3D(m_Texture, 0, 0, 0, PageCount, PageSize, PageSize, PageCount, GL_RGBA, GL_UNSIGNED_BYTE, MaskPages.data());
         glTextureParameteri(m_Texture, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
         glTextureParameteri(m_Texture, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
         glTextureParameteri(m_Texture, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -205,6 +228,20 @@ namespace Engine {
             }
         }
         return b.Failed ? nullptr : b.Geometry.get();
+    }
+
+    int LightmapSet::MaskChannel(uint64_t lightId) const {
+        if (!lightId) return 0;
+        for (const auto& [id, ch] : MaskLamps) if (id == lightId) return MaskPages.empty() ? 0 : ch;
+        return 0;
+    }
+
+    glm::vec4 LightmapSet::Mask(int page, int x, int y) const {
+        if (page < 0 || page >= PageCount || x < 0 || y < 0 || x >= PageSize || y >= PageSize) return glm::vec4(1.0f);
+        const size_t k = (((size_t)page * PageSize + y) * PageSize + x) * 4;
+        glm::vec4 m(SunMask ? glm::unpackHalf1x16(Pages[k + 3]) : 1.0f, 1.0f, 1.0f, 1.0f);
+        if (!MaskPages.empty()) for (int c = 0; c < 3; c++) m[c + 1] = MaskPages[k + c] / 255.0f;
+        return m;
     }
 
     glm::vec3 LightmapSet::Texel(int page, int x, int y) const {

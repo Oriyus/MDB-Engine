@@ -235,6 +235,7 @@ namespace Engine {
             int   Samples = 128;           // rays per texel
             int   Bounces = 2;
             int   PageSize = 1024;         // texels a side of each page
+            bool  Shadowmask = true;       // bake how much of the sun (and of Baked shadows lamps) each texel sees
             bool operator==(const LightmapSettings&) const = default;
         } Lightmap;
         // The navigation mesh's bake settings ("navMesh" settings section, only what differs from the defaults): the lazy bake

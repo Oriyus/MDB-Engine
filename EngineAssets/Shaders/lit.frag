@@ -256,6 +256,17 @@ float SampleCascade(int c, vec3 N, vec3 L) {
     return shadow / 9.0;
 }
 
+// How much of the sun's real-time shadow is there at this depth (1 inside the cascades, fading to 0 past the last)
+float SunShadowReach() {
+    if (u_CascadeCount <= 0) return 0.0;
+    float depth = ViewDepth();
+    int last = u_CascadeCount - 1;
+    float end = u_CascadeSplits[last];
+    float start = last == 0 ? 0.0 : u_CascadeSplits[last - 1];
+    float band = 0.1 * (end - start);
+    return 1.0 - clamp((depth - (end - band)) / max(band, 1e-4), 0.0, 1.0);
+}
+
 float SunShadow(vec3 N, vec3 L) {
     float depth = ViewDepth();
     int c = SunCascade(depth);
@@ -619,6 +630,8 @@ void ProbeLighting(vec3 P, vec3 N, vec3 R, float rough, float ambient, inout vec
 // Baked lighting (Renderer/Lightmap): the pages, RGBA16F, rgb = the mean radiance arriving (ambient intensity included)
 uniform sampler2DArray u_Lightmaps;      // unit 37
 uniform int u_HasLightmaps;
+uniform int u_LightmapMaskLayer;  // the lamps' shadowmask pages start at this layer (0 = none)
+uniform int u_LightmapSunMask;    // the sun's shadowmask is in the pages' alpha
 uniform sampler3D u_LightVolumes;        // unit 35
 uniform int  u_VolumeCount;
 uniform mat4 u_VolumeInv[4];
@@ -823,6 +836,25 @@ float GroundGrassShade(vec3 p, vec3 Ng) {
     return clamp(shade, 0.0, 1.0) * smoothstep(0.3, 0.7, Ng.y);
 }
 
+// Shadowmask (baked with the lightmaps, Renderer/Lightmap): x = how much of the sun this texel sees, y..w = the lamps of
+// channels 1..3. 1 where nothing was baked (not lightmapped, no mask)
+vec4 LightmapMask() {
+    vec4 m = vec4(1.0);
+#if !defined(MDB_WEB) && !defined(MDB_GRAPH)
+    if (u_HasLightmaps == 1 && v_Lightmap.z > 0.5) {
+        if (u_LightmapSunMask == 1) m.x = texture(u_Lightmaps, vec3(v_Lightmap.xy, v_Lightmap.z - 1.0)).a;
+        if (u_LightmapMaskLayer > 0) m.yzw = texture(u_Lightmaps, vec3(v_Lightmap.xy, v_Lightmap.z - 1.0 + float(u_LightmapMaskLayer))).rgb;
+    }
+#endif
+    return m;
+}
+// A lamp's shadow from the mask (channel = Extra.y / 2; no vec indexed by a variable: explicit selects)
+float MaskedLampShadow(vec4 mask, float extraY) {
+    float ch = floor(extraY * 0.5 + 0.01);
+    float seen = ch < 0.5 ? 1.0 : ch < 1.5 ? mask.y : ch < 2.5 ? mask.z : mask.w;
+    return 1.0 - seen;
+}
+
 void main() {
     EntityID = v_EntityID;
     Velocity = (v_CurClip.xy / v_CurClip.w - v_PrevClip.xy / v_PrevClip.w) * 0.5;   // NDC -> UV
@@ -937,6 +969,7 @@ void main() {
     // Contact shadows: at most 2 rays a pixel (the sun takes one when it has them; then the direct lights first), none
     // past 40 m (too small to see)
     int contactRays = (u_ContactLength > 0.0 && length(u_ViewPos - v_WorldPos) < 40.0) ? (u_SunContact == 1 && u_HasSun == 1 && u_SunShadow == 1 ? 1 : 2) : 0;
+    vec4 lmMask = LightmapMask();
     for (int i = 0; i < u_PointCount; i++) {
 #ifdef MDB_AREA_LIGHTS
         if (u_PointExtra[i].z > 0.5) continue;                 // an area light: shaded below (without the variant: as a point)
@@ -952,11 +985,12 @@ void main() {
         if (NdotLs > 0.0) {
             if (u_PointShadow[i].x >= 0) shadow = 1.0 - AtlasSpotLit(u_PointShadow[i].x, v_WorldPos, NdotLs, dist, 4, u_PointExtra[i].x);
             else if (u_PointShadow[i].y >= 0) shadow = 1.0 - AtlasCubeLit(u_PointShadow[i].y, u_PointPosRange[i].xyz, v_WorldPos, NdotLs, 4, u_PointExtra[i].x);
+            else if (u_PointExtra[i].y > 1.5) shadow = MaskedLampShadow(lmMask, u_PointExtra[i].y);   // baked (no maps now)
         }
         vec3 radiance = u_PointColor[i].rgb * att;
         if (u_PointCookie[i].x >= 0.0 || u_PointCookie[i].z >= 0.0)
             radiance *= LightCookie(u_PointSpot[i], u_PointCookie[i].xyz, u_PointFrames[i].xyz, L, 0.0015 * length(u_ViewPos - v_WorldPos) / max(dist, 0.05));
-        if (contactRays > 0 && u_PointExtra[i].y > 0.5 && NdotLs > 0.0 && shadow < 1.0 && dot(radiance, vec3(0.333)) * NdotLs > 0.02 && contactRays-- > 0)
+        if (contactRays > 0 && mod(u_PointExtra[i].y, 2.0) > 0.5 && NdotLs > 0.0 && shadow < 1.0 && dot(radiance, vec3(0.333)) * NdotLs > 0.02 && contactRays-- > 0)
             shadow = max(shadow, 1.0 - ContactLit(v_WorldPos, Ng, L, dist));   // what the shadow maps miss
         color += Shade(N, V, L, diffuse, metallic, SizedRoughness(roughness, u_PointExtra[i].x, dist), F0, F90, radiance, shadow);
     }
@@ -981,10 +1015,11 @@ void main() {
             if (NdotL > 0.0) {
                 if (pl.Shadow.x >= 0.0) shadow = 1.0 - AtlasSpotLit(int(pl.Shadow.x), v_WorldPos, NdotL, dist, 4, pl.Extra.x);
                 else if (pl.Shadow.y >= 0.0) shadow = 1.0 - AtlasCubeLit(int(pl.Shadow.y), pl.PosRange.xyz, v_WorldPos, NdotL, 4, pl.Extra.x);
+                else if (pl.Extra.y > 1.5) shadow = MaskedLampShadow(lmMask, pl.Extra.y);
             }
             vec3 radiance = pl.Color.rgb * att;
             if (pl.Shadow.z >= 0.0 || pl.Cookie.x >= 0.0) radiance *= LightCookie(pl, L, 0.0015 * length(u_ViewPos - v_WorldPos) / max(dist, 0.05));
-            if (contactRays > 0 && pl.Extra.y > 0.5 && NdotL > 0.0 && shadow < 1.0 && dot(radiance, vec3(0.333)) * NdotL > 0.02 && contactRays-- > 0)
+            if (contactRays > 0 && mod(pl.Extra.y, 2.0) > 0.5 && NdotL > 0.0 && shadow < 1.0 && dot(radiance, vec3(0.333)) * NdotL > 0.02 && contactRays-- > 0)
                 shadow = max(shadow, 1.0 - ContactLit(v_WorldPos, Ng, L, dist));
             color += Shade(N, V, L, diffuse, metallic, SizedRoughness(roughness, pl.Extra.x, dist), F0, F90, radiance, shadow);
         }
@@ -1018,8 +1053,9 @@ void main() {
             if (att <= 0.0) continue;
             float NdotL = dot(Ng, L), shadow = 0.0;
             if (NdotL > 0.0 && cubeRec >= 0) shadow = 1.0 - AtlasCubeLit(cubeRec, c, v_WorldPos, NdotL, 4, ShadowRadius(extra));
+            else if (NdotL > 0.0 && extra.y > 1.5) shadow = MaskedLampShadow(lmMask, extra.y);
             vec3 radiance = col.rgb * att;
-            if (contactRays > 0 && extra.y > 0.5 && NdotL > 0.0 && shadow < 1.0 && dot(radiance, vec3(0.333)) * NdotL > 0.02 && contactRays-- > 0)
+            if (contactRays > 0 && mod(extra.y, 2.0) > 0.5 && NdotL > 0.0 && shadow < 1.0 && dot(radiance, vec3(0.333)) * NdotL > 0.02 && contactRays-- > 0)
                 shadow = max(shadow, 1.0 - ContactLit(v_WorldPos, Ng, L, dist));
             float rough = SizedRoughness(roughness, extra.x, dist);
             color += ShadeArea(N, V, L, Ls, diffuse, metallic, rough, F0, F90, radiance, shadow, AreaSpecScale(extra, area, rough, dist));
@@ -1031,6 +1067,8 @@ void main() {
     if (u_HasSun == 1) {
         vec3 L = normalize(-u_SunDir);
         float shadow = (u_SunShadow == 1 && dot(Ng, L) > 0.0) ? SunShadow(Ng, L) : 0.0;
+        if (lmMask.x < 1.0)                     // baked: where the real-time shadow has faded (or is off)
+            shadow = max(shadow, (1.0 - lmMask.x) * (u_SunShadow == 1 ? 1.0 - SunShadowReach() : 1.0));
         if (u_SunShadow == 1 && u_SunContact == 1 && u_ContactLength > 0.0 && shadow < 1.0 && dot(Ng, L) > 0.0 && length(u_ViewPos - v_WorldPos) < 40.0)
             shadow = max(shadow, 1.0 - ContactLit(v_WorldPos, Ng, L, 1e4));   // the small things the cascades miss
         shadow = 1.0 - (1.0 - shadow) * (1.0 - grassShade) * CloudShadow(v_WorldPos, L);   // and clouds overhead
