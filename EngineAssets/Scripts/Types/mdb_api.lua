@@ -1526,6 +1526,12 @@ function scene.screen_color(u, v, size) end
 ---@return any
 function scene.screen_detail(u, v, size) end
 
+--- order_independent(on | nil): order-independent transparency over the app's setting (PostSettings::OIT; nil = the
+--- app's again; cleared when the scripts stop); returns the override (nil = none). The web build always sorts.
+---@param ... any
+---@return boolean
+function scene.order_independent(...) end
+
 --- taa(on | nil): TAA over the app's setting (nil = the app's again; cleared when the scripts stop)
 ---@param ... any
 ---@return boolean

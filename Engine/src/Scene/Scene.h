@@ -315,6 +315,11 @@ namespace Engine {
             float TargetMs = -1.0f, MinScale = -1.0f, MaxScale = -1.0f;
             int   Taa = -1;                    // scene.taa(on): TAA on / off over the app's (0 off, 1 on)
         } ResolutionOverride;
+        // Order-independent transparency over the app's setting (PostSettings::OIT): -1 = the app's, 0 off, 1 on (Lua
+        // scene.order_independent; cleared when the scripts stop). OITPass: SceneRenderer is drawing the see-through parts
+        // into its OIT targets (Render sets u_OIT and leaves the blend state to it)
+        int OITOverride = -1;
+        bool OITPass = false;
         // Texture LOD bias of the lit and pre-pass draws (SceneRenderer sets it each frame: log2(render scale), 0 at full size)
         float MipBias = 0.0f;
         // Entities the editor hides (the Hierarchy's eye; filled each frame in Edit mode, empty in the game): sorted

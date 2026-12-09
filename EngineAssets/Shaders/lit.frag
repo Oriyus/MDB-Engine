@@ -14,6 +14,7 @@ flat in int   v_Unlit;
 layout(location = 0) out vec4 FragColor;
 layout(location = 1) out int  EntityID;
 layout(location = 2) out vec2 Velocity;    // motion vector (UV this frame - last frame); written only while enabled
+uniform int u_OIT;          // 1: the order-independent see-through pass (SceneRenderer): weighted sums, not a blended colour
 in vec4 v_CurClip;
 in vec4 v_PrevClip;
 
@@ -1148,5 +1149,18 @@ void main() {
     // Debug view: how many point lights this pixel's cluster holds, over a dim copy of the picture
     if (u_ClusterDebug == 1) color = color * 0.15 + ClusterHeat(lightsHere) * 0.6;
 
+#ifndef MDB_WEB
+    // Weighted blended order-independent transparency (McGuire & Bavoil 2013): target 0 sums the premultiplied colour and
+    // the coverage, both x a weight that favours what is near (eq. 7, view distance in metres); target 2 (the velocity
+    // slot, R16F there) multiplies 1 - coverage. oit_composite.frag divides and lays the result over the scene.
+    if (u_OIT == 1) {
+        float a = clamp(alpha, 0.0, 1.0);
+        float z = length(u_ViewPos - v_WorldPos);
+        float w = max(a, 1e-3) * clamp(10.0 / (1e-5 + pow(z / 5.0, 2.0) + pow(z / 200.0, 6.0)), 1e-2, 3e3);
+        FragColor = vec4(color * w, a * w);
+        Velocity = vec2(a, 0.0);
+        return;
+    }
+#endif
     FragColor = vec4(color, alpha);
 }

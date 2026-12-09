@@ -154,6 +154,10 @@ namespace Engine {
         VolumetricClouds::Frame CloudFrame;
         std::chrono::steady_clock::time_point WindClock = std::chrono::steady_clock::now();   // advances Scene::WindTime
         uint32_t DepthCopy = 0, DepthCopyW = 0, DepthCopyH = 0;   // the scene depth, for decals to sample
+        // Order-independent transparency (PostSettings::OIT): weighted sums (RGBA32F), what shows through (R16F), their
+        // framebuffer (+ the HDR's entity IDs and depth), the composite (oit_composite.frag)
+        uint32_t OitAccum = 0, OitReveal = 0, OitFB = 0, OitW = 0, OitH = 0;
+        std::unique_ptr<Shader> OitComposite;
         uint32_t GlassDepth = 0, GlassDepthW = 0, GlassDepthH = 0, GlassFB = 0, GlassFBTex = 0;   // decals on glass: the see-through surfaces' depth
         std::vector<Decal> GlassDecals;
         uint32_t SelDepth = 0, SelDepthW = 0, SelDepthH = 0;      // the depth of the solid scene, for the selection outline
@@ -298,6 +302,9 @@ namespace Engine {
             if (DepthCopy) glDeleteTextures(1, &DepthCopy);
             if (GlassDepth) glDeleteTextures(1, &GlassDepth);
             if (GlassFB) glDeleteFramebuffers(1, &GlassFB);
+            if (OitFB) glDeleteFramebuffers(1, &OitFB);
+            if (OitAccum) glDeleteTextures(1, &OitAccum);
+            if (OitReveal) glDeleteTextures(1, &OitReveal);
             if (SceneColor) glDeleteTextures(1, &SceneColor);
             if (SelDepth) glDeleteTextures(1, &SelDepth);
             if (ContactDepth) glDeleteTextures(1, &ContactDepth);
@@ -678,6 +685,7 @@ namespace Engine {
         I.Foliage = std::make_unique<FoliageRenderer>();
         I.VolFogMarch = rarely(I.ShaderPath("tonemap.vert"), I.ShaderPath("volfog.frag"));
         I.VolFogComposite = rarely(I.ShaderPath("tonemap.vert"), I.ShaderPath("volfog_composite.frag"));
+        I.OitComposite = rarely(I.ShaderPath("tonemap.vert"), I.ShaderPath("oit_composite.frag"));
         I.FogPass = std::make_unique<VolumetricFog>();
         I.Clouds = std::make_unique<VolumetricClouds>(I.EngineDir + "Shaders/");
         I.CamFx = std::make_unique<CameraEffects>(I.EngineDir + "Shaders/");
@@ -1236,7 +1244,70 @@ namespace Engine {
                     RenderStats::SceneColorCopies++;
                 }
 #endif
-                scene.Render(view, I.Draws->AreaLights ? *I.LitArea : *I.Lit, *I.Draws, shadows, env, Scene::RenderPass::Transparent);
+#ifndef __EMSCRIPTEN__
+                const bool oit = (scene.OITOverride >= 0 ? scene.OITOverride == 1 : Post.OIT) && !I.Draws->Transparent.empty() && !wireframe;
+#else
+                const bool oit = false;                              // (the web build sorts: lit.frag has no OIT output there)
+#endif
+                if (oit) {
+                    // Weighted blended OIT: sums into the OIT targets in any order (depth tested against the scene, not
+                    // written; entity IDs still written, so clicks pick glass), then one pass lays them over the picture
+                    const uint32_t w = I.HDR->GetWidth(), h = I.HDR->GetHeight();
+                    if (!I.OitFB || I.OitW != w || I.OitH != h) {
+                        if (I.OitAccum) glDeleteTextures(1, &I.OitAccum);
+                        if (I.OitReveal) glDeleteTextures(1, &I.OitReveal);
+                        glCreateTextures(GL_TEXTURE_2D, 1, &I.OitAccum);
+                        glTextureStorage2D(I.OitAccum, 1, GL_RGBA32F, (GLsizei)w, (GLsizei)h);
+                        glCreateTextures(GL_TEXTURE_2D, 1, &I.OitReveal);
+                        glTextureStorage2D(I.OitReveal, 1, GL_R16F, (GLsizei)w, (GLsizei)h);
+                        for (uint32_t t2 : { I.OitAccum, I.OitReveal }) {
+                            glTextureParameteri(t2, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+                            glTextureParameteri(t2, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+                        }
+                        if (!I.OitFB) glCreateFramebuffers(1, &I.OitFB);
+                        glNamedFramebufferTexture(I.OitFB, GL_COLOR_ATTACHMENT0, I.OitAccum, 0);
+                        glNamedFramebufferTexture(I.OitFB, GL_COLOR_ATTACHMENT2, I.OitReveal, 0);
+                        I.OitW = w; I.OitH = h;
+                    }
+                    // the HDR target's entity IDs and depth (they can be remade on a resize: attached every time)
+                    glNamedFramebufferTexture(I.OitFB, GL_COLOR_ATTACHMENT1, I.HDR->GetEntityIDAttachment(), 0);
+                    glNamedFramebufferTexture(I.OitFB, GL_DEPTH_STENCIL_ATTACHMENT, I.HDR->GetDepthAttachment(), 0);
+                    const GLenum bufs[3] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1, GL_COLOR_ATTACHMENT2 };
+                    glNamedFramebufferDrawBuffers(I.OitFB, 3, bufs);
+                    glBindFramebuffer(GL_FRAMEBUFFER, I.OitFB);
+                    glViewport(0, 0, (GLsizei)w, (GLsizei)h);
+                    const float zero[4] = { 0.0f, 0.0f, 0.0f, 0.0f }, one[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+                    glClearNamedFramebufferfv(I.OitFB, GL_COLOR, 0, zero);
+                    glClearNamedFramebufferfv(I.OitFB, GL_COLOR, 2, one);
+                    glEnable(GL_BLEND);
+                    glBlendFunci(0, GL_ONE, GL_ONE);                           // sums
+                    glBlendFunci(2, GL_ZERO, GL_ONE_MINUS_SRC_COLOR);          // product of 1 - coverage
+                    scene.OITPass = true;
+                    scene.Render(view, I.Draws->AreaLights ? *I.LitArea : *I.Lit, *I.Draws, shadows, env, Scene::RenderPass::Transparent);
+                    scene.OITPass = false;
+                    glBlendFunci(2, GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+                    RenderStats::OITLayers += (uint32_t)I.Draws->Transparent.size();
+                    // lay them over the scene: colour only, no depth test
+                    I.HDR->Bind();
+                    I.OitComposite->Bind();
+                    I.OitComposite->SetInt("u_Accum", 0);
+                    I.OitComposite->SetInt("u_Reveal", 1);
+                    glBindTextureUnit(0, I.OitAccum);
+                    glBindTextureUnit(1, I.OitReveal);
+                    glDisable(GL_DEPTH_TEST);
+                    glDepthMask(GL_FALSE);
+                    glBlendFunci(0, GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+                    glColorMaski(1, GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+                    if (!I.FogVAO) glCreateVertexArrays(1, &I.FogVAO);
+                    glBindVertexArray(I.FogVAO);
+                    glDrawArrays(GL_TRIANGLES, 0, 3);
+                    glBindVertexArray(0);
+                    glColorMaski(1, GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+                    glDisable(GL_BLEND);
+                    glDepthMask(GL_TRUE);
+                    glEnable(GL_DEPTH_TEST);
+                }
+                else scene.Render(view, I.Draws->AreaLights ? *I.LitArea : *I.Lit, *I.Draws, shadows, env, Scene::RenderPass::Transparent);
                 scene.SeeThroughDepth = 0;
                 scene.SeeThroughColor = 0;
             }

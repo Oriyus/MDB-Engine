@@ -3073,6 +3073,7 @@ namespace Engine {
     void Scene::Render(const Camera& camera, Shader& shader, const DrawList& list, const ShadowContext* ctx,
         const Environment* env, RenderPass pass) {
         SetLightingUniforms(camera, shader, list, ctx, env);
+        if (shader.HasUniform("u_OIT")) shader.SetInt("u_OIT", (pass == RenderPass::Transparent && OITPass) ? 1 : 0);
         DrawListBatches(shader, list, pass);
     }
 
@@ -3461,6 +3462,12 @@ namespace Engine {
         // See-through parts: farthest first, blended over what is already drawn. They test depth
         // but don't write it, so they never hide each other or what's behind them.
         if (list.Transparent.empty()) return;
+        if (OITPass) {                                       // order-independent: blending and targets are the caller's
+            glDepthMask(GL_FALSE);
+            drawBatches(list.Transparent);
+            glDepthMask(GL_TRUE);
+            return;
+        }
         glEnable(GL_BLEND);
         glBlendFunci(0, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);   // premultiplied (the entity-ID target is integer: never blended)
         glDepthMask(GL_FALSE);

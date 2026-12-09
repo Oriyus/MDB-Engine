@@ -22,6 +22,10 @@ namespace Engine {
         // Temporal anti-aliasing: each frame is drawn shifted by a sub-pixel amount and blended with earlier ones,
         // so edges, thin leaves and noisy effects stay steady in motion (SceneRenderer, taa.frag). Replaces FXAA.
         bool TAA = true;
+        // Order-independent transparency (weighted blended, McGuire & Bavoil 2013): see-through surfaces are summed in any
+        // order, weighted by coverage and distance, then laid over the scene in one pass, so intersecting and interleaved
+        // glass has no sorting errors (SceneRenderer, oit_composite.frag). Desktop; the web build keeps sorting.
+        bool OIT = false;
 
         // Colour grading (tonemap.frag). The neutral values below change nothing.
         float Contrast = 1.0f;                // around mid grey, before the tone map: > 1 = deeper shadows, brighter lights

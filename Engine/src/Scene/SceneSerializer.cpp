@@ -27,7 +27,7 @@ namespace Engine {
                 { "environment", { { "map", s.EnvironmentMap },{ "showSky", s.ShowSky },{ "blur", s.SkyBlur },
                                    { "rotation", s.SkyRotation },{ "intensity", ambient } } },
                 { "post", { { "exposure", p.Exposure },{ "toneMap", p.ToneMap },{ "gamma", p.Gamma },
-                            { "fxaa", p.FXAA },{ "taa", p.TAA },{ "contrast", p.Contrast },{ "saturation", p.Saturation },
+                            { "fxaa", p.FXAA },{ "taa", p.TAA },{ "oit", p.OIT },{ "contrast", p.Contrast },{ "saturation", p.Saturation },
                             { "temperature", p.Temperature },{ "tint", p.Tint },{ "shadowTint", p.ShadowTint },
                             { "highlightTint", p.HighlightTint },{ "vignette", p.Vignette },{ "grain", p.Grain } } },
                 { "ao", { { "enabled", p.AOEnabled },{ "strength", p.AOStrength },{ "radius", s.AORadius },
@@ -74,6 +74,7 @@ namespace Engine {
                 p.Gamma = e->value("gamma", p.Gamma);
                 p.FXAA = e->value("fxaa", p.FXAA);
                 p.TAA = e->value("taa", p.TAA);
+                p.OIT = e->value("oit", p.OIT);
                 p.Contrast = e->value("contrast", p.Contrast);
                 p.Saturation = e->value("saturation", p.Saturation);
                 p.Temperature = e->value("temperature", p.Temperature);

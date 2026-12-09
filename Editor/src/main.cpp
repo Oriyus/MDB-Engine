@@ -4366,6 +4366,10 @@ private:
             ImGui::Checkbox("FXAA (anti-aliasing)", &m_Renderer->Post.FXAA);
             ImGui::EndDisabled();
             if (m_Renderer->Post.TAA) ImGui::SetItemTooltip("Used when TAA is off");
+            ImGui::Checkbox("Order-independent transparency", &m_Renderer->Post.OIT);
+            ImGui::SetItemTooltip("See-through surfaces are blended in any order, weighted by how much they cover and how near\n"
+                "they are: intersecting or interleaved glass shows no sorting errors (the front layer is a little less\n"
+                "distinct than with sorting). Off: sorted far to near per object. Desktop only.");
 
             ImGui::SeparatorText("Color grading");
             auto& grade = m_Renderer->Post;

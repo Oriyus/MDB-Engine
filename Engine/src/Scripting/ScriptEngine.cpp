@@ -2424,7 +2424,7 @@ namespace Engine {
                 "occlusion_tested", c.OcclusionTested, "occlusion_culled", c.OcclusionCulled,
                 "occlusion_phase0", c.OcclusionPhase0, "occlusion_phase1", c.OcclusionPhase1,
                 "shadow_casters_tested", c.ShadowCastersTested, "shadow_casters_culled", c.ShadowCastersCulled,
-                "screen_reflections", c.ScreenReflections != 0, "depth_of_field", c.DepthOfField != 0, "motion_blur", c.MotionBlur != 0,
+                "screen_reflections", c.ScreenReflections != 0, "depth_of_field", c.DepthOfField != 0, "motion_blur", c.MotionBlur != 0, "oit_layers", c.OITLayers,
                 "gpu_scene_parts", c.GpuSceneParts, "gpu_scene_drawn", c.GpuSceneDrawn, "gpu_scene_casters", c.GpuSceneCasters);
             t["render_scale"] = RenderStats::RenderScale;          // the latest Rendered frame (kept)
             t["render_width"] = RenderStats::RenderWidth;
@@ -5706,6 +5706,18 @@ namespace Engine {
             const double mean = s / std::max(n, 1);
             return sol::make_object(*Lua, Lua->create_table_with("mean", mean, "spread", std::sqrt(std::max(s2 / std::max(n, 1) - mean * mean, 0.0)),
                 "width", w, "height", h));
+        });
+        // order_independent(on | nil): order-independent transparency over the app's setting (PostSettings::OIT; nil = the
+        // app's again; cleared when the scripts stop); returns the override (nil = none). The web build always sorts.
+        scene.set_function("order_independent", [this](sol::variadic_args va) -> sol::optional<bool> {
+            if (va.size() > 0) {
+                const sol::object on = va[0];
+                if (on.get_type() == sol::type::lua_nil) ActiveScene->OITOverride = -1;
+                else if (on.get_type() == sol::type::boolean) ActiveScene->OITOverride = on.as<bool>() ? 1 : 0;
+                else throw std::runtime_error("scene.order_independent: takes true, false or nil");
+            }
+            if (ActiveScene->OITOverride < 0) return sol::nullopt;
+            return ActiveScene->OITOverride == 1;
         });
         // taa(on | nil): TAA over the app's setting (nil = the app's again; cleared when the scripts stop)
         scene.set_function("taa", [this](sol::variadic_args va) -> sol::optional<bool> {
@@ -9380,6 +9392,7 @@ namespace Engine {
         m.MouseLockWanted = false;       // Stop always gives the cursor back
         Rumble::Stop();                  // and stills the pad
         if (!(m.Host && m.Host->ChangingLevel())) scene.ResolutionOverride = {};   // scripts' render scale (kept through level changes)
+        if (!(m.Host && m.Host->ChangingLevel())) scene.OITOverride = -1;          // scripts' order-independent transparency
         m.ApplyMouseLock();
         m.DragPayload = sol::object();   // before the Lua state goes
         scene.Decals.clear();
