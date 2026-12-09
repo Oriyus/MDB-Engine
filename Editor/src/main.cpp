@@ -7,6 +7,7 @@
 #include "Core/Log.h"
 #include "Core/CrashHandler.h"
 #include "Runtime/Subtitles.h"
+#include "Runtime/Online.h"
 #include "Core/SplashScreen.h"
 #include "Core/EntryPoint.h"
 #include "Renderer/Shader.h"
@@ -135,6 +136,27 @@ public:
         if (const char* lang = std::getenv("MDB_LANGUAGE"); lang && !Localization::Get().SetLanguage(lang))
             LOG_WARN("MDB_LANGUAGE: no string table for '{}'", lang);
         m_TerrainEditor.OnEditMaterial = [this](const std::string& path) { m_MaterialEditor.Open(path); m_ShowMaterialEditor = true; };
+        {   // online services (Runtime/Online): the local backend, achievements kept in %APPDATA%/MDB Engine/Online/<project>;
+            // Steam only with MDB_STEAM=1 (and the Game's other hooks: MDB_STEAM_APPID, MDB_STEAM_DLL, MDB_ONLINE_DIR, MDB_LOCAL_CLOUD)
+            const Engine::Project& p = Projects::Current();
+            Online::Options o;
+            o.Steam = EnvVar("MDB_STEAM") == "1";
+            o.AppId = p.Online.AppId ? p.Online.AppId : 480;
+            if (const std::string v = EnvVar("MDB_STEAM_APPID"); !v.empty()) o.AppId = (uint32_t)std::strtoul(v.c_str(), nullptr, 10);
+            o.Dll = p.Root + (p.Online.SteamDll.empty() ? std::string("Steam/steam_api64.dll") : p.Online.SteamDll);
+            o.SetAppIdEnv = true;
+            std::string title;
+            for (char ch : p.Title) if (std::string("<>:\"/\\|?*").find(ch) == std::string::npos) title += ch;
+            const std::string app = EnvVar("APPDATA");
+            if (!app.empty()) o.LocalDir = (std::filesystem::path(app) / "MDB Engine" / "Online" / std::filesystem::u8path(title.empty() ? "Project" : title)).generic_string();
+            if (const std::string v = EnvVar("MDB_SAVE_DIR"); !v.empty()) o.LocalDir = v + "/Online";   // tests: kept with their saves
+            if (const std::string v = EnvVar("MDB_ONLINE_DIR"); !v.empty()) o.LocalDir = v;
+            o.LocalCloud = EnvVar("MDB_LOCAL_CLOUD") == "1";
+            o.AssetDir = p.AssetDir();
+            o.Toasts = p.Online.Toasts;
+            Online::Init(o);
+            Online::SetCloudSaves(p.Online.CloudSaves);
+        }
         {   // crash and hang reports: %APPDATA%/MDB Engine/Crashes (Core/CrashHandler); one the last run left is shown
             const std::string app = EnvVar("APPDATA");
             if (!app.empty()) CrashHandler::SetReportDir((std::filesystem::path(app) / "MDB Engine" / "Crashes").generic_string());
@@ -7434,6 +7456,7 @@ private:
         {
             DrawScriptUI(ImGui::GetWindowDrawList(), m_GameFonts, m_Session->Scripts().UIItems(), origin, size, &m_UITextures);
             Engine::DrawSubtitles(ImGui::GetWindowDrawList(), m_GameFonts, m_Session->Scripts().SubtitleLines(), m_Session->Scripts().Accessibility(), origin, size);
+            Engine::DrawAchievementToasts(ImGui::GetWindowDrawList(), m_GameFonts, Engine::Online::Toasts(), origin, size, &m_UITextures);
         }
         {
             float x, y, h;                    // the IME's candidates by a script text field's caret (window pixels)

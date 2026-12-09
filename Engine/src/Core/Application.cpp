@@ -4,6 +4,7 @@
 #include "Core/CrashHandler.h"
 #include "Core/Input.h"
 #include "Core/Rumble.h"
+#include "Runtime/Online.h"
 #include "Core/SplashScreen.h"
 #include "Renderer/RenderStats.h"
 #include "Renderer/Texture.h"
@@ -74,6 +75,7 @@ namespace Engine {
         if (m_Finished) return;
         m_Finished = true;
         OnShutdown();
+        Online::Shutdown();            // pending stats stored, Steam shut down
     }
 
     bool Application::ModalFrame(const std::function<void()>& ui) {
@@ -115,6 +117,7 @@ namespace Engine {
 
         Input::PollGamepads();         // one gamepad snapshot per frame for the app and its scripts
         Rumble::Update(dt);            // effects count down, the active pad's motors follow
+        Online::Update(dt);            // Steam callbacks (the overlay), stats sent, achievement toasts age
         Input::BeginTextFrame();       // this frame's typing (text fields)
         { PROFILE_SCOPE("Update"); OnUpdate(dt); }
 

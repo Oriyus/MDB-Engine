@@ -1567,6 +1567,64 @@ crash.hang_seconds(5)   -- the watchdog's limit (until Stop in the editor)</code
 <div class="note">How it works: <code>Core/CrashHandler</code> is installed first thing in <code>main</code>. It sets the unhandled-exception filter and the C runtime's abort, terminate, pure-call and invalid-parameter handlers, and starts a reporter thread. A crashing thread only hands its context over and waits: a thread whose stack has overflowed can do little more. The reporter writes the dump (<code>MiniDumpWriteDump</code>) and walks the stack (<code>StackWalk64</code> + symbols from the PDBs); repeated frames of a deep recursion fold into one line. Not on the web or other platforms yet, and nothing is uploaded anywhere: the reports stay on the player's machine.</div>
 </section>
 
+<section class="doc" data-group="Engine" id="engine-online">
+<h2>Steam, achievements and cloud saves</h2>
+<p>A game can have <b>achievements</b> and <b>stats</b>, keep its <b>save slots in the cloud</b>, open the <b>Steam overlay</b>, show <b>rich presence</b> to friends and check <b>DLC</b>. The same calls work two ways:</p>
+<ul>
+<li><b>Steam</b>, when the game asks for it and Steam starts: the engine loads <code>steam_api64.dll</code> while running, so it builds without the Steamworks SDK and a game without the DLL just runs without Steam. Achievements and stats are the ones you made in Steamworks (their API names are the ids), saves go to Steam Cloud, and Steam shows its own pop-ups.</li>
+<li><b>Local</b>, everywhere else (the editor, the web, a game without Steam, or Steam not running): unlocked achievements and stats are kept in <code>%APPDATA%/&lt;game title&gt;/Online/online.json</code>, and the game shows a small toast in the top right corner for each unlock.</li>
+</ul>
+<p><b>Setting it up.</b> In <code>project.json</code>:</p>
+<pre><code>"online": { "steam": true, "appId": 480, "steamDll": "Steam/steam_api64.dll",
+            "restartViaSteam": false, "appIdFile": false, "cloudSaves": true, "pauseOnOverlay": true, "toasts": true }</code></pre>
+<table>
+<tr><th>Key</th><th>What it does</th></tr>
+<tr><td><code>steam</code></td><td>Try Steam when the game starts (off by default).</td></tr>
+<tr><td><code>appId</code></td><td>Your Steam app id (480 is Valve's test app, Spacewar).</td></tr>
+<tr><td><code>steamDll</code></td><td>Where the project keeps <code>steam_api64.dll</code> (copy it from the SDK's <code>redistributable_bin/win64</code>; default <code>Steam/steam_api64.dll</code> in the project folder). Build Game puts it next to the game's exe.</td></tr>
+<tr><td><code>restartViaSteam</code></td><td>A built game started outside Steam asks Steam to start it again, and closes.</td></tr>
+<tr><td><code>appIdFile</code></td><td>Build Game writes <code>steam_appid.txt</code>, so the built game runs under Steam from its folder while you test. Leave it out of the build you upload. (Runs from the editor's build tree set the app id by themselves.)</td></tr>
+<tr><td><code>cloudSaves</code></td><td>Save slots (and their pictures) are copied to the cloud when there is one, deleted there with the slot, and synced when the game starts: a newer save from another computer comes down, a newer local one goes up.</td></tr>
+<tr><td><code>pauseOnOverlay</code></td><td>The game pauses when the player opens the Steam overlay (Shift+Tab).</td></tr>
+<tr><td><code>toasts</code></td><td>Local unlocks show a toast.</td></tr>
+</table>
+<p><b>Achievements file</b> (optional): <code>Assets/Data/achievements.json</code> names your achievements and stats for the local backend, the toasts and the editor, and links achievements to stats:</p>
+<pre><code>{ "achievements": [ { "id": "FIRST_COIN", "name": "{@ach.first_coin}", "description": "{@ach.first_coin.desc}",
+                      "icon": "Textures/coin_icon.png", "stat": "coins_collected", "target": 1 },
+                    { "id": "COIN_RUSH_FAST", "name": "In a hurry", "hidden": true } ],
+  "stats": [ { "id": "coins_collected", "type": "int", "default": 0, "min": 0 },
+             { "id": "best_time", "type": "float" } ] }</code></pre>
+<p>An achievement with a <code>stat</code> and a <code>target</code> unlocks by itself when the stat reaches it. With the file present, the local backend refuses ids it doesn't list (a typo shows as a warning). Int stats round; stats stay between <code>min</code> and <code>max</code>. Build Game always ships the file.</p>
+<pre><code class="lua">achievements.unlock("COIN_RUSH_WIN")            -- true; the first time also an achievement_unlocked event
+achievements.unlocked("COIN_RUSH_WIN")
+achievements.add_stat("coins_collected", 1)      -- the new value (FIRST_COIN unlocks at 1)
+achievements.set_stat("best_time", 41.5)
+achievements.stat("best_time")                   -- 41.5, nil if unknown
+achievements.progress("COIN_HOARDER", 30, 50)    -- Steam's "30 / 50" pop-up (a toast locally)
+for _, a in ipairs(achievements.list()) do       -- id, name, description, icon, hidden, unlocked, time, progress
+    log(a.name, a.unlocked)
+end
+achievements.store()                             -- send now (otherwise within a second)
+
+cloud.write("profile.txt", text)                 -- any file of the game's own (when cloud.available())
+cloud.read("profile.txt")
+cloud.sync_saves()                               -- { downloaded, uploaded } (also done when the game starts)
+
+platform.backend()                               -- "steam" or "local"
+platform.user().name                             -- the Steam name (the Windows user name locally)
+platform.overlay("achievements")                 -- open the Steam overlay on a page
+platform.open_store()                            -- this game's store page in the overlay
+platform.set_presence("status", "Exploring the caves")
+platform.dlc(1234)                               -- owned and installed
+platform.language_code()                         -- Steam's language for the game, as "de", "ja", ...
+
+function on_event(self, name, data)              -- achievement_unlocked { id, name }, overlay_changed { active }
+end</code></pre>
+<p>The game follows Steam's language when the player hasn't picked one in the menu. Coin Rush (File &gt; Example Levels) has four achievements: a first coin, fifty coins in all, a win, and a hidden fast win.</p>
+<p>Test hooks: <code>MDB_STEAM=1</code> (or <code>0</code>) turns Steam on or off, also in the editor; <code>MDB_STEAM_APPID</code>, <code>MDB_STEAM_DLL=&lt;path&gt;</code>, <code>MDB_ONLINE_DIR</code> (the local backend's folder), <code>MDB_LOCAL_CLOUD=1</code> (a cloud folder for the local backend). <code>MDB_STEAM_DLL=fake</code> loads a stand-in DLL built with the engine (<code>build/bin/&lt;config&gt;/FakeSteam</code>), which keeps everything in memory, for testing the Steam side without Steam.</p>
+<div class="note">How it works: <code>Runtime/Online</code> finds the SDK's plain C functions in the DLL by name (<code>SteamAPI_InitFlat</code>, <code>SteamAPI_SteamUserStats_v013</code> and so on, newest version first) and reads Steam's callbacks itself each frame (manual dispatch), so nothing from the SDK is compiled in. It has been tested against the stand-in DLL, not a live Steam client. Not there yet: leaderboards, Steam Input, the Workshop, lobbies and Steam networking, achievement icons from Steam.</div>
+</section>
+
 <section class="doc" data-group="Engine" id="engine-testing">
 <h2>Testing &amp; test hooks</h2>
 <p><b>Run them all</b> with <code>powershell -ExecutionPolicy Bypass -File Tools/run_tests.ps1</code> (build the editor first). It runs every <code>Examples/Assets/Scripts/*_test.lua</code> in the editor, one after another (about 2.5 minutes in Debug), and prints each test's result with the lines that failed; the exit code is 0 only if everything passed. <code>-Filter "ui_*"</code> runs some, <code>-Config Release</code> uses the Release editor, <code>-Timeout 150</code> sets the seconds per test. Logs go to <code>build/test-logs</code>. A new test needs no setup there: the runner reads the run line from the script's header (<code>MDB_SCENE=... MDB_AUTOPLAY=1 MDB_TEST_SCRIPT=Scripts/x.lua</code>, <code>MDB_SAVE_DIR=&lt;folder&gt;</code> for a fresh folder), and the script must finish by logging <code>x_test: N passed, M failed</code> or <code>x_test: done</code>.</p>
@@ -1598,6 +1656,8 @@ crash.hang_seconds(5)   -- the watchdog's limit (until Stop in the editor)</code
 <tr><td><code>net_wss_test.lua</code></td><td>Secure WebSockets: a host with a self-signed certificate takes <code>wss://</code> and <code>ws://</code> on one port, both sides see the wss peer as secure and the ws one not, a big message both ways, 60 reliable messages each way in order, wss -&gt; ws relaying, a verifying peer refuses the self-signed certificate with a reason, leaving at once, a missing .pfx, tls without WebSockets, wss:// to a host without a certificate (18; on the web: joins a desktop Game.exe hosting <code>wss://127.0.0.1:27119</code> with a self-signed certificate and <code>Scripts/Test/net_echo_host.lua</code>, Edge taking the certificate with <code>MDB_WEB_INSECURE=1</code>, and the host sees it came over TLS, 7; without a host or the flag 3)</td></tr>
 <tr><td><code>net_level_test.lua</code></td><td>Levels for everyone: a joiner told the level, the host's level change sent to clients, test peers kept through it, a test peer hosting, a client's own change ignored, following the host's <code>$level</code> to its entry with <code>net.follow_carry</code>, a spawn sent after it made in the new level (12; on the web: can't host, 1)</td></tr>
 <tr><td><code>net_predict_test.lua</code></td><td>Prediction: <code>net.settings</code>, a plain and a predicted ball at 4 m/s (0.46 vs 0.06 m off), the overshoot when it stops and the way back, a 10 m jump snapped, a 1 m one eased, predict 0 (15; on the web: can't host, 1)</td></tr>
+<tr><td><code>online_test.lua</code></td><td>Online services on the local backend: the achievements file, unlocking once (event and toast), stats unlocking linked achievements, clamping and rounding, progress, the cloud folder, save slots copied to the cloud and synced back, the simulated overlay, rich presence, DLC (42; <code>MDB_SCENE=demo.json MDB_LOCAL_CLOUD=1 MDB_SAVE_DIR=&lt;folder&gt;</code>)</td></tr>
+<tr><td><code>online_steam_test.lua</code></td><td>The Steam backend through the stand-in DLL: started, the player, achievements and stats through Steam (Steam's own listed after the file's), Remote Storage files and save slots, the overlay opening and closing, language and DLC (26; <code>MDB_SCENE=demo.json MDB_STEAM=1 MDB_STEAM_DLL=fake MDB_SAVE_DIR=&lt;folder&gt;</code>)</td></tr>
 <tr><td><code>replay_rewind_test.lua</code></td><td>Watching replays: pausing (for a time; nothing runs meanwhile), the free camera (starts at the game camera, flies and turns while paused, gives the view back), the history kept while watching, rewinding back through it and playing on from there (fast to that moment, the recorded state again, the end as recorded, no desync), errors (18, web too; <code>MDB_SCENE=demo.json</code>, <code>MDB_SAVE_DIR</code>)</td></tr>
 <tr><td><code>replay_test.lua</code></td><td>Replays: recording restarts the level, playing it back reaches exactly the recorded state (player, random ball drops, math.random) while the real input differs, no desync, faster playback, seeking, a script changing the game is found as a desync, list, delete, errors (23, web too; <code>MDB_SCENE=demo.json</code>, <code>MDB_SAVE_DIR</code>)</td></tr>
 <tr><td><code>render_scale_test.lua</code></td><td>Render scale: full size by default, half size drawn at half the window's size, temporal upscaling keeping 3-pixel bars as sharp and as bright as full size (better than the spatial upscale without TAA), the overrides and their end, dynamic resolution going down to its minimum for an impossible budget and back up slowly for an easy one, errors (13, web too; <code>MDB_SCENE=demo.json</code>)</td></tr>

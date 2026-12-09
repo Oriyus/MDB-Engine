@@ -5,6 +5,7 @@
 #include "Runtime/Localization.h"
 #include "Runtime/TextShaping.h"
 #include "Runtime/Subtitles.h"
+#include "Runtime/Online.h"
 #include "Core/Project.h"
 #include <glad/glad.h>
 #include <cmath>
@@ -544,6 +545,65 @@ namespace Engine {
                 if (l.Side == 1 || l.Side == 2) dl->AddTriangleFilled(ImVec2(rx + a, cy), ImVec2(rx - a * 0.7f, cy - a), ImVec2(rx - a * 0.7f, cy + a), ac);
             }
             bottom = y0 - gap;
+        }
+    }
+
+    void DrawAchievementToasts(ImDrawList* dl, const UIFonts& fonts, const std::vector<Online::Toast>& toasts,
+        const ImVec2& origin, const ImVec2& size, UITextureCache* textures) {
+        if (toasts.empty() || size.x <= 0.0f || size.y <= 0.0f) return;
+        ImFont* font = fonts.Regular ? fonts.Regular : ImGui::GetFont();
+        ImFont* bold = fonts.Bold ? fonts.Bold : font;
+        const float s = size.y / 720.0f;
+        const float w = 330.0f * s, pad = 10.0f * s, icon = 52.0f * s, gap = 8.0f * s;
+        const float small = 14.0f * s, big = 19.0f * s, text = 15.0f * s;
+        Localization& loc = Localization::Get();
+        float y = origin.y + 16.0f * s;
+        for (const Online::Toast& t : toasts) {
+            const float in = std::clamp(t.Age / 0.25f, 0.0f, 1.0f), out = std::clamp((t.Duration - t.Age) / 0.4f, 0.0f, 1.0f);
+            const float a = std::min(in, out);
+            if (a <= 0.0f) continue;
+            const float ease = 1.0f - (1.0f - in) * (1.0f - in);
+            const float x = origin.x + size.x - (w + 16.0f * s) * ease;
+            const float textW = w - pad * 3.0f - icon;
+            // the heading in the player's language when the string tables have it
+            const std::string key = t.Title == "Achievement progress" ? "online.progress" : "online.unlocked";
+            const std::string head = loc.Text(key, t.Title);
+            const float detailH = t.Detail.empty() ? 0.0f : font->CalcTextSizeA(text, FLT_MAX, textW, t.Detail.c_str()).y;
+            const float h = std::max(icon + pad * 2.0f, pad * 2.0f + small + big + 4.0f * s + detailH);
+            auto col = [&](float r, float g, float b, float al) { return ImGui::ColorConvertFloat4ToU32(ImVec4(r, g, b, al * a)); };
+            dl->AddRectFilled(ImVec2(x, y), ImVec2(x + w, y + h), col(0.07f, 0.08f, 0.1f, 0.92f), 6.0f * s);
+            dl->AddRect(ImVec2(x, y), ImVec2(x + w, y + h), col(0.95f, 0.75f, 0.3f, 0.7f), 6.0f * s, 0, 1.5f * s);
+            const ImVec2 ip(x + pad, y + pad);
+            const Texture2D* tex = (!t.Icon.empty() && textures) ? textures->Get(t.Icon) : nullptr;
+            if (tex) dl->AddImage((ImTextureID)(intptr_t)tex->GetID(), ip, ImVec2(ip.x + icon, ip.y + icon), ImVec2(0, 0), ImVec2(1, 1), col(1, 1, 1, 1));
+            else {   // a gold disc with a star
+                const ImVec2 c(ip.x + icon * 0.5f, ip.y + icon * 0.5f);
+                dl->AddCircleFilled(c, icon * 0.46f, col(0.85f, 0.62f, 0.18f, 1.0f), 32);
+                dl->AddCircle(c, icon * 0.46f, col(1.0f, 0.86f, 0.45f, 1.0f), 32, 2.0f * s);
+                ImVec2 pts[10];
+                for (int i = 0; i < 10; i++) {
+                    const float ang = -1.5707963f + i * 0.6283185f, r = (i % 2 ? 0.12f : 0.28f) * icon;
+                    pts[i] = ImVec2(c.x + std::cos(ang) * r, c.y + std::sin(ang) * r);
+                }
+                const ImU32 sc = col(1.0f, 0.95f, 0.75f, 1.0f);
+                ImVec2 inner[5];
+                for (int i = 0; i < 5; i++) {
+                    inner[i] = pts[i * 2 + 1];
+                    dl->AddTriangleFilled(pts[(i * 2 + 9) % 10], pts[i * 2], pts[i * 2 + 1], sc);   // each point of the star
+                }
+                dl->AddConvexPolyFilled(inner, 5, sc);
+            }
+            float tx = ip.x + icon + pad, ty = y + pad;
+            dl->AddText(font, small, ImVec2(tx, ty), col(0.95f, 0.78f, 0.4f, 1.0f), head.c_str());
+            ty += small + 2.0f * s;
+            const std::string name = Localization::NeedsExpand(t.Text) ? loc.Expand(t.Text) : t.Text;
+            dl->AddText(bold, big, ImVec2(tx, ty), col(1, 1, 1, 1), name.c_str(), nullptr, textW);
+            ty += big + 2.0f * s;
+            if (!t.Detail.empty()) {
+                const std::string d = Localization::NeedsExpand(t.Detail) ? loc.Expand(t.Detail) : t.Detail;
+                dl->AddText(font, text, ImVec2(tx, ty), col(0.8f, 0.82f, 0.86f, 1.0f), d.c_str(), nullptr, textW);
+            }
+            y += h + gap;
         }
     }
 

@@ -859,6 +859,7 @@ UsedAssets FindUsedAssets(const std::string& projectDir, const std::string& asse
     add("Data/quests.json", "always read (the quests)");
     add("Data/input.json", "always read (input actions)");
     add("Data/subtitles.json", "always read (subtitles and sound captions)");
+    add("Data/achievements.json", "always read (achievements and stats: Runtime/Online)");
     addFolder("Scripts/Lib", "always read (script libraries)");
     addFolder("Localization", "always read (string tables)");
     for (const std::string& rel : all)

@@ -229,6 +229,21 @@ void GameBuilder::Run(Engine::Project project, std::string engineDir, std::strin
 
     fs::copy_file(builtExe, out / fs::u8path(name + ".exe"), ec);
     if (ec) { fail("can't copy Game.exe: " + ec.message()); return; }
+    {   // Steam (project.json "online", Runtime/Online): steam_api64.dll next to the exe, steam_appid.txt only if asked
+        const Engine::OnlineOptions& on = project.Online;
+        const fs::path dll = fs::u8path(project.Root) / fs::u8path(on.SteamDll.empty() ? std::string("Steam/steam_api64.dll") : on.SteamDll);
+        if (fs::exists(dll, ec)) {
+            fs::copy_file(dll, out / "steam_api64.dll", fs::copy_options::overwrite_existing, ec);
+            if (ec) { fail("can't copy steam_api64.dll: " + ec.message()); return; }
+            Add("Copied steam_api64.dll");
+        }
+        else if (on.Steam) Add("Warning: the game uses Steam but there is no " + Engine::Project::PathString(dll) +
+                               " (copy it from the Steamworks SDK, redistributable_bin/win64): it will run without Steam");
+        if (on.AppIdFile && on.AppId) {
+            std::ofstream(out / "steam_appid.txt") << on.AppId;
+            Add("Wrote steam_appid.txt (for testing outside Steam: leave it out of the build you upload)");
+        }
+    }
 
     size_t files = 0;
     uintmax_t bytes = 0;

@@ -13,6 +13,7 @@ function on_trigger_enter(self, other)
     shared.coins = shared.coins - 1
     shared.score = (shared.score or 0) + 1
     log("Coin! score", shared.score, "- left", shared.coins)
+    if replay.state().mode ~= "playing" then achievements.add_stat("coins_collected", 1) end   -- FIRST_COIN, COIN_HOARDER (Data/achievements.json)
     audio.play_at("Sounds/coin.wav", self.position)
     scene.spawn_particles(self.position, { preset = "Sparks", count = 30 })   -- a golden burst
     if shared.coins == 0 then

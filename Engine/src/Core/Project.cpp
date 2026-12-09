@@ -64,6 +64,18 @@ namespace Engine {
                 ls.MinTime = std::max(l.value("minTime", ls.MinTime), 0.0f);
                 ls.Fade = std::max(l.value("fade", ls.Fade), 0.0f);
             }
+            if (j.contains("online") && j["online"].is_object()) {
+                const auto& o = j["online"];
+                OnlineOptions& op = p.Online;
+                op.Steam = o.value("steam", op.Steam);
+                op.AppId = o.value("appId", op.AppId);
+                op.SteamDll = o.value("steamDll", op.SteamDll);
+                op.RestartViaSteam = o.value("restartViaSteam", op.RestartViaSteam);
+                op.AppIdFile = o.value("appIdFile", op.AppIdFile);
+                op.CloudSaves = o.value("cloudSaves", op.CloudSaves);
+                op.PauseOnOverlay = o.value("pauseOnOverlay", op.PauseOnOverlay);
+                op.Toasts = o.value("toasts", op.Toasts);
+            }
         }
         catch (const std::exception& ex) {
             if (error) *error = p.File() + " is malformed: " + ex.what();
@@ -106,6 +118,19 @@ namespace Engine {
             if (Loading.MinTime != d.MinTime) l["minTime"] = Loading.MinTime;
             if (Loading.Fade != d.Fade) l["fade"] = Loading.Fade;
             if (!l.empty()) j["loadingScreen"] = l;
+        }
+        {
+            const OnlineOptions d;
+            nlohmann::ordered_json o = nlohmann::ordered_json::object();
+            if (Online.Steam != d.Steam) o["steam"] = Online.Steam;
+            if (Online.AppId != d.AppId) o["appId"] = Online.AppId;
+            if (!Online.SteamDll.empty()) o["steamDll"] = Online.SteamDll;
+            if (Online.RestartViaSteam != d.RestartViaSteam) o["restartViaSteam"] = Online.RestartViaSteam;
+            if (Online.AppIdFile != d.AppIdFile) o["appIdFile"] = Online.AppIdFile;
+            if (Online.CloudSaves != d.CloudSaves) o["cloudSaves"] = Online.CloudSaves;
+            if (Online.PauseOnOverlay != d.PauseOnOverlay) o["pauseOnOverlay"] = Online.PauseOnOverlay;
+            if (Online.Toasts != d.Toasts) o["toasts"] = Online.Toasts;
+            if (!o.empty()) j["online"] = o;
         }
         std::ofstream out(fs::u8path(File()));
         if (!out) { if (error) *error = "can't write " + File(); return false; }

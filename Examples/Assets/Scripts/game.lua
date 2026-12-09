@@ -74,6 +74,14 @@ function on_update(self, dt)
     message_time = message_time - dt
     if shared.state ~= last_state then
         if shared.state == "won" then audio.play("Sounds/win.wav") end
+        if shared.state == "won" and replay.state().mode ~= "playing" then   -- achievements (Runtime/Online: Steam or local)
+            achievements.unlock("COIN_RUSH_WIN")
+            if (shared.time_left or 0) > 60 then achievements.unlock("COIN_RUSH_FAST") end
+            local best = achievements.stat("best_time") or 0
+            local took = time_limit - (shared.time_left or 0)
+            if best == 0 or took < best then achievements.set_stat("best_time", took) end
+        end
+        platform.set_presence("status", shared.state == "playing" and "Rushing for coins" or "Coin Rush: " .. shared.state)
         if shared.state == "lost" then audio.play("Sounds/lose.wav") end
         last_state = shared.state
     end

@@ -10,6 +10,8 @@
 
 namespace Engine {
 
+    namespace Online { struct Toast; }
+
     class Texture2D;
 
     // The two game fonts: Bold for titles, buttons and HUD text (ui.text), Regular for body text
@@ -94,6 +96,12 @@ namespace Engine {
     // colours, arrows for 3D sounds to the side or behind). Faded in and out over a fifth of a second.
     void DrawSubtitles(ImDrawList* drawList, const UIFonts& fonts, const std::vector<struct SubtitleLine>& lines,
         const struct AccessibilitySettings& settings, const ImVec2& origin, const ImVec2& size);
+
+    // Achievement toasts (Runtime/Online, the local backend: Steam draws its own) in the top right corner of the
+    // rectangle, oldest at the top: the icon (else a gold disc), the heading ({@online.unlocked} / {@online.progress} when the
+    // string tables have them), the name and the description; sliding in and fading out.
+    void DrawAchievementToasts(ImDrawList* drawList, const UIFonts& fonts, const std::vector<Online::Toast>& toasts,
+        const ImVec2& origin, const ImVec2& size, UITextureCache* textures);
 
     // Hit test for a button laid out like ui.button (x, y, w, h in 0..1 of the rectangle)
     bool UIButtonHovered(const ScriptUIItem& button, const ImVec2& origin, const ImVec2& size, const ImVec2& mouse);

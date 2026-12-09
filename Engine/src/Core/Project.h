@@ -39,6 +39,19 @@ namespace Engine {
         float Delay = 0.25f, MinTime = 0.0f, Fade = 0.3f;
     };
 
+    // "online": Steam and the other online services (Runtime/Online), written only when not default:
+    //   { "steam": false (try Steam in the Game), "appId": 0, "steamDll": "" (steam_api64.dll to ship: a path from the
+    //     project folder; Build Game copies it next to the exe; "" = Steam/steam_api64.dll in the project if there is one),
+    //     "restartViaSteam": false, "appIdFile": false (Build Game writes steam_appid.txt: development builds only),
+    //     "cloudSaves": true (save slots go to the cloud when there is one), "pauseOnOverlay": true, "toasts": true }
+    struct OnlineOptions {
+        bool Steam = false;
+        uint32_t AppId = 0;
+        std::string SteamDll;
+        bool RestartViaSteam = false, AppIdFile = false;
+        bool CloudSaves = true, PauseOnOverlay = true, Toasts = true;
+    };
+
     struct Project {
         std::string Root;                      // absolute, '/' separators, ending in '/'
         std::string Title = "MDB Game";
@@ -53,6 +66,7 @@ namespace Engine {
         std::string FontRtl;                            // Arabic / Hebrew (fonts.rtl; "" = Windows' own, none on the web)
         std::string Language;                  // the default language of the string tables ("" = "en"; Runtime/Localization)
         LoadingScreen Loading;
+        OnlineOptions Online;
 
         std::string AssetDir() const { return Root + "Assets/"; }
         std::string File() const { return Root + "project.json"; }

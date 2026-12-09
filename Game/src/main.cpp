@@ -43,6 +43,7 @@
 #include "Runtime/UILayout.h"
 #include "Runtime/Localization.h"
 #include "Runtime/Subtitles.h"
+#include "Runtime/Online.h"
 #include "Core/SettingsFile.h"
 #include "Audio/AudioEngine.h"
 
@@ -79,6 +80,10 @@ namespace {
         bool FullscreenArg = false, VSyncArg = false;   // --fullscreen / --windowed / --no-vsync win over saved settings
         std::string FontRegular, FontBold, FontCjk, FontRtl;   // the project's UI fonts (full paths; empty: the engine's)
         Engine::LoadingScreen Loading;        // project.json "loadingScreen"
+        Engine::OnlineOptions Online;         // project.json "online" (Steam, cloud saves)
+        std::string ProjectRoot;              // the project folder (online.steamDll is relative to it)
+        std::string OnlineDir;                // the local online backend: %APPDATA%/<title>/Online
+        bool Packaged = false;                // project.json is next to the exe (a built game)
     };
 
     GameConfig LoadConfig() {
@@ -97,6 +102,7 @@ namespace {
         std::string projectDir;
         for (size_t i = 1; i + 1 < args.size(); i++) if (args[i] == "--project") projectDir = args[i + 1];
         if (projectDir.empty()) projectDir = Engine::Project::IsProject(Engine::Project::PathString(exeDir)) ? Engine::Project::PathString(exeDir) : std::string(EXAMPLES_DIR);
+        c.Packaged = projectDir == Engine::Project::PathString(exeDir);
         Engine::Project project;
         std::string error;
         if (!Engine::Project::Load(projectDir, project, &error)) {
@@ -113,6 +119,8 @@ namespace {
         c.Window.Fullscreen = project.Fullscreen;
         c.Window.VSync = project.VSync;
         c.Loading = project.Loading;
+        c.Online = project.Online;
+        c.ProjectRoot = project.Root;
         if (!project.FontRegular.empty()) c.FontRegular = c.AssetDir + project.FontRegular;   // project.json "fonts"
         if (!project.FontBold.empty()) c.FontBold = c.AssetDir + project.FontBold;
         if (!project.FontCjk.empty()) c.FontCjk = c.AssetDir + project.FontCjk;
@@ -147,10 +155,12 @@ namespace {
         std::free(appData);
 #endif
         c.CrashDir = (root / "Crashes").generic_string();
+        c.OnlineDir = (root / "Online").generic_string();
         if (c.SaveDir.empty()) {
             c.SaveDir = (root / "Saves").generic_string();
             if (c.SettingsFile.empty()) c.SettingsFile = (root / "settings.json").generic_string();
         }
+        else c.OnlineDir = (fs::path(c.SaveDir) / "Online").generic_string();   // --save-dir: kept apart with the saves
         if (c.SettingsFile.empty()) c.SettingsFile = (fs::path(c.SaveDir) / "settings.json").generic_string();   // --save-dir given
 
         // The player's video settings, read before the window opens so it opens as they left it. The project's
@@ -208,6 +218,31 @@ public:
         LoadAccessibility(m_Cfg.SettingsFile, m_SavedAccess);
         m_Session->Scripts().SetAccessibility(m_SavedAccess, false);
         m_Video = m_SavedVideo = m_Cfg.Video;   // ... and video (the window already opened with it)
+        // ... the online services (project.json "online", Runtime/Online): Steam when the game asks for it and it starts,
+        // else the local backend. Before the language, which follows Steam's when the player hasn't chosen one.
+        // Test hooks: MDB_STEAM=1|0, MDB_STEAM_APPID, MDB_STEAM_DLL (fake = the test stand-in), MDB_ONLINE_DIR, MDB_LOCAL_CLOUD=1.
+        {
+            Online::Options o;
+            o.Steam = m_Cfg.Online.Steam;
+            if (const char* v = std::getenv("MDB_STEAM")) o.Steam = std::string(v) == "1";
+            o.AppId = m_Cfg.Online.AppId;
+            if (const char* v = std::getenv("MDB_STEAM_APPID")) o.AppId = (uint32_t)std::strtoul(v, nullptr, 10);
+            if (!m_Cfg.Online.SteamDll.empty()) o.Dll = (fs::u8path(m_Cfg.ProjectRoot) / fs::u8path(m_Cfg.Online.SteamDll)).generic_string();
+            else o.Dll = m_Cfg.ProjectRoot + "Steam/steam_api64.dll";
+            o.RestartViaSteam = m_Cfg.Online.RestartViaSteam && m_Cfg.Packaged;
+            o.SetAppIdEnv = !m_Cfg.Packaged;    // a development run has no steam_appid.txt next to Game.exe
+            o.LocalDir = m_Cfg.OnlineDir;
+            if (const char* v = std::getenv("MDB_ONLINE_DIR"); v && *v) o.LocalDir = v;
+            o.LocalCloud = [] { const char* v = std::getenv("MDB_LOCAL_CLOUD"); return v && std::string(v) == "1"; }();
+            o.AssetDir = m_Cfg.AssetDir;
+            o.Toasts = m_Cfg.Online.Toasts;
+            if (Online::Init(o) == Online::InitResult::Restart) {
+                m_Error = "Starting through Steam...";
+                Close();
+                return;
+            }
+            Online::SetCloudSaves(m_Cfg.Online.CloudSaves);
+        }
         // ... and the language (before any script starts): the player's choice, else the system's if the game has it,
         // else the project's default (Runtime/Localization). MDB_LANGUAGE=<code> overrides (tests, screen captures).
         {
@@ -217,6 +252,7 @@ public:
             if (ReadSettingsSection(m_Cfg.SettingsFile, "language", j) && j.is_string()) m_SavedLanguage = j.get<std::string>();
             std::string lang = m_SavedLanguage;
             if (const char* e = std::getenv("MDB_LANGUAGE")) lang = e;
+            if ((lang.empty() || !loc.Has(lang)) && !Online::LanguageCode().empty()) lang = loc.Match(Online::LanguageCode());   // Steam's
             if (lang.empty() || !loc.Has(lang)) lang = loc.Match(Localization::SystemLocale());
             if (!lang.empty()) loc.SetLanguage(lang);
             m_ChosenLanguage = m_SavedLanguage;
@@ -357,6 +393,15 @@ public:
         if (m_MenuPage != MenuPage::Main || binding) r = q = false;
         if (m_Paused && q) Close();
         if (!m_Running) return;
+        {   // the Steam overlay opening pauses the game (project.json online.pauseOnOverlay); the menu stays when it closes
+            const bool overlay = Online::OverlayActive();
+            if (overlay && !m_OverlayWas && m_Cfg.Online.PauseOnOverlay && !m_Paused) {
+                m_Paused = true;
+                m_MenuPage = MenuPage::Main;
+                LOG_INFO("The Steam overlay opened: the game is paused");
+            }
+            m_OverlayWas = overlay;
+        }
         if (m_Paused && r) { m_RestartPending = true; m_Paused = false; }
         if (!m_Paused) UpdateReplayKeys(pad);
         if (m_RestartPending) { m_RestartPending = false; m_Session->RequestRestart(); }
@@ -454,6 +499,7 @@ public:
             DrawMenu(dl, size);
         }
         else { m_MenuPage = MenuPage::Main; m_MenuOpen = false; }
+        DrawAchievementToasts(dl, m_Fonts, Online::Toasts(), ImVec2(0, 0), size, &m_UITextures);   // local backend (Steam draws its own)
         if (m_ProfilerOverlay) DrawProfilerOverlay(ImGui::GetForegroundDrawList(), size, std::max(1.0f, size.y / 1080.0f));
     }
 
@@ -993,6 +1039,7 @@ private:
     bool m_MenuOpen = false;                 // drawn last frame (reopening starts the focus afresh)
     bool m_PadLast = false;                  // the gamepad was used last (the menu shows its focus at once)
     bool m_Running = false, m_Paused = false, m_RestartPending = false;
+    bool m_OverlayWas = false;           // the Steam overlay was open last frame
     bool m_ProfilerOverlay = false, m_F3Down = false;
     bool m_RpSpace = false, m_RpBack = false, m_RpC = false, m_RpPadA = false, m_RpPadY = false, m_RpRewinding = false;
     bool m_EscDown = false, m_F11Down = false, m_EnterDown = false, m_RDown = false, m_QDown = false;

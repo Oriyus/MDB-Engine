@@ -44,6 +44,7 @@
 #include "Core/Log.h"
 #include "Core/CrashHandler.h"
 #include "Runtime/Subtitles.h"
+#include "Runtime/Online.h"
 
 #define SOL_ALL_SAFETIES_ON 1
 #define SOL_PRINT_ERRORS 0          // errors are reported through the engine log instead
@@ -2492,6 +2493,114 @@ namespace Engine {
                 }
                 return CrashHandler::HangSeconds();
             });
+        }
+        // Online services (Runtime/Online: Steam or the local backend): achievements and stats, cloud files, the overlay,
+        // the player, rich presence, DLC. Events achievement_unlocked { id, name }, achievement_progress, overlay_changed.
+        {
+            sol::table ach = lua.create_named_table("achievements");
+            auto entry = [this](const Online::Achievement& a) {
+                sol::table t = Lua->create_table_with("id", a.Def.Id, "name", a.Def.Name, "description", a.Def.Description,
+                                                      "hidden", a.Def.Hidden, "unlocked", a.Unlocked, "time", a.Time);
+                if (!a.Def.Icon.empty()) t["icon"] = a.Def.Icon;
+                if (!a.Def.Stat.empty()) { t["stat"] = a.Def.Stat; t["target"] = a.Def.Target; }
+                if (a.Progress >= 0.0) t["progress"] = a.Progress;
+                return t;
+            };
+            ach.set_function("unlock", [](const std::string& id) { return Online::Unlock(id); });
+            ach.set_function("unlocked", [](const std::string& id) { return Online::IsUnlocked(id); });
+            ach.set_function("clear", [](const std::string& id) { return Online::Clear(id); });
+            ach.set_function("progress", [](const std::string& id, int current, int max) {
+                return Online::IndicateProgress(id, (uint32_t)std::max(current, 0), (uint32_t)std::max(max, 0));
+            });
+            ach.set_function("list", [this, entry]() {
+                sol::table out = Lua->create_table();
+                int i = 1;
+                for (const Online::Achievement& a : Online::Achievements()) out[i++] = entry(a);
+                return out;
+            });
+            ach.set_function("get", [this, entry](const std::string& id) -> sol::object {
+                for (const Online::Achievement& a : Online::Achievements()) if (a.Def.Id == id) return sol::make_object(*Lua, entry(a));
+                return sol::make_object(*Lua, sol::lua_nil);
+            });
+            ach.set_function("stat", [](const std::string& id) -> sol::optional<double> {
+                double v = 0.0;
+                if (!Online::GetStat(id, v)) return sol::nullopt;
+                return v;
+            });
+            ach.set_function("set_stat", [](const std::string& id, double v) { return Online::SetStat(id, v); });
+            ach.set_function("add_stat", [](const std::string& id, double d) -> sol::optional<double> {   // the new value, nil if unknown
+                double v = 0.0;
+                if (!Online::GetStat(id, v) && !Online::StatDefs().empty()) return sol::nullopt;
+                if (!Online::SetStat(id, v + d) || !Online::GetStat(id, v)) return sol::nullopt;
+                return v;
+            });
+            ach.set_function("stats", [this]() {
+                sol::table out = Lua->create_table();
+                int i = 1;
+                for (const Online::StatDef& s : Online::StatDefs()) {
+                    double v = s.Default;
+                    Online::GetStat(s.Id, v);
+                    out[i++] = Lua->create_table_with("id", s.Id, "type", s.Float ? "float" : "int", "default", s.Default,
+                                                      "min", s.Min, "max", s.Max, "value", v);
+                }
+                return out;
+            });
+            ach.set_function("store", []() { return Online::StoreStats(); });
+            ach.set_function("reset", [](sol::optional<bool> all) { return Online::ResetAll(all.value_or(true)); });
+            ach.set_function("toasts", [this]() {       // what the app draws now (local backend)
+                sol::table out = Lua->create_table();
+                int i = 1;
+                for (const Online::Toast& t : Online::Toasts())
+                    out[i++] = Lua->create_table_with("title", t.Title, "text", t.Text, "detail", t.Detail, "icon", t.Icon, "age", t.Age);
+                return out;
+            });
+
+            sol::table cloud = lua.create_named_table("cloud");
+            cloud.set_function("available", []() { return Online::CloudAvailable(); });
+            cloud.set_function("write", [](const std::string& name, const std::string& text) { return Online::CloudWrite(name, text); });
+            cloud.set_function("read", [](const std::string& name) -> sol::optional<std::string> {
+                std::string s;
+                if (!Online::CloudRead(name, s)) return sol::nullopt;
+                return s;
+            });
+            cloud.set_function("delete", [](const std::string& name) { return Online::CloudDelete(name); });
+            cloud.set_function("exists", [](const std::string& name) { return Online::CloudExists(name); });
+            cloud.set_function("files", [this]() {
+                sol::table out = Lua->create_table();
+                int i = 1;
+                for (const Online::CloudFile& f : Online::CloudFiles())
+                    out[i++] = Lua->create_table_with("name", f.Name, "size", f.Size, "time", f.Time);
+                return out;
+            });
+            cloud.set_function("sync_saves", [this]() -> sol::object {
+                if (!Host) return sol::make_object(*Lua, sol::lua_nil);
+                return FromJson(Host->SyncCloudSaves());
+            });
+            cloud.set_function("saves", [](sol::optional<bool> on) { if (on) Online::SetCloudSaves(*on); return Online::CloudSaves(); });
+
+            sol::table plat = lua.create_named_table("platform");
+            plat.set_function("backend", []() { return std::string(Online::Backend()); });
+            plat.set_function("steam_error", []() { return Online::SteamError(); });
+            plat.set_function("app_id", []() { return (int64_t)Online::AppId(); });
+            plat.set_function("user", [this]() {
+                const uint64_t id = Online::UserId();
+                return Lua->create_table_with("name", Online::UserName(), "id", (int64_t)id, "id_text", std::to_string(id));
+            });
+            plat.set_function("overlay", [](sol::optional<std::string> dialog) { return Online::OpenOverlay(dialog.value_or("friends")); });
+            plat.set_function("overlay_enabled", []() { return Online::OverlayEnabled(); });
+            plat.set_function("overlay_active", []() { return Online::OverlayActive(); });
+            plat.set_function("open_url", [](const std::string& url) { return Online::OpenUrl(url); });
+            plat.set_function("open_store", [](sol::optional<int64_t> app) { return Online::OpenStore((uint32_t)app.value_or(0)); });
+            plat.set_function("set_presence", [](const std::string& key, sol::optional<std::string> value) {
+                return Online::SetRichPresence(key, value.value_or(""));
+            });
+            plat.set_function("clear_presence", []() { Online::ClearRichPresence(); });
+            plat.set_function("presence", [this]() { return FromJson(Online::RichPresence()); });
+            plat.set_function("dlc", [](int64_t app) { return Online::DlcInstalled((uint32_t)app); });
+            plat.set_function("language", []() { return Online::Language(); });
+            plat.set_function("language_code", []() { return Online::LanguageCode(); });
+            plat.set_function("simulate_overlay", [](bool on) { Online::SimulateOverlay(on); });
+            plat.set_function("simulate_dlc", [](int64_t app, sol::optional<bool> on) { Online::SimulateDlc((uint32_t)app, on.value_or(true)); });
         }
         // Subtitles and sound captions (Runtime/Subtitles): lines shown by scripts, and those the sounds' cues in
         // Data/subtitles.json queue; the app draws what the player's settings allow
@@ -9092,6 +9201,7 @@ namespace Engine {
                 if (me.Name != "music_started") d["bar"] = me.Bar;
                 EmitEvent(me.Name, d);
             }
+        for (Online::Event& e : Online::TakeEvents()) EmitEvent(e.Name, e.Data);   // achievements, the overlay
         m.DispatchEvents();         // events.emit from on_update (on_event may destroy things too)
         if (m.Fog) m.Fog->EndFrame(scene.Fog, dt);   // what was revealed this frame: explored, faded, drawn
         m.FlushDestroys(scene);

@@ -1,6 +1,7 @@
 #include "Runtime/GameSession.h"
 #include "Core/Profiler.h"
 #include "Runtime/LevelState.h"
+#include "Runtime/Online.h"
 #include "Runtime/AssetPrefetch.h"
 #include "Runtime/LevelStreaming.h"
 #include "Core/Project.h"
@@ -548,7 +549,22 @@ namespace Engine {
                          { "carried", json::array() }, { "restore", { { "game", json::object() } } }, { "loading", false } };
     }
 
-    void GameSession::SetSaveDirectory(const std::string& dir) { m_Campaign->SaveDir = dir; }
+    void GameSession::SetSaveDirectory(const std::string& dir) {
+        m_Campaign->SaveDir = dir;
+        SyncCloudSaves();          // saves made on another computer come down (newer ones of ours go up)
+    }
+
+    json GameSession::SyncCloudSaves() {
+        const std::string& dir = m_Campaign->SaveDir;
+        if (dir.empty() || !Online::CloudSaves() || !Online::CloudAvailable()) return nullptr;
+        const Online::SyncResult r = Online::SyncFolder(dir, "saves/", [](const std::string& n) {
+            const std::string ext = fs::path(n).extension().string();
+            return n != "settings.json" && (ext == ".json" || ext == ".png");   // slots and their pictures
+        });
+        if (r.Downloaded || r.Uploaded || !r.Errors.empty())
+            ENGINE_INFO("Cloud saves: {} down, {} up{}", r.Downloaded, r.Uploaded, r.Errors.empty() ? "" : " (" + r.Errors.front() + ")");
+        return { { "downloaded", r.Downloaded }, { "uploaded", r.Uploaded }, { "errors", r.Errors } };
+    }
     void GameSession::SetThumbnailSource(ThumbnailSource source) { m_Thumbnail = std::move(source); }
 
     namespace {
@@ -728,12 +744,23 @@ namespace Engine {
                 fs::remove(thumb, ec);                   // never keep an older save's picture
             fs::remove(c.OldThumbPath(slot), ec);        // (nor a BMP from before format 3)
         }
+        if (Online::CloudSaves() && Online::CloudAvailable()) {   // the cloud gets the same files (Steam Remote Storage)
+            bool ok = Online::CloudUpload(Utf8(path.u8string()), "saves/" + slot + ".json");
+            const fs::path thumb = c.ThumbPath(slot);
+            if (fs::exists(thumb, ec)) ok = Online::CloudUpload(Utf8(thumb.u8string()), "saves/" + slot + ".png") && ok;
+            else Online::CloudDelete("saves/" + slot + ".png");
+            if (!ok) ENGINE_WARN("Saved the game, but not to the cloud ({})", slot);
+        }
         ENGINE_INFO("Saved the game to {} ({})", path.string(), name);
         return true;
     }
 
     bool GameSession::DeleteSave(const std::string& slot) {
         if (!ValidSlot(slot) || m_Campaign->SaveDir.empty()) return false;
+        if (Online::CloudSaves() && Online::CloudAvailable()) {
+            Online::CloudDelete("saves/" + slot + ".json");
+            Online::CloudDelete("saves/" + slot + ".png");
+        }
         std::error_code ec;
         fs::remove(m_Campaign->ThumbPath(slot), ec);
         fs::remove(m_Campaign->OldThumbPath(slot), ec);

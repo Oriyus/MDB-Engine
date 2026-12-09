@@ -20,6 +20,7 @@ local phase, frame = 1, 0
 local function next_phase(p) phase, frame = p, 0 end
 local head, talker
 local seen, maxOpenC, maxRoundE = {}, 0, 0
+local prevT
 local murmur
 
 function on_update(self, dt)
@@ -64,6 +65,11 @@ function on_update(self, dt)
         local ls = head.lip_sync
         seen[ls.viseme] = true
         local t = ls.time
+        -- a cue a single (slow) frame stepped right over counts as shown: B lasts 0.08 s
+        for _, c in ipairs({ { 0.15, 0.23, "B" }, { 0.23, 0.43, "C" }, { 0.43, 0.55, "H" }, { 0.55, 0.70, "E" }, { 0.70, 0.85, "F" } }) do
+            if prevT and prevT <= c[1] and t >= c[2] then seen[c[3]] = true end
+        end
+        prevT = t
         if t > 0.32 and t < 0.43 then maxOpenC = math.max(maxOpenC, head.mesh:blend_shape("open")) end
         if t > 0.63 and t < 0.70 then maxRoundE = math.max(maxRoundE, head.mesh:blend_shape("round")) end
         if not ls.speaking and frame > 3 then

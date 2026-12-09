@@ -40,6 +40,7 @@ namespace Engine {
         virtual bool DeleteSave(const std::string& slot) = 0;
         virtual nlohmann::json ListSaves() const = 0;               // newest first
         virtual nlohmann::json ReadSave(const std::string& slot) const { (void)slot; return nullptr; }   // the file as written by the engine's format steps (null if none)
+        virtual nlohmann::json SyncCloudSaves() { return nullptr; }   // { downloaded, uploaded, errors }, null without a cloud
         virtual void RequestLevel(const std::string& scene, const std::string& entry, const std::vector<uint64_t>& carry) = 0;
         virtual std::string CurrentLevel() const = 0;
         virtual std::string LevelEntry() const = 0;

@@ -1662,6 +1662,132 @@ function crash.count() end
 ---@param s? number
 function crash.hang_seconds(s) end
 
+-- ---------------------------------------------------------------- achievements
+
+---@class mdb.achievements
+achievements = {}
+
+---@param id string
+function achievements.unlock(id) end
+
+---@param id string
+function achievements.unlocked(id) end
+
+---@param id string
+function achievements.clear(id) end
+
+---@param id string
+---@param current integer
+---@param max integer
+function achievements.progress(id, current, max) end
+
+function achievements.list() end
+
+---@param id string
+---@return any
+function achievements.get(id) end
+
+---@param id string
+---@return number
+function achievements.stat(id) end
+
+---@param id string
+---@param v number
+function achievements.set_stat(id, v) end
+
+--- the new value, nil if unknown
+---@param id string
+---@param d number
+---@return number
+function achievements.add_stat(id, d) end
+
+function achievements.stats() end
+
+function achievements.store() end
+
+---@param all? boolean
+function achievements.reset(all) end
+
+--- what the app draws now (local backend)
+function achievements.toasts() end
+
+-- ---------------------------------------------------------------- cloud
+
+---@class mdb.cloud
+cloud = {}
+
+function cloud.available() end
+
+---@param name string
+---@param text string
+function cloud.write(name, text) end
+
+---@param name string
+---@return string
+function cloud.read(name) end
+
+---@param name string
+function cloud.delete(name) end
+
+---@param name string
+function cloud.exists(name) end
+
+function cloud.files() end
+
+---@return any
+function cloud.sync_saves() end
+
+---@param on? boolean
+function cloud.saves(on) end
+
+-- ---------------------------------------------------------------- platform
+
+---@class mdb.platform
+platform = {}
+
+function platform.backend() end
+
+function platform.steam_error() end
+
+function platform.app_id() end
+
+function platform.user() end
+
+---@param dialog? string
+function platform.overlay(dialog) end
+
+function platform.overlay_enabled() end
+
+function platform.overlay_active() end
+
+---@param url string
+function platform.open_url(url) end
+
+---@param app? integer
+function platform.open_store(app) end
+
+---@param key string
+---@param value? string
+function platform.set_presence(key, value) end
+
+function platform.clear_presence() end
+
+function platform.presence() end
+
+---@param app integer
+function platform.dlc(app) end
+
+function platform.language() end
+
+function platform.language_code() end
+
+---@param on boolean
+function platform.simulate_overlay(on) end
+
+---@param app integer
+---@param on? boolean
+function platform.simulate_dlc(app, on) end
+
 -- ---------------------------------------------------------------- subtitles
 
 ---@class mdb.subtitles

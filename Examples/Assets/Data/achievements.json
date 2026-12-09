@@ -1,0 +1,14 @@
+{
+  "achievements": [
+    { "id": "FIRST_COIN", "name": "{@ach.first_coin}", "description": "{@ach.first_coin.desc}", "icon": "Textures/coin_icon.png",
+      "stat": "coins_collected", "target": 1 },
+    { "id": "COIN_HOARDER", "name": "{@ach.hoarder}", "description": "{@ach.hoarder.desc}", "icon": "Textures/coin_icon.png",
+      "stat": "coins_collected", "target": 50 },
+    { "id": "COIN_RUSH_WIN", "name": "{@ach.win}", "description": "{@ach.win.desc}" },
+    { "id": "COIN_RUSH_FAST", "name": "{@ach.fast}", "description": "{@ach.fast.desc}", "hidden": true }
+  ],
+  "stats": [
+    { "id": "coins_collected", "type": "int", "default": 0, "min": 0 },
+    { "id": "best_time", "type": "float", "default": 0, "min": 0 }
+  ]
+}

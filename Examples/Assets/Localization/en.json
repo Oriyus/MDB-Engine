@@ -58,6 +58,17 @@
 
     "test.greeting": "Hello, {name}! You have {count} coins.",
     "test.long": "Travellers spoke quietly of a strange light that rose at night from the bottom of the well at the edge of the old village.",
-    "test.only_default": "From the default table"
+    "test.only_default": "From the default table",
+
+    "online.unlocked": "Achievement unlocked",
+    "online.progress": "Achievement progress",
+    "ach.first_coin": "First coin",
+    "ach.first_coin.desc": "Pick up a coin in Coin Rush.",
+    "ach.hoarder": "Coin hoarder",
+    "ach.hoarder.desc": "Collect 50 coins in all.",
+    "ach.win": "Rush hour",
+    "ach.win.desc": "Win a round of Coin Rush.",
+    "ach.fast": "In a hurry",
+    "ach.fast.desc": "Win Coin Rush with more than a minute to spare."
   }
 }

@@ -115,6 +115,16 @@ add_subdirectory(Engine)
 add_subdirectory(Editor)
 add_subdirectory(Game)
 
+# A stand-in for steam_api64.dll (tests of Runtime/Online's Steam backend: MDB_STEAM_DLL=fake). Never shipped:
+# it goes to bin/<config>/FakeSteam, where nothing but that test hook looks.
+if(WIN32)
+    add_library(fake_steam_api SHARED Tools/FakeSteam/fake_steam_api.cpp)
+    set_target_properties(fake_steam_api PROPERTIES OUTPUT_NAME steam_api64 DEBUG_POSTFIX ""
+        RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin/$<CONFIG>/FakeSteam)
+    add_dependencies(MDBEditor fake_steam_api)
+    add_dependencies(Game fake_steam_api)
+endif()
+
 # Debug builds of the code that runs every frame inline what is declared inline (/Ob1 instead of /Ob0): glm,
 # EnTT, the standard library, small accessors. Still unoptimised (/Od) and debuggable, but maths-heavy loops no
 # longer pay a call for every vector operation. No ABI change (runtime and iterator checks stay). The later
