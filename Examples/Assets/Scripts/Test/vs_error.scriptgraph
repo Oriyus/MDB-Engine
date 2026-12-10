@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "comment": "Test graph for vscript_test.lua: its Lua node fails on create",
+  "nodes": [
+    { "id": 1, "type": "On Create", "pos": [0, 0] },
+    { "id": 2, "type": "Lua", "pos": [260, 0], "data": { "code": "error(\"broken on purpose\")" } }
+  ],
+  "links": [ { "from": [1, "Then"], "to": [2, "In"] } ]
+}

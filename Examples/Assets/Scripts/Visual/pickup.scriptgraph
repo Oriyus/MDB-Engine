@@ -1,0 +1,66 @@
+{
+  "version": 1,
+  "comment": "A pickup that spins and bobs; the Player touching it (it needs a trigger body) plays a sound, sends picked_up and removes it",
+  "variables": [
+    { "name": "spin", "type": "number", "default": 2 },
+    { "name": "bob", "type": "number", "default": 0.25 },
+    { "name": "base", "type": "vec3", "default": null, "saved": false }
+  ],
+  "nodes": [
+    { "id": 1, "type": "On Create", "pos": [0, 0] },
+    { "id": 2, "type": "Set Variable", "pos": [260, 0], "data": { "variable": "base" } },
+    { "id": 3, "type": "Get Field", "pos": [60, 110], "data": { "field": "position" } },
+
+    { "id": 10, "type": "On Update", "pos": [0, 260] },
+    { "id": 11, "type": "Set Field", "pos": [260, 260], "data": { "field": "rotation" } },
+    { "id": 12, "type": "Make Vector", "pos": [40, 380] },
+    { "id": 13, "type": "Multiply", "pos": [-180, 400] },
+    { "id": 14, "type": "Time", "pos": [-380, 380] },
+    { "id": 15, "type": "Get Variable", "pos": [-380, 460], "data": { "variable": "spin" } },
+    { "id": 16, "type": "Set Field", "pos": [560, 260], "data": { "field": "position" } },
+    { "id": 17, "type": "Add", "pos": [380, 420] },
+    { "id": 18, "type": "Get Variable", "pos": [160, 520], "data": { "variable": "base" } },
+    { "id": 19, "type": "Make Vector", "pos": [160, 600] },
+    { "id": 20, "type": "Multiply", "pos": [-60, 620] },
+    { "id": 21, "type": "Sin", "pos": [-260, 580] },
+    { "id": 22, "type": "Multiply", "pos": [-460, 580], "values": { "B": 3 } },
+    { "id": 23, "type": "Get Variable", "pos": [-260, 680], "data": { "variable": "bob" } },
+
+    { "id": 30, "type": "On Trigger Enter", "pos": [0, 820] },
+    { "id": 31, "type": "Branch", "pos": [260, 820] },
+    { "id": 32, "type": "Equal", "pos": [100, 960], "values": { "B": "Player" } },
+    { "id": 33, "type": "Get Field", "pos": [-120, 960], "data": { "field": "name" } },
+    { "id": 34, "type": "Call", "pos": [500, 820], "values": { "clip": "Sounds/coin.wav" }, "data": { "func": "audio.play", "args": [ "clip" ] } },
+    { "id": 35, "type": "Emit Event", "pos": [760, 820], "values": { "Name": "picked_up" } },
+    { "id": 36, "type": "Get Field", "pos": [560, 960], "data": { "field": "name" } },
+    { "id": 37, "type": "Destroy", "pos": [1020, 820] }
+  ],
+  "links": [
+    { "from": [1, "Then"], "to": [2, "In"] },
+    { "from": [3, "Value"], "to": [2, "Value"] },
+
+    { "from": [10, "Then"], "to": [11, "In"] },
+    { "from": [14, "Seconds"], "to": [13, "A"] },
+    { "from": [15, "Value"], "to": [13, "B"] },
+    { "from": [13, "Result"], "to": [12, "Y"] },
+    { "from": [12, "Vector"], "to": [11, "Value"] },
+    { "from": [11, "Then"], "to": [16, "In"] },
+    { "from": [14, "Seconds"], "to": [22, "A"] },
+    { "from": [22, "Result"], "to": [21, "A"] },
+    { "from": [21, "Result"], "to": [20, "A"] },
+    { "from": [23, "Value"], "to": [20, "B"] },
+    { "from": [20, "Result"], "to": [19, "Y"] },
+    { "from": [18, "Value"], "to": [17, "A"] },
+    { "from": [19, "Vector"], "to": [17, "B"] },
+    { "from": [17, "Result"], "to": [16, "Value"] },
+
+    { "from": [30, "Then"], "to": [31, "In"] },
+    { "from": [30, "Other"], "to": [33, "Target"] },
+    { "from": [33, "Value"], "to": [32, "A"] },
+    { "from": [32, "Result"], "to": [31, "Condition"] },
+    { "from": [31, "True"], "to": [34, "In"] },
+    { "from": [34, "Then"], "to": [35, "In"] },
+    { "from": [36, "Value"], "to": [35, "Data"] },
+    { "from": [35, "Then"], "to": [37, "In"] }
+  ]
+}

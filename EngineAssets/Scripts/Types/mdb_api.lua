@@ -3193,7 +3193,8 @@ video = {}
 function video.available() end
 
 --- video.get() -> { fullscreen, vsync, shadows, ambient_occlusion, bloom, volumetric_fog (bools),
---- antialiasing = "off"|"fxaa"|"taa", brightness (0.5..2, times the level's exposure) }
+--- antialiasing = "off"|"fxaa"|"taa", brightness (0.5..2, times the level's exposure),
+--- renderer = "opengl"|"vulkan" (used from the next start), active_renderer (read only: this run's) }
 ---@return any
 function video.get() end
 
@@ -3421,6 +3422,9 @@ function profiler.scopes() end
 function profiler.scope(name, parent) end
 
 function profiler.gpu() end
+
+--- GPU stage times exist here (false on the web and on drivers whose timestamps don't work, e.g. WSL's D3D12 layer)
+function profiler.gpu_supported() end
 
 function profiler.reset() end
 
@@ -3745,4 +3749,22 @@ behavior = {}
 function behavior.issues(v) end
 
 function behavior.kinds() end
+
+-- ---------------------------------------------------------------- vscript
+
+---@class mdb.vscript
+vscript = {}
+
+--- Compiles the graph as the engine does when a script starts (nothing runs)
+--- vscript.compile(path | graph table) -> { ok, code (the Lua), problems = { { node, message, warning } } }
+---@param src any
+function vscript.compile(src) end
+
+--- For tests: what the Console listed
+--- vscript.errors() -> the newest script errors (at most 8), as the Console shows them
+function vscript.errors() end
+
+--- Every node type the editor offers
+--- vscript.nodes() -> { { type, category, kind = "event" | "action" | "pure" | "flow", help } }  (the node library)
+function vscript.nodes() end
 

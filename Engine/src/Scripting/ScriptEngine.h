@@ -162,6 +162,11 @@ namespace Engine {
     //   data.load(path) -> table or nil, error   any JSON file under Assets, as a Lua table
     //   Scripts/Lib/*.lua run once (name order) in the shared globals when scripts start: shared code, like
     //   Lib/dialogue.lua (dialogue.open). Scripts can add to those tables (dialogue.helpers.give = ...).
+    // ---- Visual scripts (.scriptgraph node graphs, Scripting/VisualScript.h): an entity's Script may be one; it is
+    //   compiled to Lua when it starts and runs like a .lua script (same callbacks, environment, saves)
+    //   vscript.compile(path | graph table) -> { ok, code (the Lua), problems = { { node, message, warning } } }
+    //   vscript.nodes() -> { { type, category, kind = "event" | "action" | "pure" | "flow", help } }  (the node library)
+    //   vscript.errors() -> the newest script errors (at most 8), as the Console shows them
     //
     // ---- Entity (self, other, results of scene.find / spawn / clone)
     //   e.name, e.position, e.rotation (radians), e.scale     read/write, LOCAL (relative to the parent);

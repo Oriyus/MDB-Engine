@@ -80,6 +80,7 @@
 #include "SequenceEditor.h"
 #include "MaterialEditor.h"
 #include "ShaderGraphEditor.h"
+#include "VisualScriptEditor.h"
 #include "Renderer/ShaderGraph.h"
 #include "Renderer/MaterialAsset.h"
 #include "ModelPreview.h"
@@ -522,6 +523,23 @@ public:
             if (EnvVar("MDB_SAVE_SHADERGRAPH") == "1") m_ShaderGraph.Save();
             m_ShowShaderGraph = true;
         }
+        // The Visual Script Editor: saving a graph while playing reloads the scripts (as F5), so the change runs at once
+        m_VisualScript.OnSaved = [this](const std::string& file) {
+            if (m_PlayState != PlayState::Edit) { m_ReloadScripts = true; LOG_INFO("Saved {}: reloading scripts", file); }
+        };
+        if (auto vs = EnvVar("MDB_OPEN_VSCRIPT"); !vs.empty()) {   // test hook: "Scripts/x.scriptgraph"
+            m_VisualScript.Open(vs);
+            if (EnvVar("MDB_SAVE_VSCRIPT") == "1") m_VisualScript.Save();
+            m_ShowVisualScript = true;
+        }
+        if (EnvVar("MDB_VSCRIPT_EDITOR_TEST") == "1") {   // test hook (Scripts/vscript_test.lua): the editor's own checks
+            m_VisualScript.SelfTest([](const std::string& name, bool ok, const std::string& detail) {
+                LOG_INFO("vscript_test: {} {}{}", ok ? "PASS" : "FAIL", name, detail.empty() ? "" : "  (" + detail + ")");
+            });
+            std::error_code ec;
+            std::filesystem::remove_all(std::filesystem::u8path(Projects::Current().AssetDir() + "Scripts/_vs_editor_test"), ec);
+            m_VisualScript.Close();
+        }
         m_MaterialEditor.TextureId = [this](const std::string& p) -> uint32_t { auto t = m_Resources->LoadTexture(p); return t ? t->GetID() : 0; };
         m_MaterialEditor.OnEditGraph = [this](const std::string& g) { m_ShaderGraph.Open(g); m_ShowShaderGraph = true; ImGui::SetWindowFocus("###ShaderGraph"); };
         if (auto mf = EnvVar("MDB_OPEN_MATERIAL"); !mf.empty()) {   // test hook: "Materials/x.mat"
@@ -723,7 +741,7 @@ public:
         const bool dialogueKeys = (m_ShowDialogue && m_Dialogue.IsFocused()) || (m_ShowAnimGraph && m_AnimGraph.IsFocused()) || (m_ShowBehaviorTree && m_BehaviorTree.IsFocused()) ||
                                   (m_ShowDatabase && m_Database.IsFocused()) || (m_ShowQuests && m_Quests.IsFocused()) || (m_ShowUIEditor && m_UIEditor.IsFocused()) || (m_ShowSequencer && m_Sequencer.IsFocused()) ||
                                   (m_ShowMaterialEditor && m_MaterialEditor.IsFocused()) || (m_ShowShaderGraph && m_ShaderGraph.IsFocused()) ||
-                                  (m_ShowStrings && m_Strings.IsFocused());   // those editors have their own shortcuts
+                                  (m_ShowVisualScript && m_VisualScript.IsFocused()) || (m_ShowStrings && m_Strings.IsFocused());   // those editors have their own shortcuts
         // A closable game panel is up (inventory, a menu): Escape is its Back, not Stop
         const bool gameBack = m_PlayState == PlayState::Play && m_ViewingGame && m_Session->Scripts().WantsBack();
         if (!typing && kesc && !dialogueKeys && !gameBack) {
@@ -1087,9 +1105,15 @@ public:
                 ImGui::SetNextWindowDockID(vp->DockId, ImGuiCond_FirstUseEver);   // a tab beside the Viewport
             m_ShaderGraph.Draw(&m_ShowShaderGraph);
         }
+        if (m_ShowVisualScript) {
+            if (ImGuiWindow* vp = ImGui::FindWindowByName("Viewport"); vp && vp->DockId)
+                ImGui::SetNextWindowDockID(vp->DockId, ImGuiCond_FirstUseEver);   // a tab beside the Viewport
+            m_VisualScript.Draw(&m_ShowVisualScript);
+        }
         DrawMaterialQuitModal();
         DrawScriptQuitModal();
         DrawShaderGraphQuitModal();
+        DrawVisualScriptQuitModal();
         DrawDatabaseQuitModal();
         DrawQuestsQuitModal();
         DrawStringsQuitModal();
@@ -1169,6 +1193,7 @@ public:
         if (m_Sequencer.IsDirty() && !m_SeqDiscarded) { m_AskSeqQuit = true; m_ShowSequencer = true; return; }
         if (m_MaterialEditor.IsDirty() && !m_MaterialDiscarded) { m_AskMaterialQuit = true; m_ShowMaterialEditor = true; return; }
         if (m_ShaderGraph.IsDirty() && !m_GraphEditorDiscarded) { m_AskGraphEditorQuit = true; m_ShowShaderGraph = true; return; }
+        if (m_VisualScript.IsDirty() && !m_VisualScriptDiscarded) { m_AskVisualScriptQuit = true; m_ShowVisualScript = true; return; }
         if (m_AnimGraph.IsDirty() && !m_GraphDiscarded) { m_AskGraphQuit = true; m_ShowAnimGraph = true; return; }
         if (m_Dialogue.IsDirty() && !m_DialogueDiscarded) { m_AskDialogueQuit = true; m_ShowDialogue = true; return; }
         if (m_DebuggerWin.IsDirty() && !m_ScriptDiscarded) { m_AskScriptQuit = true; m_ShowDebugger = true; return; }
@@ -1259,6 +1284,7 @@ public:
         unsaved(m_AnimGraph.IsDirty(), "the AnimGraph Editor");
         unsaved(m_BehaviorTree.IsDirty(), "the Behavior Tree Editor");
         unsaved(m_ShaderGraph.IsDirty(), "the Shader Graph Editor");
+        unsaved(m_VisualScript.IsDirty(), "the Visual Script Editor");
         unsaved(m_MaterialEditor.IsDirty(), "the Material Editor");
         unsaved(m_UIEditor.IsDirty(), "the UI Editor");
         unsaved(m_Sequencer.IsDirty(), "the Sequencer");
@@ -1551,6 +1577,7 @@ public:
         if (m_Sequencer.IsDirty() && !m_SeqDiscarded && !m_QuitConfirmed) { m_AskSeqQuit = true; m_ShowSequencer = true; return false; }
         if (m_MaterialEditor.IsDirty() && !m_MaterialDiscarded && !m_QuitConfirmed) { m_AskMaterialQuit = true; m_ShowMaterialEditor = true; return false; }
         if (m_ShaderGraph.IsDirty() && !m_GraphEditorDiscarded && !m_QuitConfirmed) { m_AskGraphEditorQuit = true; m_ShowShaderGraph = true; return false; }
+        if (m_VisualScript.IsDirty() && !m_VisualScriptDiscarded && !m_QuitConfirmed) { m_AskVisualScriptQuit = true; m_ShowVisualScript = true; return false; }
         if (m_AnimGraph.IsDirty() && !m_GraphDiscarded && !m_QuitConfirmed) { m_AskGraphQuit = true; m_ShowAnimGraph = true; return false; }
         if (m_Dialogue.IsDirty() && !m_DialogueDiscarded && !m_QuitConfirmed) { m_AskDialogueQuit = true; m_ShowDialogue = true; return false; }
         if (m_DebuggerWin.IsDirty() && !m_ScriptDiscarded && !m_QuitConfirmed) { m_AskScriptQuit = true; m_ShowDebugger = true; return false; }
@@ -1587,6 +1614,29 @@ public:
     }
 
     // Quitting with unsaved changes in the Shader Graph Editor: asked first
+    void DrawVisualScriptQuitModal() {
+        if (m_AskVisualScriptQuit && !ImGui::IsPopupOpen("Unsaved visual script changes")) ImGui::OpenPopup("Unsaved visual script changes");
+        ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+        if (!ImGui::BeginPopupModal("Unsaved visual script changes", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
+        ImGui::Text("The visual script %s has unsaved changes.", m_VisualScript.Path().c_str());
+        ImGui::Spacing();
+        if (ImGui::Button("Save", ImVec2(110, 0)) && m_VisualScript.Save()) {
+            m_AskVisualScriptQuit = false;
+            ImGui::CloseCurrentPopup();
+            RequestQuit();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Discard", ImVec2(110, 0))) {
+            m_AskVisualScriptQuit = false;
+            m_VisualScriptDiscarded = true;
+            ImGui::CloseCurrentPopup();
+            RequestQuit();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel", ImVec2(110, 0))) { m_AskVisualScriptQuit = false; m_SwitchProject.clear(); ImGui::CloseCurrentPopup(); }
+        ImGui::EndPopup();
+    }
+
     void DrawShaderGraphQuitModal() {
         if (m_AskGraphEditorQuit && !ImGui::IsPopupOpen("Unsaved shader graph changes")) ImGui::OpenPopup("Unsaved shader graph changes");
         ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
@@ -3998,6 +4048,7 @@ private:
             ImGui::MenuItem("Sequencer", nullptr, &m_ShowSequencer);
             ImGui::MenuItem("Material Editor", nullptr, &m_ShowMaterialEditor);
             ImGui::MenuItem("Shader Graph", nullptr, &m_ShowShaderGraph);
+            ImGui::MenuItem("Visual Script", nullptr, &m_ShowVisualScript);
             ImGui::Separator();
             if (ImGui::MenuItem("Hide Panels", "F1", !m_ShowUI)) m_ShowUI = !m_ShowUI;
             if (ImGui::MenuItem("Full Screen", "F11", GetWindow().IsFullscreen())) m_ToggleFullscreen = true;
@@ -5587,6 +5638,7 @@ private:
             break;
         }
         case AssetBrowser::Kind::Script:
+        case AssetBrowser::Kind::VisualScript:
             if (e.Has<ScriptComponent>()) e.Get<ScriptComponent>().Path = path;
             else e.Add<ScriptComponent>().Path = path;
             LOG_INFO("{}: script {}", name, path);
@@ -5623,6 +5675,7 @@ private:
         const Open open[] = {
             { "Material Editor", m_MaterialEditor.Path(), m_MaterialEditor.IsDirty() },
             { "Shader Graph Editor", m_ShaderGraph.Path(), m_ShaderGraph.IsDirty() },
+            { "Visual Script Editor", m_VisualScript.Path(), m_VisualScript.IsDirty() },
             { "Dialogue Editor", m_Dialogue.Path(), m_Dialogue.IsDirty() },
             { "AnimGraph Editor", m_AnimGraph.Path(), m_AnimGraph.IsDirty() },
             { "Behavior Tree Editor", m_BehaviorTree.Path(), m_BehaviorTree.IsDirty() },
@@ -5673,6 +5726,7 @@ private:
         };
         reopen(m_MaterialEditor);
         reopen(m_ShaderGraph);
+        reopen(m_VisualScript);
         reopen(m_Dialogue);
         reopen(m_AnimGraph);
         reopen(m_BehaviorTree);
@@ -5760,6 +5814,15 @@ private:
             case AssetBrowser::Action::NewShaderGraph:
                 m_ShaderGraph.New(a.Path);
                 m_ShowShaderGraph = true;
+                break;
+            case AssetBrowser::Action::OpenVisualScript:
+                m_VisualScript.Open(a.Path);
+                m_ShowVisualScript = true;
+                ImGui::SetWindowFocus("###VisualScript");
+                break;
+            case AssetBrowser::Action::NewVisualScript:
+                m_VisualScript.New(a.Path);
+                m_ShowVisualScript = true;
                 break;
             case AssetBrowser::Action::OpenMaterial:
                 m_MaterialEditor.Open(a.Path);
@@ -9944,13 +10007,13 @@ private:
                 std::error_code ec;
                 const std::filesystem::path dir = std::filesystem::u8path(Projects::Current().AssetDir()) / "Scripts";
                 for (const auto& f : std::filesystem::directory_iterator(dir, ec))
-                    if (f.path().extension() == ".lua") files.push_back("Scripts/" + f.path().filename().string());
+                    if (f.path().extension() == ".lua" || f.path().extension() == ".scriptgraph") files.push_back("Scripts/" + f.path().filename().string());
                 std::sort(files.begin(), files.end());
                 for (const auto& f : files)
                     if (ImGui::Selectable(f.c_str(), f == sc.Path)) sc.Path = f;
                 ImGui::EndCombo();
             }
-            if (auto drop = AssetBrowser::AcceptDrop({ AssetBrowser::Kind::Script }); !drop.empty()) sc.Path = drop;   // dragged from Assets
+            if (auto drop = AssetBrowser::AcceptDrop({ AssetBrowser::Kind::Script, AssetBrowser::Kind::VisualScript }); !drop.empty()) sc.Path = drop;   // dragged from Assets
             char buf[256];
             std::snprintf(buf, sizeof(buf), "%s", sc.Path.c_str());
             if (ImGui::InputText("Path", buf, sizeof(buf))) sc.Path = buf;
@@ -9958,11 +10021,18 @@ private:
             if (!exists) ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.3f, 1.0f), "File not found in Assets/");
             ImGui::TextDisabled("Relative to Assets/. Loads on Play; F5 reloads while playing.");
             ImGui::BeginDisabled(!exists);
-            if (ImGui::Button("Edit##script")) {         // the Script Editor
-                m_DebuggerWin.OpenFile(sc.Path);
-                m_DebuggerWin.Editor().Focus();
-                m_ShowDebugger = true;
-                m_FocusDebugger = true;
+            if (ImGui::Button("Edit##script")) {         // the Script Editor, or the Visual Script Editor for a graph
+                if (std::filesystem::path(sc.Path).extension() == ".scriptgraph") {
+                    m_VisualScript.Open(sc.Path);
+                    m_ShowVisualScript = true;
+                    ImGui::SetWindowFocus("###VisualScript");
+                }
+                else {
+                    m_DebuggerWin.OpenFile(sc.Path);
+                    m_DebuggerWin.Editor().Focus();
+                    m_ShowDebugger = true;
+                    m_FocusDebugger = true;
+                }
             }
             ImGui::EndDisabled();
             ImGui::SameLine();
@@ -10394,6 +10464,9 @@ private:
     UIEditor m_UIEditor{ Projects::Current().AssetDir() };   // the UI Editor (layouts in Assets/UI for ui.show)
     MaterialEditor m_MaterialEditor{ Projects::EngineDir(), Projects::Current().AssetDir() };   // .mat files
     ShaderGraphEditor m_ShaderGraph{ Projects::EngineDir(), Projects::Current().AssetDir() };    // .shadergraph files
+    VisualScriptEditor m_VisualScript{ Projects::Current().AssetDir(), Projects::EngineDir() };  // .scriptgraph files
+    bool  m_ShowVisualScript = false;
+    bool  m_AskVisualScriptQuit = false, m_VisualScriptDiscarded = false;
     bool  m_ShowUIEditor = false;
     bool  m_ShowSequencer = false;
     float m_SeqPreviewHook = -1.0f;                  // MDB_SEQUENCE_PREVIEW

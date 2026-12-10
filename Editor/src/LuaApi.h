@@ -24,6 +24,8 @@ public:
     // Re-reads the file if it changed (checked at most every 2 s)
     void Refresh(const std::string& file);
     bool Loaded() const { return !m_Owners.empty(); }
+    // Every owner (tables such as scene, classes such as Entity) and its members (the Visual Script Editor lists them)
+    const std::map<std::string, std::vector<Item>>& Owners() const { return m_Owners; }
 
     // What to offer at the caret: line = the caret's line, col = the caret's byte offset; explicitAsk = Ctrl+Space
     CodeEditor::CompletionList Complete(const std::string& line, int col, bool explicitAsk, const std::vector<std::string>& lines) const;

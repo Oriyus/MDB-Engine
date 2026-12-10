@@ -704,7 +704,7 @@ void DatabaseEditor::DrawNpc(NpcDef& n) {
     ImGui::DragFloat("Height", &n.Height, 0.01f, 0.1f, 50.0f, "%.2f m");
     AssetCombo("Animation graph", n.AnimGraph, { "AnimGraphs" }, KindBit(AssetBrowser::Kind::AnimGraph));
     if (!n.AnimGraph.empty() && OnOpenAnimGraph) { ImGui::SameLine(); if (ImGui::SmallButton("Edit##graph")) OnOpenAnimGraph(n.AnimGraph); }
-    AssetCombo("Script", n.Script, { "Scripts" }, KindBit(AssetBrowser::Kind::Script));
+    AssetCombo("Script", n.Script, { "Scripts" }, KindBit(AssetBrowser::Kind::Script) | KindBit(AssetBrowser::Kind::VisualScript));
     ImGui::SetItemTooltip("Its behaviour (self.npc is its state)");
     AssetCombo("Dialogue", n.Dialogue, { "Dialogues" }, KindBit(AssetBrowser::Kind::Dialogue));
     ImGui::SetItemTooltip("What it says (npc.lua plays it; scripts read self.npc.data.dialogue)");

@@ -51,7 +51,7 @@ namespace {
     bool IsAssetExtension(const std::string& ext) {
         static const std::set<std::string> exts = {
             ".glb", ".gltf", ".fbx", ".obj", ".bin", ".png", ".jpg", ".jpeg", ".tga", ".bmp", ".lua", ".wav", ".mp3",
-            ".flac", ".ogg", ".hdr", ".mat", ".shadergraph", ".json", ".terrain", ".lightmap", ".ies", ".vert", ".frag", ".glsl", ".comp" };
+            ".flac", ".ogg", ".hdr", ".mat", ".shadergraph", ".scriptgraph", ".json", ".terrain", ".lightmap", ".ies", ".vert", ".frag", ".glsl", ".comp" };
         return exts.count(ext) > 0;
     }
 
@@ -59,7 +59,7 @@ namespace {
     enum class FileKind { Json, Gltf, Lua, Plain };
 
     std::optional<FileKind> TextKind(const std::string& ext) {
-        if (ext == ".json" || ext == ".mat" || ext == ".shadergraph") return FileKind::Json;
+        if (ext == ".json" || ext == ".mat" || ext == ".shadergraph" || ext == ".scriptgraph") return FileKind::Json;
         if (ext == ".gltf") return FileKind::Gltf;
         if (ext == ".lua") return FileKind::Lua;
         if (ext == ".mtl" || ext == ".txt" || ext == ".ini" || ext == ".csv") return FileKind::Plain;   // mentions only

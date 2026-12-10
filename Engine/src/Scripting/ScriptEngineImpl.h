@@ -82,6 +82,8 @@
 #include <unordered_set>
 #include <vector>
 
+#include "Scripting/VisualScript.h"
+
 namespace Engine {
 
     // (helpers shared by the ScriptEngine*.cpp files; inline so each can include this header)
@@ -391,6 +393,9 @@ namespace Engine {
         std::vector<entt::entity> PendingDestroy;         // e:destroy() requests, handled when nothing iterates
         std::vector<entt::entity> PendingRestart;         // e:add_script() on an entity that may already run one
         std::vector<std::string> Errors;
+        // Visual scripts compiled this Play (path -> graph + Lua), so run-time errors can name the node
+        struct VisualScriptRun { VSGraph Graph; VSCompiled Compiled; };
+        std::unordered_map<std::string, VisualScriptRun> VisualScripts;
         struct QueuedEvent { std::string Name; sol::object Data; };
         std::vector<QueuedEvent> Events;                  // events.emit, delivered after this frame's on_update
         void DispatchEvents();
@@ -600,6 +605,7 @@ namespace Engine {
         void BindSceneApi();
         void BindUIApi();
         void BindAudioApi();
+        void BindVisualScriptApi();
         void BindViewsApi();
         void BindPhysicsViewsApi();
         void BindViews2Api();

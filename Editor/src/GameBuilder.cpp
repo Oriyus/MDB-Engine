@@ -4,6 +4,7 @@
 #include "Core/Log.h"
 #include "Renderer/TextureCompress.h"
 #include "Renderer/DiskCache.h"
+#include "Scripting/VisualScript.h"
 
 #include <algorithm>
 #include <cctype>
@@ -141,12 +142,25 @@ GameBuilder::Check GameBuilder::CheckBuild(const Engine::Project& project, const
     for (const std::string& rel : c.Ship) {
         std::string ext = fs::u8path(rel).extension().string();
         std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char ch) { return (char)std::tolower(ch); });
-        const bool json = ext == ".json" || ext == ".mat" || ext == ".shadergraph" || ext == ".gltf";
+        const bool json = ext == ".json" || ext == ".mat" || ext == ".shadergraph" || ext == ".scriptgraph" || ext == ".gltf";
         if (!json && ext != ".lua") continue;
         std::ifstream in(fs::u8path(assetDir + rel), std::ios::binary);
         const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
         if (json) {
             if (!nlohmann::json::accept(text)) c.Errors.push_back(rel + " is not valid JSON: the game can't read it.");
+            else if (ext == ".scriptgraph") {       // a visual script that doesn't compile is disabled in the game, like a Lua syntax error
+                Engine::VSGraph g;
+                std::string err;
+                if (!Engine::VSGraph::FromJson(nlohmann::json::parse(text), g, &err))
+                    c.Warnings.push_back("Visual script " + rel + ": " + err + " (the script will be disabled in the game).");
+                else
+                    for (const Engine::VSProblem& p : Engine::CompileVisualScript(g, rel).Problems)
+                        if (!p.Warning) {
+                            c.Warnings.push_back("Visual script " + rel + (p.Node ? ", node " + std::to_string(p.Node) : std::string()) + ": " + p.Message +
+                                                 " (the script will be disabled in the game).");
+                            break;
+                        }
+            }
         }
         else if (L) {
             if (luaL_loadbufferx(L, text.data(), text.size(), ("@" + rel).c_str(), "t") != LUA_OK) {

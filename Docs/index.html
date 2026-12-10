@@ -2302,6 +2302,21 @@ ui.map(image, x, y, size, { width = 640 })   -- a rectangle instead of a disc;  
 </ul>
 </section>
 
+<section class="doc" data-group="Editor" id="editor-vscript">
+<h2>Visual Script Editor</h2>
+<p><b>Window &gt; Visual Script</b>, a double-click on a <code>.scriptgraph</code> in Assets, or <b>Edit</b> in the Inspector's Script section opens a visual script (a tab beside the Viewport). Assets: right-click empty space &gt; <b>New Visual Script</b> writes a starter graph (On Create &gt; Log, On Update) and opens it. A graph goes on an entity like a Lua script: pick it in Inspector &gt; Script (the list shows <code>.lua</code> and <code>.scriptgraph</code> files) or drag it there, or onto the entity in the Viewport or Hierarchy. How graphs run: <a href="#script-visual">Scripting › Visual scripts</a>.</p>
+<ul>
+  <li><b>Canvas.</b> Red nodes are events (where a flow starts), blue ones actions, grey ones flow control (Branch, loops, Sequence), green ones values. White triangle pins carry the flow from node to node; round pins carry values, coloured by type (number green, bool red, text pink, vec3 yellow, entity blue, table purple, any grey). Right-click or Space adds a node from a searchable list by category; <b>Script API</b> lists every function of the scripting API (scene, audio, ui, Entity methods ...) as a Call node with its arguments as inputs; the search finds both. Drag from a pin to another to connect; let go on empty space to add a node that is already connected (the list shows only nodes that fit). A flow output leads to one place (a new link replaces the old), a flow input may be reached from several; a value input takes one link and otherwise shows its value. Grabbing a linked pin picks its link up; Alt+click or right-click a pin disconnects it. Drag nodes to move them, drag on empty space to select several (Ctrl adds), middle / right drag or Alt + drag pans, the wheel zooms, F frames everything.</li>
+  <li><b>Side panel.</b>
+    <ul>
+      <li><b>Variables:</b> name (Enter renames it everywhere), type, starting value and <b>Kept in save games</b>. Drag one by its handle onto the canvas for its Get node (Ctrl: Set).</li>
+      <li>The <b>selected node:</b> what it does, its settings (a Get / Set node's variable; a field name; a Call's function, arguments, Method (<code>target:function</code>), Has a result, No flow; a Lua node's code and inputs; how many outputs a Sequence has) and the values of its inputs that aren't linked (a number, a switch, text, a vec3, or "this entity" for an entity input; an "any" input takes a number, true / false, <code>self</code> or text).</li>
+      <li><b>Problems:</b> errors and warnings by node (click one to select and show its node), and <b>Show the Lua it becomes</b>.</li>
+    </ul></li>
+  <li>Problems show while editing: a node with an error has a red border, one that never runs an amber one; hovering a node shows what it does and its problems. Save (Ctrl+S) writes the file; saving during Play reloads the scripts (as F5), so the change runs at once. Revert reads the file again. Its own undo (Ctrl+Z / Ctrl+Y), Delete, Ctrl+D; it asks before switching graphs or quitting with unsaved changes, and Build Game's check lists it.</li>
+</ul>
+</section>
+
 <section class="doc" data-group="Editor" id="editor-material">
 <h2>Material Editor</h2>
 <p><b>Window &gt; Material Editor</b>, a double-click on a <code>.mat</code> file in Assets, or a material slot's <b>Edit</b> button opens one material file (it docks beside the Inspector). Selecting a material in Assets also previews it at the bottom of the Inspector.</p>
@@ -2439,6 +2454,25 @@ function on_update(self, dt)
     self.rotation = self.rotation + vec3(0, speed * dt, 0)
 end</code></pre>
 <p>Each entity gets its own copy of the script's globals. A script that errors is switched off and the error appears in the Console.</p>
+</section>
+
+<section class="doc" data-group="Scripting" id="script-visual">
+<h2>Visual scripts</h2>
+<p>A <b>visual script</b> (<code>Assets/**/*.scriptgraph</code>, made in the <a href="#editor-vscript">Visual Script Editor</a>) is game logic as nodes and wires instead of code. It goes on an entity as its Script, and when it starts it is turned into Lua and run exactly like a <code>.lua</code> script: the same callbacks, its own copy of the globals, the whole script API, saves, F5 reloading. So graphs and Lua mix freely: a graph can emit an event a Lua script hears, call any API function, or hold a line of Lua.</p>
+<ul>
+  <li><b>Events</b> start flows: On Create, On Update (Delta = seconds), On Destroy, On Collision Begin / End (Other, Point, Normal), On Trigger Enter / Exit (Other), On Event (from <code>events.emit</code>; its Event input filters by name, Data and Name come out), On Action Pressed / Released (an input action from <code>Data/input.json</code>), Every (N seconds of play), On Anim Event. Several events of one kind run top to bottom (by where they sit on the canvas).</li>
+  <li><b>Flow:</b> Branch (True / False), Sequence (2 to 8 outputs in order), For Loop (First..Last, Index), For Each (a list: Item, Index), Do Once.</li>
+  <li><b>Actions:</b> Log, Set Variable, Set Field (<code>target.field = value</code>: position, rotation, scale, name ...), Call (any API function, e.g. <code>audio.play</code>, or an Entity method), Emit Event, Destroy, Spawn Prefab (its Entity comes out), Lua (statements; <code>{Name}</code> in the code is the input Name).</li>
+  <li><b>Values</b> (computed where they are used): Self, Number, String, Bool, Get Variable, Get Field, Make / Break Vector, Length, Normalize, Distance, Dot, Add / Subtract / Multiply / Divide (numbers or vec3s), Negate, Min, Max, Abs, Clamp, Lerp, Sin, Cos, Random, the comparisons, And / Or / Not, Join Text, To Text, Action Down / Value / Vector (input), Find Entity, Is Valid, Time, Lua Expression.</li>
+  <li><b>Variables</b> belong to the entity's script (each entity running the graph has its own). Those marked <b>Kept in save games</b> are saved and loaded by themselves (the graph gets an <code>on_save</code> / <code>on_load</code>).</li>
+  <li><b>Errors.</b> A graph that doesn't compile (an unknown node, a flow that loops back on itself, two links into one value input, a missing variable, a variable named like a Lua word) is switched off with its problems in the Console, by node. An error while it runs names the node it came from: <code>... vs_error.scriptgraph:3: broken on purpose [node 2: Lua]</code>. Build Game's check warns about graphs that don't compile.</li>
+</ul>
+<p>Scripts can check graphs too:</p>
+<pre><code class="lua">local r = vscript.compile("Scripts/Visual/pickup.scriptgraph")   -- or a graph table (the file's shape)
+if not r.ok then for _, p in ipairs(r.problems) do log(p.node, p.message) end end
+log(r.code)                    -- the Lua it becomes
+for _, n in ipairs(vscript.nodes()) do log(n.category, n.type, n.kind) end</code></pre>
+<p>Example: <code>Scripts/Visual/pickup.scriptgraph</code>: it spins and bobs (On Update), and when the Player enters its trigger it plays a sound, emits <code>picked_up</code> with its name and removes itself. Put it on an entity with a kinematic trigger body. Not yet: watching a running graph (values and the flow, live), sub-graphs / functions of your own, debugger breakpoints on nodes (the debugger steps through the generated Lua).</p>
 </section>
 
 <section class="doc" data-group="Scripting" id="script-callbacks">

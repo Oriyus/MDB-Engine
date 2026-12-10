@@ -382,6 +382,7 @@ namespace Engine {
         BindSceneApi();                  // scene.*, prefab.*, lightmaps.* (ScriptBindScene.cpp)
         BindUIApi();                     // ui.* (ScriptBindUI.cpp)
         BindAudioApi();                  // audio.* (ScriptBindAudio.cpp)
+        BindVisualScriptApi();           // vscript.* (ScriptBindVisual.cpp)
         BindViewsApi();                  // component views (ScriptBindViews.cpp, ScriptBindPhysicsViews.cpp, ScriptBindViews2.cpp)
         BindPhysicsViewsApi();
         BindViews2Api();
@@ -467,7 +468,9 @@ namespace Engine {
     bool ScriptEngine::Impl::Check(const sol::protected_function_result& r, ScriptInstance& inst, const char* what) {
         if (r.valid()) return true;
         sol::error err = r;
-        ReportError(std::string("[script] ") + inst.Path + " (" + what + "): " + err.what());
+        std::string msg = err.what();
+        if (auto vs = VisualScripts.find(inst.Path); vs != VisualScripts.end()) msg = VSExplainError(msg, inst.Path, vs->second.Graph, vs->second.Compiled);
+        ReportError(std::string("[script] ") + inst.Path + " (" + what + "): " + msg);
         inst.Enabled = false;   // one error report, not one per frame
         return false;
     }
@@ -559,10 +562,36 @@ namespace Engine {
         inst.Path = path;
         inst.Env = sol::environment(*Lua, sol::create, Lua->globals());   // own globals, falls back to shared ones
 
-        auto loaded = Lua->safe_script_file(Mounts::File(AssetDir, path), inst.Env, sol::script_pass_on_error);
+        const std::string file = Mounts::File(AssetDir, path);
+        const bool visual = std::filesystem::path(path).extension() == ".scriptgraph";
+        sol::protected_function_result loaded;
+        if (visual) {
+            // A visual script: compiled to Lua once per Play (per file), then run like any script
+            auto vs = VisualScripts.find(path);
+            if (vs == VisualScripts.end()) {
+                VisualScriptRun run;
+                std::string err;
+                if (!VSGraph::Load(file, run.Graph, &err)) { ReportError("[script] " + path + " (load): " + err); Failed.insert(handle); return; }
+                run.Compiled = CompileVisualScript(run.Graph, path);
+                vs = VisualScripts.emplace(path, std::move(run)).first;
+            }
+            const VSCompiled& c = vs->second.Compiled;
+            if (!c.Ok) {
+                std::string msg;
+                for (const VSProblem& p : c.Problems)
+                    if (!p.Warning) msg += std::string(msg.empty() ? "" : "; ") + (p.Node ? "node " + std::to_string(p.Node) + ": " : "") + p.Message;
+                ReportError("[script] " + path + " (load): " + msg);
+                Failed.insert(handle);
+                return;
+            }
+            loaded = Lua->safe_script(c.Code, inst.Env, sol::script_pass_on_error, "@" + file);
+        }
+        else loaded = Lua->safe_script_file(file, inst.Env, sol::script_pass_on_error);
         if (!loaded.valid()) {
             sol::error err = loaded;
-            ReportError("[script] " + path + " (load): " + err.what());
+            std::string what = err.what();
+            if (visual) if (auto vs = VisualScripts.find(path); vs != VisualScripts.end()) what = VSExplainError(what, path, vs->second.Graph, vs->second.Compiled);
+            ReportError("[script] " + path + " (load): " + what);
             Failed.insert(handle);
             return;
         }
@@ -1428,6 +1457,7 @@ namespace Engine {
 
         m.Instances.clear();
         m.Failed.clear();
+        m.VisualScripts.clear();
         m.PendingDestroy.clear();   // the scene is about to be restored anyway
         m.PendingRestart.clear();
         m.UI.clear();
