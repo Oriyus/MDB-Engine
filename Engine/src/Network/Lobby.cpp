@@ -13,8 +13,8 @@ namespace Engine {
     using json = nlohmann::json;
 
     namespace {
-        constexpr uint32_t kLobbyMagic = 0x4C42444Du;     // "MDBL"
         constexpr uint8_t kLobbyVersion = 1;
+        constexpr double kTicketLife = 30.0, kRelayIdle = 30.0;
         constexpr double kResend = 0.5, kKeepAlive = 2.0, kClientTimeout = 10.0;
         constexpr int kMaxTries = 10;
         constexpr size_t kMaxListed = 40;
@@ -25,13 +25,8 @@ namespace Engine {
             out.insert(out.end(), body.begin(), body.end());
             return out;
         }
-        bool Unpack(const std::vector<uint8_t>& b, json& out) {
-            if (b.size() < 6) return false;
-            const uint32_t magic = (uint32_t)b[0] | ((uint32_t)b[1] << 8) | ((uint32_t)b[2] << 16) | ((uint32_t)b[3] << 24);
-            if (magic != kLobbyMagic || b[4] != kLobbyVersion) return false;
-            try { out = json::from_msgpack(b.begin() + 5, b.end()); } catch (const std::exception&) { return false; }
-            return out.is_object();
-        }
+        bool Unpack(const std::vector<uint8_t>& b, json& out) { return LobbyUnpack(b.data(), b.size(), out); }
+        uint32_t U32At(const uint8_t* p) { return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24); }
         double SteadyNow() {
             static const auto start = std::chrono::steady_clock::now();
             return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
@@ -50,6 +45,14 @@ namespace Engine {
             if (q.value("free", false) && g.Players >= g.Max) return false;
             return TagsFit(q.contains("tags") ? q["tags"] : json(), g.Tags);
         }
+    }
+
+    std::vector<uint8_t> LobbyPack(const json& j) { return Pack(j); }
+
+    bool LobbyUnpack(const uint8_t* p, size_t n, json& out) {
+        if (n < 6 || U32At(p) != kLobbyMagic || p[4] != kLobbyVersion) return false;
+        try { out = json::from_msgpack(p + 5, p + n); } catch (const std::exception&) { return false; }
+        return out.is_object();
     }
 
     json LobbyGameJson(const LobbyGame& g) {
@@ -88,7 +91,14 @@ namespace Engine {
             bool Ws = false;
             std::vector<std::string> Locals;
             double Since = 0.0;
+            std::string Token;               // the host's game socket proves itself with it (announce)
+            NetSock::Address GameSocket;     // where that socket is seen (announce): the way in through its router
         };
+        struct Ticket { std::string Game; double Made = 0.0; NetSock::Address Joiner; };
+        struct Relay { NetSock::Address A, B; double Used = 0.0; uint64_t Bytes = 0; };
+        std::map<std::string, Ticket> Tickets;
+        std::map<uint32_t, Relay> Relays;
+        uint64_t RelayBytes = 0;
 #ifdef MDB_SOCKETS
         NetSock::Handle Sock = NetSock::kNone;
 #endif
@@ -110,12 +120,76 @@ namespace Engine {
             for (auto it = Games.begin(); it != Games.end();) it = it->second.Owner == key ? Games.erase(it) : std::next(it);
             Clients.erase(key);
         }
-        json JoinAnswer(const Hosted& h, const Client& asking, int r) const {
+        json JoinAnswer(const Hosted& h, const Client& asking, int r) {
             // behind the same router: the host's own address there; else where the lobby sees it
             std::string address = NetSock::IpText(h.PublicIp);
-            if (h.PublicIp == asking.Ip && !h.Locals.empty() && !NetSock::IsPrivate(h.PublicIp)) address = h.Locals.front();
+            const bool sameRouter = h.PublicIp == asking.Ip && !NetSock::IsPrivate(h.PublicIp);
+            if (sameRouter && !h.Locals.empty()) address = h.Locals.front();
+            // every way to try (UDP joiners say hello to them all): its game socket as the lobby sees it, then the local
+            // addresses, then its public address with its port
+            json candidates = json::array();
+            auto add = [&](const std::string& c) { if (std::find(candidates.begin(), candidates.end(), c) == candidates.end()) candidates.push_back(c); };
+            const std::string port = ":" + std::to_string(h.GamePort);
+            if (sameRouter) for (const auto& l : h.Locals) add(l + port);
+            if (h.GameSocket.Valid()) add(NetSock::Text(h.GameSocket));
+            if (!sameRouter) for (const auto& l : h.Locals) add(l + port);
+            add(NetSock::IpText(h.PublicIp) + port);
+            char ticket[17];
+            std::snprintf(ticket, sizeof(ticket), "%08x%08x", (unsigned)Rng(), (unsigned)Rng());
+            Tickets[ticket] = Ticket{ h.G.Id, SteadyNow(), {} };
             return { { "op", "join" }, { "r", r }, { "id", h.G.Id }, { "address", address }, { "port", h.GamePort },
-                     { "ws", h.Ws }, { "browser", h.G.Browser }, { "name", h.G.Name } };
+                     { "ws", h.Ws }, { "browser", h.G.Browser }, { "name", h.G.Name }, { "candidates", candidates },
+                     { "ticket", std::string(ticket) } };
+        }
+
+        void SendTo(const NetSock::Address& to, const json& j) {
+#ifdef MDB_SOCKETS
+            const std::vector<uint8_t> b = Pack(j);
+            if (Sock != NetSock::kNone) NetSock::SendTo(Sock, to, b.data(), b.size());
+#else
+            (void)to; (void)j;
+#endif
+        }
+
+        // A game socket (not a lobby client): announce / punch / relay. True if it was one of those.
+        bool HandleGameSocket(const NetSock::Address& from, const json& m) {
+            const std::string op = m.value("op", std::string());
+            const double now = SteadyNow();
+            if (op == "announce") {
+                auto it = Games.find(m.value("id", std::string()));
+                if (it != Games.end() && it->second.Token == m.value("token", std::string())) {
+                    it->second.GameSocket = from;
+                    if (auto c = Clients.find(it->second.Owner); c != Clients.end()) c->second.LastHeard = now;
+                    SendTo(from, { { "op", "announced" } });
+                }
+                return true;
+            }
+            if (op != "punch" && op != "relay") return false;
+            auto t = Tickets.find(m.value("ticket", std::string()));
+            if (t == Tickets.end()) { SendTo(from, { { "op", "fail" }, { "reason", "no such ticket" } }); return true; }
+            auto g = Games.find(t->second.Game);
+            if (g == Games.end() || !g->second.GameSocket.Valid()) {
+                SendTo(from, { { "op", "fail" }, { "reason", "the host's game isn't reachable through the lobby" } });
+                return true;
+            }
+            t->second.Joiner = from;
+            if (op == "punch") {
+                json locals = m.contains("locals") ? m["locals"] : json::array();
+                SendTo(g->second.GameSocket, { { "op", "incoming" }, { "ticket", t->first }, { "from", NetSock::Text(from) }, { "locals", locals } });
+                SendTo(from, { { "op", "punching" } });
+                return true;
+            }
+            // relay: one per (joiner, host) pair, kept while used
+            uint32_t id = 0;
+            for (auto& [rid, rl] : Relays) if (rl.A == from && rl.B == g->second.GameSocket) id = rid;
+            if (!id) {
+                do id = Rng(); while (!id || Relays.count(id));
+                Relays[id] = Relay{ from, g->second.GameSocket, now, 0 };
+                ENGINE_INFO("Lobby: relaying {} <-> {} (game {})", NetSock::Text(from), NetSock::Text(g->second.GameSocket), g->first);
+            }
+            SendTo(g->second.GameSocket, { { "op", "relay" }, { "id", id } });
+            SendTo(from, { { "op", "relay" }, { "id", id } });
+            return true;
         }
 
         void Handle(const std::string& key, const json& m) {
@@ -139,6 +213,9 @@ namespace Engine {
                     h->G.Id = id;
                     h->Since = now;
                     h->Owner = key;
+                    char token[17];
+                    std::snprintf(token, sizeof(token), "%08x%08x", (unsigned)Rng(), (unsigned)Rng());
+                    h->Token = token;
                 }
                 h->G.Name = m.value("name", std::string("Game"));
                 h->G.Game = m.value("game", std::string());
@@ -153,7 +230,7 @@ namespace Engine {
                 h->Locals.clear();
                 if (m.contains("locals") && m["locals"].is_array())
                     for (const auto& l : m["locals"]) if (l.is_string() && h->Locals.size() < 8) h->Locals.push_back(l.get<std::string>());
-                Send(c, { { "op", "published" }, { "r", r }, { "id", h->G.Id } });
+                Send(c, { { "op", "published" }, { "r", r }, { "id", h->G.Id }, { "token", h->Token } });
             }
             else if (op == "update") {
                 for (auto& [id, g] : Games) if (g.Owner == key) g.G.Players = std::clamp(m.value("players", g.G.Players), 0, 256);
@@ -232,6 +309,8 @@ namespace Engine {
         I.Ws.reset();
         I.Clients.clear();
         I.Games.clear();
+        I.Tickets.clear();
+        I.Relays.clear();
         I.Running = false;
         ENGINE_INFO("Lobby: stopped");
     }
@@ -245,9 +324,23 @@ namespace Engine {
 #ifdef MDB_SOCKETS
         std::vector<NetSock::Datagram> in;
         NetSock::ReceiveAll(I.Sock, in);
+        const double nowR = SteadyNow();
         for (auto& d : in) {
+            if (d.Bytes.size() >= 8 && U32At(d.Bytes.data()) == kRelayMagic) {   // relayed: on to the other end
+                auto it = I.Relays.find(U32At(d.Bytes.data() + 4));
+                if (it == I.Relays.end()) continue;
+                Impl::Relay& rl = it->second;
+                const NetSock::Address* to = d.From == rl.A ? &rl.B : (d.From == rl.B ? &rl.A : nullptr);
+                if (!to) continue;
+                NetSock::SendTo(I.Sock, *to, d.Bytes.data(), d.Bytes.size());
+                rl.Used = nowR;
+                rl.Bytes += d.Bytes.size();
+                I.RelayBytes += d.Bytes.size();
+                continue;
+            }
             json m;
             if (!Unpack(d.Bytes, m)) continue;
+            if (I.HandleGameSocket(d.From, m)) continue;
             const std::string key = "u" + NetSock::Text(d.From);
             auto& c = I.Clients[key];
             c.Udp = d.From;
@@ -271,6 +364,8 @@ namespace Engine {
             for (uint32_t conn : closed) I.Forget("w" + std::to_string(conn));
         }
         const double now = SteadyNow();
+        for (auto it = I.Tickets.begin(); it != I.Tickets.end();) it = now - it->second.Made > kTicketLife ? I.Tickets.erase(it) : std::next(it);
+        for (auto it = I.Relays.begin(); it != I.Relays.end();) it = now - it->second.Used > kRelayIdle ? I.Relays.erase(it) : std::next(it);
         std::vector<std::string> silent;
         for (auto& [key, c] : I.Clients) if (now - c.LastHeard > kExpire) silent.push_back(key);
         for (const auto& key : silent) {
@@ -289,9 +384,11 @@ namespace Engine {
             json j = LobbyGameJson(g);
             j["address"] = NetSock::IpText(h.PublicIp);
             j["port"] = h.GamePort;
+            j["announced"] = h.GameSocket.Valid() ? NetSock::Text(h.GameSocket) : std::string();
             games.push_back(j);
         }
-        return { { "port", I.Port }, { "running", I.Running }, { "clients", (int)I.Clients.size() }, { "games", games } };
+        return { { "port", I.Port }, { "running", I.Running }, { "clients", (int)I.Clients.size() }, { "games", games },
+                 { "relays", (int)I.Relays.size() }, { "relay_bytes", (double)I.RelayBytes } };
     }
 
     // ================================================================== the client
@@ -309,7 +406,7 @@ namespace Engine {
         std::map<int, Req> Pending;
         bool Publishing = false;
         LobbyPublish Pub;
-        std::string PubId;
+        std::string PubId, PubToken;
         int SentPlayers = -1;
         std::vector<LobbyGame> Games;
         std::vector<NetEvent> Events;
@@ -398,6 +495,8 @@ namespace Engine {
     const std::string& LobbyClient::Error() const { return m_Impl->Err; }
     const std::string& LobbyClient::Address() const { return m_Impl->Addr; }
     const std::string& LobbyClient::PublishedId() const { return m_Impl->PubId; }
+    const std::string& LobbyClient::PublishedToken() const { return m_Impl->PubToken; }
+    bool LobbyClient::OverUdp() const { return !m_Impl->Ws && (m_Impl->St == Status::Connecting || m_Impl->St == Status::Connected); }
     bool LobbyClient::Publishing() const { return m_Impl->Publishing; }
     const std::vector<LobbyGame>& LobbyClient::Games() const { return m_Impl->Games; }
     std::vector<NetEvent> LobbyClient::TakeEvents() { std::vector<NetEvent> e; e.swap(m_Impl->Events); return e; }
@@ -480,6 +579,7 @@ namespace Engine {
             else if (op == "published") {
                 if (!I.Publishing) continue;
                 I.PubId = m.value("id", std::string());
+                I.PubToken = m.value("token", std::string());
                 I.Events.push_back({ "lobby_published", { { "id", I.PubId } } });
             }
             else if (op == "games") {

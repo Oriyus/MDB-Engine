@@ -9,8 +9,15 @@
 //   client -> server: hello | publish { name, game, version, max, players, tags, port, ws, locals, browser } |
 //                     update { players } | unpublish | list { game, version, tags, free } | join { id } |
 //                     match { game, version, tags } | ping | bye
-//   server -> client: welcome { you } | published { id } | ok | games { games } | join { id, address, port, ws,
-//                     browser, name } | none | fail { reason } | pong
+//   server -> client: welcome { you } | published { id, token } | ok | games { games } | join { id, address, port,
+//                     ws, browser, name, candidates, ticket } | none | fail { reason } | pong
+// NAT traversal, between the lobby and the games' own sockets (NetSession, UDP):
+//   host game socket -> server: announce { id, token } every 2 s (the lobby learns where its game socket is seen, and
+//                     the host's router keeps that way open)
+//   joiner's game socket -> server: punch { ticket } (the lobby tells the host: incoming { ticket, from, locals }; the
+//                     host sends a few packets that way, opening its router to the joiner), relay { ticket } -> relay
+//                     { id } (and to the host: relay { id }): then "MDBR" u32 magic + u32 id + a game packet, both ways,
+//                     are passed on by the lobby between the two (for routers punching can't get through)
 #include "Network/NetSession.h"      // NetEvent
 #include <nlohmann/json.hpp>
 #include <memory>
@@ -20,6 +27,10 @@
 namespace Engine {
 
     constexpr uint16_t kDefaultLobbyPort = 27200;
+    constexpr uint32_t kLobbyMagic = 0x4C42444Du;       // "MDBL"
+    constexpr uint32_t kRelayMagic = 0x5242444Du;       // "MDBR"
+    std::vector<uint8_t> LobbyPack(const nlohmann::json& j);
+    bool LobbyUnpack(const uint8_t* data, size_t size, nlohmann::json& out);
 
     // A game as the lobby lists it
     struct LobbyGame {
@@ -86,7 +97,9 @@ namespace Engine {
         void SetPlayers(int players);
         void Unpublish();
         const std::string& PublishedId() const;
+        const std::string& PublishedToken() const;    // proves a game socket's announce is this host's
         bool Publishing() const;
+        bool OverUdp() const;                         // (not a WebSocket: game sockets can reach it too)
 
         int List(const nlohmann::json& query);        // { game, version, tags, free }: "lobby_games"
         int Join(const std::string& id);              // "lobby_join" or "lobby_fail"

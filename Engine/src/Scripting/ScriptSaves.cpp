@@ -176,7 +176,8 @@ namespace Engine {
             sol::table out = Lua->create_table();
             int i = 1;
             for (const NetPeerInfo& p : n.Peers())
-                out[i++] = Lua->create_table_with("id", p.Id, "name", p.Name, "ping", p.Ping, "host", p.Host, "websocket", p.WebSocket, "secure", p.Secure);
+                out[i++] = Lua->create_table_with("id", p.Id, "name", p.Name, "ping", p.Ping, "host", p.Host, "websocket", p.WebSocket, "secure", p.Secure,
+                                                  "relayed", p.Relayed);
             return out;
         };
         auto sendOpts = [this, checkKeys](NetSession& n, const std::string& name, const sol::object& data, sol::optional<sol::table> o, const char* fn) {
@@ -352,6 +353,16 @@ namespace Engine {
             return Host->NetSendRate();
         });
         net.set_function("simulate_loss", [session](float share) { session("simulate_loss").SimulateLoss(share); });
+        // A test hook: act as if behind a router: "off", "restricted" (only what this peer sent to gets in: hole
+        // punching works), "blocked" (nothing direct: only a lobby's relay)
+        auto natMode = [](const std::string& m, const char* fn) {
+            if (m == "off") return 0;
+            if (m == "restricted") return 1;
+            if (m == "blocked") return 2;
+            throw std::runtime_error(std::string(fn) + ": \"off\", \"restricted\" or \"blocked\", not \"" + m + "\"");
+        };
+        net.set_function("simulate_nat", [session, natMode](const std::string& mode) { session("simulate_nat").SimulateNat(natMode(mode, "net.simulate_nat")); });
+        net.set_function("relayed", [session]() { return session("relayed").Relayed(); });
         net.set_function("entity", [this](int64_t uid) -> sol::object {
             const entt::entity e = ActiveScene ? ActiveScene->FindByID((uint64_t)uid) : entt::null;
             if (e == entt::null) return sol::make_object(*Lua, sol::lua_nil);
@@ -361,7 +372,7 @@ namespace Engine {
             const NetStats& s = session("stats").Stats();
             return Lua->create_table_with("bytes_sent", (double)s.BytesSent, "bytes_received", (double)s.BytesReceived,
                 "packets_sent", (double)s.PacketsSent, "packets_received", (double)s.PacketsReceived,
-                "resent", (double)s.Resent, "dropped", (double)s.Dropped);
+                "resent", (double)s.Resent, "dropped", (double)s.Dropped, "punches", (double)s.Punches);
         });
 
         // A second peer in this process (tests and tools): a real client over loopback UDP, driven by the script.
@@ -406,6 +417,8 @@ namespace Engine {
                 return p.S->IsServer() && p.S->Send(NetSession::kAll, "$level", { { "s", scene }, { "e", entry.value_or("") } });
             },
             "simulate_loss", [](NetTestPeer& p, float share) { p.S->SimulateLoss(share); },
+            "simulate_nat", [natMode](NetTestPeer& p, const std::string& mode) { p.S->SimulateNat(natMode(mode, "peer:simulate_nat")); },
+            "relayed", [](NetTestPeer& p) { return p.S->Relayed(); },
             // tests: any message, the engine's own ($ names) included, and the peer's clocks
             "send_raw", [this, checkKeys](NetTestPeer& p, const std::string& name, sol::object data, sol::optional<sol::table> o) {
                 uint32_t to = NetSession::kAll;
@@ -430,7 +443,7 @@ namespace Engine {
             bool host = false, verify = true;
             WsTls tls;
             if (o) {
-                checkKeys(*o, { "address", "port", "host", "verify", "tls" }, "net.test_peer");
+                checkKeys(*o, { "address", "port", "host", "verify", "tls", "via", "lobby", "relay" }, "net.test_peer");
                 address = (*o).get<sol::optional<std::string>>("address").value_or(address);
                 port = (*o).get<sol::optional<int>>("port").value_or(0);
                 host = (*o).get<sol::optional<bool>>("host").value_or(false);
@@ -448,8 +461,23 @@ namespace Engine {
             p->Name = peerName;
             p->S = std::make_unique<NetSession>();
             std::string err;
-            const bool ok = host ? p->S->Host((uint16_t)std::clamp(port, 0, 65535), 8, peerName, err, true, &tls)
-                                 : p->S->Join(address, (uint16_t)std::clamp(port, 0, 65535), peerName, err, 3.0f, verify);
+            bool ok = false;
+            sol::object via = o ? (*o)["via"] : sol::object();
+            if (via.valid() && via.get_type() == sol::type::table) {
+                // a lobby's join answer (lobby_join's data): every candidate, punching, the relay
+                const nlohmann::json v = ToJson(via);
+                std::vector<std::string> candidates;
+                if (v.contains("candidates") && v["candidates"].is_array())
+                    for (const auto& c : v["candidates"]) if (c.is_string()) candidates.push_back(c.get<std::string>());
+                int relay = 1;
+                sol::object r = (*o)["relay"];
+                if (r.is<bool>()) relay = r.as<bool>() ? 1 : 0;
+                else if (r.is<std::string>() && r.as<std::string>() == "only") relay = 2;
+                ok = p->S->JoinVia(candidates, (*o).get<sol::optional<std::string>>("lobby").value_or(""), v.value("ticket", std::string()),
+                                   relay, peerName, err, 10.0f);
+            }
+            else ok = host ? p->S->Host((uint16_t)std::clamp(port, 0, 65535), 8, peerName, err, true, &tls)
+                           : p->S->Join(address, (uint16_t)std::clamp(port, 0, 65535), peerName, err, 3.0f, verify);
             if (!ok) return { sol::make_object(*Lua, sol::lua_nil), sol::make_object(*Lua, err) };
             TestPeers.push_back(p);
             return { sol::make_object(*Lua, p), sol::make_object(*Lua, sol::lua_nil) };

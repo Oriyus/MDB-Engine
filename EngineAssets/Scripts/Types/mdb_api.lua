@@ -1217,6 +1217,11 @@ function NetTestPeer:level(scene, entry) end
 ---@param share number
 function NetTestPeer:simulate_loss(share) end
 
+---@param mode string
+function NetTestPeer:simulate_nat(mode) end
+
+function NetTestPeer:relayed() end
+
 --- tests: any message, the engine's own ($ names) included, and the peer's clocks
 ---@param name string
 ---@param data any
@@ -3187,6 +3192,11 @@ function net.send_rate(hz) end
 
 ---@param share number
 function net.simulate_loss(share) end
+
+---@param mode string
+function net.simulate_nat(mode) end
+
+function net.relayed() end
 
 ---@param uid integer
 ---@return any

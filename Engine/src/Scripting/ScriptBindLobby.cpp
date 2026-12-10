@@ -125,13 +125,20 @@ namespace Engine {
         lobby.set_function("games", [host, gamesTable]() { return gamesTable(host("games").Lobby()->Games()); });
         lobby.set_function("join", [host, checkKeys](const std::string& id, sol::optional<sol::table> o) {
             std::string name = "Player";
-            float timeout = 5.0f;
+            float timeout = 10.0f;
+            int relay = 1;
             if (o) {
-                checkKeys(*o, { "name", "timeout" }, "lobby.join");
+                checkKeys(*o, { "name", "timeout", "relay" }, "lobby.join");
                 name = o->get<sol::optional<std::string>>("name").value_or(name);
                 timeout = o->get<sol::optional<float>>("timeout").value_or(timeout);
+                sol::object r = (*o)["relay"];
+                if (r.is<bool>()) relay = r.as<bool>() ? 1 : 0;
+                else if (r.is<std::string>()) {
+                    if (r.as<std::string>() != "only") throw std::runtime_error("lobby.join: relay is true, false or \"only\"");
+                    relay = 2;
+                }
             }
-            return host("join").LobbyJoin(id, name, timeout);
+            return host("join").LobbyJoin(id, name, timeout, relay);
         });
         // Join the fullest game with room that fits; none: host one (port) and publish it ({ title, max_players, ... })
         lobby.set_function("quick_match", [host, queryOf](sol::optional<sol::table> q) {

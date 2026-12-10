@@ -96,7 +96,8 @@ namespace Engine {
         // it names, or (a match with nothing to join) hosting on `port` and publishing `pub`. They return the request.
         virtual class LobbyClient* Lobby() { return nullptr; }
         virtual class LobbyServer* LobbyServerHere() { return nullptr; }
-        virtual int LobbyJoin(const std::string& id, const std::string& name, float timeout) { (void)id; (void)name; (void)timeout; return 0; }
+        // relay: 0 never through the lobby's relay, 1 if punching through routers fails, 2 only (NetSession::JoinVia)
+        virtual int LobbyJoin(const std::string& id, const std::string& name, float timeout, int relay = 1) { (void)id; (void)name; (void)timeout; (void)relay; return 0; }
         virtual int LobbyMatch(const nlohmann::json& query, const struct LobbyPublish& pub, uint16_t port, const std::string& name) {
             (void)query; (void)pub; (void)port; (void)name; return 0;
         }

@@ -356,9 +356,10 @@ namespace Engine {
         return m_LobbyServer.get();
     }
 
-    int GameSession::LobbyJoin(const std::string& id, const std::string& name, float timeout) {
+    int GameSession::LobbyJoin(const std::string& id, const std::string& name, float timeout, int relay) {
         m_LobbyName = name;
         m_LobbyTimeout = timeout;
+        m_LobbyRelay = std::clamp(relay, 0, 2);
         m_LobbyMatchReq = 0;
         m_LobbyJoinReq = Lobby()->Join(id);
         return m_LobbyJoinReq;
@@ -367,6 +368,7 @@ namespace Engine {
     int GameSession::LobbyMatch(const json& query, const LobbyPublish& pub, uint16_t port, const std::string& name) {
         m_LobbyName = name;
         m_LobbyTimeout = 5.0f;
+        m_LobbyRelay = 1;
         m_LobbyJoinReq = 0;
         m_LobbyQuery = query;
         m_LobbyMatchPub = std::make_unique<LobbyPublish>(pub);
@@ -382,7 +384,12 @@ namespace Engine {
         m_Lobby->Update();
         if (m_Lobby->Publishing()) {                          // the game listed: its player count, gone when it ends
             if (!n.IsServer()) m_Lobby->Unpublish();
-            else m_Lobby->SetPlayers((int)n.Peers().size() + 1);
+            else {
+                m_Lobby->SetPlayers((int)n.Peers().size() + 1);
+                // its game socket greets the lobby too (players behind routers get in by it: NAT traversal)
+                if (m_Lobby->OverUdp() && !m_Lobby->PublishedId().empty())
+                    n.SetLobby(m_Lobby->Address(), m_Lobby->PublishedId(), m_Lobby->PublishedToken());
+            }
         }
         for (NetEvent& ev : m_Lobby->TakeEvents()) {
             const int req = ev.Data.value("request", 0);
@@ -398,7 +405,14 @@ namespace Engine {
                     if (!ev.Data.value("ws", false)) { ok = false; err = "that game doesn't take browsers"; }
                     else target = "ws://" + address + ":" + std::to_string(port);
                 }
-                if (ok) ok = n.Join(target, NetSession::CanHost() ? port : 0, m_LobbyName, err, m_LobbyTimeout);
+                const bool via = NetSession::CanHost() && m_Lobby->OverUdp() && ev.Data.contains("candidates") && ev.Data.contains("ticket");
+                if (ok && via) {                              // every way in, punching through routers, the relay if need be
+                    std::vector<std::string> candidates;
+                    for (const auto& c : ev.Data["candidates"]) if (c.is_string()) candidates.push_back(c.get<std::string>());
+                    ok = n.JoinVia(candidates, m_Lobby->Address(), ev.Data.value("ticket", std::string()), m_LobbyRelay, m_LobbyName, err,
+                                   std::max(m_LobbyTimeout, 10.0f));
+                }
+                else if (ok) ok = n.Join(target, NetSession::CanHost() ? port : 0, m_LobbyName, err, m_LobbyTimeout);
                 if (!ok) m_Scripts->EmitEvent("lobby_fail", { { "request", req }, { "reason", err } });
                 else if (match) m_Scripts->EmitEvent("lobby_matched", { { "request", req }, { "hosting", false }, { "id", ev.Data.value("id", std::string()) } });
                 m_LobbyJoinReq = m_LobbyMatchReq = 0;

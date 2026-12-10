@@ -1,5 +1,6 @@
 #include "Network/NetSession.h"
 #include "Network/NetSocket.h"
+#include "Network/Lobby.h"
 #include "Network/WebSocket.h"
 #include "Core/Log.h"
 #include <algorithm>
@@ -18,7 +19,7 @@ namespace Engine {
     namespace {
         constexpr uint32_t kMagic = 0x4E42444Du;          // "MDBN"
         constexpr uint8_t kVersion = 1;
-        enum Kind : uint8_t { Hello = 1, Welcome = 2, Reject = 3, Data = 4, Bye = 5 };
+        enum Kind : uint8_t { Hello = 1, Welcome = 2, Reject = 3, Data = 4, Bye = 5, Punch = 6 };
         constexpr size_t kPacketBudget = 1200;            // keep packets under a typical MTU (one message may be bigger)
         constexpr double kTimeout = 5.0;                  // a silent link is gone after this
         constexpr double kKeepAlive = 0.25;               // send something at least this often
@@ -47,8 +48,10 @@ namespace Engine {
             uint32_t Ip = 0;      // network byte order
             uint16_t Port = 0;    // network byte order
             uint32_t Ws = 0;      // a WebSocket link instead: the host's connection id (a client's host link: 1)
-            bool operator==(const Addr& o) const { return Ip == o.Ip && Port == o.Port && Ws == o.Ws; }
+            uint32_t Relay = 0;   // or through a lobby's relay: its id
+            bool operator==(const Addr& o) const { return Ip == o.Ip && Port == o.Port && Ws == o.Ws && Relay == o.Relay; }
         };
+        uint64_t AddrKey(const Addr& a) { return ((uint64_t)a.Ip << 16) | a.Port; }
 
 #ifdef MDB_SOCKETS
         bool NetInit() { return NetSock::Init(); }
@@ -72,6 +75,8 @@ namespace Engine {
             uint32_t Echo = 0; double EchoAt = 0.0;       // their last clock reading, and when it arrived
             float Rtt = 0.0f;
             std::string Gone;                             // a WebSocket that closed: why (the sweep below removes it)
+            uint32_t Nonce = 0;                           // the joiner's hello number: the same joiner seen at other addresses
+            std::vector<Addr> Alts;                       // ... those addresses (its packets may come from any of them)
         };
 
         std::chrono::steady_clock::time_point Start = std::chrono::steady_clock::now();
@@ -90,6 +95,18 @@ namespace Engine {
         std::unordered_map<uint64_t, std::deque<NetSnapshot>> States;
         double HostOffset = 0.0;                          // a client: arrival here minus the host's clock reading
         bool HasOffset = false;
+        // NAT traversal (SetLobby / JoinVia)
+        NetSock::Address LobbyAddr;
+        bool HasLobby = false;
+        std::string LobbyGame, LobbyToken, Ticket;
+        double LastAnnounce = -1.0, PunchAt = -1.0, RelayAskAt = -1.0;
+        bool Via = false;                                 // joining from a lobby's answer
+        int RelayMode = 0;
+        uint32_t RelayId = 0;                             // a client's relay
+        std::vector<Addr> Candidates;
+        uint32_t JoinNonce = 0;                           // this join's hello number
+        std::vector<uint32_t> HostRelays;                 // a host's relays (ids the lobby gave it)
+        std::unordered_map<uint64_t, bool> SentTo;        // (SimulateNat) addresses this socket sent to
 
         double Now() const { return std::chrono::duration<double>(std::chrono::steady_clock::now() - Start).count(); }
         uint32_t Ms() const { return (uint32_t)(Now() * 1000.0); }
@@ -177,6 +194,59 @@ namespace Engine {
 
     bool NetSession::SecureHost() const { return m_Status == Status::Hosting && m_Impl->WsHost && m_Impl->WsHost->Secure(); }
 
+    void NetSession::SetLobby(const std::string& lobbyAddress, const std::string& gameId, const std::string& token) {
+        Impl& I = *m_Impl;
+        if (m_Status != Status::Hosting) return;
+        NetSock::Address a;
+        if (!NetSock::Parse(lobbyAddress, kDefaultLobbyPort, a)) { ENGINE_WARN("Network: can't find the lobby {}", lobbyAddress); return; }
+        if (I.HasLobby && I.LobbyAddr == a && I.LobbyGame == gameId && I.LobbyToken == token) return;   // (already)
+        I.LobbyAddr = a;
+        I.HasLobby = true;
+        I.LobbyGame = gameId;
+        I.LobbyToken = token;
+        I.LastAnnounce = -1.0;
+    }
+
+    bool NetSession::Relayed() const {
+        if (m_Status != Status::Connected) return false;
+        auto it = m_Impl->Links.find(kHostId);
+        return it != m_Impl->Links.end() && it->second.Address.Relay != 0;
+    }
+
+    bool NetSession::JoinVia(const std::vector<std::string>& candidates, const std::string& lobbyAddress, const std::string& ticket,
+                             int relay, const std::string& name, std::string& error, float timeout) {
+#ifdef MDB_SOCKETS
+        std::vector<Addr> list;
+        for (const std::string& c : candidates) {
+            NetSock::Address a;
+            if (NetSock::Parse(c, kDefaultPort, a)) list.push_back(Addr{ a.Ip, a.Port, 0, 0 });
+        }
+        NetSock::Address lobby;
+        if (!NetSock::Parse(lobbyAddress, kDefaultLobbyPort, lobby)) { error = "can't find the lobby " + lobbyAddress; return false; }
+        if (list.empty() && relay == 0) { error = "no address to join"; return false; }
+        const std::string first = list.empty() ? "127.0.0.1" : NetSock::IpText(list[0].Ip);
+        const uint16_t firstPort = list.empty() ? kDefaultPort : (uint16_t)(((list[0].Port & 0xFF) << 8) | (list[0].Port >> 8));
+        if (!Join(first, firstPort, name, error, timeout)) return false;
+        Impl& I = *m_Impl;
+        I.Via = true;
+        I.Candidates = relay == 2 ? std::vector<Addr>{} : list;
+        I.LobbyAddr = lobby;
+        I.HasLobby = true;
+        I.Ticket = ticket;
+        I.RelayMode = std::clamp(relay, 0, 2);
+        I.RelayId = 0;
+        I.PunchAt = I.RelayAskAt = -1.0;
+        I.JoinTimeout = std::max((double)timeout, relay ? kPunchWindow + 5.0 : 1.0);
+        ENGINE_INFO("Network: joining through the lobby ({} address(es){})", I.Candidates.size(),
+                    relay == 2 ? ", relayed" : (relay ? ", relay if need be" : ""));
+        return true;
+#else
+        (void)candidates; (void)lobbyAddress; (void)ticket; (void)relay; (void)name; (void)timeout;
+        error = "a browser joins ws:// addresses only (it has no UDP)";
+        return false;
+#endif
+    }
+
     bool NetSession::Join(const std::string& address, uint16_t port, const std::string& name, std::string& error, float timeout, bool verifyTls) {
         m_Impl->HasOffset = false;
         Leave("left");
@@ -256,17 +326,33 @@ namespace Engine {
             }
 #ifdef MDB_SOCKETS
             if (I.Sock == kNoSocket) return;
+            if (s.m_Nat && !to.Relay) I.SentTo[AddrKey(to)] = true;
             if (s.m_Loss > 0.0f) {                         // the test hook: lose some (xorshift: the same each run)
                 uint32_t& x = s.m_LossRng;
                 x ^= x << 13; x ^= x >> 17; x ^= x << 5;
                 if ((x & 0xFFFFFF) / 16777216.0f < s.m_Loss) { s.m_Stats.Dropped++; return; }
             }
-            sockaddr_in a{};
-            a.sin_family = AF_INET;
-            a.sin_addr.s_addr = to.Ip;
-            a.sin_port = to.Port;
-            const int n = sendto(I.Sock, (const char*)bytes.data(), (int)bytes.size(), 0, (sockaddr*)&a, sizeof(a));
+            int n = 0;
+            if (to.Relay) {                                // through the lobby: "MDBR" + the relay's id + the packet
+                if (!I.HasLobby) return;
+                std::vector<uint8_t> w(8 + bytes.size());
+                const uint32_t head[2] = { kRelayMagic, to.Relay };
+                for (int k = 0; k < 8; k++) w[k] = (uint8_t)(head[k / 4] >> (8 * (k % 4)));
+                std::memcpy(w.data() + 8, bytes.data(), bytes.size());
+                n = NetSock::SendTo(I.Sock, I.LobbyAddr, w.data(), w.size());
+            }
+            else n = NetSock::SendTo(I.Sock, NetSock::Address{ to.Ip, to.Port }, bytes.data(), bytes.size());
             if (n > 0) { s.m_Stats.BytesSent += (uint64_t)n; s.m_Stats.PacketsSent++; }
+#endif
+        }
+        static void SendLobby(NetSession& s, const json& j) {
+#ifdef MDB_SOCKETS
+            NetSession::Impl& I = *s.m_Impl;
+            if (I.Sock == kNoSocket || !I.HasLobby) return;
+            const std::vector<uint8_t> b = LobbyPack(j);
+            NetSock::SendTo(I.Sock, I.LobbyAddr, b.data(), b.size());
+#else
+            (void)s; (void)j;
 #endif
         }
     };
@@ -291,6 +377,13 @@ namespace Engine {
         I.Links.clear();
         I.Others.clear();
         I.States.clear();
+        I.HasLobby = I.Via = false;
+        I.Candidates.clear();
+        I.HostRelays.clear();
+        I.SentTo.clear();
+        I.RelayId = 0;
+        I.JoinNonce = 0;
+        I.LastAnnounce = I.PunchAt = I.RelayAskAt = -1.0;
         m_Status = Status::Offline;
         m_Id = 0;
         if (wasOnline) I.Events.push_back({ "net_disconnected", { { "reason", reason } } });
@@ -303,10 +396,10 @@ namespace Engine {
         std::vector<NetPeerInfo> out;
         if (m_Status == Status::Hosting)
             for (const auto& [id, l] : I.Links)
-                out.push_back({ id, l.Name, l.Rtt, false, l.Address.Ws != 0, l.Address.Ws != 0 && I.WsHost && I.WsHost->Secure(l.Address.Ws) });
+                out.push_back({ id, l.Name, l.Rtt, false, l.Address.Ws != 0, l.Address.Ws != 0 && I.WsHost && I.WsHost->Secure(l.Address.Ws), l.Address.Relay != 0 });
         else if (m_Status == Status::Connected) {
             if (auto it = I.Links.find(kHostId); it != I.Links.end())
-                out.push_back({ kHostId, it->second.Name, it->second.Rtt, true, I.WsJoin != nullptr, I.WsJoin && I.WsJoin->Secure() });
+                out.push_back({ kHostId, it->second.Name, it->second.Rtt, true, I.WsJoin != nullptr, I.WsJoin && I.WsJoin->Secure(), it->second.Address.Relay != 0 });
             for (const auto& [id, p] : I.Others) out.push_back(p);
         }
         std::sort(out.begin(), out.end(), [](const NetPeerInfo& a, const NetPeerInfo& b) { return a.Id < b.Id; });
@@ -469,11 +562,34 @@ namespace Engine {
         // a client knocking: hello until the host answers
         if (m_Status == Status::Connecting) {
             if (now - I.JoinStarted > I.JoinTimeout) { Leave("the host didn't answer"); return; }
-            if (I.HelloAt < 0.0 || now - I.HelloAt >= kHelloEvery) {
-                Writer w; Header(w, Hello, 0); w.Str(m_Name);
-                NetSessionAccess::SendRaw(*this, I.HostAddr, w.B);
+            if (I.Via) {                                  // through a lobby: punch, and the relay when it is time
+                if (I.RelayMode != 2 && (I.PunchAt < 0.0 || now - I.PunchAt >= 1.0)) {
+                    json locals = json::array();
+#ifdef MDB_SOCKETS
+                    const uint16_t myPort = NetSock::LocalPort(I.Sock);
+                    for (uint32_t ip : NetSock::LocalIps()) locals.push_back(NetSock::IpText(ip) + ":" + std::to_string(myPort));
+#endif
+                    NetSessionAccess::SendLobby(*this, { { "op", "punch" }, { "ticket", I.Ticket }, { "locals", locals } });
+                    I.PunchAt = now;
+                }
+                const bool relayDue = I.RelayMode == 2 || (I.RelayMode == 1 && now - I.JoinStarted >= kPunchWindow);
+                if (relayDue && !I.RelayId && (I.RelayAskAt < 0.0 || now - I.RelayAskAt >= 1.0)) {
+                    NetSessionAccess::SendLobby(*this, { { "op", "relay" }, { "ticket", I.Ticket } });
+                    I.RelayAskAt = now;
+                }
+            }
+            if (I.HelloAt < 0.0 || now - I.HelloAt >= (I.Via ? 0.25 : kHelloEvery)) {
+                if (!I.JoinNonce) I.JoinNonce = (uint32_t)(std::chrono::steady_clock::now().time_since_epoch().count() * 2654435761u) | 1u;
+                Writer w; Header(w, Hello, 0); w.Str(m_Name); w.U32(I.JoinNonce);
+                if (I.Via) for (const Addr& a : I.Candidates) NetSessionAccess::SendRaw(*this, a, w.B);
+                else NetSessionAccess::SendRaw(*this, I.HostAddr, w.B);
                 I.HelloAt = now;
             }
+        }
+        // a host listed in a lobby: tell it where this socket is (and keep the router's way open)
+        if (m_Status == Status::Hosting && I.HasLobby && (I.LastAnnounce < 0.0 || now - I.LastAnnounce >= 2.0)) {
+            NetSessionAccess::SendLobby(*this, { { "op", "announce" }, { "id", I.LobbyGame }, { "token", I.LobbyToken } });
+            I.LastAnnounce = now;
         }
 
         auto deliver = [&](Impl::Link& from, const std::vector<uint8_t>& bytes, bool reliable) {
@@ -535,22 +651,53 @@ namespace Engine {
         std::vector<Incoming> incoming;
 #ifdef MDB_SOCKETS
         if (I.Sock != kNoSocket) {
-            std::vector<uint8_t> buf(65536);
-            for (;;) {
-                sockaddr_in a{};
-#ifdef _WIN32
-                int alen = sizeof(a);
-#else
-                socklen_t alen = sizeof(a);
-#endif
-                const int n = recvfrom(I.Sock, (char*)buf.data(), (int)buf.size(), 0, (sockaddr*)&a, &alen);
-                if (n < 0) {
-#ifdef _WIN32
-                    if (WSAGetLastError() == WSAECONNRESET) continue;
-#endif
-                    break;
+            std::vector<NetSock::Datagram> ds;
+            NetSock::ReceiveAll(I.Sock, ds);
+            for (auto& d : ds) {
+                if (I.HasLobby && d.From == I.LobbyAddr) {   // the lobby: relayed packets, or what it tells this socket
+                    const uint8_t* p = d.Bytes.data();
+                    const auto u32 = [p](size_t at) { return (uint32_t)p[at] | ((uint32_t)p[at + 1] << 8) | ((uint32_t)p[at + 2] << 16) | ((uint32_t)p[at + 3] << 24); };
+                    if (d.Bytes.size() >= 8 && u32(0) == kRelayMagic) {
+                        const uint32_t id = u32(4);
+                        const bool mine = m_Status == Status::Hosting
+                            ? std::find(I.HostRelays.begin(), I.HostRelays.end(), id) != I.HostRelays.end() : id == I.RelayId;
+                        if (mine) incoming.push_back({ Addr{ 0, 0, 0, id }, std::vector<uint8_t>(d.Bytes.begin() + 8, d.Bytes.end()) });
+                        continue;
+                    }
+                    json m;
+                    if (!LobbyUnpack(d.Bytes.data(), d.Bytes.size(), m)) continue;
+                    const std::string op = m.value("op", std::string());
+                    if (op == "relay") {
+                        const uint32_t id = m.value("id", 0u);
+                        if (!id) continue;
+                        if (m_Status == Status::Hosting) {
+                            if (std::find(I.HostRelays.begin(), I.HostRelays.end(), id) == I.HostRelays.end()) I.HostRelays.push_back(id);
+                        }
+                        else if (m_Status == Status::Connecting && I.Via && !I.RelayId) {
+                            I.RelayId = id;
+                            I.Candidates.push_back(Addr{ 0, 0, 0, id });
+                            I.HelloAt = -1.0;
+                            ENGINE_INFO("Network: going through the lobby's relay");
+                        }
+                    }
+                    else if (op == "incoming" && m_Status == Status::Hosting) {   // a joiner: open the way to it
+                        std::vector<std::string> to;
+                        to.push_back(m.value("from", std::string()));
+                        if (m.contains("locals") && m["locals"].is_array())
+                            for (const auto& l : m["locals"]) if (l.is_string() && to.size() < 8) to.push_back(l.get<std::string>());
+                        for (const std::string& t : to) {
+                            NetSock::Address a;
+                            if (!NetSock::Parse(t, kDefaultPort, a)) continue;
+                            Writer w; Header(w, Punch, m_Id);
+                            for (int k = 0; k < 2; k++) { NetSessionAccess::SendRaw(*this, Addr{ a.Ip, a.Port, 0, 0 }, w.B); m_Stats.Punches++; }
+                        }
+                    }
+                    else if (op == "fail") ENGINE_WARN("Network: the lobby says: {}", m.value("reason", std::string()));
+                    continue;
                 }
-                incoming.push_back({ Addr{ a.sin_addr.s_addr, a.sin_port, 0 }, std::vector<uint8_t>(buf.begin(), buf.begin() + n) });
+                const Addr from{ d.From.Ip, d.From.Port, 0, 0 };
+                if (m_Nat == 2 || (m_Nat == 1 && !I.SentTo.count(AddrKey(from)))) { m_Stats.Dropped++; continue; }   // (SimulateNat)
+                incoming.push_back({ from, std::move(d.Bytes) });
             }
         }
 #endif
@@ -578,9 +725,30 @@ namespace Engine {
             const Addr from = pk.From;
             Impl::Link* link = nullptr;
             for (auto& [id, l] : I.Links) if (l.Address == from) { link = &l; break; }
+            if (!link && m_Status == Status::Hosting && kind == Data)          // a joiner settled on another of its addresses
+                for (auto& [id, l] : I.Links)
+                    if (std::find(l.Alts.begin(), l.Alts.end(), from) != l.Alts.end()) { l.Address = from; link = &l; break; }
+            if (kind == Punch) continue;                                     // it only opened a router's way in
+            if (m_Status == Status::Connecting && !link && I.Via && (kind == Welcome || kind == Reject)
+                && std::find(I.Candidates.begin(), I.Candidates.end(), from) != I.Candidates.end()) {
+                // the first way that answered is the way to the host
+                Impl::Link& h = I.Links[kHostId];
+                h.Address = from;
+                I.HostAddr = from;
+                link = &h;
+                ENGINE_INFO("Network: the host answered {}", from.Relay ? std::string("through the relay") : "at " + NetSock::Text(NetSock::Address{ from.Ip, from.Port }));
+            }
 
             if (m_Status == Status::Hosting && kind == Hello) {
                 const std::string name = r.Str();
+                const uint32_t nonce = r.I + 4 <= r.N ? r.U32() : 0;
+                if (!link && nonce)                                          // the same joiner trying another address
+                    for (auto& [id, l] : I.Links)
+                        if (l.Nonce == nonce) {
+                            if (std::find(l.Alts.begin(), l.Alts.end(), from) == l.Alts.end()) l.Alts.push_back(from);
+                            link = &l;
+                            break;
+                        }
                 if (!link) {
                     if ((int)I.Links.size() >= I.MaxPeers) {
                         Writer w; Header(w, Reject, m_Id); w.Str("the game is full");
@@ -591,6 +759,7 @@ namespace Engine {
                     l.Id = I.NextClientId++;
                     l.Name = name.empty() ? "Player " + std::to_string(l.Id) : name;
                     l.Address = from;
+                    l.Nonce = nonce;
                     l.LastHeard = now;
                     // the others hear of the newcomer (and it of them, in the welcome)
                     for (auto& [id, o] : I.Links) {

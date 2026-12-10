@@ -127,7 +127,7 @@ namespace Engine {
         void SetNetHistory(float seconds) override;
         LobbyClient* Lobby() override;
         LobbyServer* LobbyServerHere() override;
-        int LobbyJoin(const std::string& id, const std::string& name, float timeout) override;
+        int LobbyJoin(const std::string& id, const std::string& name, float timeout, int relay = 1) override;
         int LobbyMatch(const nlohmann::json& query, const LobbyPublish& pub, uint16_t port, const std::string& name) override;
         bool ScreenPixels(std::vector<uint8_t>& rgba, int& width, int& height) override {
             return m_Thumbnail && m_Thumbnail(rgba, width, height, 320) && width > 0 && height > 0;
@@ -197,6 +197,7 @@ namespace Engine {
         int m_LobbyJoinReq = 0, m_LobbyMatchReq = 0;
         std::string m_LobbyName;
         float m_LobbyTimeout = 5.0f;
+        int m_LobbyRelay = 1;
         nlohmann::json m_LobbyQuery;
         std::unique_ptr<LobbyPublish> m_LobbyMatchPub;
         uint16_t m_LobbyMatchPort = 0;

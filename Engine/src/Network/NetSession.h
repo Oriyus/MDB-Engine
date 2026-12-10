@@ -21,6 +21,7 @@ namespace Engine {
         bool Host = false;
         bool WebSocket = false;                 // joined over a WebSocket (a browser): the host's view of its clients
         bool Secure = false;                    // ... over wss:// (TLS)
+        bool Relayed = false;                   // through a lobby's relay (its router let nothing else in)
     };
 
     // Something that happened, for the scripts (ScriptEngine turns them into on_event calls): "net_connected" { id },
@@ -34,6 +35,7 @@ namespace Engine {
 
     struct NetStats {
         uint64_t BytesSent = 0, BytesReceived = 0, PacketsSent = 0, PacketsReceived = 0, Resent = 0, Dropped = 0;
+        uint64_t Punches = 0;                   // packets sent to open a router's way in (NAT traversal)
     };
 
     // A transform an entity's owner sent (replication), with when it arrived here
@@ -81,6 +83,21 @@ namespace Engine {
         bool Join(const std::string& address, uint16_t port, const std::string& name, std::string& error, float timeout = 5.0f,
                   bool verifyTls = true);
         bool SecureHost() const;                        // hosting with a certificate (wss:// joins)
+        // NAT traversal through a lobby (Network/Lobby.h). Hosting a game the lobby lists: this game socket greets the
+        // lobby ("host[:port]") every 2 s (so the lobby knows where it is seen and the router keeps that way open),
+        // answers joiners' punches the lobby passes on by sending them a few packets, and takes relayed joiners.
+        void SetLobby(const std::string& lobbyAddress, const std::string& gameId, const std::string& token);
+        // Join from a lobby's answer (its "join": candidates "ip:port", ticket): hello to every candidate at once,
+        // asking the lobby to have the host punch through its router; relay 0 = never through the lobby, 1 = when no
+        // candidate answered in kPunchWindow seconds, 2 = only through it. Desktop (UDP) only.
+        static constexpr double kPunchWindow = 3.0;
+        bool JoinVia(const std::vector<std::string>& candidates, const std::string& lobbyAddress, const std::string& ticket,
+                     int relay, const std::string& name, std::string& error, float timeout = 10.0f);
+        bool Relayed() const;                           // a client whose way to the host is the lobby's relay
+        // A test hook: behave as if behind a router. 1 = "restricted": UDP packets only from addresses this socket sent
+        // to (hole punching gets through), 2 = "blocked": none (only a relay does); the lobby always gets through
+        void SimulateNat(int mode) { m_Nat = mode < 0 ? 0 : (mode > 2 ? 2 : mode); }
+        int SimulatedNat() const { return m_Nat; }
         void Leave(const std::string& reason = "left");  // tells the others (once, unreliably); "net_disconnected"
 
         Status GetStatus() const { return m_Status; }
@@ -134,6 +151,7 @@ namespace Engine {
         NetStats m_Stats;
         float m_Loss = 0.0f;
         uint32_t m_LossRng = 0x12345678u;
+        int m_Nat = 0;
         friend struct NetSessionAccess;
     };
 
