@@ -4,7 +4,7 @@
 #include "Renderer/Texture.h"
 #include "Renderer/RenderStats.h"
 
-#include <glad/glad.h>
+#include "RHI/Gfx.h"
 #include <glm/gtc/matrix_transform.hpp>
 #include <algorithm>
 #include <numeric>
@@ -24,13 +24,14 @@ namespace Engine {
     }
 
     DecalRenderer::DecalRenderer() {
-        glCreateBuffers(1, &m_Buffer);
-        glCreateVertexArrays(1, &m_VAO);       // box corners come from gl_VertexID: no attributes
+        m_Buffer = Gfx::CreateBuffer(sizeof(GpuDecal), nullptr, Gfx::BufferStorage);
+        m_Capacity = sizeof(GpuDecal);
+        m_VAO = Gfx::CreateVertexArray();      // box corners come from gl_VertexID: no attributes
     }
 
     DecalRenderer::~DecalRenderer() {
-        glDeleteBuffers(1, &m_Buffer);
-        glDeleteVertexArrays(1, &m_VAO);
+        Gfx::DeleteBuffer(m_Buffer);
+        Gfx::DeleteVertexArray(m_VAO);
     }
 
     void DecalRenderer::Render(const std::vector<Decal>& decals, const Camera& camera, uint32_t depthCopy,
@@ -58,8 +59,8 @@ namespace Engine {
         }
         const size_t bytes = gpu.size() * sizeof(GpuDecal);
         if (bytes > m_Capacity) m_Capacity = std::max(bytes, m_Capacity * 2);
-        glNamedBufferData(m_Buffer, (GLsizeiptr)m_Capacity, nullptr, GL_STREAM_DRAW);   // orphan, then fill
-        glNamedBufferSubData(m_Buffer, 0, (GLsizeiptr)bytes, gpu.data());
+        Gfx::BufferData(m_Buffer, m_Capacity, nullptr);   // orphan, then fill
+        Gfx::BufferSubData(m_Buffer, 0, bytes, gpu.data());
 
         shader.Bind();
         shader.SetMat4("u_ViewProjection", camera.GetViewProjection());
@@ -72,20 +73,22 @@ namespace Engine {
         shader.SetInt("u_GlassPass", opaqueDepth ? 1 : 0);
         shader.SetVec3("u_SunDir", -glm::normalize(light.SunDir));   // towards the sun
         shader.SetFloat("u_SunLight", light.Sun);
-        glBindTextureUnit(0, depthCopy);
-        if (opaqueDepth) glBindTextureUnit(3, opaqueDepth);
+        Gfx::BindTexture(0, depthCopy);
+        if (opaqueDepth) Gfx::BindTexture(3, opaqueDepth);
 
         // Premultiplied, and the destination scaled by 1 - alpha: a relief factor goes into alpha (the HDR target is
         // floating point, so it may pass 1 or go below 0: brighter or darker than the surface was)
-        glEnable(GL_BLEND);
-        glBlendFunci(0, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-        glColorMaski(1, GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);   // not clickable: leave the entity IDs alone
-        glDepthMask(GL_FALSE);
-        glDisable(GL_DEPTH_TEST);                      // the shader compares against the depth itself
-        glEnable(GL_CULL_FACE);
-        glCullFace(GL_FRONT);                          // back faces: works with the camera inside a box
-        glBindVertexArray(m_VAO);
-        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, m_Buffer);
+        Gfx::BlendState pre;
+        pre.On = true;
+        pre.Src = pre.SrcA = Gfx::BlendFactor::One;
+        pre.Dst = pre.DstA = Gfx::BlendFactor::OneMinusSrcAlpha;
+        Gfx::SetBlend(0, pre);
+        Gfx::SetColorMask(1, false, false, false, false);   // not clickable: leave the entity IDs alone
+        Gfx::SetDepthWrite(false);
+        Gfx::SetDepthTest(false);                      // the shader compares against the depth itself
+        Gfx::SetCull(Gfx::Cull::Front);                // back faces: works with the camera inside a box
+        Gfx::BindVertexArray(m_VAO);
+        Gfx::BindStorageBuffer(3, m_Buffer);
 
         size_t start = 0;
         while (start < order.size()) {
@@ -98,19 +101,19 @@ namespace Engine {
             shader.SetInt("u_UseNormal", k.second ? 1 : 0);
             if (k.second) k.second->Bind(2);
             shader.SetInt("u_Base", (int)start);
-            glDrawArraysInstanced(GL_TRIANGLES, 0, 36, (GLsizei)(end - start));
+            Gfx::DrawArrays(Gfx::Primitive::Triangles, 0, 36, (uint32_t)(end - start));
             RenderStats::DrawCalls++;
             start = end;
         }
         if (opaqueDepth) RenderStats::DecalsOnGlass += (uint32_t)decals.size();
         else RenderStats::Decals += (uint32_t)decals.size();
 
-        glBindVertexArray(0);
-        glCullFace(GL_BACK);
-        glEnable(GL_DEPTH_TEST);
-        glDepthMask(GL_TRUE);
-        glColorMaski(1, GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-        glDisable(GL_BLEND);
+        Gfx::BindVertexArray(0);
+        Gfx::SetCull(Gfx::Cull::Back);
+        Gfx::SetDepthTest(true);
+        Gfx::SetDepthWrite(true);
+        Gfx::SetColorMask(1, true, true, true, true);
+        Gfx::SetBlend(-1, Gfx::BlendState{});
     }
 
 } // namespace Engine

@@ -310,14 +310,14 @@ namespace Engine {
         ~Impl() {
             if (DepthCopy) glDeleteTextures(1, &DepthCopy);
             if (GlassDepth) glDeleteTextures(1, &GlassDepth);
-            if (GlassFB) glDeleteFramebuffers(1, &GlassFB);
+            if (GlassFB) Gfx::DeleteFramebuffer(GlassFB);
             if (OitFB) glDeleteFramebuffers(1, &OitFB);
             if (OitAccum) glDeleteTextures(1, &OitAccum);
             if (OitReveal) glDeleteTextures(1, &OitReveal);
             if (SceneColor) glDeleteTextures(1, &SceneColor);
             if (SelDepth) glDeleteTextures(1, &SelDepth);
             if (ContactDepth) glDeleteTextures(1, &ContactDepth);
-            if (FogTex) glDeleteTextures(1, &FogTex);
+            if (FogTex) Gfx::DeleteTexture(FogTex);
             if (FogVAO) Gfx::DeleteVertexArray(FogVAO);
             if (MaskFBO) glDeleteFramebuffers(1, &MaskFBO);
             if (MaskTex) glDeleteTextures(1, &MaskTex);
@@ -527,26 +527,25 @@ namespace Engine {
 
         void DrawFog(const FogOfWarState& fog, const Camera& camera, uint32_t depthTex) {
             if (!FogTex || FogW != fog.Width || FogD != fog.Depth) {
-                if (FogTex) glDeleteTextures(1, &FogTex);
-                glCreateTextures(GL_TEXTURE_2D, 1, &FogTex);
-                glTextureStorage2D(FogTex, 1, GL_RG8, fog.Width, fog.Depth);
-                glTextureParameteri(FogTex, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-                glTextureParameteri(FogTex, GL_TEXTURE_MAG_FILTER, GL_LINEAR);   // soft edges between cells
-                glTextureParameteri(FogTex, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_BORDER);
-                glTextureParameteri(FogTex, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_BORDER);
-                const float border[4] = { 0, 0, 0, 0 };                           // outside the map: never seen
-                glTextureParameterfv(FogTex, GL_TEXTURE_BORDER_COLOR, border);
+                if (FogTex) Gfx::DeleteTexture(FogTex);
+                Gfx::TextureDesc d;
+                d.Fmt = Gfx::Format::RG8;
+                d.Width = (uint32_t)fog.Width;
+                d.Height = (uint32_t)fog.Depth;
+                FogTex = Gfx::CreateTexture(d);
+                Gfx::SamplerDesc s;                                               // linear: soft edges between cells
+                s.Mipmaps = false;
+                s.U = s.V = Gfx::Wrap::Border;                                    // outside the map: never seen (0)
+                Gfx::SetSampler(FogTex, s);
                 FogW = fog.Width;
                 FogD = fog.Depth;
                 FogRevision = fog.Revision - 1;
             }
             if (FogRevision != fog.Revision && fog.Texels.size() >= size_t(FogW) * FogD * 2) {
-                glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-                glTextureSubImage2D(FogTex, 0, 0, 0, FogW, FogD, GL_RG, GL_UNSIGNED_BYTE, fog.Texels.data());
-                glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+                Gfx::UploadTexture(FogTex, 0, 0, 0, 0, (uint32_t)FogW, (uint32_t)FogD, 1, Gfx::Format::RG8, fog.Texels.data(), size_t(FogW) * FogD * 2);
                 FogRevision = fog.Revision;
             }
-            if (!FogVAO) glCreateVertexArrays(1, &FogVAO);
+            if (!FogVAO) FogVAO = Gfx::CreateVertexArray();
             auto lin = [](const glm::vec3& c) { return glm::pow(glm::clamp(c, glm::vec3(0.0f), glm::vec3(1.0f)), glm::vec3(2.2f)); };
             Shader& s = *FogShader;
             s.Bind();
@@ -558,20 +557,21 @@ namespace Engine {
             s.SetVec3("u_HiddenColor", lin(fog.HiddenColor));
             s.SetVec3("u_ExploredColor", lin(fog.ExploredColor));
             s.SetFloat("u_ExploredAlpha", fog.ExploredAlpha);
-            glBindTextureUnit(0, depthTex);
-            glBindTextureUnit(1, FogTex);
-            glEnable(GL_BLEND);
-            glBlendFunci(0, GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-            glColorMaski(1, GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);   // keep the entity IDs (clicks still pick)
-            glDisable(GL_DEPTH_TEST);
-            glDepthMask(GL_FALSE);
-            glBindVertexArray(FogVAO);
-            glDrawArrays(GL_TRIANGLES, 0, 3);
-            glBindVertexArray(0);
-            glDepthMask(GL_TRUE);
-            glEnable(GL_DEPTH_TEST);
-            glColorMaski(1, GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-            glDisable(GL_BLEND);
+            Gfx::BindTexture(0, depthTex);
+            Gfx::BindTexture(1, FogTex);
+            Gfx::BlendState over;
+            over.On = true;
+            over.Src = over.SrcA = Gfx::BlendFactor::SrcAlpha;
+            over.Dst = over.DstA = Gfx::BlendFactor::OneMinusSrcAlpha;
+            Gfx::SetBlend(0, over);
+            Gfx::SetColorMask(1, false, false, false, false);   // keep the entity IDs (clicks still pick)
+            Gfx::SetDepthTest(false);
+            Gfx::SetDepthWrite(false);
+            DrawFullscreen(FogVAO);
+            Gfx::SetDepthWrite(true);
+            Gfx::SetDepthTest(true);
+            Gfx::SetColorMask(1, true, true, true, true);
+            Gfx::SetBlend(-1, Gfx::BlendState{});
         }
 
         // Copy the HDR target's depth (decals read it while it is still attached for drawing)
@@ -967,9 +967,48 @@ namespace Engine {
                 I.Clouds->Render(scene.Sky, I.CloudFrame, camera, view, I.Env->EnvCube(), I.HDR->GetWidth(), I.HDR->GetHeight(), I.CloudSky);
                 RenderStats::Clouds = 1;
             }
-            { PROFILE_SCOPE("See-through pass"); scene.Render(view, lit, *I.Draws, shadows, env, Scene::RenderPass::Transparent); }
-            uint32_t opaqueDepth = 0;                                // the scene's depth, copied once for fog and particles
+            uint32_t opaqueDepth = 0;                                // the opaque scene's depth, copied once (decals, fog, particles)
             auto depthCopy = [&]() { if (!opaqueDepth) opaqueDepth = I.CopyDepth(I.HDR->GetWidth(), I.HDR->GetHeight()); return opaqueDepth; };
+            scene.GatherDecals(I.DecalList);                         // projected onto the opaque scene, under glass
+            DecalRenderer::Light decalLight;
+            {
+                glm::vec3 sunColor(0.0f);
+                if (scene.SunLight(decalLight.SunDir, sunColor) && rendered) {
+                    const float lum = glm::dot(sunColor, glm::vec3(0.2126f, 0.7152f, 0.0722f));
+                    decalLight.Sun = std::min(lum / std::max(scene.AmbientIntensity, 0.05f), 20.0f);
+                }
+            }
+            if (!I.DecalList.empty() && Mode != ViewMode::Solid) {
+                PROFILE_SCOPE("Decals");
+                const uint32_t d = depthCopy();
+                I.HDR->Bind();
+                I.Decals->Render(I.DecalList, view, d, I.HDR->GetWidth(), I.HDR->GetHeight(), *I.DecalShader, decalLight);
+            }
+            if (!I.Draws->Transparent.empty()) { scene.SeeThroughDepth = depthCopy(); scene.SeeThroughProjection = view.GetProjection(); I.HDR->Bind(); }
+            { PROFILE_SCOPE("See-through pass"); scene.Render(view, lit, *I.Draws, shadows, env, Scene::RenderPass::Transparent); }
+            scene.SeeThroughDepth = 0;
+            I.GlassDecals.clear();                                   // decals on glass: projected onto the see-through parts' depth
+            if (!I.Draws->Transparent.empty() && Mode != ViewMode::Solid)
+                for (const Decal& d : I.DecalList) if (d.OnGlass) I.GlassDecals.push_back(d);
+            if (!I.GlassDecals.empty()) {
+                PROFILE_SCOPE("Decals on glass");
+                const uint32_t gw = I.HDR->GetWidth(), gh = I.HDR->GetHeight();
+                const uint32_t opaque = depthCopy();
+                const uint32_t glass = I.CopyDepthInto(I.GlassDepth, I.GlassDepthW, I.GlassDepthH, gw, gh);
+                if (I.GlassFBTex != glass) {
+                    if (I.GlassFB) Gfx::DeleteFramebuffer(I.GlassFB);
+                    I.GlassFB = Gfx::CreateFramebufferWith(0, glass);
+                    I.GlassFBTex = glass;
+                }
+                Gfx::BindFramebuffer(I.GlassFB);
+                Gfx::SetDepthTest(true);
+                Gfx::SetDepthFunc(Gfx::Compare::Less);
+                Gfx::SetDepthWrite(true);
+                Gfx::SetBlend(-1, Gfx::BlendState{});
+                scene.Render(view, *I.Prepass, *I.Draws, nullptr, nullptr, Scene::RenderPass::TransparentDepth);
+                I.HDR->Bind();
+                I.Decals->Render(I.GlassDecals, view, glass, gw, gh, *I.DecalShader, decalLight, opaque);
+            }
             if (VolFog.Enabled && rendered) {                        // fog over the scene and the sky (glass as what is behind it)
                 PROFILE_SCOPE("Volumetric fog");
                 I.FogPass->Render(scene, view, *I.VolFogMarch, *I.VolFogComposite, *I.Draws, &I.Shadows, I.Env.get(), depthCopy(),
@@ -1004,6 +1043,11 @@ namespace Engine {
                 I.Particles->Render(I.ParticleDraws, view, *I.ParticleShader, *I.RibbonShader, softDepth, taa, I.PrevViewProj,
                                     I.ParticlePixel.get());
                 if (taa) I.HDR->SetVelocityWrites(false);
+            }
+            if (scene.Fog.Enabled && ShowFog && scene.Fog.Width > 0 && rendered) {   // fog of war over everything but the sky
+                const uint32_t d = depthCopy();
+                I.HDR->Bind();
+                I.DrawFog(scene.Fog, view, d);
             }
             Framebuffer::Unbind();
             // the temporal resolve (at the output size: it upscales too), else a spatial upscale of a scaled frame
@@ -1479,17 +1523,16 @@ namespace Engine {
                 const uint32_t w = I.HDR->GetWidth(), h = I.HDR->GetHeight();
                 const uint32_t opaque = depth();
                 const uint32_t glass = I.CopyDepthInto(I.GlassDepth, I.GlassDepthW, I.GlassDepthH, w, h);
-                if (!I.GlassFB) glCreateFramebuffers(1, &I.GlassFB);
-                if (I.GlassFBTex != glass) {
-                    glNamedFramebufferTexture(I.GlassFB, GL_DEPTH_STENCIL_ATTACHMENT, glass, 0);
-                    glNamedFramebufferDrawBuffer(I.GlassFB, GL_NONE);
+                if (I.GlassFBTex != glass) {                       // (a new framebuffer when the copy is remade)
+                    if (I.GlassFB) Gfx::DeleteFramebuffer(I.GlassFB);
+                    I.GlassFB = Gfx::CreateFramebufferWith(0, glass);
                     I.GlassFBTex = glass;
                 }
-                glBindFramebuffer(GL_FRAMEBUFFER, I.GlassFB);
-                glEnable(GL_DEPTH_TEST);
-                glDepthFunc(GL_LESS);
+                Gfx::BindFramebuffer(I.GlassFB);
+                Gfx::SetDepthTest(true);
+                Gfx::SetDepthFunc(Gfx::Compare::Less);
                 Gfx::SetDepthWrite(true);
-                glDisable(GL_BLEND);
+                Gfx::SetBlend(-1, Gfx::BlendState{});
                 scene.Render(view, *I.Prepass, *I.Draws, nullptr, nullptr, Scene::RenderPass::TransparentDepth);
                 I.HDR->Bind();
                 I.Decals->Render(I.GlassDecals, view, glass, w, h, *I.DecalShader, decalLight, opaque);

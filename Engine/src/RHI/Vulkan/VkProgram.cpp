@@ -758,14 +758,21 @@ namespace Engine::Gfx::Vk {
         auto& s = S();
         Program* p = Get(s.Programs, s.Program);
         if (!p || p->Compute) return nullptr;
-        BeginPassIfNeeded();
+        // Binding the resources can end the pass: the first use of a dummy texture makes it, and making an image
+        // records its layout change outside any pass. The draw would then be recorded outside a pass (and lost: the
+        // first face of the first sky bake came out black), so the pass is begun again and everything bound again.
+        for (int attempt = 0; attempt < 2; attempt++) {
+            BeginPassIfNeeded();
+            if (!s.Rendering) return nullptr;
+            cb = Cmd();
+            const VkPipeline pl = PipelineFor(*p, prim);
+            if (pl != s.BoundPipeline) { vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pl); s.BoundPipeline = pl; }
+            ApplyState(cb);
+            vkCmdSetPrimitiveTopology(cb, Topology(prim));
+            if (!BindResources(*p, cb, VK_PIPELINE_BIND_POINT_GRAPHICS)) return nullptr;
+            if (s.Rendering) break;
+        }
         if (!s.Rendering) return nullptr;
-        cb = Cmd();
-        const VkPipeline pl = PipelineFor(*p, prim);
-        if (pl != s.BoundPipeline) { vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pl); s.BoundPipeline = pl; }
-        ApplyState(cb);
-        vkCmdSetPrimitiveTopology(cb, Topology(prim));
-        if (!BindResources(*p, cb, VK_PIPELINE_BIND_POINT_GRAPHICS)) return nullptr;
         BindVertexInput(*p, cb);
         s.FrameStats.Draws++;
         return p;
