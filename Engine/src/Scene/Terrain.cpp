@@ -10,7 +10,6 @@
 #include "Runtime/AssetPrefetch.h"
 #include <cstring>
 
-#include <glad/glad.h>
 #include <stb_image.h>
 #include <algorithm>
 #include <cmath>
@@ -83,7 +82,7 @@ namespace Engine {
         uint32_t ID = 0;
         GLTexture() = default;
         GLTexture(const GLTexture&) = delete;
-        ~GLTexture() { if (ID) glDeleteTextures(1, &ID); }
+        ~GLTexture() { if (ID) Gfx::DeleteTexture(ID); }
     };
 
     uint32_t TerrainData::SplatResolutionFor(uint32_t resolution) {
@@ -1101,12 +1100,14 @@ namespace Engine {
         if (!m_SplatTex || (m_SplatDirty && !m_SplatOwned)) {
             auto tex = std::make_shared<GLTexture>();
             const int levels = 1 + (int)std::floor(std::log2((float)m_SplatRes));
-            glCreateTextures(GL_TEXTURE_2D, 1, &tex->ID);
-            glTextureStorage2D(tex->ID, levels, GL_RGBA8, m_SplatRes, m_SplatRes);
-            glTextureParameteri(tex->ID, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
-            glTextureParameteri(tex->ID, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-            glTextureParameteri(tex->ID, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-            glTextureParameteri(tex->ID, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            Gfx::TextureDesc d;
+            d.Fmt = Gfx::Format::RGBA8;
+            d.Width = d.Height = m_SplatRes;
+            d.Levels = (uint32_t)levels;
+            tex->ID = Gfx::CreateTexture(d);
+            Gfx::SamplerDesc s;                    // trilinear, clamped
+            s.U = s.V = Gfx::Wrap::Clamp;
+            Gfx::SetSampler(tex->ID, s);
             m_SplatTex = tex;
             m_SplatOwned = true;
             m_SplatDirty = true;
@@ -1114,12 +1115,11 @@ namespace Engine {
         }
         if (m_SplatDirty) {
             const glm::ivec4 r = m_SplatRect;
-            glPixelStorei(GL_UNPACK_ROW_LENGTH, (GLint)m_SplatRes);
-            glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-            glTextureSubImage2D(m_SplatTex->ID, 0, r.x, r.y, r.z - r.x + 1, r.w - r.y + 1, GL_RGBA, GL_UNSIGNED_BYTE,
-                                &(*m_Splat)[(size_t(r.y) * m_SplatRes + r.x) * 4]);
-            glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
-            glGenerateTextureMipmap(m_SplatTex->ID);
+            // whole rows r.y..r.w (contiguous in the paint array: no row-length tricks needed)
+            const uint32_t rows = (uint32_t)(r.w - r.y + 1);
+            Gfx::UploadTexture(m_SplatTex->ID, 0, 0, (uint32_t)r.y, 0, m_SplatRes, rows, 1, Gfx::Format::RGBA8,
+                               &(*m_Splat)[size_t(r.y) * m_SplatRes * 4], size_t(rows) * m_SplatRes * 4);
+            Gfx::GenerateMipmaps(m_SplatTex->ID);
             m_SplatDirty = false;
         }
     }

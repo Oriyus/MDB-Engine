@@ -49,6 +49,7 @@ namespace Engine::Gfx::Vk {
     void ClearColorInt(uint32_t attachment, const glm::ivec4& c);
     void ClearDepth(float depth);
     void Viewport(int x, int y, int w, int h);
+    void GetViewport(int out[4]);
     void Scissor(bool on, int x, int y, int w, int h);
     void BlitFramebuffer(uint32_t src, uint32_t dst, int sx0, int sy0, int sx1, int sy1, int dx0, int dy0, int dx1, int dy1, bool linear, bool depth);
     void SetDepthTest(bool on);

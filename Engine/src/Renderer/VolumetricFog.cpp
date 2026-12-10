@@ -3,48 +3,35 @@
 #include "Renderer/Camera.h"
 #include "Scene/Scene.h"
 
-#include <glad/glad.h>
+#include "RHI/Gfx.h"
 #include <algorithm>
 #include <cmath>
 
 namespace Engine {
 
     VolumetricFog::VolumetricFog() {
-        glCreateVertexArrays(1, &m_VAO);
+        m_VAO = Gfx::CreateVertexArray();
     }
 
     VolumetricFog::~VolumetricFog() {
-        if (m_FBO) glDeleteFramebuffers(1, &m_FBO);
-        const uint32_t textures[] = { m_Near, m_Far, m_Range };
-        glDeleteTextures(3, textures);
-        if (m_VAO) glDeleteVertexArrays(1, &m_VAO);
+        if (m_FBO) Gfx::DeleteFramebuffer(m_FBO);
+        for (uint32_t t : { m_Near, m_Far, m_Range }) if (t) Gfx::DeleteTexture(t);
+        if (m_VAO) Gfx::DeleteVertexArray(m_VAO);
     }
 
     void VolumetricFog::Resize(uint32_t width, uint32_t height) {
         const uint32_t w = std::max(1u, (width + 1) / 2), h = std::max(1u, (height + 1) / 2);
         if (m_Near && w == m_Width && h == m_Height) return;
-        if (m_FBO) glDeleteFramebuffers(1, &m_FBO);
-        const uint32_t old[] = { m_Near, m_Far, m_Range };
-        glDeleteTextures(3, old);
-        auto make = [&](uint32_t format) {
-            uint32_t tex = 0;
-            glCreateTextures(GL_TEXTURE_2D, 1, &tex);
-            glTextureStorage2D(tex, 1, format, (GLsizei)w, (GLsizei)h);
-            glTextureParameteri(tex, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-            glTextureParameteri(tex, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-            glTextureParameteri(tex, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-            glTextureParameteri(tex, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-            return tex;
-        };
-        m_Near = make(GL_RGBA16F);       // rgb in-scattered light, a transmittance, to the block's nearest depth
-        m_Far = make(GL_RGBA16F);        // the same to its farthest depth
-        m_Range = make(GL_RG32F);        // those two distances
-        glCreateFramebuffers(1, &m_FBO);
-        glNamedFramebufferTexture(m_FBO, GL_COLOR_ATTACHMENT0, m_Near, 0);
-        glNamedFramebufferTexture(m_FBO, GL_COLOR_ATTACHMENT1, m_Far, 0);
-        glNamedFramebufferTexture(m_FBO, GL_COLOR_ATTACHMENT2, m_Range, 0);
-        const GLenum buffers[] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1, GL_COLOR_ATTACHMENT2 };
-        glNamedFramebufferDrawBuffers(m_FBO, 3, buffers);
+        if (m_FBO) Gfx::DeleteFramebuffer(m_FBO);
+        for (uint32_t t : { m_Near, m_Far, m_Range }) if (t) Gfx::DeleteTexture(t);
+        auto make = [&](Gfx::Format format) { return Gfx::CreateRenderTexture(format, w, h, false); };   // nearest, clamped
+        m_Near = make(Gfx::Format::RGBA16F);  // rgb in-scattered light, a transmittance, to the block's nearest depth
+        m_Far = make(Gfx::Format::RGBA16F);   // the same to its farthest depth
+        m_Range = make(Gfx::Format::RG32F);   // those two distances
+        m_FBO = Gfx::CreateFramebufferWith(m_Near);
+        Gfx::FramebufferTexture(m_FBO, 1, m_Far);
+        Gfx::FramebufferTexture(m_FBO, 2, m_Range);
+        Gfx::FramebufferDrawBuffers(m_FBO, 0b111);
         m_Width = w;
         m_Height = h;
     }
@@ -57,9 +44,9 @@ namespace Engine {
         m_Last = now;
         Resize(width, height);
 
-        GLint target = 0, viewport[4];
-        glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &target);
-        glGetIntegerv(GL_VIEWPORT, viewport);
+        const uint32_t target = Gfx::BoundFramebuffer();
+        int viewport[4];
+        Gfx::GetViewport(viewport);
 
         // 1) March at half resolution
         march.QuietMissing = true;                  // it takes only part of the lighting uniforms
@@ -82,19 +69,19 @@ namespace Engine {
         march.SetVec3("u_Wind", glm::vec3(std::cos(a), 0.05f, std::sin(a)) * (s.WindSpeed * m_Time));
         march.SetFloat("u_MaxDistance", std::max(s.MaxDistance, 1.0f));
         march.SetInt("u_Steps", std::clamp(s.Steps, 8, 96));
-        glBindTextureUnit(9, depthTex);
+        Gfx::BindTexture(9, depthTex);
 
-        glBindFramebuffer(GL_FRAMEBUFFER, m_FBO);
-        glViewport(0, 0, (GLsizei)m_Width, (GLsizei)m_Height);
-        glDisable(GL_DEPTH_TEST);
-        glDepthMask(GL_FALSE);
-        glDisable(GL_BLEND);
-        glBindVertexArray(m_VAO);
-        glDrawArrays(GL_TRIANGLES, 0, 3);
+        Gfx::BindFramebuffer(m_FBO);
+        Gfx::Viewport(0, 0, (int)m_Width, (int)m_Height);
+        Gfx::SetDepthTest(false);
+        Gfx::SetDepthWrite(false);
+        Gfx::SetBlend(-1, {});
+        Gfx::BindVertexArray(m_VAO);
+        Gfx::DrawArrays(Gfx::Primitive::Triangles, 0, 3);
 
         // 2) Blend into the target: colour x transmittance + in-scattered light
-        glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)target);
-        glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+        Gfx::BindFramebuffer(target);
+        Gfx::Viewport(viewport[0], viewport[1], viewport[2], viewport[3]);
         composite.Bind();
         composite.SetInt("u_NearFog", 10);
         composite.SetInt("u_FarFog", 11);
@@ -102,18 +89,21 @@ namespace Engine {
         composite.SetFloat("u_MaxDistance", std::max(s.MaxDistance, 1.0f));
         composite.SetInt("u_Depth", 9);
         composite.SetMat4("u_InvProjection", glm::inverse(camera.GetProjection()));
-        glBindTextureUnit(10, m_Near);
-        glBindTextureUnit(11, m_Far);
-        glBindTextureUnit(12, m_Range);
-        glEnable(GL_BLEND);
-        glBlendFunci(0, GL_ONE, GL_SRC_ALPHA);
-        glColorMaski(1, GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);   // entity IDs stay (clicks pick through fog)
-        glDrawArrays(GL_TRIANGLES, 0, 3);
-        glColorMaski(1, GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-        glDisable(GL_BLEND);
-        glBindVertexArray(0);
-        glDepthMask(GL_TRUE);
-        glEnable(GL_DEPTH_TEST);
+        Gfx::BindTexture(10, m_Near);
+        Gfx::BindTexture(11, m_Far);
+        Gfx::BindTexture(12, m_Range);
+        Gfx::BlendState over;
+        over.On = true;
+        over.Src = over.SrcA = Gfx::BlendFactor::One;
+        over.Dst = over.DstA = Gfx::BlendFactor::SrcAlpha;
+        Gfx::SetBlend(0, over);
+        Gfx::SetColorMask(1, false, false, false, false);   // entity IDs stay (clicks pick through fog)
+        Gfx::DrawArrays(Gfx::Primitive::Triangles, 0, 3);
+        Gfx::SetColorMask(1, true, true, true, true);
+        Gfx::SetBlend(-1, {});
+        Gfx::BindVertexArray(0);
+        Gfx::SetDepthWrite(true);
+        Gfx::SetDepthTest(true);
     }
 
 } // namespace Engine

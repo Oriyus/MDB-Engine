@@ -481,6 +481,7 @@ namespace Engine::Gfx::Vk {
     void SetWireframe(bool on) { auto& s = S(); s.Wireframe = on; s.StateDirty = true; }
     void SetLineWidth(float w) { auto& s = S(); s.LineWidth = w; s.StateDirty = true; }
     void Viewport(int x, int y, int w, int h) { auto& s = S(); s.ViewX = x; s.ViewY = y; s.ViewW = w; s.ViewH = h; s.StateDirty = true; }
+    void GetViewport(int out[4]) { auto& s = S(); out[0] = s.ViewX; out[1] = s.ViewY; out[2] = s.ViewW; out[3] = s.ViewH; }
     void Scissor(bool on, int x, int y, int w, int h) { auto& s = S(); s.ScissorOn = on; s.ScX = x; s.ScY = y; s.ScW = w; s.ScH = h; s.StateDirty = true; }
 
     void BindTexture(uint32_t unit, uint32_t tex) { if (unit < kMaxUnits) S().Units[unit] = tex; }

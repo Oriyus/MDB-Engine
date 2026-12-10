@@ -137,6 +137,7 @@ namespace Engine::Gfx {
     void ClearColorInt(uint32_t attachment, const glm::ivec4& c);
     void ClearDepth(float depth);
     void Viewport(int x, int y, int w, int h);
+    void GetViewport(int out[4]);                                    // x, y, w, h (to put back after a pass of its own)
     void Scissor(bool on, int x = 0, int y = 0, int w = 0, int h = 0);
     // glBlitNamedFramebuffer of colour attachment 0 (or depth when depth = true)
     void BlitFramebuffer(uint32_t src, uint32_t dst, int sx0, int sy0, int sx1, int sy1, int dx0, int dy0, int dx1, int dy1, bool linear, bool depth = false);

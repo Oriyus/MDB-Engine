@@ -2,6 +2,7 @@
 #include "Renderer/Camera.h"
 #include "Renderer/Shader.h"
 #include "Renderer/Texture.h"
+#include "RHI/Gfx.h"
 #include "Core/Log.h"
 
 #include <glad/glad.h>
@@ -103,18 +104,19 @@ namespace Engine {
     static constexpr uint32_t kStatsBytes = (kStatsHeader + LightClusters::MaxLights / 32) * sizeof(uint32_t);
 
     LightClusters::LightClusters() {
-        glCreateBuffers(3, m_Buffers);
+        for (uint32_t& b : m_Buffers) b = Gfx::CreateBuffer(256, nullptr, Gfx::BufferStorage);
+        m_Capacity[0] = m_Capacity[1] = m_Capacity[2] = 256;
         m_Cells.assign(Count, glm::uvec2(0));
         for (int i = 0; i < MaxDirect; i++) { m_DirectCookie[i] = glm::vec4(-1.0f, 0.0f, -1.0f, 0.0f); m_DirectFrames[i] = glm::vec4(1.0f, 1.0f, 0.0f, 0.0f); }
     }
 
     LightClusters::~LightClusters() {
-        glDeleteBuffers(3, m_Buffers);
+        for (uint32_t b : m_Buffers) Gfx::DeleteBuffer(b);
         if (m_Readback) { glUnmapNamedBuffer(m_Readback); glDeleteBuffers(1, &m_Readback); }
         if (m_StatsBuffer) glDeleteBuffers(1, &m_StatsBuffer);
         for (void* fence : m_Fence) if (fence) glDeleteSync((GLsync)fence);
-        if (m_CookieTex) { glDeleteTextures(1, &m_CookieTex); glDeleteFramebuffers(2, m_CookieFbo); }
-        if (m_TileBuffer) glDeleteBuffers(1, &m_TileBuffer);
+        if (m_CookieTex) Gfx::DeleteTexture(m_CookieTex);
+        if (m_TileBuffer) Gfx::DeleteBuffer(m_TileBuffer);
     }
 
     void LightClusters::Build(const std::vector<PointLightData>& all, const Camera& camera, bool gpu) {
@@ -259,17 +261,20 @@ namespace Engine {
         if (!m_CookieTex) {
             int levels = 1;
             while ((CookieSize >> levels) > 0) levels++;
-            glCreateTextures(GL_TEXTURE_2D_ARRAY, 1, &m_CookieTex);
-            glTextureStorage3D(m_CookieTex, levels, GL_SRGB8_ALPHA8, CookieSize, CookieSize, CookieLayers);
-            glTextureParameteri(m_CookieTex, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
-            glTextureParameteri(m_CookieTex, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-            glTextureParameteri(m_CookieTex, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-            glTextureParameteri(m_CookieTex, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-            glCreateFramebuffers(2, m_CookieFbo);
+            Gfx::TextureDesc d;
+            d.Type = Gfx::TextureType::Tex2DArray;
+            d.Fmt = Gfx::Format::SRGBA8;
+            d.Width = d.Height = CookieSize;
+            d.Layers = CookieLayers;
+            d.Levels = (uint32_t)levels;
+            m_CookieTex = Gfx::CreateTexture(d);
+            Gfx::SamplerDesc s;                    // trilinear, clamped
+            s.U = s.V = Gfx::Wrap::Clamp;
+            Gfx::SetSampler(m_CookieTex, s);
         }
         // A scaled copy of each new image (sRGB to sRGB with sRGB writes off: the stored values copy as they are)
-        const GLboolean srgb = glIsEnabled(GL_FRAMEBUFFER_SRGB);
-        glDisable(GL_FRAMEBUFFER_SRGB);
+        const bool srgb = Gfx::IsGL() && glIsEnabled(GL_FRAMEBUFFER_SRGB);
+        if (srgb) glDisable(GL_FRAMEBUFFER_SRGB);
         for (CookieSlot& s : m_Cookies) {
             if (!s.Dirty) continue;
             s.Dirty = false;
@@ -280,43 +285,41 @@ namespace Engine {
             if (s.Tex->IsCompressed()) {
                 uint32_t w = 0, h = 0;
                 const std::vector<uint8_t> px = s.Tex->ReadPixels(0, w, h);
-                glCreateTextures(GL_TEXTURE_2D, 1, &temp);
-                glTextureStorage2D(temp, 1, s.Tex->IsSRGB() ? GL_SRGB8_ALPHA8 : GL_RGBA8, (GLsizei)w, (GLsizei)h);
-                glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-                glTextureSubImage2D(temp, 0, 0, 0, (GLsizei)w, (GLsizei)h, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
-                glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+                Gfx::TextureDesc td;
+                td.Fmt = s.Tex->IsSRGB() ? Gfx::Format::SRGBA8 : Gfx::Format::RGBA8;
+                td.Width = w;
+                td.Height = h;
+                temp = Gfx::CreateTexture(td);
+                Gfx::UploadTexture(temp, 0, 0, 0, 0, w, h, 1, Gfx::Format::RGBA8, px.data(), px.size());
                 source = temp;
             }
-            glNamedFramebufferTexture(m_CookieFbo[0], GL_COLOR_ATTACHMENT0, source, 0);
-            glNamedFramebufferReadBuffer(m_CookieFbo[0], GL_COLOR_ATTACHMENT0);
-            glNamedFramebufferTextureLayer(m_CookieFbo[1], GL_COLOR_ATTACHMENT0, m_CookieTex, 0, layer);
-            glNamedFramebufferDrawBuffer(m_CookieFbo[1], GL_COLOR_ATTACHMENT0);
-            glBlitNamedFramebuffer(m_CookieFbo[0], m_CookieFbo[1], 0, 0, (GLint)s.Tex->GetWidth(), (GLint)s.Tex->GetHeight(),
-                                   0, 0, CookieSize, CookieSize, GL_COLOR_BUFFER_BIT, GL_LINEAR);
-            if (temp) {
-                glNamedFramebufferTexture(m_CookieFbo[0], GL_COLOR_ATTACHMENT0, 0, 0);
-                glDeleteTextures(1, &temp);
-            }
+            // framebuffers made for this copy (attachments are never changed on a framebuffer: Vulkan keeps them)
+            const uint32_t from = Gfx::CreateFramebufferWith(source), to = Gfx::CreateFramebuffer();
+            Gfx::FramebufferTexture(to, 0, m_CookieTex, 0, layer);
+            Gfx::FramebufferDrawBuffers(to, 1);
+            Gfx::BlitFramebuffer(from, to, 0, 0, (int)s.Tex->GetWidth(), (int)s.Tex->GetHeight(), 0, 0, CookieSize, CookieSize, true, false);
+            Gfx::DeleteFramebuffer(from);
+            Gfx::DeleteFramebuffer(to);
+            if (temp) Gfx::DeleteTexture(temp);
         }
         if (srgb) glEnable(GL_FRAMEBUFFER_SRGB);
-        glNamedFramebufferTexture(m_CookieFbo[0], GL_COLOR_ATTACHMENT0, 0, 0);   // don't keep the image attached
-        glGenerateTextureMipmap(m_CookieTex);
+        Gfx::GenerateMipmaps(m_CookieTex);
     }
     void LightClusters::Upload() {
         auto upload = [this](int i, const void* data, size_t bytes) {
             if (bytes > m_Capacity[i]) m_Capacity[i] = std::max(bytes, m_Capacity[i] * 2);
             if (m_Capacity[i] == 0) m_Capacity[i] = 256;
-            glNamedBufferData(m_Buffers[i], (GLsizeiptr)m_Capacity[i], nullptr, GL_DYNAMIC_DRAW);   // orphan
-            if (bytes) glNamedBufferSubData(m_Buffers[i], 0, (GLsizeiptr)bytes, data);
+            Gfx::BufferData(m_Buffers[i], m_Capacity[i], nullptr);   // orphan
+            if (bytes) Gfx::BufferSubData(m_Buffers[i], 0, bytes, data);
         };
         UploadCookies();
         upload(0, m_Lights.data(), m_Lights.size() * sizeof(GpuLight));
         if (!m_Tiles.empty() || m_TileBuffer) {
-            if (!m_TileBuffer) glCreateBuffers(1, &m_TileBuffer);
+            if (!m_TileBuffer) m_TileBuffer = Gfx::CreateBuffer(sizeof(ShadowTileGpu), nullptr, Gfx::BufferStorage);
             const size_t bytes = std::max<size_t>(m_Tiles.size(), 1) * sizeof(ShadowTileGpu);
             if (bytes > m_TileCapacity) m_TileCapacity = std::max(bytes, m_TileCapacity * 2);
-            glNamedBufferData(m_TileBuffer, (GLsizeiptr)m_TileCapacity, nullptr, GL_DYNAMIC_DRAW);   // orphan
-            if (!m_Tiles.empty()) glNamedBufferSubData(m_TileBuffer, 0, (GLsizeiptr)(m_Tiles.size() * sizeof(ShadowTileGpu)), m_Tiles.data());
+            Gfx::BufferData(m_TileBuffer, m_TileCapacity, nullptr);   // orphan
+            if (!m_Tiles.empty()) Gfx::BufferSubData(m_TileBuffer, 0, m_Tiles.size() * sizeof(ShadowTileGpu), m_Tiles.data());
         }
         if (m_Gpu) { m_DispatchPending = true; return; }   // binned by Dispatch (after the shadow passes) or the first Bind
         if (m_LightCount == 0) {                  // nothing clustered: the shaders skip the lookups, no cells needed
@@ -403,13 +406,13 @@ namespace Engine {
 
     void LightClusters::Bind() {
         Dispatch();
-        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, m_Buffers[0]);
-        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 6, m_Buffers[1]);
-        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 7, m_Buffers[2]);
+        Gfx::BindStorageBuffer(5, m_Buffers[0]);
+        Gfx::BindStorageBuffer(6, m_Buffers[1]);
+        Gfx::BindStorageBuffer(7, m_Buffers[2]);
 #ifndef __EMSCRIPTEN__
-        glBindTextureUnit(20, m_CookieTex);           // cookies and profiles (0 until the first one)
+        Gfx::BindTexture(20, m_CookieTex);            // cookies and profiles (0 until the first one)
 #endif
-        if (m_TileBuffer) glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 9, m_TileBuffer);   // shadow atlas squares
+        if (m_TileBuffer) Gfx::BindStorageBuffer(9, m_TileBuffer);   // shadow atlas squares
     }
 
     std::vector<uint32_t> LightClusters::LightsAt(int x, int y, int slice) const {

@@ -59,7 +59,8 @@ namespace Engine {
 
         std::string m_ShaderDir;
         std::unique_ptr<Shader> m_Noise, m_March, m_Resolve, m_Composite, m_Shadow;
-        uint32_t m_VAO = 0, m_FBO = 0;
+        uint32_t m_VAO = 0, m_FBO = 0;              // m_FBO: the march (light + distance)
+        uint32_t m_HistoryFBO[2] = { 0, 0 };        // the resolve into each history texture
         uint32_t m_Shape = 0, m_Detail = 0;
         uint32_t m_Light = 0, m_Dist = 0, m_History[2] = { 0, 0 };
         uint32_t m_ShadowTex = 0, m_ShadowFBO = 0;

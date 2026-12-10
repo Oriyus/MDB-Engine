@@ -175,7 +175,7 @@ namespace Engine {
         static constexpr int CookieLayers = 12, CookieSize = 512;
         struct CookieSlot { const Texture2D* Tex = nullptr; uint32_t Id = 0; uint64_t LastUsed = 0; bool Dirty = false; };
         CookieSlot m_Cookies[CookieLayers];
-        uint32_t m_CookieTex = 0, m_CookieFbo[2] = { 0, 0 };
+        uint32_t m_CookieTex = 0;
         uint64_t m_Frame = 0;
         bool m_WarnedCookies = false;
     };

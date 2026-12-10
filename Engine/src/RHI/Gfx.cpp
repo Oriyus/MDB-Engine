@@ -284,6 +284,7 @@ namespace Engine::Gfx {
         glDepthMask(mask);
     }
     void Viewport(int x, int y, int w, int h) { MDB_VK(Viewport(x, y, w, h)); glViewport(x, y, w, h); }
+    void GetViewport(int out[4]) { MDB_VK(GetViewport(out)); glGetIntegerv(GL_VIEWPORT, out); }
     void Scissor(bool on, int x, int y, int w, int h) {
         MDB_VK(Scissor(on, x, y, w, h));
         if (on) { glEnable(GL_SCISSOR_TEST); glScissor(x, y, w, h); } else glDisable(GL_SCISSOR_TEST);

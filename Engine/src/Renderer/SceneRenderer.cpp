@@ -901,8 +901,8 @@ namespace Engine {
 
         // Vulkan (roadmap Phase 3 item 2, in stages): the passes ported to the RHI so far, in the same order as below:
         // shadow maps, the depth pre-pass (opaque + grass), contact shadows, SSAO on the ambient light, the lit opaque
-        // scene, grass, the sky, see-through parts, the TAA resolve or the spatial upscale (render scale), bloom, the
-        // tone map, FXAA and sharpening. The rest (fog, particles, decals, probes, the editor's overlays) are left out
+        // scene, grass, the sky, volumetric clouds, see-through parts, volumetric fog, the TAA resolve or the spatial
+        // upscale (render scale), bloom, the tone map, FXAA and sharpening. The rest (particles, decals, probes, the editor's overlays) are left out
         // until they are ported. Drawn through `view` (jittered with TAA), like the OpenGL path below.
         if (Gfx::IsVulkan()) {
             const uint32_t w = I.RenderW, h = I.RenderH;
@@ -962,7 +962,18 @@ namespace Engine {
                 Gfx::SetDepthWrite(true);
             }
             if (env) I.Env->DrawSkybox(view, scene.AmbientIntensity);
+            if (rendered && I.Env->Show && VolumetricClouds::Active(scene.Sky) && I.Env->Physical()) {   // over the sky, behind the level
+                PROFILE_SCOPE("Volumetric clouds");
+                I.Clouds->Render(scene.Sky, I.CloudFrame, camera, view, I.Env->EnvCube(), I.HDR->GetWidth(), I.HDR->GetHeight(), I.CloudSky);
+                RenderStats::Clouds = 1;
+            }
             { PROFILE_SCOPE("See-through pass"); scene.Render(view, lit, *I.Draws, shadows, env, Scene::RenderPass::Transparent); }
+            if (VolFog.Enabled && rendered) {                        // fog over the scene and the sky (glass as what is behind it)
+                PROFILE_SCOPE("Volumetric fog");
+                const uint32_t fogDepth = I.CopyDepth(I.HDR->GetWidth(), I.HDR->GetHeight());
+                I.FogPass->Render(scene, view, *I.VolFogMarch, *I.VolFogComposite, *I.Draws, &I.Shadows, I.Env.get(), fogDepth,
+                                  I.HDR->GetWidth(), I.HDR->GetHeight(), VolFog);
+            }
             Framebuffer::Unbind();
             // the temporal resolve (at the output size: it upscales too), else a spatial upscale of a scaled frame
             uint32_t sceneColor = I.HDR->GetColorAttachment();

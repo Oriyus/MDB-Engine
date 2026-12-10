@@ -315,7 +315,34 @@ namespace Engine::Gfx::Vk {
     bool ReadTexture(uint32_t tex, uint32_t level, uint32_t layer, uint32_t x, uint32_t y, uint32_t w, uint32_t h, Format outFormat, void* out, size_t bytes) {
         auto& s = S();
         Image* img = Get(s.Images, tex);
-        if (!img || IsCompressed(img->D.Fmt) || !w || !h) return false;
+        if (!img || !w || !h) return false;
+        if (IsCompressed(img->D.Fmt)) {
+            // Decoded by the GPU: blitted into a plain RGBA8 image (sRGB kept: the stored values come back as GL gives
+            // them), which is read instead. BC formats can be blit sources on desktop GPUs; checked anyway.
+            VkFormatProperties fp{};
+            vkGetPhysicalDeviceFormatProperties(s.Physical, img->F, &fp);
+            if (!(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_SRC_BIT)) return false;
+            TextureDesc td;
+            td.Fmt = img->D.Fmt == Format::BC7_SRGB ? Format::SRGBA8 : Format::RGBA8;
+            td.Width = w;
+            td.Height = h;
+            const uint32_t temp = Vk::CreateTexture(td);
+            Image* t = Get(s.Images, temp);
+            if (!t) return false;
+            EndPass();
+            Barrier();
+            VkImageBlit b{};
+            b.srcSubresource = { img->Aspect, level, img->D.Type == TextureType::Tex3D ? 0 : layer, 1 };
+            b.srcOffsets[0] = { (int32_t)x, (int32_t)y, 0 };
+            b.srcOffsets[1] = { (int32_t)(x + w), (int32_t)(y + h), 1 };
+            b.dstSubresource = { t->Aspect, 0, 0, 1 };
+            b.dstOffsets[1] = { (int32_t)w, (int32_t)h, 1 };
+            vkCmdBlitImage(Cmd(), img->I, VK_IMAGE_LAYOUT_GENERAL, t->I, VK_IMAGE_LAYOUT_GENERAL, 1, &b, VK_FILTER_NEAREST);
+            s.NeedBarrier = true;
+            const bool ok = Vk::ReadTexture(temp, 0, 0, 0, 0, w, h, outFormat == Format::SRGBA8 ? td.Fmt : outFormat, out, bytes);
+            Vk::DeleteTexture(temp);
+            return ok;
+        }
         const uint32_t bpp = BytesPerPixel(img->D.Fmt);
         const size_t size = size_t(w) * h * bpp;
         VkBufferCreateInfo bi{ VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };

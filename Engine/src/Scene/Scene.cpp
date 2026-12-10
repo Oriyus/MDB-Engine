@@ -3123,13 +3123,12 @@ namespace Engine {
 #ifdef __EMSCRIPTEN__
         return 1.0f;                         // no cloud shadows on the web (and no read-back)
 #else
-        GLint w = 0, h = 0;
-        glGetTextureLevelParameteriv(CloudShadowMap, 0, GL_TEXTURE_WIDTH, &w);
-        glGetTextureLevelParameteriv(CloudShadowMap, 0, GL_TEXTURE_HEIGHT, &h);
+        const Gfx::TextureDesc d = Gfx::DescribeTexture(CloudShadowMap);
+        const int w = (int)d.Width, h = (int)d.Height;
         if (w <= 0 || h <= 0) return 1.0f;
         const int x = std::clamp((int)(uv.x * w), 0, w - 1), y = std::clamp((int)(uv.y * h), 0, h - 1);
         float t = 1.0f;
-        glGetTextureSubImage(CloudShadowMap, 0, x, y, 0, 1, 1, 1, GL_RED, GL_FLOAT, sizeof(float), &t);
+        if (!Gfx::ReadTexture(CloudShadowMap, 0, 0, (uint32_t)x, (uint32_t)y, 1, 1, Gfx::Format::R32F, &t, sizeof(t))) return 1.0f;
         const glm::vec2 e = glm::min(uv, glm::vec2(1.0f) - uv);
         const float fade = glm::smoothstep(0.0f, 0.08f, std::min(e.x, e.y)) * glm::smoothstep(0.02f, 0.12f, CloudShadowSun.y);
         return glm::mix(1.0f, t, CloudShadowArea.w * fade);
