@@ -27,8 +27,12 @@ void main() { v_UV = a_UV; v_Color = a_Color; gl_Position = u_Proj * vec4(a_Pos,
 layout(location = 0) in vec2 v_UV;
 layout(location = 1) in vec4 v_Color;
 layout(binding = 0) uniform sampler2D u_Texture;
+uniform int u_Grey;             // a depth texture (debug views): its depth as grey, as GL's R,R,R,1 swizzled view shows it
 layout(location = 0) out vec4 o_Color;
-void main() { o_Color = v_Color * texture(u_Texture, v_UV); }
+void main() {
+    vec4 t = texture(u_Texture, v_UV);
+    o_Color = v_Color * (u_Grey != 0 ? vec4(t.rrr, 1.0) : t);
+}
 )";
 
         void MakeFont() {
@@ -124,6 +128,8 @@ void main() { o_Color = v_Color * texture(u_Texture, v_UV); }
         Gfx::BindVertexArray(g_VAO);
         const ImVec2 clipOff = dd->DisplayPos, scale = dd->FramebufferScale;
         uint32_t vtxBase = 0, idxBase = 0;
+        int lastGrey = 0;
+        Gfx::SetUniform(g_Program, "u_Grey", Gfx::UniformType::Int, &lastGrey);
         for (int n = 0; n < dd->CmdListsCount; n++) {
             const ImDrawList* l = dd->CmdLists[n];
             for (const ImDrawCmd& c : l->CmdBuffer) {
@@ -132,7 +138,11 @@ void main() { o_Color = v_Color * texture(u_Texture, v_UV); }
                 const float x1 = (c.ClipRect.z - clipOff.x) * scale.x, y1 = (c.ClipRect.w - clipOff.y) * scale.y;
                 if (x1 <= x0 || y1 <= y0) continue;
                 Gfx::Scissor(true, (int)x0, (int)((float)fbH - y1), (int)(x1 - x0), (int)(y1 - y0));
-                Gfx::BindTexture(0, (uint32_t)(intptr_t)c.GetTexID());
+                const uint32_t tex = (uint32_t)(intptr_t)c.GetTexID();
+                const Gfx::Format f = Gfx::DescribeTexture(tex).Fmt;
+                const int grey = f == Gfx::Format::Depth16 || f == Gfx::Format::Depth24S8 || f == Gfx::Format::Depth32F;
+                if (grey != lastGrey) { Gfx::SetUniform(g_Program, "u_Grey", Gfx::UniformType::Int, &grey); lastGrey = grey; }
+                Gfx::BindTexture(0, tex);
                 Gfx::DrawElements(Gfx::Primitive::Triangles, c.ElemCount, idxBase + c.IdxOffset, 1, (int)(vtxBase + c.VtxOffset), 0);
             }
             vtxBase += (uint32_t)l->VtxBuffer.Size;

@@ -1,11 +1,12 @@
 # Runs the test scripts of the Examples project (Examples/Assets/Scripts/*_test.lua) in the editor, one after another,
 # and reports what passed and failed.
 #
-#   powershell -ExecutionPolicy Bypass -File Tools/run_tests.ps1 [-Config Debug|Release] [-Filter "ui_*"] [-Timeout 150]
+#   powershell -ExecutionPolicy Bypass -File Tools/run_tests.ps1 [-Config Debug|Release] [-Filter "ui_*"] [-Timeout 150] [-Renderer vulkan|opengl]
 #
 # Each test script's header says how to run it ("MDB_SCENE=demo.json MDB_AUTOPLAY=1 MDB_TEST_SCRIPT=Scripts/x.lua",
 # "MDB_SAVE_DIR=<folder>"): those variables are read from its first comment lines, so a new test needs nothing here.
-# <folder> becomes a fresh folder per test. MDB_PROJECT=Examples and MDB_WINDOWED=1 are always set.
+# <folder> becomes a fresh folder per test. MDB_PROJECT=Examples and MDB_WINDOWED=1 are always set; -Renderer sets
+# MDB_RENDERER for every test (the editor's graphics API; other MDB_* variables of the calling shell are cleared).
 #
 # A test has finished when it logs "<name>: N passed, M failed" or "<name>: done" (the editor is then closed). It
 # fails on any "<name>: FAIL" line, a failed count above 0, a script error naming it, no PASS line at all, or no end
@@ -14,7 +15,8 @@ param(
     [string]$Config = "Debug",
     [string]$Filter = "*",
     [int]$Timeout = 150,
-    [string]$Exe = ""
+    [string]$Exe = "",
+    [string]$Renderer = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -42,7 +44,7 @@ function Read-Log([string]$path) {
 
 $results = @()
 $start = Get-Date
-Write-Host ("Running {0} test(s) with {1}" -f $tests.Count, $Exe)
+Write-Host ("Running {0} test(s) with {1}{2}" -f $tests.Count, $Exe, $(if ($Renderer) { " ($Renderer)" } else { "" }))
 foreach ($t in $tests) {
     $name = $t.BaseName
     # The run line: every MDB_X=value in the header's comment lines (it may wrap)
@@ -63,6 +65,7 @@ foreach ($t in $tests) {
     $env:MDB_PROJECT = "Examples"
     $env:MDB_WINDOWED = "1"
     $env:MDB_QUIT_AFTER = [string]($Timeout + 10)        # a safety net: the runner closes it sooner
+    if ($Renderer) { $env:MDB_RENDERER = $Renderer }
     foreach ($k in $vars.Keys) {
         $v = $vars[$k]
         if ($v -eq '<folder>') { $v = $saveDir }

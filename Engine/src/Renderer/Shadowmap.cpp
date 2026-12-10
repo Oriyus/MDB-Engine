@@ -106,7 +106,8 @@ namespace Engine {
     }
 
     uint32_t ShadowAtlas::DebugView() const {
-        if (!m_Tex || Gfx::IsVulkan()) return 0;          // (Vulkan: no texture views yet)
+        if (!m_Tex) return 0;
+        if (Gfx::IsVulkan()) return m_Tex;                // (Vulkan: sampled without comparison, shown grey by the ImGui renderer)
         if (!m_DebugView) {
             glGenTextures(1, &m_DebugView);             // a view needs a fresh name (glGen, not glCreate)
             glTextureView(m_DebugView, GL_TEXTURE_2D, m_Tex, GL_DEPTH_COMPONENT16, 0, 1, 0, 1);

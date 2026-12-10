@@ -1040,6 +1040,7 @@ vec3 sg_triplanarNormal(sampler2D t, vec3 p, vec3 n, float scale, float sharp, f
 } // namespace Engine
 
 // ================================================================ node previews (the editor's thumbnails)
+#include "RHI/Gfx.h"
 #include <glad/glad.h>
 
 namespace Engine {
@@ -1050,11 +1051,11 @@ namespace Engine {
         std::unique_ptr<Shader> Program;
         bool Dirty = true;                        // the program must be built again
         uint32_t Fbo = 0, Tex = 0;
-        ~Entry() { if (Fbo) glDeleteFramebuffers(1, &Fbo); if (Tex) glDeleteTextures(1, &Tex); }
+        ~Entry() { if (Fbo) Gfx::DeleteFramebuffer(Fbo); if (Tex) Gfx::DeleteTexture(Tex); }
     };
 
     SGNodePreviews::SGNodePreviews() = default;
-    SGNodePreviews::~SGNodePreviews() { m_Entries.clear(); if (m_Vao) glDeleteVertexArrays(1, &m_Vao); }
+    SGNodePreviews::~SGNodePreviews() { m_Entries.clear(); if (m_Vao) Gfx::DeleteVertexArray(m_Vao); }
     void SGNodePreviews::Clear() { m_Entries.clear(); m_Revision = (size_t)-1; }
 
     bool SGNodePreviews::Previewable(const ShaderGraph& g, const SGNode& n) {
@@ -1097,27 +1098,30 @@ namespace Engine {
             else e->Program.reset();
             budget--;
         }
-        // Draw them all
-        GLint prevFbo = 0, prevProgram = 0, viewport[4];
-        glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &prevFbo);
-        glGetIntegerv(GL_CURRENT_PROGRAM, &prevProgram);
-        glGetIntegerv(GL_VIEWPORT, viewport);
-        const GLboolean depth = glIsEnabled(GL_DEPTH_TEST), blend = glIsEnabled(GL_BLEND), cull = glIsEnabled(GL_CULL_FACE), scissor = glIsEnabled(GL_SCISSOR_TEST);
-        glDisable(GL_DEPTH_TEST); glDisable(GL_BLEND); glDisable(GL_CULL_FACE); glDisable(GL_SCISSOR_TEST);
-        if (!m_Vao) glCreateVertexArrays(1, &m_Vao);
-        glBindVertexArray(m_Vao);
-        glViewport(0, 0, Size, Size);
+        // Draw them all (the state put back after: OpenGL as it was, Vulkan the framebuffer, program and viewport)
+        const bool gl = Gfx::IsGL();
+        GLint prevFbo = 0, prevProgram = 0;
+        GLboolean depth = GL_TRUE, blend = GL_FALSE, cull = GL_TRUE, scissor = GL_FALSE;
+        int viewport[4] = { 0, 0, 0, 0 };
+        Gfx::GetViewport(viewport);
+        if (gl) {
+            glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &prevFbo);
+            glGetIntegerv(GL_CURRENT_PROGRAM, &prevProgram);
+            depth = glIsEnabled(GL_DEPTH_TEST); blend = glIsEnabled(GL_BLEND); cull = glIsEnabled(GL_CULL_FACE); scissor = glIsEnabled(GL_SCISSOR_TEST);
+        }
+        else { prevFbo = (GLint)Gfx::BoundFramebuffer(); prevProgram = (GLint)Gfx::CurrentProgram(); }
+        Gfx::SetDepthTest(false); Gfx::SetCull(Gfx::Cull::None); Gfx::Scissor(false);
+        if (gl) glDisable(GL_BLEND); else Gfx::SetBlend(-1, {});   // (GL: the blend function is left as it was)
+        if (!m_Vao) m_Vao = Gfx::CreateVertexArray();
+        Gfx::BindVertexArray(m_Vao);
         for (auto& [id, e] : m_Entries) {
             if (!e->Program || !e->C.Ok) continue;
             if (!e->Tex) {
-                glCreateTextures(GL_TEXTURE_2D, 1, &e->Tex);
-                glTextureStorage2D(e->Tex, 1, GL_RGBA8, Size, Size);
-                glTextureParameteri(e->Tex, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-                glTextureParameteri(e->Tex, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-                glCreateFramebuffers(1, &e->Fbo);
-                glNamedFramebufferTexture(e->Fbo, GL_COLOR_ATTACHMENT0, e->Tex, 0);
+                e->Tex = Gfx::CreateRenderTexture(Gfx::Format::RGBA8, (uint32_t)Size, (uint32_t)Size);
+                e->Fbo = Gfx::CreateFramebufferWith(e->Tex);
             }
-            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, e->Fbo);
+            Gfx::BindFramebuffer(e->Fbo);
+            Gfx::Viewport(0, 0, Size, Size);
             Shader& s = *e->Program;
             s.Bind();
             s.SetFloat("u_SceneWindTime", time);
@@ -1128,7 +1132,7 @@ namespace Engine {
                 if (p.Type == "texture") {
                     auto t = textureFor ? textureFor(p) : nullptr;
                     if (t) t->Bind((uint32_t)e->C.TextureUnits[i]);
-                    else glBindTextureUnit((GLuint)e->C.TextureUnits[i], 0);
+                    else Gfx::BindTexture((uint32_t)e->C.TextureUnits[i], 0);
                 }
                 else if (p.Type == "color") s.SetVec3(u, glm::pow(glm::max(glm::vec3(p.Default), glm::vec3(0.0f)), glm::vec3(2.2f)));
                 else if (p.Type == "float") s.SetFloat(u, p.Default.x);
@@ -1136,16 +1140,18 @@ namespace Engine {
                 else if (p.Type == "vec3") s.SetVec3(u, glm::vec3(p.Default));
                 else s.SetVec4(u, p.Default);
             }
-            glDrawArrays(GL_TRIANGLES, 0, 3);
+            Gfx::DrawArrays(Gfx::Primitive::Triangles, 0, 3);
         }
-        glBindVertexArray(0);
-        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, (GLuint)prevFbo);
-        glUseProgram((GLuint)prevProgram);
-        glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
-        if (depth) glEnable(GL_DEPTH_TEST);
-        if (blend) glEnable(GL_BLEND);
-        if (cull) glEnable(GL_CULL_FACE);
-        if (scissor) glEnable(GL_SCISSOR_TEST);
+        Gfx::BindVertexArray(0);
+        Gfx::BindFramebuffer((uint32_t)prevFbo);
+        Gfx::UseProgram((uint32_t)prevProgram);
+        Gfx::Viewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+        Gfx::SetDepthTest(depth == GL_TRUE);
+        Gfx::SetCull(cull == GL_TRUE ? Gfx::Cull::Back : Gfx::Cull::None);
+        if (gl) {
+            if (blend) glEnable(GL_BLEND);
+            if (scissor) glEnable(GL_SCISSOR_TEST);
+        }
     }
 
 } // namespace Engine

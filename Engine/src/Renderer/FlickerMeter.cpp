@@ -1,6 +1,7 @@
 #include "Renderer/FlickerMeter.h"
 #include "Core/Log.h"
 
+#include "RHI/Gfx.h"
 #include <glad/glad.h>
 #include <algorithm>
 #include <cstdlib>
@@ -47,7 +48,8 @@ namespace Engine {
             m_Measured = 0; m_Over3 = m_Over8 = m_Mean = 0.0;
         }
         m_Cur.resize(size_t(width) * height * 4);
-        glGetTextureImage(texture, 0, GL_RGBA, GL_UNSIGNED_BYTE, (GLsizei)m_Cur.size(), m_Cur.data());
+        if (Gfx::IsVulkan()) Gfx::ReadTexture(texture, 0, 0, 0, 0, width, height, Gfx::Format::RGBA8, m_Cur.data(), m_Cur.size());
+        else glGetTextureImage(texture, 0, GL_RGBA, GL_UNSIGNED_BYTE, (GLsizei)m_Cur.size(), m_Cur.data());
         if (!m_Prev.empty()) {
             size_t over3 = 0, over8 = 0;
             double sum = 0.0;

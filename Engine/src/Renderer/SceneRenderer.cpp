@@ -159,6 +159,7 @@ namespace Engine {
         // Order-independent transparency (PostSettings::OIT): weighted sums (RGBA32F), what shows through (R16F), their
         // framebuffer (+ the HDR's entity IDs and depth), the composite (oit_composite.frag)
         uint32_t OitAccum = 0, OitReveal = 0, OitFB = 0, OitW = 0, OitH = 0;
+        uint32_t OitIDs = 0, OitDepth = 0;                // the HDR target's attachments last attached to OitFB
         std::unique_ptr<Shader> OitComposite;
         uint32_t GlassDepth = 0, GlassDepthW = 0, GlassDepthH = 0, GlassFB = 0, GlassFBTex = 0;   // decals on glass: the see-through surfaces' depth
         std::vector<Decal> GlassDecals;
@@ -311,16 +312,16 @@ namespace Engine {
             if (DepthCopy) glDeleteTextures(1, &DepthCopy);
             if (GlassDepth) glDeleteTextures(1, &GlassDepth);
             if (GlassFB) Gfx::DeleteFramebuffer(GlassFB);
-            if (OitFB) glDeleteFramebuffers(1, &OitFB);
-            if (OitAccum) glDeleteTextures(1, &OitAccum);
-            if (OitReveal) glDeleteTextures(1, &OitReveal);
-            if (SceneColor) glDeleteTextures(1, &SceneColor);
+            if (OitFB) Gfx::DeleteFramebuffer(OitFB);
+            if (OitAccum) Gfx::DeleteTexture(OitAccum);
+            if (OitReveal) Gfx::DeleteTexture(OitReveal);
+            if (SceneColor) Gfx::DeleteTexture(SceneColor);
             if (SelDepth) glDeleteTextures(1, &SelDepth);
             if (ContactDepth) glDeleteTextures(1, &ContactDepth);
             if (FogTex) Gfx::DeleteTexture(FogTex);
             if (FogVAO) Gfx::DeleteVertexArray(FogVAO);
-            if (MaskFBO) glDeleteFramebuffers(1, &MaskFBO);
-            if (MaskTex) glDeleteTextures(1, &MaskTex);
+            if (MaskFBO) Gfx::DeleteFramebuffer(MaskFBO);
+            if (MaskTex) Gfx::DeleteTexture(MaskTex);
             if (UpFBO) Gfx::DeleteFramebuffer(UpFBO);
             if (UpTex) Gfx::DeleteTexture(UpTex);
 #ifndef __EMSCRIPTEN__
@@ -406,99 +407,227 @@ namespace Engine {
             s.Bind();
             s.SetVec3("u_WireColor", glm::vec3(0.55f, 0.58f, 0.62f));
             s.SetInt("u_WirePass", 0);
-            glColorMaski(0, GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+            Gfx::SetColorMask(0, false, false, false, false);
             scene.Render(camera, s, *Draws, nullptr, nullptr, Scene::RenderPass::Opaque);
             scene.Render(camera, s, *Draws, nullptr, nullptr, Scene::RenderPass::Transparent);
-            glColorMaski(0, GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+            Gfx::SetColorMask(0, true, true, true, true);
 
             s.SetInt("u_WirePass", 1);
-            glColorMaski(1, GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);   // the IDs come from the fill
-            glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
-            if (xray) { glDisable(GL_DEPTH_TEST); glDisable(GL_CULL_FACE); }
+            Gfx::SetColorMask(1, false, false, false, false);    // the IDs come from the fill
+            Gfx::SetWireframe(true);
+            if (xray) { Gfx::SetDepthTest(false); Gfx::SetCull(Gfx::Cull::None); }
             else {
-                glDepthFunc(GL_LEQUAL);
-                glEnable(GL_POLYGON_OFFSET_LINE);                        // lines win over their own filled faces
-                glPolygonOffset(-1.0f, -1.0f);
+                Gfx::SetDepthFunc(Gfx::Compare::LessEqual);
+                Gfx::SetPolygonOffset(true, -1.0f, -1.0f);        // lines win over their own filled faces
             }
-            glDepthMask(GL_FALSE);
+            Gfx::SetDepthWrite(false);
             scene.Render(camera, s, *Draws, nullptr, nullptr, Scene::RenderPass::Opaque);
             scene.Render(camera, s, *Draws, nullptr, nullptr, Scene::RenderPass::Transparent);
-            glDepthMask(GL_TRUE);
-            glDisable(GL_POLYGON_OFFSET_LINE);
-            glDepthFunc(GL_LESS);
-            glEnable(GL_DEPTH_TEST);
-            glEnable(GL_CULL_FACE);
-            glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
-            glColorMaski(1, GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+            Gfx::SetDepthWrite(true);
+            Gfx::SetPolygonOffset(false);
+            Gfx::SetDepthFunc(Gfx::Compare::Less);
+            Gfx::SetDepthTest(true);
+            Gfx::SetCull(Gfx::Cull::Back);
+            Gfx::SetWireframe(false);
+            Gfx::SetColorMask(1, true, true, true, true);
         }
 
         // The selected parts into the mask: R where they are in front of the scene depth, G where hidden
         void DrawSelectionMask(Scene& scene, const Camera& camera, uint32_t depthTex, uint32_t width, uint32_t height) {
             if (!MaskTex || MaskW != width || MaskH != height) {
-                if (MaskFBO) glDeleteFramebuffers(1, &MaskFBO);
-                if (MaskTex) glDeleteTextures(1, &MaskTex);
-                glCreateTextures(GL_TEXTURE_2D, 1, &MaskTex);
-                glTextureStorage2D(MaskTex, 1, GL_RG8, (GLsizei)width, (GLsizei)height);
-                glTextureParameteri(MaskTex, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-                glTextureParameteri(MaskTex, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-                glTextureParameteri(MaskTex, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-                glTextureParameteri(MaskTex, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-                glCreateFramebuffers(1, &MaskFBO);
-                glNamedFramebufferTexture(MaskFBO, GL_COLOR_ATTACHMENT0, MaskTex, 0);
+                if (MaskFBO) Gfx::DeleteFramebuffer(MaskFBO);
+                if (MaskTex) Gfx::DeleteTexture(MaskTex);
+                MaskTex = Gfx::CreateRenderTexture(Gfx::Format::RG8, width, height, false);
+                MaskFBO = Gfx::CreateFramebufferWith(MaskTex);
                 MaskW = width;
                 MaskH = height;
             }
-            glBindFramebuffer(GL_FRAMEBUFFER, MaskFBO);
-            glViewport(0, 0, (GLsizei)width, (GLsizei)height);
-            const float zero[4] = { 0, 0, 0, 0 };
-            glClearNamedFramebufferfv(MaskFBO, GL_COLOR, 0, zero);
+            Gfx::BindFramebuffer(MaskFBO);
+            Gfx::Viewport(0, 0, (int)width, (int)height);
+            Gfx::ClearColor(0, glm::vec4(0.0f));
             Shader& s = *SelectMask;
             s.Bind();
             s.SetInt("u_SceneDepth", 8);
             s.SetVec2("u_DepthScale", DepthScale);
-            glBindTextureUnit(8, depthTex);
-            glDisable(GL_DEPTH_TEST);
-            glEnable(GL_BLEND);
-            glBlendEquation(GL_MAX);
-            glBlendFunc(GL_ONE, GL_ONE);
+            Gfx::BindTexture(8, depthTex);
+            Gfx::SetDepthTest(false);
+            Gfx::BlendState max;
+            max.On = true;
+            max.Src = max.Dst = max.SrcA = max.DstA = Gfx::BlendFactor::One;
+            max.Op = max.OpA = Gfx::BlendOp::Max;
+            Gfx::SetBlend(-1, max);
             scene.Render(camera, s, *Draws, nullptr, nullptr, Scene::RenderPass::Selected);
-            glBlendEquation(GL_FUNC_ADD);
-            glDisable(GL_BLEND);
-            glEnable(GL_DEPTH_TEST);
-            glBindTextureUnit(8, 0);
+            Gfx::SetBlend(-1, {});
+            Gfx::SetDepthTest(true);
+            Gfx::BindTexture(8, 0);
+        }
+
+        // AO multiplied into the bound HDR target's colour (ao_apply.frag: depth-aware upsample), entity IDs kept
+        void MultiplyAO(const Camera& view, uint32_t aoDepth, float strength) {
+            Gfx::SetDepthTest(false);
+            Gfx::SetDepthWrite(false);
+            Gfx::BlendState mul;
+            mul.On = true;
+            mul.Src = mul.SrcA = Gfx::BlendFactor::DstColor;      // colour x AO
+            mul.Dst = mul.DstA = Gfx::BlendFactor::Zero;
+            Gfx::SetBlend(0, mul);
+            Gfx::SetColorMask(1, false, false, false, false);     // keep the entity IDs
+            AOApply->Bind();
+            AOApply->SetInt("u_AO", 0);
+            AOApply->SetFloat("u_AOStrength", strength);
+            AOApply->SetInt("u_Depth", 1);
+            AOApply->SetMat4("u_InvProj", glm::inverse(view.GetProjection()));
+            Gfx::BindTexture(1, aoDepth);
+            Gfx::BindTexture(0, AO->GetOutput());
+            if (!FogVAO) FogVAO = Gfx::CreateVertexArray();   // the empty VAO the fullscreen passes share
+            Gfx::BindVertexArray(FogVAO);
+            Gfx::DrawArrays(Gfx::Primitive::Triangles, 0, 3);
+            Gfx::BindVertexArray(0);
+            Gfx::SetColorMask(1, true, true, true, true);
+            Gfx::SetBlend(0, {});
+            Gfx::SetDepthWrite(true);
+            Gfx::SetDepthTest(true);
+        }
+
+        // Scene Color node: the picture so far (opaque, sky, decals) copied with mips, for graphs in the see-through pass
+        uint32_t CopySceneColor() {
+            const uint32_t w = HDR->GetWidth(), h = HDR->GetHeight();
+            if (!SceneColor || SceneColorW != (int)w || SceneColorH != (int)h) {
+                if (SceneColor) Gfx::DeleteTexture(SceneColor);
+                const uint32_t levels = std::min(8u, 1u + (uint32_t)std::floor(std::log2((float)std::max(w, h))));
+                SceneColor = Gfx::CreateRenderTexture(Gfx::Format::RGBA16F, w, h, true, levels);
+                Gfx::SamplerDesc s;
+                s.Mip = Gfx::Filter::Linear;              // (blur: a level between two)
+                s.U = s.V = Gfx::Wrap::Clamp;
+                Gfx::SetSampler(SceneColor, s);
+                SceneColorW = (int)w; SceneColorH = (int)h;
+            }
+            Gfx::CopyTexture(HDR->GetColorAttachment(), 0, 0, SceneColor, 0, 0, w, h, 1);
+            Gfx::GenerateMipmaps(SceneColor);
+            RenderStats::SceneColorCopies++;
+            HDR->Bind();
+            return SceneColor;
+        }
+
+        // Weighted blended OIT: the see-through parts summed into the OIT targets in any order (depth tested against the
+        // scene, not written; entity IDs still written, so clicks pick glass), then one pass lays them over the picture
+        void DrawOIT(Scene& scene, const Camera& view, Shader& lit, auto shadows, auto env) {
+            const uint32_t w = HDR->GetWidth(), h = HDR->GetHeight();
+            if (!OitFB || OitW != w || OitH != h) {
+                if (OitAccum) Gfx::DeleteTexture(OitAccum);
+                if (OitReveal) Gfx::DeleteTexture(OitReveal);
+                if (OitFB) Gfx::DeleteFramebuffer(OitFB);
+                OitAccum = Gfx::CreateRenderTexture(Gfx::Format::RGBA32F, w, h, false);
+                OitReveal = Gfx::CreateRenderTexture(Gfx::Format::R16F, w, h, false);
+                OitFB = Gfx::CreateFramebuffer();
+                Gfx::FramebufferTexture(OitFB, 0, OitAccum);
+                Gfx::FramebufferTexture(OitFB, 2, OitReveal);
+                Gfx::FramebufferDrawBuffers(OitFB, 0b111);
+                OitW = w; OitH = h;
+                OitIDs = OitDepth = 0;
+            }
+            // the HDR target's entity IDs and depth (remade on a resize: attached again when they change)
+            if (OitIDs != HDR->GetEntityIDAttachment() || OitDepth != HDR->GetDepthAttachment()) {
+                OitIDs = HDR->GetEntityIDAttachment();
+                OitDepth = HDR->GetDepthAttachment();
+                Gfx::FramebufferTexture(OitFB, 1, OitIDs);
+                Gfx::FramebufferTexture(OitFB, Gfx::DepthAttachment, OitDepth);
+            }
+            Gfx::BindFramebuffer(OitFB);
+            Gfx::Viewport(0, 0, (int)w, (int)h);
+            Gfx::ClearColor(0, glm::vec4(0.0f));
+            Gfx::ClearColor(2, glm::vec4(1.0f));
+            Gfx::BlendState sum;                          // sums
+            sum.On = true;
+            sum.Src = sum.Dst = sum.SrcA = sum.DstA = Gfx::BlendFactor::One;
+            Gfx::BlendState reveal;                       // product of 1 - coverage
+            reveal.On = true;
+            reveal.Src = reveal.SrcA = Gfx::BlendFactor::Zero;
+            reveal.Dst = reveal.DstA = Gfx::BlendFactor::OneMinusSrcColor;
+            Gfx::SetBlend(0, sum);
+            Gfx::SetBlend(2, reveal);
+            scene.OITPass = true;
+            scene.Render(view, lit, *Draws, shadows, env, Scene::RenderPass::Transparent);
+            scene.OITPass = false;
+            Gfx::SetBlend(-1, {});
+            RenderStats::OITLayers += (uint32_t)Draws->Transparent.size();
+            // lay them over the scene: colour only, no depth test
+            HDR->Bind();
+            OitComposite->Bind();
+            OitComposite->SetInt("u_Accum", 0);
+            OitComposite->SetInt("u_Reveal", 1);
+            Gfx::BindTexture(0, OitAccum);
+            Gfx::BindTexture(1, OitReveal);
+            Gfx::SetDepthTest(false);
+            Gfx::SetDepthWrite(false);
+            Gfx::BlendState over;
+            over.On = true;
+            over.Src = over.SrcA = Gfx::BlendFactor::SrcAlpha;
+            over.Dst = over.DstA = Gfx::BlendFactor::OneMinusSrcAlpha;
+            Gfx::SetBlend(0, over);
+            Gfx::SetColorMask(1, false, false, false, false);
+            if (!FogVAO) FogVAO = Gfx::CreateVertexArray();
+            Gfx::BindVertexArray(FogVAO);
+            Gfx::DrawArrays(Gfx::Primitive::Triangles, 0, 3);
+            Gfx::BindVertexArray(0);
+            Gfx::SetColorMask(1, true, true, true, true);
+            Gfx::SetBlend(0, {});
+            Gfx::SetDepthWrite(true);
+            Gfx::SetDepthTest(true);
+        }
+
+        // Lamp squares drawn with casters left out (shadow caster culling) hold what this camera needs only: their cache
+        // is redrawn when it moves (GatherShadowViews). Called once the views' GpuCull is known, whether culled or not
+        void NoteCulledLamps(const Camera& view, ShadowContext* shadows) {
+            if (!shadows) return;
+            const glm::mat4 cameraView = view.GetView();
+            auto entryOf = [&](const ShadowView& sv) -> ShadowContext::PointCache* {
+                if (sv.Light < 0 || sv.AtlasTile == 0 || sv.Light >= (int)Draws->Lights.size()) return nullptr;
+                const int k = Draws->Lights[(size_t)sv.Light].AtlasEntry;
+                return k >= 0 && k < (int)shadows->AtlasEntries.size() ? &shadows->AtlasEntries[(size_t)k].Cache : nullptr;
+            };
+            for (const ShadowView& sv : Draws->Views) if (auto* c = entryOf(sv)) c->Culled = false;   // drawn this frame
+            for (const ShadowView& sv : Draws->Views)
+                if (auto* c = entryOf(sv)) { c->Culled = c->Culled || sv.GpuCull; c->CullView = cameraView; }
+        }
+
+        // A fullscreen pass blended over the finished picture (SRC_ALPHA, ONE_MINUS_SRC_ALPHA), states put back after
+        void DrawOver(uint32_t targetFBO, uint32_t width, uint32_t height) {
+            Gfx::BindFramebuffer(targetFBO);
+            Gfx::Viewport(0, 0, (int)width, (int)height);
+            Gfx::BlendState over;
+            over.On = true;
+            over.Src = over.SrcA = Gfx::BlendFactor::SrcAlpha;
+            over.Dst = over.DstA = Gfx::BlendFactor::OneMinusSrcAlpha;
+            Gfx::SetDepthTest(false);
+            Gfx::SetCull(Gfx::Cull::None);
+            Gfx::SetBlend(-1, over);
+            Gfx::BindVertexArray(FogVAO);
+            Gfx::DrawArrays(Gfx::Primitive::Triangles, 0, 3);
+            Gfx::BindVertexArray(0);
+            Gfx::SetBlend(-1, {});
+            Gfx::SetCull(Gfx::Cull::Back);
+            Gfx::SetDepthTest(true);
+            Gfx::BindFramebuffer(0);
         }
 
         void DrawOutline(uint32_t targetFBO, uint32_t width, uint32_t height, const glm::vec3& color, float lineWidth) {
-            if (!FogVAO) glCreateVertexArrays(1, &FogVAO);
-            glBindFramebuffer(GL_FRAMEBUFFER, targetFBO);
-            glViewport(0, 0, (GLsizei)width, (GLsizei)height);
+            if (!FogVAO) FogVAO = Gfx::CreateVertexArray();
             Shader& s = *Outline;
             s.Bind();
             s.SetInt("u_Mask", 0);
             s.SetVec3("u_Color", color);
             s.SetFloat("u_Width", std::clamp(lineWidth, 0.5f, 8.0f));
-            glBindTextureUnit(0, MaskTex);
+            Gfx::BindTexture(0, MaskTex);
             s.SetInt("u_IDs", 1);
             s.SetVec2("u_DepthScale", DepthScale);
-            glBindTextureUnit(1, HDR->GetEntityIDAttachment());   // lines between selected objects that touch
-            glDisable(GL_DEPTH_TEST);
-            glDisable(GL_CULL_FACE);
-            glEnable(GL_BLEND);
-            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-            glBindVertexArray(FogVAO);
-            glDrawArrays(GL_TRIANGLES, 0, 3);
-            glBindVertexArray(0);
-            glDisable(GL_BLEND);
-            glEnable(GL_CULL_FACE);
-            glEnable(GL_DEPTH_TEST);
-            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            Gfx::BindTexture(1, HDR->GetEntityIDAttachment());   // lines between selected objects that touch
+            DrawOver(targetFBO, width, height);
         }
 
         // The editor's ground grid over the finished picture, tested against the scene's depth (grid.frag)
         void DrawGrid(uint32_t targetFBO, uint32_t width, uint32_t height, const Camera& camera) {
-            if (!FogVAO) glCreateVertexArrays(1, &FogVAO);
-            glBindFramebuffer(GL_FRAMEBUFFER, targetFBO);
-            glViewport(0, 0, (GLsizei)width, (GLsizei)height);
+            if (!FogVAO) FogVAO = Gfx::CreateVertexArray();
             Shader& s = *Grid;
             s.Bind();
             const glm::mat4 vp = camera.GetUnjitteredViewProjection();
@@ -510,19 +639,9 @@ namespace Engine {
             s.SetFloat("u_Opacity", 1.0f);
             s.SetVec2("u_DepthScale", DepthScale);
             s.SetInt("u_Depth", 0);
-            glBindTextureUnit(0, HDR->GetDepthAttachment());
-            glDisable(GL_DEPTH_TEST);
-            glDisable(GL_CULL_FACE);
-            glEnable(GL_BLEND);
-            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-            glBindVertexArray(FogVAO);
-            glDrawArrays(GL_TRIANGLES, 0, 3);
-            glBindVertexArray(0);
-            glBindTextureUnit(0, 0);
-            glDisable(GL_BLEND);
-            glEnable(GL_CULL_FACE);
-            glEnable(GL_DEPTH_TEST);
-            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            Gfx::BindTexture(0, HDR->GetDepthAttachment());
+            DrawOver(targetFBO, width, height);
+            Gfx::BindTexture(0, 0);
         }
 
         void DrawFog(const FogOfWarState& fog, const Camera& camera, uint32_t depthTex) {
@@ -909,15 +1028,22 @@ namespace Engine {
             scene.MipBias = scaled ? std::log2((float)w / (float)I.OutW) : 0.0f;
             I.FoliagePrepass->SetMat4("u_CurViewProjection", curViewProj);
             I.FoliagePrepass->SetMat4("u_PrevViewProjection", I.PrevViewProj);
-            for (Shader* s : { I.Lit.get(), I.LitArea.get(), I.FoliageShader.get(), I.FoliageArea.get() }) s->SetInt("u_ViewMode", 0);
-            I.HighlightSorted.clear();
+            const int viewMode = Mode == ViewMode::Solid ? 1 : Mode == ViewMode::Textured ? 2 : 0;   // the editor's views
+            for (Shader* s : { I.Lit.get(), I.LitArea.get(), I.FoliageShader.get(), I.FoliageArea.get() }) s->SetInt("u_ViewMode", viewMode);
+            I.HighlightSorted = Highlight;            // the selection to outline (sorted for BuildDrawList's lookups)
+            std::sort(I.HighlightSorted.begin(), I.HighlightSorted.end());
             I.Draws->Highlight = &I.HighlightSorted;
             // Occlusion culling and the GPU scene as on GL (sun shadow caster culling, off by default, is GL only)
             I.FrameNumber++;
             const bool occlusion = rendered && DepthPrepass && scene.OcclusionCulling && !I.Oracle && OcclusionCulling::Supported();
             if (!occlusion && I.Occlusion) I.Occlusion->Reset();
             I.Draws->WantBoxes = occlusion;
-            I.Draws->WantShadowBoxes = false;
+            // Shadow caster culling (off by default): the shadow maps are then drawn after the pre-pass, their casters
+            // tested against its depth (OcclusionCulling::CullShadows)
+            const bool shadowCull = shadows && rendered && DepthPrepass && !wireframe && scene.ShadowCasterCulling &&
+                OcclusionCulling::Supported() && !(I.Occlusion && I.Occlusion->ShadowResting());
+            I.Draws->WantShadowBoxes = shadowCull;
+            if (!scene.ShadowCasterCulling && I.Occlusion) I.Occlusion->WakeShadows();
             if (occlusion && I.Occlusion) I.Shadows.HiddenLights = I.Occlusion->HiddenLights();
             else I.Shadows.HiddenLights.clear();
             if (!I.Still && GpuScene::Supported()) {
@@ -939,203 +1065,261 @@ namespace Engine {
             { PROFILE_SCOPE("Build draw list"); scene.BuildDrawList(*I.Draws, view, shadows); }
             if (rendered) { I.Probes->Fill(scene, camera, *I.Draws); I.Volumes->Fill(scene, camera, *I.Draws); }
             else { I.Draws->Probes.clear(); I.Draws->ProbeTexture = 0; I.Draws->Volumes.clear(); I.Draws->VolumeTexture = 0; }
-            if (shadows) { PROFILE_SCOPE("Shadow passes"); I.ArmParticleShadows(scene, camera); scene.RenderShadows(I.Shadows, *I.Draws); scene.SunShadowExtra = nullptr; }
+            if (shadows && !shadowCull) {
+                I.NoteCulledLamps(view, shadows);
+                PROFILE_SCOPE("Shadow passes"); I.ArmParticleShadows(scene, camera); scene.RenderShadows(I.Shadows, *I.Draws); scene.SunShadowExtra = nullptr;
+            }
             I.HDR->Bind();
-            I.HDR->Clear(0.005f, 0.005f, 0.01f, 1.0f);
+            // Rendered: near black under the sky. The editor views: a flat grey (linear; about 0.2 on screen)
+            if (rendered) I.HDR->Clear(0.005f, 0.005f, 0.01f, 1.0f);
+            else if (wireframe) I.HDR->Clear(0.018f, 0.019f, 0.022f, 1.0f);
+            else I.HDR->Clear(0.045f, 0.047f, 0.052f, 1.0f);
             I.Shadows.ContactDepth = 0; I.Shadows.AOMap = 0; I.Shadows.SSRColor = 0;
-            const bool prepass = DepthPrepass;
-            if (prepass) {
-                PROFILE_SCOPE("Depth pre-pass");
-                Gfx::SetColorMask(0, false, false, false, false);
-                Gfx::SetColorMask(1, false, false, false, false);
-                bool culling = false;
-                if (occlusion) {
-                    PROFILE_SCOPE("Occlusion culling");
-                    if (!I.Occlusion) {
-                        I.Occlusion = std::make_unique<OcclusionCulling>();
-                        I.Occlusion->SetShaderDir(I.EngineDir + "Shaders");
+            uint32_t selDepth = 0;                    // the solid scene's depth, for the selection outline
+            auto copySelDepth = [&]() {
+                if (!I.Draws->Selected.empty())
+                    selDepth = I.CopyDepthInto(I.SelDepth, I.SelDepthW, I.SelDepthH, I.HDR->GetWidth(), I.HDR->GetHeight());
+                I.HDR->Bind();
+            };
+            if (wireframe) {
+                PROFILE_SCOPE("Wireframe pass");
+                I.DrawWireframe(scene, view, XRay);
+                copySelDepth();
+            }
+            else {
+                const bool prepass = DepthPrepass;
+                if (prepass) {
+                    PROFILE_SCOPE("Depth pre-pass");
+                    Gfx::SetColorMask(0, false, false, false, false);
+                    Gfx::SetColorMask(1, false, false, false, false);
+                    bool culling = false;
+                    if (occlusion) {
+                        PROFILE_SCOPE("Occlusion culling");
+                        if (!I.Occlusion) {
+                            I.Occlusion = std::make_unique<OcclusionCulling>();
+                            I.Occlusion->SetShaderDir(I.EngineDir + "Shaders");
+                        }
+                        culling = I.Occlusion->Begin(*I.Draws, view.GetViewProjection(), I.HDR->GetWidth(), I.HDR->GetHeight());
+                        I.HDR->Bind();
                     }
-                    culling = I.Occlusion->Begin(*I.Draws, view.GetViewProjection(), I.HDR->GetWidth(), I.HDR->GetHeight());
-                    I.HDR->Bind();
-                }
-                scene.Render(view, *I.Prepass, *I.Draws, nullptr, nullptr, Scene::RenderPass::Opaque);
-                if (culling) {
-                    { PROFILE_SCOPE("Occlusion culling"); I.Occlusion->Phase1(*I.Draws, I.HDR->GetDepthAttachment()); }
-                    I.HDR->Bind();
                     scene.Render(view, *I.Prepass, *I.Draws, nullptr, nullptr, Scene::RenderPass::Opaque);
+                    if (culling) {
+                        { PROFILE_SCOPE("Occlusion culling"); I.Occlusion->Phase1(*I.Draws, I.HDR->GetDepthAttachment()); }
+                        I.HDR->Bind();
+                        scene.Render(view, *I.Prepass, *I.Draws, nullptr, nullptr, Scene::RenderPass::Opaque);
+                    }
+                    copySelDepth();                       // grass, decals and glass don't hide the selection
+                    if (shadows && I.Shadows.Settings.Enabled && I.Shadows.Settings.ContactLength > 0.0f)
+                        I.Shadows.ContactDepth = I.CopyDepthInto(I.ContactDepth, I.ContactDepthW, I.ContactDepthH, I.HDR->GetWidth(), I.HDR->GetHeight());
+                    I.Foliage->Render(scene, view, *I.FoliagePrepass, *I.Draws, nullptr, nullptr, true);   // advances wind, trampling
+                    if (culling) { PROFILE_SCOPE("Occlusion culling"); I.Occlusion->Phase2(*I.Draws, I.HDR->GetDepthAttachment()); }
+                    if (occlusion && I.Occlusion && I.Still && I.Still->Ready()) {   // the GPU scene's lit pass against this pyramid
+                        PROFILE_SCOPE("GPU scene");
+                        uint32_t tex = 0;
+                        int levels = 0;
+                        glm::uvec2 screen(0);
+                        glm::mat4 vp(1.0f);
+                        if (I.Occlusion->Pyramid(I.HDR->GetDepthAttachment(), view.GetViewProjection(), I.HDR->GetWidth(), I.HDR->GetHeight(),
+                                                 tex, levels, screen, vp)) {
+                            I.Still->CullLit(tex, levels, screen, vp);
+                            I.Still->CameraSection = 0;
+                        }
+                    }
+                    if (occlusion && I.Occlusion) {          // lamps whose reach nothing seen is in (read a few frames later)
+                        PROFILE_SCOPE("Occlusion culling");
+                        I.LightSpheres.clear();
+                        I.LightKeys.clear();
+                        for (const PointLightData& l : I.Draws->Lights) {
+                            if (l.AtlasEntry < 0 || l.AtlasEntry >= (int)I.Shadows.AtlasEntries.size()) continue;
+                            const auto& ae = I.Shadows.AtlasEntries[(size_t)l.AtlasEntry];
+                            if (ae.Tile == 0) continue;
+                            I.LightSpheres.push_back(glm::vec4(l.Pos, ae.Far + l.Extent));
+                            I.LightKeys.push_back(ae.Entity);
+                        }
+                        I.Occlusion->TestLights(I.LightSpheres, I.LightKeys, I.FrameNumber, I.HDR->GetDepthAttachment(),
+                                                view.GetViewProjection(), I.HDR->GetWidth(), I.HDR->GetHeight());
+                    }
+                    if (shadowCull) {
+                        {
+                            PROFILE_SCOPE("Shadow culling");
+                            if (!I.Occlusion) {
+                                I.Occlusion = std::make_unique<OcclusionCulling>();
+                                I.Occlusion->SetShaderDir(I.EngineDir + "Shaders");
+                            }
+                            I.Occlusion->CullShadows(*I.Draws, I.HDR->GetDepthAttachment(), view.GetViewProjection(),
+                                I.HDR->GetWidth(), I.HDR->GetHeight(), culling);   // Phase2 built this frame's pyramid
+                            const OcclusionCulling::Stats& st = I.Occlusion->LastShadowStats();
+                            RenderStats::ShadowCastersTested = st.Tested;
+                            RenderStats::ShadowCastersCulled = st.Culled;
+                        }
+                        I.NoteCulledLamps(view, shadows);
+                        Gfx::SetDepthWrite(true);             // the maps' clears and depth writes
+                        Gfx::SetDepthFunc(Gfx::Compare::Less);
+                        { PROFILE_SCOPE("Shadow passes"); I.ArmParticleShadows(scene, camera); scene.RenderShadows(I.Shadows, *I.Draws); scene.SunShadowExtra = nullptr; }
+                    }
+                    I.HDR->Bind();
+                    Gfx::SetColorMask(0, true, true, true, true);
+                    Gfx::SetColorMask(1, true, true, true, true);
+                    Gfx::SetDepthFunc(Gfx::Compare::LessEqual);
+                    Gfx::SetDepthWrite(false);
                 }
-                if (shadows && I.Shadows.Settings.Enabled && I.Shadows.Settings.ContactLength > 0.0f)
-                    I.Shadows.ContactDepth = I.CopyDepthInto(I.ContactDepth, I.ContactDepthW, I.ContactDepthH, I.HDR->GetWidth(), I.HDR->GetHeight());
-                I.Foliage->Render(scene, view, *I.FoliagePrepass, *I.Draws, nullptr, nullptr, true);   // advances wind, trampling
-                if (culling) { PROFILE_SCOPE("Occlusion culling"); I.Occlusion->Phase2(*I.Draws, I.HDR->GetDepthAttachment()); }
-                if (occlusion && I.Occlusion && I.Still && I.Still->Ready()) {   // the GPU scene's lit pass against this pyramid
-                    PROFILE_SCOPE("GPU scene");
-                    uint32_t tex = 0;
-                    int levels = 0;
-                    glm::uvec2 screen(0);
-                    glm::mat4 vp(1.0f);
-                    if (I.Occlusion->Pyramid(I.HDR->GetDepthAttachment(), view.GetViewProjection(), I.HDR->GetWidth(), I.HDR->GetHeight(),
-                                             tex, levels, screen, vp)) {
-                        I.Still->CullLit(tex, levels, screen, vp);
-                        I.Still->CameraSection = 0;
+                I.Foliage->BindGroundShade(view);
+                const bool aoInLighting = aoOn && prepass && shadows;
+                if (aoInLighting) {                       // AO on the ambient light only (lit.frag), from the pre-pass depth
+                    PROFILE_SCOPE("SSAO");
+                    I.AO->Resize(std::max(w / 2, 1u), std::max(h / 2, 1u));
+                    I.SSAOShader->SetFloat("u_NoiseOffset", taa ? std::fmod(I.FrameIndex * 0.618034f, 1.0f) : 0.0f);
+                    I.AO->Compute(I.HDR->GetDepthAttachment(), view.GetProjection(), *I.SSAOShader, *I.SSAOBlur);
+                    I.HDR->Bind();
+                    Gfx::SetDepthFunc(Gfx::Compare::LessEqual);
+                    Gfx::SetDepthWrite(false);
+                    I.Shadows.AOMap = I.AO->GetOutput();
+                    I.Shadows.AOStrength = Post.AOStrength;
+                    I.Shadows.ScreenSize = glm::vec2((float)I.HDR->GetWidth(), (float)I.HDR->GetHeight());
+                }
+                Shader& lit = I.Draws->AreaLights ? *I.LitArea : *I.Lit;
+                // Screen-space reflections: last frame's resolved picture, marched along this frame's opaque depth
+                const bool ssr = I.SSRVariant && rendered && taa && prepass && shadows && I.HistoryValid && I.HistoryTex[I.HistoryIndex] &&
+                    I.HistoryW == I.OutW && I.HistoryH == I.OutH;
+                if (ssr) {
+                    if (!I.Shadows.ContactDepth)
+                        I.Shadows.ContactDepth = I.CopyDepthInto(I.ContactDepth, I.ContactDepthW, I.ContactDepthH, I.HDR->GetWidth(), I.HDR->GetHeight());
+                    I.HDR->Bind();
+                    Gfx::SetDepthFunc(Gfx::Compare::LessEqual);
+                    Gfx::SetDepthWrite(false);
+                    const auto& r = scene.Reflections;
+                    I.Shadows.SSRColor = I.HistoryTex[I.HistoryIndex];
+                    I.Shadows.SSRPrevVP = I.PrevViewProj;
+                    I.Shadows.SSRParams = glm::vec4(std::clamp(r.Intensity, 0.0f, 1.0f), std::max(r.MaxDistance, 0.5f),
+                                                    std::clamp(r.MaxRoughness, 0.05f, 1.0f), std::max(r.Thickness, 0.01f));
+                    RenderStats::ScreenReflections = 1;
+                }
+                if (writeVelocity) I.HDR->SetVelocityWrites(true);    // motion vectors from the opaque scene and the grass
+                { PROFILE_SCOPE("Opaque pass"); scene.Render(view, lit, *I.Draws, shadows, env); }
+                if (I.Occlusion && I.Draws->Cull.Section >= 0) {   // the other passes draw the whole list again
+                    I.Occlusion->End(*I.Draws);
+                    const OcclusionCulling::Stats& st = I.Occlusion->LastStats();
+                    RenderStats::OcclusionTested = st.Tested;
+                    RenderStats::OcclusionCulled = st.Culled;
+                    RenderStats::OcclusionPhase0 = st.Phase0;
+                    RenderStats::OcclusionPhase1 = st.Phase1;
+                }
+                I.Shadows.ContactDepth = 0;
+                I.Shadows.SSRColor = 0;
+                if (!prepass) copySelDepth();
+                { PROFILE_SCOPE("Foliage"); I.Foliage->Render(scene, view, I.Draws->AreaLights ? *I.FoliageArea : *I.FoliageShader, *I.Draws, shadows, env, !prepass); }
+                I.Shadows.AOMap = 0;
+                if (writeVelocity) I.HDR->SetVelocityWrites(false);
+                if (prepass) {
+                    Gfx::SetDepthFunc(Gfx::Compare::Less);
+                    Gfx::SetDepthWrite(true);
+                }
+                if (aoOn && !aoInLighting) {              // the editor's views (no shadows): AO multiplied into the opaque scene
+                    PROFILE_SCOPE("SSAO");
+                    I.AO->Resize(std::max(w / 2, 1u), std::max(h / 2, 1u));
+                    I.SSAOShader->SetFloat("u_NoiseOffset", taa ? std::fmod(I.FrameIndex * 0.618034f, 1.0f) : 0.0f);
+                    I.AO->Compute(I.HDR->GetDepthAttachment(), view.GetProjection(), *I.SSAOShader, *I.SSAOBlur);
+                    const uint32_t aoDepth = I.CopyDepthInto(I.ContactDepth, I.ContactDepthW, I.ContactDepthH, I.HDR->GetWidth(), I.HDR->GetHeight());
+                    I.HDR->Bind();
+                    if (!aoDebug) I.MultiplyAO(view, aoDepth, Post.AOStrength);
+                }
+                if (env && rendered) I.Env->DrawSkybox(view, scene.AmbientIntensity);
+                if (rendered && I.Env->Show && VolumetricClouds::Active(scene.Sky) && I.Env->Physical()) {   // over the sky, behind the level
+                    PROFILE_SCOPE("Volumetric clouds");
+                    I.Clouds->Render(scene.Sky, I.CloudFrame, camera, view, I.Env->EnvCube(), I.HDR->GetWidth(), I.HDR->GetHeight(), I.CloudSky);
+                    RenderStats::Clouds = 1;
+                }
+                uint32_t opaqueDepth = 0;                                // the opaque scene's depth, copied once (decals, fog, particles)
+                auto depthCopy = [&]() { if (!opaqueDepth) opaqueDepth = I.CopyDepth(I.HDR->GetWidth(), I.HDR->GetHeight()); return opaqueDepth; };
+                scene.GatherDecals(I.DecalList);                         // projected onto the opaque scene, under glass
+                DecalRenderer::Light decalLight;
+                {
+                    glm::vec3 sunColor(0.0f);
+                    if (scene.SunLight(decalLight.SunDir, sunColor) && rendered) {
+                        const float lum = glm::dot(sunColor, glm::vec3(0.2126f, 0.7152f, 0.0722f));
+                        decalLight.Sun = std::min(lum / std::max(scene.AmbientIntensity, 0.05f), 20.0f);
                     }
                 }
-                if (occlusion && I.Occlusion) {          // lamps whose reach nothing seen is in (read a few frames later)
-                    PROFILE_SCOPE("Occlusion culling");
-                    I.LightSpheres.clear();
-                    I.LightKeys.clear();
-                    for (const PointLightData& l : I.Draws->Lights) {
-                        if (l.AtlasEntry < 0 || l.AtlasEntry >= (int)I.Shadows.AtlasEntries.size()) continue;
-                        const auto& ae = I.Shadows.AtlasEntries[(size_t)l.AtlasEntry];
-                        if (ae.Tile == 0) continue;
-                        I.LightSpheres.push_back(glm::vec4(l.Pos, ae.Far + l.Extent));
-                        I.LightKeys.push_back(ae.Entity);
+                if (!I.DecalList.empty() && Mode != ViewMode::Solid) {
+                    PROFILE_SCOPE("Decals");
+                    const uint32_t d = depthCopy();
+                    I.HDR->Bind();
+                    I.Decals->Render(I.DecalList, view, d, I.HDR->GetWidth(), I.HDR->GetHeight(), *I.DecalShader, decalLight);
+                }
+                if (!I.Draws->Transparent.empty()) { scene.SeeThroughDepth = depthCopy(); scene.SeeThroughProjection = view.GetProjection(); I.HDR->Bind(); }
+                {
+                    PROFILE_SCOPE("See-through pass");
+                    // Scene Color node: the picture so far copied with mips, only if a graph reads it
+                    for (const DrawBatch& b : I.Draws->Transparent)
+                        if (b.Graph && b.Graph->UsesSceneColor) { scene.SeeThroughColor = I.CopySceneColor(); break; }
+                    const bool oit = (scene.OITOverride >= 0 ? scene.OITOverride == 1 : Post.OIT) && !I.Draws->Transparent.empty();
+                    if (oit) I.DrawOIT(scene, view, lit, shadows, env);
+                    else scene.Render(view, lit, *I.Draws, shadows, env, Scene::RenderPass::Transparent);
+                }
+                scene.SeeThroughDepth = 0;
+                scene.SeeThroughColor = 0;
+                I.GlassDecals.clear();                                   // decals on glass: projected onto the see-through parts' depth
+                if (!I.Draws->Transparent.empty() && Mode != ViewMode::Solid)
+                    for (const Decal& d : I.DecalList) if (d.OnGlass) I.GlassDecals.push_back(d);
+                if (!I.GlassDecals.empty()) {
+                    PROFILE_SCOPE("Decals on glass");
+                    const uint32_t gw = I.HDR->GetWidth(), gh = I.HDR->GetHeight();
+                    const uint32_t opaque = depthCopy();
+                    const uint32_t glass = I.CopyDepthInto(I.GlassDepth, I.GlassDepthW, I.GlassDepthH, gw, gh);
+                    if (I.GlassFBTex != glass) {
+                        if (I.GlassFB) Gfx::DeleteFramebuffer(I.GlassFB);
+                        I.GlassFB = Gfx::CreateFramebufferWith(0, glass);
+                        I.GlassFBTex = glass;
                     }
-                    I.Occlusion->TestLights(I.LightSpheres, I.LightKeys, I.FrameNumber, I.HDR->GetDepthAttachment(),
-                                            view.GetViewProjection(), I.HDR->GetWidth(), I.HDR->GetHeight());
+                    Gfx::BindFramebuffer(I.GlassFB);
+                    Gfx::SetDepthTest(true);
+                    Gfx::SetDepthFunc(Gfx::Compare::Less);
+                    Gfx::SetDepthWrite(true);
+                    Gfx::SetBlend(-1, Gfx::BlendState{});
+                    scene.Render(view, *I.Prepass, *I.Draws, nullptr, nullptr, Scene::RenderPass::TransparentDepth);
+                    I.HDR->Bind();
+                    I.Decals->Render(I.GlassDecals, view, glass, gw, gh, *I.DecalShader, decalLight, opaque);
                 }
-                I.HDR->Bind();
-                Gfx::SetColorMask(0, true, true, true, true);
-                Gfx::SetColorMask(1, true, true, true, true);
-                Gfx::SetDepthFunc(Gfx::Compare::LessEqual);
-                Gfx::SetDepthWrite(false);
-            }
-            I.Foliage->BindGroundShade(view);
-            if (Post.AOEnabled && prepass && shadows) {   // AO on the ambient light only (lit.frag), from the pre-pass depth
-                PROFILE_SCOPE("SSAO");
-                I.AO->Resize(std::max(w / 2, 1u), std::max(h / 2, 1u));
-                I.SSAOShader->SetFloat("u_NoiseOffset", taa ? std::fmod(I.FrameIndex * 0.618034f, 1.0f) : 0.0f);
-                I.AO->Compute(I.HDR->GetDepthAttachment(), view.GetProjection(), *I.SSAOShader, *I.SSAOBlur);
-                I.HDR->Bind();
-                Gfx::SetDepthFunc(Gfx::Compare::LessEqual);
-                Gfx::SetDepthWrite(false);
-                I.Shadows.AOMap = I.AO->GetOutput();
-                I.Shadows.AOStrength = Post.AOStrength;
-                I.Shadows.ScreenSize = glm::vec2((float)I.HDR->GetWidth(), (float)I.HDR->GetHeight());
-            }
-            Shader& lit = I.Draws->AreaLights ? *I.LitArea : *I.Lit;
-            // Screen-space reflections: last frame's resolved picture, marched along this frame's opaque depth
-            const bool ssr = I.SSRVariant && rendered && taa && prepass && shadows && I.HistoryValid && I.HistoryTex[I.HistoryIndex] &&
-                I.HistoryW == I.OutW && I.HistoryH == I.OutH;
-            if (ssr) {
-                if (!I.Shadows.ContactDepth)
-                    I.Shadows.ContactDepth = I.CopyDepthInto(I.ContactDepth, I.ContactDepthW, I.ContactDepthH, I.HDR->GetWidth(), I.HDR->GetHeight());
-                I.HDR->Bind();
-                Gfx::SetDepthFunc(Gfx::Compare::LessEqual);
-                Gfx::SetDepthWrite(false);
-                const auto& r = scene.Reflections;
-                I.Shadows.SSRColor = I.HistoryTex[I.HistoryIndex];
-                I.Shadows.SSRPrevVP = I.PrevViewProj;
-                I.Shadows.SSRParams = glm::vec4(std::clamp(r.Intensity, 0.0f, 1.0f), std::max(r.MaxDistance, 0.5f),
-                                                std::clamp(r.MaxRoughness, 0.05f, 1.0f), std::max(r.Thickness, 0.01f));
-                RenderStats::ScreenReflections = 1;
-            }
-            if (writeVelocity) I.HDR->SetVelocityWrites(true);    // motion vectors from the opaque scene and the grass
-            { PROFILE_SCOPE("Opaque pass"); scene.Render(view, lit, *I.Draws, shadows, env); }
-            if (I.Occlusion && I.Draws->Cull.Section >= 0) {   // the other passes draw the whole list again
-                I.Occlusion->End(*I.Draws);
-                const OcclusionCulling::Stats& st = I.Occlusion->LastStats();
-                RenderStats::OcclusionTested = st.Tested;
-                RenderStats::OcclusionCulled = st.Culled;
-                RenderStats::OcclusionPhase0 = st.Phase0;
-                RenderStats::OcclusionPhase1 = st.Phase1;
-            }
-            I.Shadows.ContactDepth = 0;
-            I.Shadows.SSRColor = 0;
-            { PROFILE_SCOPE("Foliage"); I.Foliage->Render(scene, view, I.Draws->AreaLights ? *I.FoliageArea : *I.FoliageShader, *I.Draws, shadows, env, !prepass); }
-            I.Shadows.AOMap = 0;
-            if (writeVelocity) I.HDR->SetVelocityWrites(false);
-            if (prepass) {
-                Gfx::SetDepthFunc(Gfx::Compare::Less);
-                Gfx::SetDepthWrite(true);
-            }
-            if (env) I.Env->DrawSkybox(view, scene.AmbientIntensity);
-            if (rendered && I.Env->Show && VolumetricClouds::Active(scene.Sky) && I.Env->Physical()) {   // over the sky, behind the level
-                PROFILE_SCOPE("Volumetric clouds");
-                I.Clouds->Render(scene.Sky, I.CloudFrame, camera, view, I.Env->EnvCube(), I.HDR->GetWidth(), I.HDR->GetHeight(), I.CloudSky);
-                RenderStats::Clouds = 1;
-            }
-            uint32_t opaqueDepth = 0;                                // the opaque scene's depth, copied once (decals, fog, particles)
-            auto depthCopy = [&]() { if (!opaqueDepth) opaqueDepth = I.CopyDepth(I.HDR->GetWidth(), I.HDR->GetHeight()); return opaqueDepth; };
-            scene.GatherDecals(I.DecalList);                         // projected onto the opaque scene, under glass
-            DecalRenderer::Light decalLight;
-            {
-                glm::vec3 sunColor(0.0f);
-                if (scene.SunLight(decalLight.SunDir, sunColor) && rendered) {
-                    const float lum = glm::dot(sunColor, glm::vec3(0.2126f, 0.7152f, 0.0722f));
-                    decalLight.Sun = std::min(lum / std::max(scene.AmbientIntensity, 0.05f), 20.0f);
+                if (VolFog.Enabled && rendered) {                        // fog over the scene and the sky (glass as what is behind it)
+                    PROFILE_SCOPE("Volumetric fog");
+                    I.FogPass->Render(scene, view, *I.VolFogMarch, *I.VolFogComposite, *I.Draws, &I.Shadows, I.Env.get(), depthCopy(),
+                                      I.HDR->GetWidth(), I.HDR->GetHeight(), VolFog);
                 }
-            }
-            if (!I.DecalList.empty() && Mode != ViewMode::Solid) {
-                PROFILE_SCOPE("Decals");
-                const uint32_t d = depthCopy();
-                I.HDR->Bind();
-                I.Decals->Render(I.DecalList, view, d, I.HDR->GetWidth(), I.HDR->GetHeight(), *I.DecalShader, decalLight);
-            }
-            if (!I.Draws->Transparent.empty()) { scene.SeeThroughDepth = depthCopy(); scene.SeeThroughProjection = view.GetProjection(); I.HDR->Bind(); }
-            { PROFILE_SCOPE("See-through pass"); scene.Render(view, lit, *I.Draws, shadows, env, Scene::RenderPass::Transparent); }
-            scene.SeeThroughDepth = 0;
-            I.GlassDecals.clear();                                   // decals on glass: projected onto the see-through parts' depth
-            if (!I.Draws->Transparent.empty() && Mode != ViewMode::Solid)
-                for (const Decal& d : I.DecalList) if (d.OnGlass) I.GlassDecals.push_back(d);
-            if (!I.GlassDecals.empty()) {
-                PROFILE_SCOPE("Decals on glass");
-                const uint32_t gw = I.HDR->GetWidth(), gh = I.HDR->GetHeight();
-                const uint32_t opaque = depthCopy();
-                const uint32_t glass = I.CopyDepthInto(I.GlassDepth, I.GlassDepthW, I.GlassDepthH, gw, gh);
-                if (I.GlassFBTex != glass) {
-                    if (I.GlassFB) Gfx::DeleteFramebuffer(I.GlassFB);
-                    I.GlassFB = Gfx::CreateFramebufferWith(0, glass);
-                    I.GlassFBTex = glass;
+                {   // particles last: over glass, sky and fog
+                    PROFILE_SCOPE("Particles");
+                    scene.GatherParticles(view, I.ParticleDraws);
+                    auto lighting = [&](Shader& s) {
+                        s.QuietMissing = true;
+                        scene.SetLightingUniforms(view, s, *I.Draws, &I.Shadows, I.Env.get());
+                    };
+                    // GPU emitters: simulated here (collisions read this frame's depth), drawn with the rest
+                    I.GpuSim->Update(scene, view, GpuParticles::WantsDepth(scene) ? depthCopy() : 0, I.HDR->GetWidth(), I.HDR->GetHeight(),
+                                     I.ParticleDraws, lighting);
+                    bool lit = false, pixel = false, soft = false;
+                    for (const ParticleDraw& d : I.ParticleDraws) {
+                        if (d.Empty()) continue;
+                        lit = lit || (d.Lit > 0.0f && !d.GpuIndirect);
+                        pixel = pixel || d.PerPixel;
+                        soft = soft || d.Softness > 0.0f;
+                    }
+                    if (lit) lighting(*I.ParticleShader);
+                    else Scene::SetLightingSamplerUnits(*I.ParticleShader);
+                    if (I.ParticlePixel) {
+                        if (pixel) lighting(*I.ParticlePixel);
+                        else Scene::SetLightingSamplerUnits(*I.ParticlePixel);
+                    }
+                    const uint32_t softDepth = soft && rendered ? depthCopy() : 0;
+                    I.HDR->Bind();
+                    if (taa) I.HDR->SetVelocityWrites(true);             // fast sparks follow their own motion in TAA
+                    I.Particles->Render(I.ParticleDraws, view, *I.ParticleShader, *I.RibbonShader, softDepth, taa, I.PrevViewProj,
+                                        I.ParticlePixel.get());
+                    if (taa) I.HDR->SetVelocityWrites(false);
                 }
-                Gfx::BindFramebuffer(I.GlassFB);
-                Gfx::SetDepthTest(true);
-                Gfx::SetDepthFunc(Gfx::Compare::Less);
-                Gfx::SetDepthWrite(true);
-                Gfx::SetBlend(-1, Gfx::BlendState{});
-                scene.Render(view, *I.Prepass, *I.Draws, nullptr, nullptr, Scene::RenderPass::TransparentDepth);
-                I.HDR->Bind();
-                I.Decals->Render(I.GlassDecals, view, glass, gw, gh, *I.DecalShader, decalLight, opaque);
-            }
-            if (VolFog.Enabled && rendered) {                        // fog over the scene and the sky (glass as what is behind it)
-                PROFILE_SCOPE("Volumetric fog");
-                I.FogPass->Render(scene, view, *I.VolFogMarch, *I.VolFogComposite, *I.Draws, &I.Shadows, I.Env.get(), depthCopy(),
-                                  I.HDR->GetWidth(), I.HDR->GetHeight(), VolFog);
-            }
-            {   // particles last: over glass, sky and fog
-                PROFILE_SCOPE("Particles");
-                scene.GatherParticles(view, I.ParticleDraws);
-                auto lighting = [&](Shader& s) {
-                    s.QuietMissing = true;
-                    scene.SetLightingUniforms(view, s, *I.Draws, &I.Shadows, I.Env.get());
-                };
-                // GPU emitters: simulated here (collisions read this frame's depth), drawn with the rest
-                I.GpuSim->Update(scene, view, GpuParticles::WantsDepth(scene) ? depthCopy() : 0, I.HDR->GetWidth(), I.HDR->GetHeight(),
-                                 I.ParticleDraws, lighting);
-                bool lit = false, pixel = false, soft = false;
-                for (const ParticleDraw& d : I.ParticleDraws) {
-                    if (d.Empty()) continue;
-                    lit = lit || (d.Lit > 0.0f && !d.GpuIndirect);
-                    pixel = pixel || d.PerPixel;
-                    soft = soft || d.Softness > 0.0f;
+                if (scene.Fog.Enabled && ShowFog && scene.Fog.Width > 0 && rendered) {   // fog of war over everything but the sky
+                    const uint32_t d = depthCopy();
+                    I.HDR->Bind();
+                    I.DrawFog(scene.Fog, view, d);
                 }
-                if (lit) lighting(*I.ParticleShader);
-                else Scene::SetLightingSamplerUnits(*I.ParticleShader);
-                if (I.ParticlePixel) {
-                    if (pixel) lighting(*I.ParticlePixel);
-                    else Scene::SetLightingSamplerUnits(*I.ParticlePixel);
-                }
-                const uint32_t softDepth = soft && rendered ? depthCopy() : 0;
-                I.HDR->Bind();
-                if (taa) I.HDR->SetVelocityWrites(true);             // fast sparks follow their own motion in TAA
-                I.Particles->Render(I.ParticleDraws, view, *I.ParticleShader, *I.RibbonShader, softDepth, taa, I.PrevViewProj,
-                                    I.ParticlePixel.get());
-                if (taa) I.HDR->SetVelocityWrites(false);
-            }
-            if (scene.Fog.Enabled && ShowFog && scene.Fog.Width > 0 && rendered) {   // fog of war over everything but the sky
-                const uint32_t d = depthCopy();
-                I.HDR->Bind();
-                I.DrawFog(scene.Fog, view, d);
             }
             Framebuffer::Unbind();
             // the temporal resolve (at the output size: it upscales too), else a spatial upscale of a scaled frame
@@ -1166,8 +1350,21 @@ namespace Engine {
                 if (I.CamFx->RanMotionBlur()) RenderStats::MotionBlur = 1;
             }
             I.PrevViewProj = curViewProj;
+            I.DepthScale = glm::vec2((float)w / (float)I.OutW, (float)h / (float)I.OutH);
+            // The outline mask is drawn without jitter (unlike the scene), so the outline itself doesn't wobble
+            const bool outline = !I.Draws->Selected.empty();
+            if (outline) { PROFILE_SCOPE("Selection mask"); I.DrawSelectionMask(scene, camera, selDepth, I.OutW, I.OutH); }
             PostSettings post = Post;
-            post.AOEnabled = false;                   // (in the lighting above)
+            if (!rendered) {                          // the editor views show the picture as it is
+                PostSettings plain;
+                plain.ToneMap = 0;
+                plain.BloomEnabled = false;
+                plain.FXAA = Post.FXAA;
+                post = plain;
+            }
+            post.AOEnabled = false;                   // (in the lighting or multiplied in above)
+            const uint32_t aoTex = aoDebug ? I.AO->GetOutput() : 0;   // Debug > Ambient Occlusion Only
+            if (aoDebug) { post.AOEnabled = true; post.AODebug = true; }
             if (taa && ShowMotionVectors) { post.ToneMap = 0; post.Gamma = false; post.BloomEnabled = false; }
             uint32_t bloomTex = 0;
             if (post.BloomEnabled) {
@@ -1176,16 +1373,20 @@ namespace Engine {
                 I.Glow->Compute(sceneColor, *I.BloomDown, *I.BloomUp);
                 bloomTex = I.Glow->GetOutput();
             }
-            post.Chromatic = ReduceMotion ? 0.0f : scene.CameraFx.ChromaticAberration;
-            post.Sharpen = scene.CameraFx.Sharpen;
-            if (scaled) post.Sharpen = std::max(post.Sharpen, UpscaleSharpen);   // the upscaled picture, a little crisper
+            const bool lens = rendered && !(taa && ShowMotionVectors);   // lens and finish: the Rendered view only
+            post.Chromatic = lens && !ReduceMotion ? scene.CameraFx.ChromaticAberration : 0.0f;
+            post.Sharpen = lens ? scene.CameraFx.Sharpen : 0.0f;
+            if (scaled && lens) post.Sharpen = std::max(post.Sharpen, UpscaleSharpen);   // the upscaled picture, a little crisper
             if (ReduceMotion) post.Grain = 0.0f;
             post.ColorVision = ColorVision;
             post.ColorVisionStrength = ColorVisionStrength;
             post.ColorVisionSimulate = ColorVisionSimulate;
             I.Final->Resize(I.OutW, I.OutH);
-            I.Final->Apply(sceneColor, 0, bloomTex, *I.Post, post);
+            I.Final->Apply(sceneColor, aoTex, bloomTex, *I.Post, post);
             I.Final->ApplyFinal(*I.FXAA, *I.Sharpen, post.FXAA && !taa, post.Sharpen);
+            // the editor's grid and the selection outline over the finished picture (the outline on top)
+            if (ShowGrid) I.DrawGrid(I.Final->GetOutputFramebuffer(), I.OutW, I.OutH, camera);
+            if (outline) I.DrawOutline(I.Final->GetOutputFramebuffer(), I.OutW, I.OutH, OutlineColor, OutlineWidth);
             I.EndTimer();
             return;
         }
@@ -1265,18 +1466,7 @@ namespace Engine {
         }
         // Lamp squares drawn with casters left out (shadow caster culling) hold what this camera needs only: their cache
         // is redrawn when it moves (GatherShadowViews). Called once the views' GpuCull is known, whether culled or not
-        auto noteCulledLamps = [&]() {
-            if (!shadows) return;
-            const glm::mat4 cameraView = view.GetView();
-            auto entryOf = [&](const ShadowView& sv) -> ShadowContext::PointCache* {
-                if (sv.Light < 0 || sv.AtlasTile == 0 || sv.Light >= (int)I.Draws->Lights.size()) return nullptr;
-                const int k = I.Draws->Lights[(size_t)sv.Light].AtlasEntry;
-                return k >= 0 && k < (int)shadows->AtlasEntries.size() ? &shadows->AtlasEntries[(size_t)k].Cache : nullptr;
-            };
-            for (const ShadowView& sv : I.Draws->Views) if (auto* c = entryOf(sv)) c->Culled = false;   // drawn this frame
-            for (const ShadowView& sv : I.Draws->Views)
-                if (auto* c = entryOf(sv)) { c->Culled = c->Culled || sv.GpuCull; c->CullView = cameraView; }
-        };
+        auto noteCulledLamps = [&]() { I.NoteCulledLamps(view, shadows); };
         if (rendered) { I.Probes->Fill(scene, camera, *I.Draws); I.Volumes->Fill(scene, camera, *I.Draws); }
         else { I.Draws->Probes.clear(); I.Draws->ProbeTexture = 0; I.Draws->Volumes.clear(); I.Draws->VolumeTexture = 0; }
         I.Gpu.Mark("uploads");
@@ -1484,28 +1674,7 @@ namespace Engine {
                 // finished with by now)
                 const uint32_t aoDepth = I.CopyDepthInto(I.ContactDepth, I.ContactDepthW, I.ContactDepthH, I.HDR->GetWidth(), I.HDR->GetHeight());
                 I.HDR->Bind();
-                if (!aoDebug) {
-                    glDisable(GL_DEPTH_TEST);
-                    glDepthMask(GL_FALSE);
-                    glEnable(GL_BLEND);
-                    glBlendFunci(0, GL_DST_COLOR, GL_ZERO);              // colour x AO
-                    glColorMaski(1, GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);   // keep the entity IDs
-                    I.AOApply->Bind();
-                    I.AOApply->SetInt("u_AO", 0);
-                    I.AOApply->SetFloat("u_AOStrength", Post.AOStrength);
-                    I.AOApply->SetInt("u_Depth", 1);
-                    I.AOApply->SetMat4("u_InvProj", glm::inverse(view.GetProjection()));
-                    glBindTextureUnit(1, aoDepth);
-                    glBindTextureUnit(0, I.AO->GetOutput());
-                    if (!I.FogVAO) glCreateVertexArrays(1, &I.FogVAO);   // the empty VAO the fullscreen passes share
-                    glBindVertexArray(I.FogVAO);
-                    glDrawArrays(GL_TRIANGLES, 0, 3);
-                    glBindVertexArray(0);
-                    glColorMaski(1, GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-                    glDisable(GL_BLEND);
-                    Gfx::SetDepthWrite(true);
-                    glEnable(GL_DEPTH_TEST);
-                }
+                if (!aoDebug) I.MultiplyAO(view, aoDepth, Post.AOStrength);
                 I.Gpu.Mark("SSAO");
             }
             if (rendered) I.Env->DrawSkybox(view, scene.AmbientIntensity);
@@ -1536,88 +1705,14 @@ namespace Engine {
                 // Scene Color node: the picture so far (opaque, sky, decals) copied with mips, only if a graph reads it
                 bool wantColor = false;
                 for (const DrawBatch& b : I.Draws->Transparent) if (b.Graph && b.Graph->UsesSceneColor) { wantColor = true; break; }
-                if (wantColor) {
-                    const int w = (int)I.HDR->GetWidth(), h = (int)I.HDR->GetHeight();
-                    if (!I.SceneColor || I.SceneColorW != w || I.SceneColorH != h) {
-                        if (I.SceneColor) glDeleteTextures(1, &I.SceneColor);
-                        const int levels = 1 + (int)std::floor(std::log2((float)std::max(w, h)));
-                        glCreateTextures(GL_TEXTURE_2D, 1, &I.SceneColor);
-                        glTextureStorage2D(I.SceneColor, std::min(levels, 8), GL_RGBA16F, w, h);
-                        glTextureParameteri(I.SceneColor, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
-                        glTextureParameteri(I.SceneColor, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-                        glTextureParameteri(I.SceneColor, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-                        glTextureParameteri(I.SceneColor, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-                        I.SceneColorW = w; I.SceneColorH = h;
-                    }
-                    glCopyImageSubData(I.HDR->GetColorAttachment(), GL_TEXTURE_2D, 0, 0, 0, 0, I.SceneColor, GL_TEXTURE_2D, 0, 0, 0, 0, w, h, 1);
-                    glGenerateTextureMipmap(I.SceneColor);
-                    scene.SeeThroughColor = I.SceneColor;
-                    RenderStats::SceneColorCopies++;
-                }
+                if (wantColor) scene.SeeThroughColor = I.CopySceneColor();
 #endif
 #ifndef __EMSCRIPTEN__
                 const bool oit = (scene.OITOverride >= 0 ? scene.OITOverride == 1 : Post.OIT) && !I.Draws->Transparent.empty() && !wireframe;
 #else
                 const bool oit = false;                              // (the web build sorts: lit.frag has no OIT output there)
 #endif
-                if (oit) {
-                    // Weighted blended OIT: sums into the OIT targets in any order (depth tested against the scene, not
-                    // written; entity IDs still written, so clicks pick glass), then one pass lays them over the picture
-                    const uint32_t w = I.HDR->GetWidth(), h = I.HDR->GetHeight();
-                    if (!I.OitFB || I.OitW != w || I.OitH != h) {
-                        if (I.OitAccum) glDeleteTextures(1, &I.OitAccum);
-                        if (I.OitReveal) glDeleteTextures(1, &I.OitReveal);
-                        glCreateTextures(GL_TEXTURE_2D, 1, &I.OitAccum);
-                        glTextureStorage2D(I.OitAccum, 1, GL_RGBA32F, (GLsizei)w, (GLsizei)h);
-                        glCreateTextures(GL_TEXTURE_2D, 1, &I.OitReveal);
-                        glTextureStorage2D(I.OitReveal, 1, GL_R16F, (GLsizei)w, (GLsizei)h);
-                        for (uint32_t t2 : { I.OitAccum, I.OitReveal }) {
-                            glTextureParameteri(t2, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-                            glTextureParameteri(t2, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-                        }
-                        if (!I.OitFB) glCreateFramebuffers(1, &I.OitFB);
-                        glNamedFramebufferTexture(I.OitFB, GL_COLOR_ATTACHMENT0, I.OitAccum, 0);
-                        glNamedFramebufferTexture(I.OitFB, GL_COLOR_ATTACHMENT2, I.OitReveal, 0);
-                        I.OitW = w; I.OitH = h;
-                    }
-                    // the HDR target's entity IDs and depth (they can be remade on a resize: attached every time)
-                    glNamedFramebufferTexture(I.OitFB, GL_COLOR_ATTACHMENT1, I.HDR->GetEntityIDAttachment(), 0);
-                    glNamedFramebufferTexture(I.OitFB, GL_DEPTH_STENCIL_ATTACHMENT, I.HDR->GetDepthAttachment(), 0);
-                    const GLenum bufs[3] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1, GL_COLOR_ATTACHMENT2 };
-                    glNamedFramebufferDrawBuffers(I.OitFB, 3, bufs);
-                    glBindFramebuffer(GL_FRAMEBUFFER, I.OitFB);
-                    glViewport(0, 0, (GLsizei)w, (GLsizei)h);
-                    const float zero[4] = { 0.0f, 0.0f, 0.0f, 0.0f }, one[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
-                    glClearNamedFramebufferfv(I.OitFB, GL_COLOR, 0, zero);
-                    glClearNamedFramebufferfv(I.OitFB, GL_COLOR, 2, one);
-                    glEnable(GL_BLEND);
-                    glBlendFunci(0, GL_ONE, GL_ONE);                           // sums
-                    glBlendFunci(2, GL_ZERO, GL_ONE_MINUS_SRC_COLOR);          // product of 1 - coverage
-                    scene.OITPass = true;
-                    scene.Render(view, I.Draws->AreaLights ? *I.LitArea : *I.Lit, *I.Draws, shadows, env, Scene::RenderPass::Transparent);
-                    scene.OITPass = false;
-                    glBlendFunci(2, GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-                    RenderStats::OITLayers += (uint32_t)I.Draws->Transparent.size();
-                    // lay them over the scene: colour only, no depth test
-                    I.HDR->Bind();
-                    I.OitComposite->Bind();
-                    I.OitComposite->SetInt("u_Accum", 0);
-                    I.OitComposite->SetInt("u_Reveal", 1);
-                    glBindTextureUnit(0, I.OitAccum);
-                    glBindTextureUnit(1, I.OitReveal);
-                    glDisable(GL_DEPTH_TEST);
-                    glDepthMask(GL_FALSE);
-                    glBlendFunci(0, GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-                    glColorMaski(1, GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
-                    if (!I.FogVAO) glCreateVertexArrays(1, &I.FogVAO);
-                    glBindVertexArray(I.FogVAO);
-                    glDrawArrays(GL_TRIANGLES, 0, 3);
-                    glBindVertexArray(0);
-                    glColorMaski(1, GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-                    glDisable(GL_BLEND);
-                    Gfx::SetDepthWrite(true);
-                    glEnable(GL_DEPTH_TEST);
-                }
+                if (oit) I.DrawOIT(scene, view, I.Draws->AreaLights ? *I.LitArea : *I.Lit, shadows, env);
                 else scene.Render(view, I.Draws->AreaLights ? *I.LitArea : *I.Lit, *I.Draws, shadows, env, Scene::RenderPass::Transparent);
                 scene.SeeThroughDepth = 0;
                 scene.SeeThroughColor = 0;

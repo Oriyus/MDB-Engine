@@ -4,6 +4,8 @@
 #include "Core/Input.h"
 #include "Core/Rumble.h"
 #include "Core/Mounts.h"
+#include "RHI/Gfx.h"
+#include "Core/SettingsFile.h"
 #include "Renderer/Thumbnail.h"
 #include "Renderer/MapBake.h"
 #include "Renderer/ReflectionProbes.h"
@@ -118,7 +120,19 @@ public:
         p.Splash = true;                                  // a load bar while the editor starts (the window appears when ready)
         p.SplashTitle = "MDB Engine";
         p.SplashSubtitle = "Opening " + Projects::Current().Title;
+        p.AllowVulkan = true;                             // --vulkan / MDB_RENDERER=vulkan (RHI/Gfx.h), else Window > Renderer
+        p.PreferVulkan = SavedRenderer() == "vulkan";
         return p;
+    }
+
+    // %APPDATA%/MDB Engine/editor.json: the editor's own preferences (so far the renderer, "opengl" / "vulkan")
+    static std::string EditorSettingsFile() {
+        const std::string app = Engine::UserDataDir();
+        return app.empty() ? std::string("editor.json") : app + "/MDB Engine/editor.json";
+    }
+    static std::string SavedRenderer() {
+        nlohmann::json v;
+        return Engine::ReadSettingsSection(EditorSettingsFile(), "renderer", v) && v.is_string() ? v.get<std::string>() : std::string("opengl");
     }
     EditorApp() : Application(EditorWindow()) {}
 
@@ -624,7 +638,7 @@ public:
         if (EnvVar("MDB_MULTI_EDIT_TEST") == "1") RunMultiEditSelfTest();   // (Scripts/multi_edit_test.lua)
         if (EnvVar("MDB_EDITOR_QOL_TEST") == "1") StartQolTest();          // (Scripts/editor_qol_test.lua), over frames
 
-        glClearColor(0.05f, 0.05f, 0.08f, 1.0f);
+        if (Engine::Gfx::IsGL()) glClearColor(0.05f, 0.05f, 0.08f, 1.0f);
         LOG_INFO("Editor ready. Help > Controls lists the shortcuts (Alt+mouse moves the camera, W/E/R the gizmo, Ctrl+P plays).");
     }
 
@@ -950,7 +964,7 @@ public:
             Engine::Localization::Get().Refresh();      // string tables edited while the editor runs
         }
 
-        glViewport(0, 0, (int)GetWindow().GetWidth(), (int)GetWindow().GetHeight());
+        Gfx::Viewport(0, 0, (int)GetWindow().GetWidth(), (int)GetWindow().GetHeight());
     }
 
     // ------------------------------------------------------------------ UI
@@ -3989,6 +4003,23 @@ private:
             if (ImGui::MenuItem("Full Screen", "F11", GetWindow().IsFullscreen())) m_ToggleFullscreen = true;
             bool vsync = GetWindow().IsVSync();
             if (ImGui::MenuItem("VSync", nullptr, &vsync)) GetWindow().SetVSync(vsync);
+            if (ImGui::BeginMenu("Renderer")) {          // the graphics API, kept in editor.json; applies at the next start
+                if (m_RendererChoice.empty()) m_RendererChoice = SavedRenderer();
+                const bool vk = Engine::Gfx::IsVulkan();
+                for (const char* r : { "opengl", "vulkan" })
+                    if (ImGui::MenuItem(std::string(r) == "vulkan" ? "Vulkan" : "OpenGL", nullptr, m_RendererChoice == r) && m_RendererChoice != r) {
+                        m_RendererChoice = r;
+                        if (Engine::WriteSettingsSection(EditorSettingsFile(), "renderer", m_RendererChoice)) LOG_INFO("Renderer: {} from the next start", m_RendererChoice);
+                        else LOG_ERROR("Could not write {}", EditorSettingsFile());
+                    }
+                ImGui::Separator();
+                ImGui::TextDisabled("Running on %s", vk ? "Vulkan" : "OpenGL");
+                if ((m_RendererChoice == "vulkan") != vk && ImGui::MenuItem("Restart Now")) {
+                    m_SwitchProject = Projects::Current().Root;   // (the same project again, after the unsaved-changes questions)
+                    RequestQuit();
+                }
+                ImGui::EndMenu();
+            }
             ImGui::Separator();
             if (ImGui::MenuItem("Reset Layout")) m_ResetLayout = true;
             ImGui::EndMenu();
@@ -4990,7 +5021,7 @@ private:
         if (ImGui::BeginPopupModal("About MDB Engine", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
             ImGui::TextUnformatted("MDB Engine editor");
             ImGui::TextDisabled("C++20, OpenGL 4.5, EnTT, Jolt Physics, Lua 5.4, miniaudio, Dear ImGui");
-            ImGui::TextDisabled("%s", (const char*)glGetString(GL_RENDERER));
+            ImGui::TextDisabled("%s (%s)", Engine::Gfx::DeviceName().c_str(), Engine::Gfx::IsVulkan() ? "Vulkan" : "OpenGL");
             if (ImGui::Button("Close", ImVec2(120, 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
             ImGui::EndPopup();
         }
@@ -10411,6 +10442,7 @@ private:
     std::string m_ConfirmFile;            // the scene to load after the dialog
     bool m_QuitConfirmed = false;
     std::string m_SwitchProject;                 // File > Open Project: restart with --project <this> when quitting
+    std::string m_RendererChoice;                // Window > Renderer: the saved choice (editor.json), "" until the menu opens
     GameBuilder m_Builder;                       // File > Build Game
     GameBuilder::Target m_BuildTarget = GameBuilder::Target::Windows;
     std::string m_BuildProfile;          // project.json profile to build ("" = none)

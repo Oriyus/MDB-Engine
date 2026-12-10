@@ -430,6 +430,9 @@ namespace Engine::Gfx {
     void SetPolygonOffset(bool on, float factor, float units) {
         MDB_VK(SetPolygonOffset(on, factor, units));
         if (on) { glEnable(GL_POLYGON_OFFSET_FILL); glPolygonOffset(factor, units); } else glDisable(GL_POLYGON_OFFSET_FILL);
+#ifndef __EMSCRIPTEN__                                 // (lines too, as on Vulkan: the wireframe's edges over their own faces)
+        if (on) glEnable(GL_POLYGON_OFFSET_LINE); else glDisable(GL_POLYGON_OFFSET_LINE);
+#endif
     }
     void SetWireframe(bool on) {
         MDB_VK(SetWireframe(on));
