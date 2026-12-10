@@ -391,6 +391,7 @@ namespace Engine {
         BindAudioApi();                  // audio.* (ScriptBindAudio.cpp)
         BindVisualScriptApi();           // vscript.* (ScriptBindVisual.cpp)
         BindLobbyApi();                  // lobby.* (ScriptBindLobby.cpp)
+        BindFractureApi();               // fracture.*, e.fracture (ScriptFracture.cpp)
         BindViewsApi();                  // component views (ScriptBindViews.cpp, ScriptBindPhysicsViews.cpp, ScriptBindViews2.cpp)
         BindPhysicsViewsApi();
         BindViews2Api();
@@ -1308,6 +1309,7 @@ namespace Engine {
         m.UpdateDoors(dt);              // door links: open when asked (after the walkers asked), close when unused
         m.UpdateSequences(scene, dt);   // after on_update: a cutscene wins over scripts moving the same things
         m.UpdateLipSync(scene, dt);     // after sequences (which may start sounds)
+        m.UpdateFracture(scene, dt);    // broken pieces fade away
         m.UpdateQuests(dt);         // play time, check objectives (their events go out with the rest)
         if (m.Audio)                // music_started / music_bar / music_ended (seen by the audio engine's last update)
             for (const MusicEvent& me : m.Audio->TakeMusicEvents()) {
@@ -1413,6 +1415,7 @@ namespace Engine {
             if (!wc->SplashSound.empty() && m.Audio)
                 m.Audio->PlayAt(wc->SplashSound, w.Point, std::clamp(w.Speed / 8.0f, 0.2f, 1.0f), 1.0f, AudioBus::SFX);
         }
+        m.HandleImpacts(scene);         // breakables hit hard enough
         m.FlushDestroys(scene);
     }
 
@@ -1488,6 +1491,7 @@ namespace Engine {
         m.Sequences.Clear();        // the scene is about to be restored
         m.LipCues.clear();
         m.Recorders.clear();
+        m.FracturePieces.clear();   // (transient: gone with the restore)
         m.InlineQuests.clear();     // quest.define lasts one Play
         m.QuestCode.clear();
         m.QuestCodeFailed.clear();

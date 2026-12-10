@@ -21,6 +21,10 @@ namespace Engine {
         }
         void Visit(ScriptComponent& c, const AssetPathVisitor& f) { if (!c.Path.empty()) f(c.Path, nullptr); }
         void Visit(WaterComponent& c, const AssetPathVisitor& f) { if (!c.SplashSound.empty()) f(c.SplashSound, nullptr); }
+        void Visit(FractureComponent& c, const AssetPathVisitor& f) {
+            if (!c.InnerMaterial.empty()) f(c.InnerMaterial, nullptr);
+            if (!c.Sound.empty()) f(c.Sound, nullptr);
+        }
         void Visit(PrefabComponent& c, const AssetPathVisitor& f) { if (!c.Path.empty()) f(c.Path, nullptr); }
         void Visit(BehaviorTreeComponent& c, const AssetPathVisitor& f) { if (!c.Path.empty()) f(c.Path, nullptr); }
         void Visit(LevelStreamComponent& c, const AssetPathVisitor& f) { if (!c.Scene.empty()) f(c.Scene, nullptr); }
@@ -59,6 +63,7 @@ namespace Engine {
         VisitAll<LevelStreamComponent>(scene, f);
         VisitAll<MapMarkerComponent>(scene, f);
         VisitAll<WaterComponent>(scene, f);
+        VisitAll<FractureComponent>(scene, f);
         VisitAll<VehicleComponent>(scene, f);
     }
 

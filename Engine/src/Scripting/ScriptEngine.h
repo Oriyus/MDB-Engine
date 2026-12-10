@@ -686,6 +686,8 @@ namespace Engine {
         void SetInputOverrides(const nlohmann::json& overrides);
         // Queues an event for every script's on_event(self, name, data) (data: JSON -> a Lua table); nothing while stopped
         void EmitEvent(const std::string& name, const nlohmann::json& data);
+        // Break a FractureComponent's entity now (the editor's Break now): its pieces, none if it can't break
+        std::vector<entt::entity> Shatter(Scene& scene, entt::entity e, const glm::vec3& point, const glm::vec3& impulse);
         // Cinematic sequences (Runtime/Sequence.h), for the editor's Sequencer: play one while running (an Assets path;
         // 0 if not running or it can't be read), stop every play of it, its time (-1 if not playing). An override is the
         // editor's unsaved copy, played instead of the file (null clears it).

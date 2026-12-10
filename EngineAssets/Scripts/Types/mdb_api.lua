@@ -527,6 +527,11 @@ function Entity:add_npc(id) end
 ---@param opts table
 function Entity:add_behavior(opts) end
 
+--- e:add_fracture{ pieces, seed, strength, concentrate, spread, density, piece_lifetime, fade_time, depth,
+--- inner_material, inner_scale, sound, dust, enabled }
+---@param opts? table
+function Entity:add_fracture(opts) end
+
 -- ---------------------------------------------------------------- ParticleEmitter
 
 ---@class ParticleEmitter
@@ -1387,6 +1392,31 @@ function LobbyTestClient:games() end
 function LobbyTestClient:events() end
 
 function LobbyTestClient:disconnect() end
+
+-- ---------------------------------------------------------------- Fracture
+
+---@class Fracture
+---@field enabled boolean
+---@field pieces integer
+---@field seed integer
+---@field strength number N*s: impacts at least this strong break it (0 = only scripts)
+---@field concentrate number
+---@field spread number
+---@field density number
+---@field piece_lifetime number
+---@field fade_time number
+---@field depth integer
+---@field inner_material string
+---@field inner_scale number
+---@field sound string
+---@field dust boolean
+---@field broken any (read only)
+local Fracture = {}
+
+--- f:shatter([point [, impulse]]) -> the pieces (empty: it can't break)
+---@param point? vec3
+---@param impulse? vec3
+function Fracture:shatter(point, impulse) end
 
 -- ---------------------------------------------------------------- music
 
@@ -3924,4 +3954,40 @@ function vscript.errors() end
 --- Every node type the editor offers
 --- vscript.nodes() -> { { type, category, kind = "event" | "action" | "pure" | "flow", help } }  (the node library)
 function vscript.nodes() end
+
+-- ---------------------------------------------------------------- fracture
+
+---@class mdb.fracture
+fracture = {}
+
+--- fracture.shatter(e [, point [, impulse]]) -> the pieces
+---@param e Entity
+---@param point? vec3
+---@param impulse? vec3
+function fracture.shatter(e, point, impulse) end
+
+--- fracture.explode(pos, radius, impulse [, { push = true }]) -> how many broke: every breakable within radius
+--- that takes at least its strength (impulse x (1 - distance / radius)) breaks from pos; with push, dynamic bodies
+--- in reach are pushed away too
+---@param pos vec3
+---@param radius number
+---@param impulse number
+---@param opts? table
+function fracture.explode(pos, radius, impulse, opts) end
+
+--- fracture.pieces() -> the pieces still there that will fade
+function fracture.pieces() end
+
+--- fracture.clear(): every fading piece goes now
+function fracture.clear() end
+
+--- fracture.stats() -> { broken, pieces, live, last_ms }
+function fracture.stats() end
+
+--- fracture.geometry(e [, { pieces, seed, point, concentrate }]) -> what breaking it would give, without breaking:
+--- { count, volume (the pieces' together, world m3), closed (every piece capped), pieces = { { volume, center,
+--- triangles, inner_triangles, closed } } }
+---@param e Entity
+---@param opts? table
+function fracture.geometry(e, opts) end
 

@@ -140,6 +140,7 @@ namespace Engine {
                 JPH::BodyID A, B;
                 bool Added = true;
                 glm::vec3 Point{ 0.0f }, Normal{ 0.0f };
+                float Speed = 0.0f, Impulse = 0.0f;   // how hard they met (closing speed, x the reduced mass)
             };
 
             void OnContactAdded(const JPH::Body& b1, const JPH::Body& b2,
@@ -149,6 +150,16 @@ namespace Engine {
                 r.B = b2.GetID();
                 r.Point = ToGlm(JPH::Vec3(m.GetWorldSpaceContactPointOn1(0)));
                 r.Normal = ToGlm(m.mWorldSpaceNormal);   // moves body 2 out of body 1: points 1 -> 2
+                // How hard: the closing speed at the point (velocities before this step's solve) x the reduced mass
+                if (!b1.IsSensor() && !b2.IsSensor()) {
+                    const JPH::RVec3 cp = m.GetWorldSpaceContactPointOn1(0);
+                    const JPH::Vec3 v1 = b1.GetPointVelocityCOM(JPH::Vec3(cp - b1.GetCenterOfMassPosition()));
+                    const JPH::Vec3 v2 = b2.GetPointVelocityCOM(JPH::Vec3(cp - b2.GetCenterOfMassPosition()));
+                    const float closing = (v1 - v2).Dot(m.mWorldSpaceNormal);
+                    const float inv1 = b1.IsDynamic() ? b1.GetMotionPropertiesUnchecked()->GetInverseMass() : 0.0f;
+                    const float inv2 = b2.IsDynamic() ? b2.GetMotionPropertiesUnchecked()->GetInverseMass() : 0.0f;
+                    if (closing > 0.0f && inv1 + inv2 > 0.0f) { r.Speed = closing; r.Impulse = closing / (inv1 + inv2); }
+                }
                 std::lock_guard lock(m_Mutex);
                 m_Records.push_back(r);
             }
@@ -694,6 +705,7 @@ namespace Engine {
         struct WaterTrack { entt::entity Water = entt::null; bool In = false; int Out = 0; float Submerged = 0.0f; };
         std::unordered_map<entt::entity, WaterTrack> WaterTracks;
         std::vector<WaterEvent> QueuedWater, Water;
+        std::vector<ImpactEvent> QueuedImpacts, Impacts;
 
         // Water (WaterComponent): every dynamic body whose box reaches into a water gets Jolt's buoyancy impulse (its
         // shape's volume under the wavy surface's plane there, x its Buoyancy x the water's Density; drag; the current)
@@ -1442,6 +1454,8 @@ namespace Engine {
             WaterTracks.clear();
             QueuedWater.clear();
             Water.clear();
+            QueuedImpacts.clear();
+            Impacts.clear();
             auto& bi = System.GetBodyInterface();
             for (auto& [e, b] : Bindings) {
                 bi.RemoveBody(b.Id);
@@ -1512,7 +1526,8 @@ namespace Engine {
             if (!mr || !mr->Geometry) { WarnOnce(e, "a convex hull or mesh collider needs a Mesh Renderer: using a box"); return nullptr; }
 
             // The shape lives in body space: the geometry through its LocalOffset, then the entity's scale
-            std::string key((const char*)&mr->Geometry, sizeof(void*));
+            const uint64_t serial = mr->Geometry->Serial();
+            std::string key((const char*)&serial, sizeof(serial));
             key.append((const char*)&mr->LocalOffset, sizeof(glm::mat4));
             key.append((const char*)&worldScale, sizeof(glm::vec3));
             key.push_back(exactMesh ? 'm' : 'h');
@@ -1566,6 +1581,7 @@ namespace Engine {
                     Reg->get<TagComponent>(e).Tag, result.GetError().c_str());
                 return nullptr;
             }
+            if (ShapeCache.size() > 4096) ShapeCache.clear();   // bodies keep their shapes; only later lookups miss
             return ShapeCache[key] = result.Get();
         }
 
@@ -2651,6 +2667,8 @@ namespace Engine {
                     auto eb = BodyToEntity.find(r.B.GetIndexAndSequenceNumber());
                     if (ea == BodyToEntity.end() || eb == BodyToEntity.end()) continue;
                     if (ea->second == eb->second) continue;   // a ragdoll's parts touching each other
+                    if (r.Impulse > 0.0f && (Reg->all_of<FractureComponent>(ea->second) || Reg->all_of<FractureComponent>(eb->second)))
+                        QueuedImpacts.push_back({ ea->second, eb->second, r.Point, r.Normal, r.Speed, r.Impulse });
                     Touch& t = Touching[key];
                     if (t.Count++ == 0) {
                         t.A = ea->second;
@@ -2720,6 +2738,7 @@ namespace Engine {
     }
     const std::vector<JointBreak>& PhysicsWorld::JointBreaks() const { return m_Impl->Breaks; }
     const std::vector<WaterEvent>& PhysicsWorld::WaterEvents() const { return m_Impl->Water; }
+    const std::vector<ImpactEvent>& PhysicsWorld::Impacts() const { return m_Impl->Impacts; }
     bool PhysicsWorld::GetWaterState(entt::entity e, WaterState& out) const {
         auto it = m_Impl->WaterTracks.find(e);
         if (it == m_Impl->WaterTracks.end() || it->second.Submerged <= 0.0f) return false;
@@ -3172,6 +3191,8 @@ namespace Engine {
         I.QueuedBreaks.clear();
         I.Water.swap(I.QueuedWater);
         I.QueuedWater.clear();
+        I.Impacts.swap(I.QueuedImpacts);
+        I.QueuedImpacts.clear();
     }
 
     // ---------------------------------------------------------------- per-entity access

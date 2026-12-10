@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 #include <cstdint>
 #include <glm/glm.hpp>
 #include <vector>
@@ -15,6 +16,9 @@ namespace Engine {
     class Renderable {
     public:
         virtual ~Renderable() = default;
+        // A number of its own, never reused in the process (caches keyed by geometry use it: an address comes back once
+        // the geometry is freed, as fracture pieces are)
+        uint64_t Serial() const { return m_Serial; }
         virtual void Draw() const = 0;
 
         // Axis-aligned box in the renderable's own space
@@ -55,6 +59,9 @@ namespace Engine {
         // DiskCache::FileKey; its generated levels mix in their percentage). 0 = none: nothing about it is cached.
         virtual uint64_t CacheKey() const { return 0; }
         virtual uint64_t CacheSource() const { return 0; }   // the source file's key (DiskCache::FileKey) it was made from
+    private:
+        static uint64_t NextSerial() { static std::atomic<uint64_t> n{ 0 }; return ++n; }
+        uint64_t m_Serial = NextSerial();
     };
 
 } // namespace Engine

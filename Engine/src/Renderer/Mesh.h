@@ -53,6 +53,14 @@ namespace Engine {
 
         void Draw() const override;
         void DrawInstanced(uint32_t count) const override;
+        // Several parts in one mesh (fracture pieces: the source's parts + the cut faces), each a range of the indices,
+        // with the source model's materials when it had its own (GetSubmeshMaterial). No parts = one part, as before.
+        struct Part { uint32_t First = 0, Count = 0; };
+        void SetParts(std::vector<Part> parts, std::shared_ptr<const std::vector<Material>> materials = nullptr);
+        uint32_t SubmeshCount() const override { return m_Parts.empty() ? 1u : (uint32_t)m_Parts.size(); }
+        void DrawSubmesh(uint32_t i) const override;
+        void DrawSubmeshInstanced(uint32_t i, uint32_t count) const override;
+        const Material* GetSubmeshMaterial(uint32_t i) const override;
         void GetLocalBounds(glm::vec3& mn, glm::vec3& mx) const override { mn = m_Min; mx = m_Max; }
         void GetCollisionGeometry(std::vector<glm::vec3>& positions, std::vector<uint32_t>& indices) const override;
         uint32_t TriangleCount() const override { return (uint32_t)(m_Indices.size() / 3); }
@@ -83,6 +91,8 @@ namespace Engine {
         std::vector<uint32_t> m_Indices;
         std::vector<Vertex> m_Vertices;       // a CPU copy for static merging (empty for skinned meshes)
         std::vector<SkinnedVertex> m_SkinnedVertices;   // a skinned mesh's CPU copy (simplification)
+        std::vector<Part> m_Parts;
+        std::shared_ptr<const std::vector<Material>> m_PartMaterials;
     };
 
 } // namespace Engine

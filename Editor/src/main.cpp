@@ -30,6 +30,7 @@
 #include "Scene/Components.h"
 #include "Scene/Water.h"
 #include "Scene/Spline.h"
+#include "Scene/Fracture.h"
 #include "Scene/SceneSerializer.h"
 #include "Scene/EntityJson.h"
 #include "Renderer/Shadowmap.h"
@@ -2221,6 +2222,8 @@ public:
 
     void EnsureSphere() { if (!m_Sphere) m_Sphere = m_Resources->Sphere(); }
 
+    std::string m_FracturePreview;                    // Inspector > Fracture > Check the pieces
+    entt::entity m_FracturePreviewFor = entt::null;
     Engine::Entity SpawnBody(bool sphere, const glm::vec3& pos, const glm::vec3& velocity, bool select) {
         using namespace Engine;
         if (sphere) EnsureSphere();
@@ -4312,6 +4315,13 @@ private:
         }
         if (ImGui::MenuItem("Physics Box")) SpawnBody(false, spot, glm::vec3(0.0f), true);
         if (ImGui::MenuItem("Physics Ball")) SpawnBody(true, spot, glm::vec3(0.0f), true);
+        if (ImGui::MenuItem("Breakable Box")) {             // a crate that breaks when hit hard (Fracture)
+            Entity e = SpawnBody(false, spot, glm::vec3(0.0f), true);
+            e.Get<TagComponent>().Tag = "Breakable Box";
+            e.Get<TransformComponent>().Scale = glm::vec3(1.0f);
+            e.Get<TransformComponent>().Position.y += 0.5f;
+            e.Add<FractureComponent>();
+        }
         if (ImGui::MenuItem("Character")) {                 // a controller with its origin at the feet, and a capsule to see
             Entity e = m_Scene.CreateEntity("Character");
             auto& c = e.Add<CharacterControllerComponent>();
@@ -9358,6 +9368,72 @@ private:
             ImGui::PopID();
         }
 
+        if (e.Has<FractureComponent>() && ImGui::CollapsingHeader("Fracture", ImGuiTreeNodeFlags_DefaultOpen)) {
+            auto& f = e.Get<FractureComponent>();
+            ImGui::PushID("fracture");
+            ImGui::Checkbox("Breakable", &f.Enabled);
+            ImGui::SliderInt("Pieces", &f.Pieces, 2, 64);
+            int seed = (int)f.Seed;
+            if (ImGui::InputInt("Seed", &seed)) f.Seed = (uint32_t)std::max(seed, 0);
+            ImGui::DragFloat("Strength", &f.Strength, 0.5f, 0.0f, 100000.0f, "%.1f N*s");
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Impacts at least this strong break it (speed x mass: a 1 kg ball at 10 m/s = 10). 0 = only scripts");
+            ImGui::SliderFloat("Smaller near the hit", &f.Concentrate, 0.0f, 1.0f);
+            ImGui::DragFloat("Spread", &f.Spread, 0.05f, 0.0f, 50.0f, "%.2f m/s");
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("How fast the pieces are thrown out from the point hit");
+            const auto* rb = e.GetScene()->Registry().try_get<RigidBodyComponent>(e.GetHandle());
+            if (!rb || rb->Type != BodyType::Dynamic) ImGui::DragFloat("Density", &f.Density, 10.0f, 1.0f, 20000.0f, "%.0f kg/m3");
+            else ImGui::TextDisabled("The pieces share the body's %.1f kg", rb->Mass);
+            ImGui::DragFloat("Pieces last", &f.PieceLifetime, 0.1f, 0.0f, 600.0f, f.PieceLifetime > 0.0f ? "%.1f s" : "forever");
+            if (f.PieceLifetime > 0.0f) ImGui::DragFloat("Fade out", &f.FadeTime, 0.05f, 0.0f, 10.0f, "%.2f s");
+            ImGui::SliderInt("Levels", &f.Depth, 1, 3);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("2 or 3: the pieces break again when hit (half as many pieces each)");
+            char buf[512];
+            std::snprintf(buf, sizeof(buf), "%s", f.InnerMaterial.c_str());
+            if (ImGui::InputText("Inside material", buf, sizeof(buf))) f.InnerMaterial = buf;
+            if (std::string dropped = AssetBrowser::AcceptDrop({ AssetBrowser::Kind::Material }); !dropped.empty()) f.InnerMaterial = dropped;
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("The cut faces' material file (drop one here); empty = the outside's");
+            ImGui::DragFloat("Inside texture scale", &f.InnerScale, 0.01f, 0.01f, 100.0f, "%.2f / m");
+            std::snprintf(buf, sizeof(buf), "%s", f.Sound.c_str());
+            if (ImGui::InputText("Sound", buf, sizeof(buf))) f.Sound = buf;
+            if (std::string dropped = AssetBrowser::AcceptDrop({ AssetBrowser::Kind::Sound }); !dropped.empty()) f.Sound = dropped;
+            ImGui::Checkbox("Dust", &f.Dust);
+            if (ImGui::Button("Check the pieces")) {
+                const auto* mr = e.GetScene()->Registry().try_get<MeshRendererComponent>(e.GetHandle());
+                m_FracturePreview = "No mesh to break";
+                if (mr && mr->Geometry) {
+                    FractureSource src;
+                    if (mr->Geometry->GetPartVertices(-1, src.Vertices, src.Indices)) {
+                        for (Vertex& v : src.Vertices) v.Position = glm::vec3(mr->LocalOffset * glm::vec4(v.Position, 1.0f));
+                        src.PartOf.assign(src.Indices.size() / 3, 0);
+                        FractureOptions o;
+                        o.Pieces = f.Pieces; o.Seed = f.Seed;
+                        const auto t0 = std::chrono::steady_clock::now();
+                        const auto pieces = FractureGeometry(src, o);
+                        const float ms = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t0).count();
+                        bool closed = true;
+                        size_t tris = 0;
+                        for (const auto& p : pieces) { closed = closed && p.Closed; tris += p.Vertices.size() / 3; }
+                        char text[256];
+                        std::snprintf(text, sizeof(text), "%zu pieces, %zu triangles, cut in %.1f ms%s", pieces.size(), tris, ms,
+                            closed ? "" : " (open: the mesh has holes, cut faces are missing)");
+                        m_FracturePreview = text;
+                    }
+                    else m_FracturePreview = "Its geometry can't be cut (skinned)";
+                }
+                m_FracturePreviewFor = e.GetHandle();
+            }
+            if (m_FracturePreviewFor == e.GetHandle() && !m_FracturePreview.empty()) ImGui::TextDisabled("%s", m_FracturePreview.c_str());
+            if (m_PlayState != PlayState::Edit) {
+                if (f.Broken) ImGui::TextDisabled("Broken");
+                else if (ImGui::Button("Break now")) {
+                    const glm::vec3 c = glm::vec3(m_Scene.GetWorldMatrix(e.GetHandle())[3]);
+                    m_Session->Scripts().Shatter(m_Scene, e.GetHandle(), c, glm::vec3(0.0f));
+                }
+            }
+            if (ImGui::Button("Remove##fracture")) e.Remove<FractureComponent>();
+            ImGui::PopID();
+        }
+
         if (e.Has<ReverbZoneComponent>() && ImGui::CollapsingHeader("Reverb Zone", ImGuiTreeNodeFlags_DefaultOpen)) {
             auto& z = e.Get<ReverbZoneComponent>();
             ImGui::PushID("reverbzone");
@@ -10155,6 +10231,7 @@ private:
             if (!e.Has<BehaviorTreeComponent>() && ImGui::MenuItem("Behavior Tree")) e.Add<BehaviorTreeComponent>();
             if (!e.Has<LevelStreamComponent>() && ImGui::MenuItem("Level Stream")) e.Add<LevelStreamComponent>();
             if (!e.Has<ReverbZoneComponent>() && ImGui::MenuItem("Reverb Zone")) e.Add<ReverbZoneComponent>();
+            if (!e.Has<FractureComponent>() && ImGui::MenuItem("Fracture")) e.Add<FractureComponent>();
             if (!e.Has<PerceptionComponent>() && ImGui::MenuItem("Perception")) e.Add<PerceptionComponent>();
             if (!e.Has<LipSyncComponent>() && ImGui::MenuItem("Lip Sync")) e.Add<LipSyncComponent>();
             if (!e.Has<WaterComponent>() && ImGui::MenuItem("Water")) e.Add<WaterComponent>();

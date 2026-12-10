@@ -1,5 +1,6 @@
 #include "Renderer/RenderStats.h"
 #include "Renderer/Mesh.h"
+#include "Renderer/Material.h"
 #include "RHI/Gfx.h"
 #include <glad/glad.h>
 #include <glm/gtc/constants.hpp>
@@ -99,12 +100,45 @@ namespace Engine {
         for (uint32_t i : m_Indices) indices.push_back(base + i);
     }
 
-    bool Mesh::GetPartVertices(int32_t, std::vector<Vertex>& vertices, std::vector<uint32_t>& indices) const {
+    bool Mesh::GetPartVertices(int32_t part, std::vector<Vertex>& vertices, std::vector<uint32_t>& indices) const {
         if (m_Vertices.empty()) return false;
         const uint32_t base = (uint32_t)vertices.size();
         vertices.insert(vertices.end(), m_Vertices.begin(), m_Vertices.end());
+        if (part >= 0 && (size_t)part < m_Parts.size()) {
+            const Part& p = m_Parts[part];
+            for (uint32_t k = 0; k < p.Count && p.First + k < m_Indices.size(); k++) indices.push_back(base + m_Indices[p.First + k]);
+            return true;
+        }
         for (uint32_t i : m_Indices) indices.push_back(base + i);
         return true;
+    }
+
+    void Mesh::SetParts(std::vector<Part> parts, std::shared_ptr<const std::vector<Material>> materials) {
+        m_Parts = std::move(parts);
+        m_PartMaterials = std::move(materials);
+    }
+
+    void Mesh::DrawSubmesh(uint32_t i) const {
+        if (m_Parts.empty()) { Draw(); return; }
+        if (i >= m_Parts.size() || m_Parts[i].Count == 0) return;
+        RenderStats::DrawCalls++;
+        RenderStats::Triangles += m_Parts[i].Count / 3;
+        m_VAO->Bind();
+        Gfx::DrawElements(Gfx::Primitive::Triangles, m_Parts[i].Count, m_Parts[i].First);
+    }
+
+    void Mesh::DrawSubmeshInstanced(uint32_t i, uint32_t instances) const {
+        if (m_Parts.empty()) { DrawInstanced(instances); return; }
+        if (instances == 0 || i >= m_Parts.size() || m_Parts[i].Count == 0) return;
+        RenderStats::DrawCalls++;
+        RenderStats::Triangles += m_Parts[i].Count / 3 * instances;
+        RenderStats::Instances += instances;
+        m_VAO->Bind();
+        Gfx::DrawElements(Gfx::Primitive::Triangles, m_Parts[i].Count, m_Parts[i].First, instances);
+    }
+
+    const Material* Mesh::GetSubmeshMaterial(uint32_t i) const {
+        return m_PartMaterials && i < m_PartMaterials->size() ? &(*m_PartMaterials)[i] : nullptr;
     }
 
     void Mesh::Draw() const {
@@ -117,7 +151,14 @@ namespace Engine {
     }
 
     bool Mesh::GetIndexedDraw(int32_t part, IndexedDraw& out) const {
-        if (part > 0 || !m_VAO || !m_VAO->GetIndexBuffer()) return false;
+        if (!m_VAO || !m_VAO->GetIndexBuffer()) return false;
+        if (part >= 0 && (size_t)part < m_Parts.size()) {
+            out.Vao = m_VAO->GetID();
+            out.Count = m_Parts[part].Count;
+            out.FirstIndex = m_Parts[part].First;
+            return out.Count > 0;
+        }
+        if (part > 0) return false;
         out.Vao = m_VAO->GetID();
         out.Count = m_VAO->GetIndexBuffer()->GetCount();
         out.FirstIndex = 0;

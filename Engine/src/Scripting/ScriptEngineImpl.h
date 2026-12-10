@@ -184,6 +184,7 @@ namespace Engine {
         struct PerceptionRef { ScriptEntity E; };
         struct LipSyncRef { ScriptEntity E; };
         struct WaterRef { ScriptEntity E; };
+        struct FractureRef { ScriptEntity E; };
         struct SplineRef { ScriptEntity E; };
         struct RoadRef { ScriptEntity E; };
         struct NavLinkRef { ScriptEntity E; };
@@ -622,6 +623,15 @@ namespace Engine {
         std::vector<std::shared_ptr<NetTestPeer>> TestPeers;   // net.test_peer
         std::vector<std::shared_ptr<LobbyTestClient>> TestLobbies;   // lobby.test_client
         void BindLobbyApi();
+        // Destruction (ScriptFracture.cpp): breaking FractureComponents, their pieces fading away
+        struct FracturePieceLife { entt::entity E = entt::null; float Age = 0.0f, Life = 0.0f, Fade = 1.0f; };
+        std::vector<FracturePieceLife> FracturePieces;
+        uint64_t FractureBroken = 0, FracturePiecesMade = 0;
+        float FractureLastMs = 0.0f;
+        std::vector<entt::entity> Shatter(Scene& scene, entt::entity e, const glm::vec3& point, const glm::vec3& impulse);
+        void HandleImpacts(Scene& scene);
+        void UpdateFracture(Scene& scene, float dt);
+        void BindFractureApi();
         nlohmann::json ToJson(const sol::object& o, int depth = 0);
         sol::object FromJson(const nlohmann::json& j);
         bool EnsureNav();

@@ -955,6 +955,32 @@ namespace Engine {
         uint32_t Triangles = 0;
     };
 
+    // Breaks into pieces (Scene/Fracture.h: Voronoi cells cut out of its Mesh Renderer's geometry, the cuts capped with
+    // InnerMaterial) when something hits it with an impulse of Strength N*s or more, or when a script asks
+    // (e.fracture:shatter, fracture.explode). The entity (and its children) goes; each piece is a transient entity with
+    // a dynamic convex-hull body, thrown out from the point hit, that fades away after PieceLifetime. A static or
+    // kinematic object's pieces weigh Density kg per cubic metre; a dynamic one's share its mass by volume. Depth > 1:
+    // the pieces break again (half as many pieces each). JSON "fracture" (only what differs from the defaults).
+    struct FractureComponent {
+        bool Enabled = true;
+        int Pieces = 8;                    // 2..64
+        uint32_t Seed = 1;                 // the same seed breaks the same way
+        float Strength = 10.0f;            // N*s: impacts at least this strong break it (0 = only scripts)
+        float Concentrate = 0.5f;          // 0..1: smaller pieces near the point hit
+        float Spread = 2.0f;               // m/s: pieces thrown out from the point hit (less further away)
+        float Density = 600.0f;            // kg/m3 (static / kinematic objects)
+        float PieceLifetime = 6.0f;        // s before a piece starts to fade (0 = pieces stay)
+        float FadeTime = 1.0f;             // s
+        int Depth = 1;                     // 1..3: levels of breaking (pieces of pieces)
+        std::string InnerMaterial;         // the cut faces' material file ("" = the outer one)
+        float InnerScale = 1.0f;           // UV repeats per metre on the cut faces
+        std::string Sound;                 // played where it broke
+        bool Dust = true;                  // a dust burst where it broke
+        // runtime
+        bool Broken = false;
+        float Armed = 0.0f;                // s before impacts can break it (fresh pieces)
+    };
+
     struct ReverbZoneComponent {
         glm::vec3 Size{ 10.0f, 5.0f, 10.0f };
         float BlendDistance = 2.0f;

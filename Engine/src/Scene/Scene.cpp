@@ -884,6 +884,7 @@ namespace Engine {
         if (auto* c = m_Registry.try_get<PerceptionComponent>(handle)) { s.Perception = *c; s.Perception->Known.clear(); s.Perception->Clock = s.Perception->NextLook = 0.0f; s.Perception->HeardTime = -1.0f; s.Perception->Heard = 0; }
         if (auto* c = m_Registry.try_get<LipSyncComponent>(handle))          { s.LipSync = *c; s.LipSync->Weights.clear(); s.LipSync->Own = false; s.LipSync->Cues.reset(); }
         if (auto* c = m_Registry.try_get<WaterComponent>(handle))            s.Water = *c;
+        if (auto* c = m_Registry.try_get<FractureComponent>(handle)) { s.Fracture = *c; s.Fracture->Broken = false; s.Fracture->Armed = 0.0f; }
         if (auto* c = m_Registry.try_get<SplineComponent>(handle))           s.Spline = *c;
         if (auto* c = m_Registry.try_get<RoadComponent>(handle))             s.Road = *c;
         if (auto* c = m_Registry.try_get<NavLinkComponent>(handle))          s.NavLink = *c;
@@ -935,6 +936,7 @@ namespace Engine {
         if (s.Perception)       m_Registry.emplace<PerceptionComponent>(e, *s.Perception);
         if (s.LipSync)          m_Registry.emplace<LipSyncComponent>(e, *s.LipSync);
         if (s.Water)            m_Registry.emplace<WaterComponent>(e, *s.Water);
+        if (s.Fracture)         m_Registry.emplace<FractureComponent>(e, *s.Fracture);
         if (s.Spline)           m_Registry.emplace<SplineComponent>(e, *s.Spline);
         if (s.Road)             m_Registry.emplace<RoadComponent>(e, *s.Road);
         if (s.NavLink)          m_Registry.emplace<NavLinkComponent>(e, *s.NavLink);

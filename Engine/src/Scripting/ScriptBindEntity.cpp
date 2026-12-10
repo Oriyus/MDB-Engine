@@ -853,6 +853,7 @@ namespace Engine {
                 if (kind == "perception") return e.Has<PerceptionComponent>();
                 if (kind == "lip_sync") return e.Has<LipSyncComponent>();
                 if (kind == "water") return e.Has<WaterComponent>();
+                if (kind == "fracture") return e.Has<FractureComponent>();
                 if (kind == "spline") return e.Has<SplineComponent>();
                 if (kind == "road") return e.Has<RoadComponent>();
                 if (kind == "nav_link") return e.Has<NavLinkComponent>();
@@ -888,6 +889,7 @@ namespace Engine {
                 else if (kind == "perception") reg.remove<PerceptionComponent>(e.Handle);
                 else if (kind == "lip_sync") reg.remove<LipSyncComponent>(e.Handle);
                 else if (kind == "water") reg.remove<WaterComponent>(e.Handle);
+                else if (kind == "fracture") reg.remove<FractureComponent>(e.Handle);
                 else if (kind == "spline") reg.remove<SplineComponent>(e.Handle);
                 else if (kind == "road") reg.remove<RoadComponent>(e.Handle);
                 else if (kind == "nav_link") reg.remove<NavLinkComponent>(e.Handle);

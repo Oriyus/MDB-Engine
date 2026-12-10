@@ -390,6 +390,24 @@ namespace Engine {
             if (!w.SplashSound.empty()) jw["splashSound"] = w.SplashSound;
             j["water"] = jw;
         }
+        if (e.Has<FractureComponent>()) {
+            const auto& f = e.Get<FractureComponent>();
+            const FractureComponent d;
+            json jf = json::object();
+            auto opt = [&](const char* key, float v, float dv) { if (v != dv) jf[key] = v; };
+            if (!f.Enabled) jf["enabled"] = false;
+            if (f.Pieces != d.Pieces) jf["pieces"] = f.Pieces;
+            if (f.Seed != d.Seed) jf["seed"] = f.Seed;
+            opt("strength", f.Strength, d.Strength); opt("concentrate", f.Concentrate, d.Concentrate);
+            opt("spread", f.Spread, d.Spread); opt("density", f.Density, d.Density);
+            opt("pieceLifetime", f.PieceLifetime, d.PieceLifetime); opt("fadeTime", f.FadeTime, d.FadeTime);
+            if (f.Depth != d.Depth) jf["depth"] = f.Depth;
+            if (!f.InnerMaterial.empty()) jf["innerMaterial"] = f.InnerMaterial;
+            opt("innerScale", f.InnerScale, d.InnerScale);
+            if (!f.Sound.empty()) jf["sound"] = f.Sound;
+            if (!f.Dust) jf["dust"] = false;
+            j["fracture"] = jf;
+        }
         if (e.Has<SplineComponent>()) {
             const auto& s = e.Get<SplineComponent>();
             json js = { { "points", s.Points } };
@@ -1096,6 +1114,25 @@ namespace Engine {
             w.SplashSound = jw.value("splashSound", std::string());
             e.Add<WaterComponent>(w);
         }
+        if (j.contains("fracture") && j["fracture"].is_object()) {
+            const auto& jf = j["fracture"];
+            FractureComponent f;
+            f.Enabled = jf.value("enabled", true);
+            f.Pieces = std::clamp(jf.value("pieces", f.Pieces), 2, 64);
+            f.Seed = jf.value("seed", f.Seed);
+            f.Strength = std::max(jf.value("strength", f.Strength), 0.0f);
+            f.Concentrate = std::clamp(jf.value("concentrate", f.Concentrate), 0.0f, 1.0f);
+            f.Spread = std::max(jf.value("spread", f.Spread), 0.0f);
+            f.Density = std::max(jf.value("density", f.Density), 1.0f);
+            f.PieceLifetime = std::max(jf.value("pieceLifetime", f.PieceLifetime), 0.0f);
+            f.FadeTime = std::max(jf.value("fadeTime", f.FadeTime), 0.0f);
+            f.Depth = std::clamp(jf.value("depth", f.Depth), 1, 3);
+            f.InnerMaterial = jf.value("innerMaterial", std::string());
+            f.InnerScale = std::max(jf.value("innerScale", f.InnerScale), 0.01f);
+            f.Sound = jf.value("sound", std::string());
+            f.Dust = jf.value("dust", true);
+            e.Add<FractureComponent>(f);
+        }
         if (j.contains("spline") && j["spline"].is_object()) {
             const auto& js = j["spline"];
             SplineComponent s;
@@ -1365,6 +1402,7 @@ namespace Engine {
         if (e.Has<PerceptionComponent>())       e.Remove<PerceptionComponent>();
         if (e.Has<LipSyncComponent>())          e.Remove<LipSyncComponent>();
         if (e.Has<WaterComponent>())            e.Remove<WaterComponent>();
+        if (e.Has<FractureComponent>())         e.Remove<FractureComponent>();
         if (e.Has<SplineComponent>())           e.Remove<SplineComponent>();
         if (e.Has<RoadComponent>())             e.Remove<RoadComponent>();
         if (e.Has<NavLinkComponent>())          e.Remove<NavLinkComponent>();
