@@ -1,32 +1,14 @@
 #include "Network/NetSession.h"
+#include "Network/NetSocket.h"
 #include "Network/WebSocket.h"
 #include "Core/Log.h"
 #include <algorithm>
 #include <chrono>
 #include <cstring>
 
-#if defined(_WIN32)
-#   ifndef WIN32_LEAN_AND_MEAN
-#   define WIN32_LEAN_AND_MEAN
-#   endif
-#   ifndef NOMINMAX
-#   define NOMINMAX
-#   endif
-#   include <winsock2.h>
-#   include <ws2tcpip.h>
-#   define MDB_SOCKETS 1
-using SocketHandle = SOCKET;
-static const SocketHandle kNoSocket = INVALID_SOCKET;
-#elif !defined(__EMSCRIPTEN__)
-#   include <arpa/inet.h>
-#   include <fcntl.h>
-#   include <netdb.h>
-#   include <netinet/in.h>
-#   include <sys/socket.h>
-#   include <unistd.h>
-#   define MDB_SOCKETS 1
-using SocketHandle = int;
-static const SocketHandle kNoSocket = -1;
+#ifdef MDB_SOCKETS
+using SocketHandle = Engine::NetSock::Handle;
+static const SocketHandle kNoSocket = Engine::NetSock::kNone;
 #endif
 
 namespace Engine {
@@ -69,22 +51,8 @@ namespace Engine {
         };
 
 #ifdef MDB_SOCKETS
-        bool NetInit() {
-#ifdef _WIN32
-            static bool done = false, ok = false;
-            if (!done) { WSADATA d; ok = WSAStartup(MAKEWORD(2, 2), &d) == 0; done = true; }
-            return ok;
-#else
-            return true;
-#endif
-        }
-        void CloseSocket(SocketHandle s) {
-#ifdef _WIN32
-            closesocket(s);
-#else
-            close(s);
-#endif
-        }
+        bool NetInit() { return NetSock::Init(); }
+        void CloseSocket(SocketHandle s) { NetSock::Close(s); }
 #endif
     }
 
@@ -162,31 +130,7 @@ namespace Engine {
     // ------------------------------------------------------------------ sockets
     namespace {
 #ifdef MDB_SOCKETS
-        SocketHandle OpenSocket(uint16_t port, std::string& error) {
-            if (!NetInit()) { error = "networking isn't available"; return kNoSocket; }
-            SocketHandle s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-            if (s == kNoSocket) { error = "can't make a socket"; return kNoSocket; }
-            sockaddr_in a{};
-            a.sin_family = AF_INET;
-            a.sin_addr.s_addr = htonl(INADDR_ANY);
-            a.sin_port = htons(port);
-            if (bind(s, (sockaddr*)&a, sizeof(a)) != 0) {
-                CloseSocket(s);
-                error = port ? "port " + std::to_string(port) + " is taken" : "can't open a port";
-                return kNoSocket;
-            }
-#ifdef _WIN32
-            u_long nb = 1;
-            ioctlsocket(s, FIONBIO, &nb);
-            // A send to a closed port makes Windows fail the next receive (WSAECONNRESET): ask it not to
-            BOOL off = FALSE;
-            DWORD got = 0;
-            WSAIoctl(s, _WSAIOW(IOC_VENDOR, 12), &off, sizeof(off), nullptr, 0, &got, nullptr, nullptr);
-#else
-            fcntl(s, F_SETFL, fcntl(s, F_GETFL, 0) | O_NONBLOCK);
-#endif
-            return s;
-        }
+        SocketHandle OpenSocket(uint16_t port, std::string& error) { return NetSock::Open(port, error); }
 #endif
     }
 

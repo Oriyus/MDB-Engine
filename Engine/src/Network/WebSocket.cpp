@@ -569,6 +569,7 @@ namespace Engine {
             bool Open = false;                      // the upgrade is done
             bool Closing = false, Dead = false;
             bool Sniffed = false;                   // (server) the first byte seen: TLS or not
+            uint32_t PeerIp = 0;                    // (server) the client's IPv4 address, network order
             std::vector<uint8_t> In, Out, Frag;
             int FragOp = 0;
 #ifdef MDB_WS_TLS
@@ -805,18 +806,35 @@ namespace Engine {
 #endif
     }
 
+    uint32_t WsServer::PeerIp(uint32_t conn) const {
+#ifdef MDB_WS_SOCKETS
+        auto it = m_Impl->Conns.find(conn);
+        return it != m_Impl->Conns.end() ? it->second.PeerIp : 0;
+#else
+        (void)conn;
+        return 0;
+#endif
+    }
+
     void WsServer::Poll(std::vector<WsMessage>& messages, std::vector<uint32_t>& closed) {
 #ifdef MDB_WS_SOCKETS
         Impl& I = *m_Impl;
         if (I.Listen == kNoWs) return;
         for (;;) {                                         // new connections
-            WsSocket s = accept(I.Listen, nullptr, nullptr);
+            sockaddr_in peer{};
+#ifdef _WIN32
+            int peerLen = sizeof(peer);
+#else
+            socklen_t peerLen = sizeof(peer);
+#endif
+            WsSocket s = accept(I.Listen, (sockaddr*)&peer, &peerLen);
             if (s == kNoWs) break;
             WsNonBlocking(s);
             int one = 1;
             setsockopt(s, IPPROTO_TCP, TCP_NODELAY, (const char*)&one, sizeof(one));
             Conn c;
             c.S = s;
+            c.PeerIp = peer.sin_family == AF_INET ? peer.sin_addr.s_addr : 0;
             I.Conns[I.NextId++] = std::move(c);
         }
         for (auto it = I.Conns.begin(); it != I.Conns.end();) {

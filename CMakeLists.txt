@@ -150,6 +150,10 @@ if(NOT EMSCRIPTEN)
     endif()
     add_dependencies(MDBEditor fake_steam_api)
     add_dependencies(Game fake_steam_api)
+
+    # mdb_lobby: a dedicated lobby (matchmaking) server (Engine/src/Network/Lobby.h), a console program
+    add_executable(mdb_lobby Tools/LobbyServer/main.cpp)
+    target_link_libraries(mdb_lobby PRIVATE Engine)
 endif()
 
 # Linux / macOS crash reports name functions through backtrace_symbols, which only sees exported symbols (-rdynamic)

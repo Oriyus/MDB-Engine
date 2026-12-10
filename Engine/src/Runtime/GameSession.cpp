@@ -1,5 +1,6 @@
 #include "Runtime/GameSession.h"
 #include "Core/Mounts.h"
+#include "Network/Lobby.h"
 #include "Core/Profiler.h"
 #include "Runtime/LevelState.h"
 #include "Runtime/Online.h"
@@ -384,6 +385,11 @@ namespace Engine {
         m_Scene.Grounded = nullptr;
         m_Scene.UnseedIDs();             // (Start seeds again while a replay records or plays)
         if (!m_LevelChanging && m_Net) { m_Net->Leave("stopped"); m_Net->TakeEvents(); m_NetAcc = 0.0f; }
+        if (!m_LevelChanging) {          // the lobby too (a server this game ran as well)
+            if (m_Lobby) m_Lobby->Disconnect();
+            if (m_LobbyServer) m_LobbyServer->Stop();
+            m_LobbyJoinReq = m_LobbyMatchReq = 0;
+        }
         m_Running = false;
     }
 

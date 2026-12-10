@@ -1344,6 +1344,41 @@ function BehaviorTree:node_status(name) end
 
 function BehaviorTree:restart() end
 
+-- ---------------------------------------------------------------- LobbyTestClient
+
+---@class LobbyTestClient
+local LobbyTestClient = {}
+
+function LobbyTestClient:status() end
+
+function LobbyTestClient:error() end
+
+---@param q? table
+function LobbyTestClient:list(q) end
+
+---@param id string
+function LobbyTestClient:join(id) end
+
+---@param q? table
+function LobbyTestClient:match(q) end
+
+---@param t table
+function LobbyTestClient:publish(t) end
+
+---@param n integer
+function LobbyTestClient:set_players(n) end
+
+function LobbyTestClient:unpublish() end
+
+---@return any
+function LobbyTestClient:published() end
+
+function LobbyTestClient:games() end
+
+function LobbyTestClient:events() end
+
+function LobbyTestClient:disconnect() end
+
 -- ---------------------------------------------------------------- music
 
 ---@class mdb.music
@@ -3799,6 +3834,58 @@ behavior = {}
 function behavior.issues(v) end
 
 function behavior.kinds() end
+
+-- ---------------------------------------------------------------- lobby
+
+---@class mdb.lobby
+lobby = {}
+
+---@param o? table
+---@return boolean, any
+function lobby.server(o) end
+
+function lobby.server_stop() end
+
+---@return any
+function lobby.server_info() end
+
+---@param address string
+---@param o? table
+---@return boolean, any
+function lobby.connect(address, o) end
+
+function lobby.disconnect() end
+
+function lobby.status() end
+
+function lobby.error() end
+
+--- List this game (hosting: net.host first); the player count follows the session, and it goes when hosting ends
+---@param t table
+function lobby.publish(t) end
+
+function lobby.unpublish() end
+
+---@return any
+function lobby.published() end
+
+---@param q? table
+function lobby.list(q) end
+
+function lobby.games() end
+
+---@param id string
+---@param o? table
+function lobby.join(id, o) end
+
+--- Join the fullest game with room that fits; none: host one (port) and publish it ({ title, max_players, ... })
+---@param q? table
+function lobby.quick_match(q) end
+
+---@param address string
+---@param o? table
+---@return any, any
+function lobby.test_client(address, o) end
 
 -- ---------------------------------------------------------------- vscript
 

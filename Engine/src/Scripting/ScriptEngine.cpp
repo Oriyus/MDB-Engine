@@ -390,6 +390,7 @@ namespace Engine {
         BindUIApi();                     // ui.* (ScriptBindUI.cpp)
         BindAudioApi();                  // audio.* (ScriptBindAudio.cpp)
         BindVisualScriptApi();           // vscript.* (ScriptBindVisual.cpp)
+        BindLobbyApi();                  // lobby.* (ScriptBindLobby.cpp)
         BindViewsApi();                  // component views (ScriptBindViews.cpp, ScriptBindPhysicsViews.cpp, ScriptBindViews2.cpp)
         BindPhysicsViewsApi();
         BindViews2Api();
@@ -1240,6 +1241,10 @@ namespace Engine {
             p->S->Update(dt);
             for (NetEvent& e : p->S->TakeEvents()) if (p->Events.size() < 4096) p->Events.push_back(std::move(e));
         }
+        for (auto& c : m.TestLobbies) {     // lobby.test_client
+            c->C->Update();
+            for (NetEvent& e : c->C->TakeEvents()) if (c->Events.size() < 4096) c->Events.push_back(std::move(e));
+        }
         // This frame's input: the devices and test hooks, or a replay's frame (the real cursor isn't tracked meanwhile,
         // so mouse look doesn't jump when the replay ends)
         if (m.ReplayIn) { m.LastRaw = *m.ReplayIn; m.SimText.clear(); m.MousePrevValid = false; }
@@ -1446,6 +1451,7 @@ namespace Engine {
         if (!(m.Host && m.Host->ChangingLevel())) {
             for (auto& p : m.TestPeers) p->S->Leave("stopped");
             m.TestPeers.clear();
+            m.TestLobbies.clear();
         }
         m.LaterRestore = nlohmann::json::object();
         m.MouseLockWanted = false;       // Stop always gives the cursor back

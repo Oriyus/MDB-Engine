@@ -91,6 +91,15 @@ namespace Engine {
         }
         virtual float NetHistory() const { return 1.0f; }
         virtual void SetNetHistory(float seconds) { (void)seconds; }
+        // Matchmaking (Network/Lobby.h; lobby.* in Lua): this game's lobby connection and, if it runs one, its lobby
+        // server (made on first use). LobbyJoin / LobbyMatch ask the lobby and carry on by themselves: joining the game
+        // it names, or (a match with nothing to join) hosting on `port` and publishing `pub`. They return the request.
+        virtual class LobbyClient* Lobby() { return nullptr; }
+        virtual class LobbyServer* LobbyServerHere() { return nullptr; }
+        virtual int LobbyJoin(const std::string& id, const std::string& name, float timeout) { (void)id; (void)name; (void)timeout; return 0; }
+        virtual int LobbyMatch(const nlohmann::json& query, const struct LobbyPublish& pub, uint16_t port, const std::string& name) {
+            (void)query; (void)pub; (void)port; (void)name; return 0;
+        }
         // The last finished picture, scaled down (as save thumbnails: rows bottom first, RGBA8); false = none
         virtual bool ScreenPixels(std::vector<uint8_t>& rgba, int& width, int& height) { (void)rgba; (void)width; (void)height; return false; }
         virtual bool ScreenPixelsFull(std::vector<uint8_t>& rgba, int& width, int& height) { (void)rgba; (void)width; (void)height; return false; }   // at its full size

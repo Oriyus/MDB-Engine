@@ -56,6 +56,7 @@ namespace Engine {
         bool Send(uint32_t conn, const uint8_t* data, size_t size);
         void Drop(uint32_t conn);                // close one (a close frame, then the socket)
         size_t Connections() const;
+        uint32_t PeerIp(uint32_t conn) const;    // the client's IPv4 address (network order; 0 = unknown)
     private:
         struct Impl;
         std::unique_ptr<Impl> m_Impl;

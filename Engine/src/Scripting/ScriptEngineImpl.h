@@ -72,6 +72,7 @@
 #include <set>
 #include <stdexcept>
 #include "Network/NetSession.h"
+#include "Network/Lobby.h"
 #include "Renderer/LightProbeVolumes.h"
 #include "Scene/Water.h"
 #include "Scene/Spline.h"
@@ -137,6 +138,10 @@ namespace Engine {
         struct NetTestPeer {                // net.test_peer: a second network peer driven by a script
             std::string Name;
             std::unique_ptr<NetSession> S;
+            std::vector<NetEvent> Events;
+        };
+        struct LobbyTestClient {            // lobby.test_client: another lobby connection driven by a script
+            std::unique_ptr<LobbyClient> C;
             std::vector<NetEvent> Events;
         };
 
@@ -614,6 +619,8 @@ namespace Engine {
         void BindSaves();
         void BindNet();
         std::vector<std::shared_ptr<NetTestPeer>> TestPeers;   // net.test_peer
+        std::vector<std::shared_ptr<LobbyTestClient>> TestLobbies;   // lobby.test_client
+        void BindLobbyApi();
         nlohmann::json ToJson(const sol::object& o, int depth = 0);
         sol::object FromJson(const nlohmann::json& j);
         bool EnsureNav();

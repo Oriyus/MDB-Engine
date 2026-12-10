@@ -22,6 +22,9 @@ namespace Engine {
     struct ResourceRegistry;
     struct SceneSettings;
     class NetSession;
+    class LobbyClient;
+    class LobbyServer;
+    struct LobbyPublish;
 
     // Everything that makes a scene run as a game: physics, Lua scripts, audio and prefabs, stepped
     // in the right order. The editor runs one while in Play mode; the standalone game runs one all
@@ -122,6 +125,10 @@ namespace Engine {
         bool NetRewindRaycast(const glm::vec3& origin, const glm::vec3& dir, float maxDistance, double time, entt::entity ignore, NetRayHit& hit) override;
         float NetHistory() const override { return m_NetHistorySeconds; }
         void SetNetHistory(float seconds) override;
+        LobbyClient* Lobby() override;
+        LobbyServer* LobbyServerHere() override;
+        int LobbyJoin(const std::string& id, const std::string& name, float timeout) override;
+        int LobbyMatch(const nlohmann::json& query, const LobbyPublish& pub, uint16_t port, const std::string& name) override;
         bool ScreenPixels(std::vector<uint8_t>& rgba, int& width, int& height) override {
             return m_Thumbnail && m_Thumbnail(rgba, width, height, 320) && width > 0 && height > 0;
         }
@@ -183,6 +190,17 @@ namespace Engine {
         void NetWelcome(uint32_t id);
         entt::entity NetMake(const std::string& prefab, uint64_t uid, const glm::vec3& pos, const glm::quat& rot, uint32_t owner);
         std::unique_ptr<NetSession> m_Net;
+        // Matchmaking: the lobby connection / server (like m_Net, kept across levels; Stop closes them), and what a
+        // lobby.join / quick_match waits for (the request; then the join's name and timeout, or the game to host)
+        std::unique_ptr<LobbyClient> m_Lobby;
+        std::unique_ptr<LobbyServer> m_LobbyServer;
+        int m_LobbyJoinReq = 0, m_LobbyMatchReq = 0;
+        std::string m_LobbyName;
+        float m_LobbyTimeout = 5.0f;
+        nlohmann::json m_LobbyQuery;
+        std::unique_ptr<LobbyPublish> m_LobbyMatchPub;
+        uint16_t m_LobbyMatchPort = 0;
+        void LobbyUpdate();                // (from NetReceive) the lobby's answers, carried on
         // Host authority with prediction (NetworkComponent::HostMoves), per entity uid. The owner keeps its inputs
         // until the host has used them (Pending), the pose its own simulation reached (Sim) and the eased difference
         // shown on top of it (Err); the host keeps the owner's inputs waiting (Queue) and the last one used.

@@ -18,6 +18,7 @@
 #include "Scene/Prefab.h"
 #include "Physics/PhysicsWorld.h"
 #include "Scripting/ScriptEngine.h"
+#include "Network/Lobby.h"
 #include "Core/Log.h"
 #include <algorithm>
 #include <cmath>
@@ -240,6 +241,7 @@ namespace Engine {
 
     void GameSession::NetReceive(float dt) {
         NetSession& n = *m_Net;
+        LobbyUpdate();
         n.Update(dt);
         auto& reg = m_Scene.Registry();
         // Following the host to a level: what came after its "$level" waits until this peer is there
@@ -340,6 +342,84 @@ namespace Engine {
             n.SendStates(states);
         }
         n.Flush();
+    }
+
+    // ------------------------------------------------------------------ matchmaking (Network/Lobby.h)
+
+    LobbyClient* GameSession::Lobby() {
+        if (!m_Lobby) m_Lobby = std::make_unique<LobbyClient>();
+        return m_Lobby.get();
+    }
+
+    LobbyServer* GameSession::LobbyServerHere() {
+        if (!m_LobbyServer) m_LobbyServer = std::make_unique<LobbyServer>();
+        return m_LobbyServer.get();
+    }
+
+    int GameSession::LobbyJoin(const std::string& id, const std::string& name, float timeout) {
+        m_LobbyName = name;
+        m_LobbyTimeout = timeout;
+        m_LobbyMatchReq = 0;
+        m_LobbyJoinReq = Lobby()->Join(id);
+        return m_LobbyJoinReq;
+    }
+
+    int GameSession::LobbyMatch(const json& query, const LobbyPublish& pub, uint16_t port, const std::string& name) {
+        m_LobbyName = name;
+        m_LobbyTimeout = 5.0f;
+        m_LobbyJoinReq = 0;
+        m_LobbyQuery = query;
+        m_LobbyMatchPub = std::make_unique<LobbyPublish>(pub);
+        m_LobbyMatchPort = port;
+        m_LobbyMatchReq = Lobby()->Match(query);
+        return m_LobbyMatchReq;
+    }
+
+    void GameSession::LobbyUpdate() {
+        if (m_LobbyServer) m_LobbyServer->Update();
+        if (!m_Lobby) return;
+        NetSession& n = *m_Net;
+        m_Lobby->Update();
+        if (m_Lobby->Publishing()) {                          // the game listed: its player count, gone when it ends
+            if (!n.IsServer()) m_Lobby->Unpublish();
+            else m_Lobby->SetPlayers((int)n.Peers().size() + 1);
+        }
+        for (NetEvent& ev : m_Lobby->TakeEvents()) {
+            const int req = ev.Data.value("request", 0);
+            const bool ours = req && (req == m_LobbyJoinReq || req == m_LobbyMatchReq);
+            const bool match = ours && req == m_LobbyMatchReq;
+            if (ours && ev.Name == "lobby_join") {
+                // join where the lobby says: UDP from the desktop, a WebSocket from a browser
+                const std::string address = ev.Data.value("address", std::string());
+                const uint16_t port = (uint16_t)ev.Data.value("port", 0);
+                std::string target = address, err;
+                bool ok = true;
+                if (!NetSession::CanHost()) {
+                    if (!ev.Data.value("ws", false)) { ok = false; err = "that game doesn't take browsers"; }
+                    else target = "ws://" + address + ":" + std::to_string(port);
+                }
+                if (ok) ok = n.Join(target, NetSession::CanHost() ? port : 0, m_LobbyName, err, m_LobbyTimeout);
+                if (!ok) m_Scripts->EmitEvent("lobby_fail", { { "request", req }, { "reason", err } });
+                else if (match) m_Scripts->EmitEvent("lobby_matched", { { "request", req }, { "hosting", false }, { "id", ev.Data.value("id", std::string()) } });
+                m_LobbyJoinReq = m_LobbyMatchReq = 0;
+            }
+            else if (match && ev.Name == "lobby_none") {     // nothing to join: host one and list it
+                std::string err;
+                LobbyPublish pub = m_LobbyMatchPub ? *m_LobbyMatchPub : LobbyPublish{};
+                if (!NetSession::CanHost()) err = "no game to join (a browser can't host)";
+                else if (n.Host(m_LobbyMatchPort, pub.Max, m_LobbyName, err)) {
+                    pub.Port = n.Port();
+                    pub.Players = 1;
+                    m_Lobby->Publish(pub);
+                    m_Scripts->EmitEvent("lobby_matched", { { "request", req }, { "hosting", true } });
+                    err.clear();
+                }
+                if (!err.empty()) m_Scripts->EmitEvent("lobby_fail", { { "request", req }, { "reason", err } });
+                m_LobbyMatchReq = 0;
+            }
+            else if (ours && ev.Name == "lobby_fail") m_LobbyJoinReq = m_LobbyMatchReq = 0;
+            m_Scripts->EmitEvent(ev.Name, ev.Data);
+        }
     }
 
     // ------------------------------------------------------------------ host authority with prediction
