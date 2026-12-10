@@ -917,8 +917,20 @@ namespace Engine {
             I.Draws->Gpu = nullptr;
             scene.GpuLightBinning = false;            // (the GPU binning compute pass is not ported yet)
             I.Shadows.HiddenLights.clear();
+            if (scene.Reflections.Enabled != I.SSRVariant) {   // screen-space reflections: the lit shaders' variant
+                I.SSRVariant = scene.Reflections.Enabled;
+                I.ApplyLitInjections();
+            }
+            if (rendered) {                           // reflection probes and light volumes: captured / baked before the view
+                const ReflectionProbes::Shaders capture{ I.Lit.get(), I.LitArea.get(), I.PointDepth.get(), I.SunDepth.get() };
+                I.Probes->Update(scene, capture, I.Env.get(), I.Shadows.Settings);
+                I.Volumes->SetAutoRebake(LightVolumeAutoRebake);
+                I.Volumes->Update(scene, *I.Probes, capture, I.Env.get(), I.Shadows.Settings);
+            }
+            scene.MipBias = scaled ? std::log2((float)w / (float)I.OutW) : 0.0f;   // (the captures reset it)
             { PROFILE_SCOPE("Build draw list"); scene.BuildDrawList(*I.Draws, view, shadows); }
-            I.Draws->Probes.clear(); I.Draws->ProbeTexture = 0; I.Draws->Volumes.clear(); I.Draws->VolumeTexture = 0;
+            if (rendered) { I.Probes->Fill(scene, camera, *I.Draws); I.Volumes->Fill(scene, camera, *I.Draws); }
+            else { I.Draws->Probes.clear(); I.Draws->ProbeTexture = 0; I.Draws->Volumes.clear(); I.Draws->VolumeTexture = 0; }
             if (shadows) { PROFILE_SCOPE("Shadow passes"); I.ArmParticleShadows(scene, camera); scene.RenderShadows(I.Shadows, *I.Draws); scene.SunShadowExtra = nullptr; }
             I.HDR->Bind();
             I.HDR->Clear(0.005f, 0.005f, 0.01f, 1.0f);
@@ -951,9 +963,26 @@ namespace Engine {
                 I.Shadows.ScreenSize = glm::vec2((float)I.HDR->GetWidth(), (float)I.HDR->GetHeight());
             }
             Shader& lit = I.Draws->AreaLights ? *I.LitArea : *I.Lit;
+            // Screen-space reflections: last frame's resolved picture, marched along this frame's opaque depth
+            const bool ssr = I.SSRVariant && rendered && taa && prepass && shadows && I.HistoryValid && I.HistoryTex[I.HistoryIndex] &&
+                I.HistoryW == I.OutW && I.HistoryH == I.OutH;
+            if (ssr) {
+                if (!I.Shadows.ContactDepth)
+                    I.Shadows.ContactDepth = I.CopyDepthInto(I.ContactDepth, I.ContactDepthW, I.ContactDepthH, I.HDR->GetWidth(), I.HDR->GetHeight());
+                I.HDR->Bind();
+                Gfx::SetDepthFunc(Gfx::Compare::LessEqual);
+                Gfx::SetDepthWrite(false);
+                const auto& r = scene.Reflections;
+                I.Shadows.SSRColor = I.HistoryTex[I.HistoryIndex];
+                I.Shadows.SSRPrevVP = I.PrevViewProj;
+                I.Shadows.SSRParams = glm::vec4(std::clamp(r.Intensity, 0.0f, 1.0f), std::max(r.MaxDistance, 0.5f),
+                                                std::clamp(r.MaxRoughness, 0.05f, 1.0f), std::max(r.Thickness, 0.01f));
+                RenderStats::ScreenReflections = 1;
+            }
             if (taa) I.HDR->SetVelocityWrites(true);    // motion vectors from the opaque scene and the grass
             { PROFILE_SCOPE("Opaque pass"); scene.Render(view, lit, *I.Draws, shadows, env); }
             I.Shadows.ContactDepth = 0;
+            I.Shadows.SSRColor = 0;
             { PROFILE_SCOPE("Foliage"); I.Foliage->Render(scene, view, I.Draws->AreaLights ? *I.FoliageArea : *I.FoliageShader, *I.Draws, shadows, env, !prepass); }
             I.Shadows.AOMap = 0;
             if (taa) I.HDR->SetVelocityWrites(false);

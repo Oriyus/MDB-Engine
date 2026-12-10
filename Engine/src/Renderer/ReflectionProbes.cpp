@@ -11,6 +11,7 @@
 #include "Core/Log.h"
 #include "Core/Profiler.h"
 
+#include "RHI/Gfx.h"
 #include <glad/glad.h>
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/quaternion.hpp>
@@ -134,8 +135,8 @@ namespace Engine {
             if (!f) return false;
         }
         for (uint32_t l = 0; l < Levels; l++) {
-            const GLsizei s = (GLsizei)std::max(Size >> l, 1u);
-            glTextureSubImage3D(m_Array, (GLint)l, 0, 0, (GLint)(layer * 6), s, s, 6, GL_RGBA, GL_HALF_FLOAT, all[l].data());
+            const uint32_t s = std::max(Size >> l, 1u);
+            Gfx::UploadTexture(m_Array, l, 0, 0, layer * 6, s, s, 6, Gfx::Format::RGBA16F, all[l].data(), all[l].size());
         }
         return true;
     }
@@ -156,9 +157,11 @@ namespace Engine {
             f.write((const char*)&levels, 4);
             std::vector<char> buf;
             for (uint32_t l = 0; l < Levels; l++) {
-                const GLsizei s = (GLsizei)std::max(Size >> l, 1u);
+                const uint32_t s = std::max(Size >> l, 1u);
                 buf.resize(LevelBytes(l));
-                glGetTextureSubImage(m_Array, (GLint)l, 0, 0, (GLint)(layer * 6), s, s, 6, GL_RGBA, GL_HALF_FLOAT, (GLsizei)buf.size(), buf.data());
+                const size_t face = buf.size() / 6;            // (read a face at a time: one layer a read)
+                for (uint32_t i = 0; i < 6; i++)
+                    Gfx::ReadTexture(m_Array, l, layer * 6 + i, 0, 0, s, s, Gfx::Format::RGBA16F, buf.data() + i * face, face);
                 f.write(buf.data(), (std::streamsize)buf.size());
             }
             if (!f) { f.close(); std::filesystem::remove(tmp, ec); return; }
@@ -184,11 +187,11 @@ namespace Engine {
     }
 
     ReflectionProbes::~ReflectionProbes() {
-        if (m_Array) glDeleteTextures(1, &m_Array);
-        if (m_Capture) glDeleteTextures(1, &m_Capture);
-        if (m_Depth) glDeleteTextures(1, &m_Depth);
-        if (m_FBO) glDeleteFramebuffers(1, &m_FBO);
-        if (m_VAO) glDeleteVertexArrays(1, &m_VAO);
+        if (m_Array) Gfx::DeleteTexture(m_Array);
+        if (m_Capture) Gfx::DeleteTexture(m_Capture);
+        if (m_Depth) Gfx::DeleteTexture(m_Depth);
+        if (m_FBO) Gfx::DeleteFramebuffer(m_FBO);
+        if (m_VAO) Gfx::DeleteVertexArray(m_VAO);
     }
 
     void ReflectionProbes::ReloadShaders() {
@@ -199,9 +202,9 @@ namespace Engine {
 
     void ReflectionProbes::AllocateCapture() {
         if (m_FBO) return;
-        glCreateFramebuffers(1, &m_FBO);
-        glNamedFramebufferDrawBuffer(m_FBO, GL_COLOR_ATTACHMENT0);
-        glCreateVertexArrays(1, &m_VAO);
+        m_FBO = Gfx::CreateFramebuffer();
+        Gfx::FramebufferDrawBuffers(m_FBO, 1);
+        m_VAO = Gfx::CreateVertexArray();
         // The captures' own shadows: a small atlas (made on first use) and sun map
         m_Atlas = std::make_unique<ShadowAtlas>(2048);
         m_Sun = std::make_unique<DirectionalShadowMap>(1024);
@@ -227,31 +230,36 @@ namespace Engine {
     void ReflectionProbes::Allocate() {
         AllocateCapture();
         if (m_Array) return;
+        Gfx::SamplerDesc clamp;                        // trilinear, clamped
+        clamp.U = clamp.V = clamp.W = Gfx::Wrap::Clamp;
+        Gfx::TextureDesc a;
 #ifdef __EMSCRIPTEN__
-        glCreateTextures(GL_TEXTURE_2D_ARRAY, 1, &m_Array);      // no cube arrays in WebGL2: six layers per probe
+        a.Type = Gfx::TextureType::Tex2DArray;         // no cube arrays in WebGL2: six layers per probe
 #else
-        glCreateTextures(GL_TEXTURE_CUBE_MAP_ARRAY, 1, &m_Array);
+        a.Type = Gfx::TextureType::CubeArray;
 #endif
-        glTextureStorage3D(m_Array, (GLsizei)Levels, GL_RGBA16F, (GLsizei)Size, (GLsizei)Size, (GLsizei)(6 * Capacity));
-        glTextureParameteri(m_Array, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
-        glTextureParameteri(m_Array, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-        glTextureParameteri(m_Array, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-        glTextureParameteri(m_Array, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-        glTextureParameteri(m_Array, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
-        glTextureParameteri(m_Array, GL_TEXTURE_MAX_LEVEL, (GLint)Levels - 1);
+        a.Fmt = Gfx::Format::RGBA16F;
+        a.Width = a.Height = Size;
+        a.Layers = 6 * Capacity;
+        a.Levels = Levels;
+        m_Array = Gfx::CreateTexture(a);
+        Gfx::SetSampler(m_Array, clamp);
 
         // The capture: one cube with every mip (the prefilter reads blurrier mips for rough levels), a depth buffer
         uint32_t mips = 1;
         while ((CaptureSize >> mips) > 0) mips++;
-        glCreateTextures(GL_TEXTURE_CUBE_MAP, 1, &m_Capture);
-        glTextureStorage2D(m_Capture, (GLsizei)mips, GL_RGBA16F, (GLsizei)CaptureSize, (GLsizei)CaptureSize);
-        glTextureParameteri(m_Capture, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
-        glTextureParameteri(m_Capture, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-        glTextureParameteri(m_Capture, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-        glTextureParameteri(m_Capture, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-        glTextureParameteri(m_Capture, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
-        glCreateTextures(GL_TEXTURE_2D, 1, &m_Depth);       // (a texture: the web build has no renderbuffers)
-        glTextureStorage2D(m_Depth, 1, GL_DEPTH_COMPONENT32F, (GLsizei)CaptureSize, (GLsizei)CaptureSize);
+        Gfx::TextureDesc c;
+        c.Type = Gfx::TextureType::Cube;
+        c.Fmt = Gfx::Format::RGBA16F;
+        c.Width = c.Height = CaptureSize;
+        c.Layers = 6;
+        c.Levels = mips;
+        m_Capture = Gfx::CreateTexture(c);
+        Gfx::SetSampler(m_Capture, clamp);
+        Gfx::TextureDesc d;                            // (a texture: the web build has no renderbuffers)
+        d.Fmt = Gfx::Format::Depth32F;
+        d.Width = d.Height = CaptureSize;
+        m_Depth = Gfx::CreateTexture(d);
 
         const std::string vs = m_ShaderDir + "cubebake.vert";
         m_Prefilter = std::make_unique<Shader>(vs, m_ShaderDir + "prefilter.frag");
@@ -358,7 +366,7 @@ namespace Engine {
         }
         for (const Pending& p : pending) SaveCached(p.Id, keyOf(p), p.Layer);
         if (Profiler::Enabled()) {          // MDB_PROFILE=1: how long the captures took (glFinish: the GPU work counts too)
-            glFinish();
+            if (Gfx::IsGL()) glFinish();
             ENGINE_INFO("Reflection probes: {} captured in {:.1f} ms", pending.size(),
                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - bakeStart).count());
         }
@@ -389,7 +397,7 @@ namespace Engine {
         RenderStats::ProbeFaces += (uint32_t)count;
         m_RtFace += count;
         if (m_RtFace < 6) return;
-        glGenerateTextureMipmap(m_Capture);
+        Gfx::GenerateMipmaps(m_Capture);
         Filter(cur->Layer);
         cur->LastDone = now;
         m_RealtimeUpdates++;
@@ -417,68 +425,65 @@ namespace Engine {
             RenderStats::Probes = inView;            // the stat is the main view's
             if (shadowsOn) scene.RenderShadows(m_Shadows, *m_Draws);
 
-            glNamedFramebufferTextureLayer(m_FBO, GL_COLOR_ATTACHMENT0, cube, 0, face);
-            glNamedFramebufferTexture(m_FBO, GL_DEPTH_ATTACHMENT, depth, 0);
-            glBindFramebuffer(GL_FRAMEBUFFER, m_FBO);
-            glViewport(0, 0, (GLsizei)size, (GLsizei)size);
-            glDisable(GL_SCISSOR_TEST);
-            glDisable(GL_BLEND);
-            glEnable(GL_DEPTH_TEST);
-            glEnable(GL_CULL_FACE);
-            glDepthFunc(GL_LESS);
-            glDepthMask(GL_TRUE);
-            glColorMaski(0, GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-            const float clear[4] = { 0.005f, 0.005f, 0.01f, 1.0f };
-            glClearNamedFramebufferfv(m_FBO, GL_COLOR, 0, clear);
-            const float one = 1.0f;
-            glClearNamedFramebufferfv(m_FBO, GL_DEPTH, 0, &one);
+            Gfx::FramebufferTexture(m_FBO, 0, cube, 0, face);
+            Gfx::FramebufferTexture(m_FBO, Gfx::DepthAttachment, depth);
+            Gfx::BindFramebuffer(m_FBO);
+            Gfx::Viewport(0, 0, (int)size, (int)size);
+            Gfx::Scissor(false);
+            Gfx::SetBlend(-1, Gfx::BlendState{});
+            Gfx::SetDepthTest(true);
+            Gfx::SetCull(Gfx::Cull::Back);
+            Gfx::SetDepthFunc(Gfx::Compare::Less);
+            Gfx::SetDepthWrite(true);
+            Gfx::SetColorMask(0, true, true, true, true);
+            Gfx::ClearColor(0, glm::vec4(0.005f, 0.005f, 0.01f, 1.0f));
+            Gfx::ClearDepth(1.0f);
             Shader& lit = m_Draws->AreaLights ? *shaders.LitArea : *shaders.Lit;
             const ShadowContext* ctx = shadowsOn ? &m_Shadows : nullptr;
             scene.Render(cam, lit, *m_Draws, ctx, env, Scene::RenderPass::Opaque);
             if (env) env->DrawSkybox(cam, scene.AmbientIntensity);
-            glBindFramebuffer(GL_FRAMEBUFFER, m_FBO);
+            Gfx::BindFramebuffer(m_FBO);
             scene.Render(cam, lit, *m_Draws, ctx, env, Scene::RenderPass::Transparent);
             if (backCube && backShader) {            // what is seen from here, front or back faces (inside geometry?)
-                glNamedFramebufferTextureLayer(m_FBO, GL_COLOR_ATTACHMENT0, backCube, 0, face);
-                glBindFramebuffer(GL_FRAMEBUFFER, m_FBO);
-                const float none[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
-                glClearNamedFramebufferfv(m_FBO, GL_COLOR, 0, none);
-                glClearNamedFramebufferfv(m_FBO, GL_DEPTH, 0, &one);
-                glEnable(GL_DEPTH_TEST);
-                glDepthMask(GL_TRUE);
-                glDisable(GL_BLEND);
-                glDisable(GL_CULL_FACE);
+                Gfx::FramebufferTexture(m_FBO, 0, backCube, 0, face);
+                Gfx::BindFramebuffer(m_FBO);
+                Gfx::ClearColor(0, glm::vec4(0.0f));
+                Gfx::ClearDepth(1.0f);
+                Gfx::SetDepthTest(true);
+                Gfx::SetDepthWrite(true);
+                Gfx::SetBlend(-1, Gfx::BlendState{});
+                Gfx::SetCull(Gfx::Cull::None);
                 scene.Render(cam, *backShader, *m_Draws, nullptr, nullptr, Scene::RenderPass::Opaque);
-                glEnable(GL_CULL_FACE);
+                Gfx::SetCull(Gfx::Cull::Back);
             }
         }
-        glNamedFramebufferTexture(m_FBO, GL_DEPTH_ATTACHMENT, 0, 0);
-        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        Gfx::FramebufferTexture(m_FBO, Gfx::DepthAttachment, 0);
+        Gfx::BindFramebuffer(0);
     }
 
     void ReflectionProbes::Bake(Scene& scene, const Shaders& shaders, const Environment* env, const glm::vec3& pos, uint32_t layer) {
         // 1) The scene into each face of the capture
         DrawCube(scene, shaders, env, pos, m_Capture, m_Depth, CaptureSize);
-        glGenerateTextureMipmap(m_Capture);
+        Gfx::GenerateMipmaps(m_Capture);
         Filter(layer);
     }
 
     void ReflectionProbes::Filter(uint32_t layer) {
         // 2) Prefiltered reflections (mips 0..4) and the diffuse irradiance (mip 5) into the probe's layer
-        glDisable(GL_DEPTH_TEST);
-        glDisable(GL_CULL_FACE);
-        glDisable(GL_BLEND);
-        glNamedFramebufferTexture(m_FBO, GL_DEPTH_ATTACHMENT, 0, 0);
-        glBindFramebuffer(GL_FRAMEBUFFER, m_FBO);
-        glBindVertexArray(m_VAO);
-        glBindTextureUnit(0, m_Capture);
+        Gfx::SetDepthTest(false);
+        Gfx::SetCull(Gfx::Cull::None);
+        Gfx::SetBlend(-1, Gfx::BlendState{});
+        Gfx::FramebufferTexture(m_FBO, Gfx::DepthAttachment, 0);
+        Gfx::BindFramebuffer(m_FBO);
+        Gfx::BindVertexArray(m_VAO);
+        Gfx::BindTexture(0, m_Capture);
         auto pass = [&](Shader& sh, uint32_t level) {
             const uint32_t size = std::max(Size >> level, 1u);
-            glViewport(0, 0, (GLsizei)size, (GLsizei)size);
+            Gfx::Viewport(0, 0, (int)size, (int)size);
             for (int face = 0; face < 6; face++) {
-                glNamedFramebufferTextureLayer(m_FBO, GL_COLOR_ATTACHMENT0, m_Array, (GLint)level, (GLint)(layer * 6 + face));
+                Gfx::FramebufferTexture(m_FBO, 0, m_Array, level, (int)(layer * 6 + face));
                 sh.SetInt("u_Face", face);
-                glDrawArrays(GL_TRIANGLES, 0, 3);
+                Gfx::DrawArrays(Gfx::Primitive::Triangles, 0, 3);
             }
         };
         m_Prefilter->Bind();
@@ -496,11 +501,11 @@ namespace Engine {
         m_Irradiance->SetFloat("u_SourceLod", 4.0f);      // 16 x 16 faces
         pass(*m_Irradiance, Levels - 1);
 
-        glBindTextureUnit(0, 0);
-        glBindVertexArray(0);
-        glBindFramebuffer(GL_FRAMEBUFFER, 0);
-        glEnable(GL_DEPTH_TEST);
-        glEnable(GL_CULL_FACE);
+        Gfx::BindTexture(0, 0);
+        Gfx::BindVertexArray(0);
+        Gfx::BindFramebuffer(0);
+        Gfx::SetDepthTest(true);
+        Gfx::SetCull(Gfx::Cull::Back);
     }
 
     void ReflectionProbes::Fill(Scene& scene, const Camera& camera, DrawList& list) {

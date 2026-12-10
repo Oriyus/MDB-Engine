@@ -103,10 +103,14 @@ namespace Engine::Gfx {
         case Format::R8: format = GL_RED; type = GL_UNSIGNED_BYTE; return;
         case Format::RG8: format = GL_RG; type = GL_UNSIGNED_BYTE; return;
         case Format::RGB8: format = GL_RGB; type = GL_UNSIGNED_BYTE; return;
-        case Format::R16F: case Format::R32F: format = GL_RED; type = GL_FLOAT; return;
-        case Format::RG16F: case Format::RG32F: format = GL_RG; type = GL_FLOAT; return;
+        // 16F data = half floats (as Vulkan takes them: the same bytes), 32F = floats
+        case Format::R16F: format = GL_RED; type = GL_HALF_FLOAT; return;
+        case Format::R32F: format = GL_RED; type = GL_FLOAT; return;
+        case Format::RG16F: format = GL_RG; type = GL_HALF_FLOAT; return;
+        case Format::RG32F: format = GL_RG; type = GL_FLOAT; return;
         case Format::RGB32F: format = GL_RGB; type = GL_FLOAT; return;
-        case Format::RGBA16F: case Format::RGBA32F: format = GL_RGBA; type = GL_FLOAT; return;
+        case Format::RGBA16F: format = GL_RGBA; type = GL_HALF_FLOAT; return;
+        case Format::RGBA32F: format = GL_RGBA; type = GL_FLOAT; return;
         case Format::R32I: format = GL_RED_INTEGER; type = GL_INT; return;
         case Format::R32UI: format = GL_RED_INTEGER; type = GL_UNSIGNED_INT; return;
         case Format::RGBA32UI: format = GL_RGBA_INTEGER; type = GL_UNSIGNED_INT; return;

@@ -9,7 +9,7 @@
 #include "Core/Log.h"
 #include "Core/Profiler.h"
 
-#include <glad/glad.h>
+#include "RHI/Gfx.h"
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/quaternion.hpp>
 #include <algorithm>
@@ -50,12 +50,12 @@ namespace Engine {
     LightProbeVolumes::LightProbeVolumes(const std::string& shaderDir) : m_ShaderDir(shaderDir) {}
 
     LightProbeVolumes::~LightProbeVolumes() {
-        if (m_Atlas) glDeleteTextures(1, &m_Atlas);
-        if (m_Cube) glDeleteTextures(1, &m_Cube);
-        if (m_BackCube) glDeleteTextures(1, &m_BackCube);
-        if (m_Depth) glDeleteTextures(1, &m_Depth);
-        if (m_FBO) glDeleteFramebuffers(1, &m_FBO);
-        if (m_VAO) glDeleteVertexArrays(1, &m_VAO);
+        if (m_Atlas) Gfx::DeleteTexture(m_Atlas);
+        if (m_Cube) Gfx::DeleteTexture(m_Cube);
+        if (m_BackCube) Gfx::DeleteTexture(m_BackCube);
+        if (m_Depth) Gfx::DeleteTexture(m_Depth);
+        if (m_FBO) Gfx::DeleteFramebuffer(m_FBO);
+        if (m_VAO) Gfx::DeleteVertexArray(m_VAO);
     }
 
     void LightProbeVolumes::ReloadShaders() {
@@ -89,20 +89,20 @@ namespace Engine {
     void LightProbeVolumes::EnsureAtlas(uint32_t w, uint32_t h, uint32_t d) {
         if (m_Atlas && w <= m_AtlasW && h <= m_AtlasH && d <= m_AtlasD) return;
         const uint32_t nw = std::max(w, m_AtlasW), nh = std::max(h, m_AtlasH), nd = std::max(d, m_AtlasD);
-        uint32_t tex = 0;
-        glCreateTextures(GL_TEXTURE_3D, 1, &tex);
-        glTextureStorage3D(tex, 1, GL_RGBA16F, (GLsizei)nw, (GLsizei)nh, (GLsizei)nd);
-        glTextureParameteri(tex, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-        glTextureParameteri(tex, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-        glTextureParameteri(tex, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-        glTextureParameteri(tex, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-        glTextureParameteri(tex, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
-        const float zero[4] = { 0, 0, 0, 0 };
-        glClearTexImage(tex, 0, GL_RGBA, GL_FLOAT, zero);
+        Gfx::TextureDesc td;
+        td.Type = Gfx::TextureType::Tex3D;
+        td.Fmt = Gfx::Format::RGBA16F;
+        td.Width = nw; td.Height = nh; td.Layers = nd;
+        const uint32_t tex = Gfx::CreateTexture(td);
+        Gfx::SamplerDesc s;                              // trilinear within a slab, clamped
+        s.Mipmaps = false;
+        s.U = s.V = s.W = Gfx::Wrap::Clamp;
+        Gfx::SetSampler(tex, s);
+        const std::vector<uint16_t> zero((size_t)nw * nh * nd * 4, 0);   // (half floats: 0 is 0)
+        Gfx::UploadTexture(tex, 0, 0, 0, 0, nw, nh, nd, Gfx::Format::RGBA16F, zero.data(), zero.size() * 2);
         if (m_Atlas) {   // what the old one held stays where it was
-            glCopyImageSubData(m_Atlas, GL_TEXTURE_3D, 0, 0, 0, 0, tex, GL_TEXTURE_3D, 0, 0, 0, 0,
-                               (GLsizei)m_AtlasW, (GLsizei)m_AtlasH, (GLsizei)m_AtlasD);
-            glDeleteTextures(1, &m_Atlas);
+            Gfx::CopyTexture(m_Atlas, 0, 0, tex, 0, 0, m_AtlasW, m_AtlasH, m_AtlasD);
+            Gfx::DeleteTexture(m_Atlas);
         }
         m_Atlas = tex;
         m_AtlasW = nw; m_AtlasH = nh; m_AtlasD = nd;
@@ -216,22 +216,27 @@ namespace Engine {
         if (!any) { WriteStatus(scene); return; }
         PROFILE_SCOPE("Light probe volume bakes");
         if (!m_FBO) {
-            glCreateFramebuffers(1, &m_FBO);
-            glNamedFramebufferDrawBuffer(m_FBO, GL_COLOR_ATTACHMENT0);
-            glCreateVertexArrays(1, &m_VAO);
+            m_FBO = Gfx::CreateFramebuffer();
+            Gfx::FramebufferDrawBuffers(m_FBO, 1);
+            m_VAO = Gfx::CreateVertexArray();
             uint32_t mips = 1;
             while ((CaptureSize >> mips) > 0) mips++;
-            glCreateTextures(GL_TEXTURE_CUBE_MAP, 1, &m_Cube);
-            glTextureStorage2D(m_Cube, (GLsizei)mips, GL_RGBA16F, (GLsizei)CaptureSize, (GLsizei)CaptureSize);
-            glTextureParameteri(m_Cube, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
-            glTextureParameteri(m_Cube, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-            glCreateTextures(GL_TEXTURE_2D, 1, &m_Depth);
-            glTextureStorage2D(m_Depth, 1, GL_DEPTH_COMPONENT32F, (GLsizei)CaptureSize, (GLsizei)CaptureSize);
+            auto cube = [&](Gfx::Format f) {          // trilinear (the default sampler: repeat, which a cube ignores)
+                Gfx::TextureDesc d;
+                d.Type = Gfx::TextureType::Cube;
+                d.Fmt = f;
+                d.Width = d.Height = CaptureSize;
+                d.Layers = 6;
+                d.Levels = mips;
+                return Gfx::CreateTexture(d);
+            };
+            m_Cube = cube(Gfx::Format::RGBA16F);
+            Gfx::TextureDesc dd;
+            dd.Fmt = Gfx::Format::Depth32F;
+            dd.Width = dd.Height = CaptureSize;
+            m_Depth = Gfx::CreateTexture(dd);
             m_Integrate = std::make_unique<Shader>(m_ShaderDir + "tonemap.vert", m_ShaderDir + "lightvolume_integrate.frag");
-            glCreateTextures(GL_TEXTURE_CUBE_MAP, 1, &m_BackCube);
-            glTextureStorage2D(m_BackCube, (GLsizei)mips, GL_R8, (GLsizei)CaptureSize, (GLsizei)CaptureSize);
-            glTextureParameteri(m_BackCube, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
-            glTextureParameteri(m_BackCube, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            m_BackCube = cube(Gfx::Format::R8);
             m_Backface = std::make_unique<Shader>(m_ShaderDir + "lit.vert", m_ShaderDir + "probe_backface.frag");
             m_Backface->QuietMissing = true;
         }
@@ -288,41 +293,42 @@ namespace Engine {
         scene.CaptureIgnoreMoving = v.IgnoreMoving;
         probes.DrawCube(scene, shaders, env, pos, m_Cube, m_Depth, CaptureSize, test ? m_BackCube : 0, test ? m_Backface.get() : nullptr);
         scene.CaptureIgnoreMoving = false;
-        glGenerateTextureMipmap(m_Cube);
-        if (test) glGenerateTextureMipmap(m_BackCube);
+        Gfx::GenerateMipmaps(m_Cube);
+        if (test) Gfx::GenerateMipmaps(m_BackCube);
 
         // The six directions into the point's texels: face f at x = f * nx + ix
-        glDisable(GL_DEPTH_TEST);
-        glDisable(GL_CULL_FACE);
-        glDisable(GL_BLEND);
-        glDisable(GL_SCISSOR_TEST);
-        glNamedFramebufferTextureLayer(m_FBO, GL_COLOR_ATTACHMENT0, m_Atlas, 0, (GLint)(v.Z + iz));
-        glBindFramebuffer(GL_FRAMEBUFFER, m_FBO);
-        glBindVertexArray(m_VAO);
-        glBindTextureUnit(0, m_Cube);
-        glBindTextureUnit(1, m_BackCube);
+        Gfx::SetDepthTest(false);
+        Gfx::SetCull(Gfx::Cull::None);
+        Gfx::SetBlend(-1, Gfx::BlendState{});
+        Gfx::Scissor(false);
+        Gfx::FramebufferTexture(m_FBO, 0, m_Atlas, 0, (int)(v.Z + iz));
+        Gfx::BindFramebuffer(m_FBO);
+        Gfx::BindVertexArray(m_VAO);
+        Gfx::BindTexture(0, m_Cube);
+        Gfx::BindTexture(1, m_BackCube);
         m_Integrate->Bind();
         m_Integrate->SetInt("u_Env", 0);
         m_Integrate->SetInt("u_Back", 1);
         m_Integrate->SetFloat("u_Validity", test ? v.Validity : 0.0f);
         for (int face = 0; face < 6; face++) {
-            glViewport((GLint)(face * v.Nx + ix), (GLint)iy, 1, 1);
+            Gfx::Viewport((int)(face * v.Nx + ix), (int)iy, 1, 1);
             m_Integrate->SetInt("u_Face", face);
-            glDrawArrays(GL_TRIANGLES, 0, 3);
+            Gfx::DrawArrays(Gfx::Primitive::Triangles, 0, 3);
         }
-        glBindTextureUnit(0, 0);
-        glBindTextureUnit(1, 0);
-        glBindVertexArray(0);
-        glBindFramebuffer(GL_FRAMEBUFFER, 0);
-        glEnable(GL_DEPTH_TEST);
-        glEnable(GL_CULL_FACE);
+        Gfx::BindTexture(0, 0);
+        Gfx::BindTexture(1, 0);
+        Gfx::BindVertexArray(0);
+        Gfx::BindFramebuffer(0);
+        Gfx::SetDepthTest(true);
+        Gfx::SetCull(Gfx::Cull::Back);
     }
 
     void LightProbeVolumes::ReadBack(Vol& v, std::vector<float>& out) const {
         out.assign((size_t)6 * v.Nx * v.Ny * v.Nz * 4, 0.0f);
 #ifndef __EMSCRIPTEN__
-        glGetTextureSubImage(m_Atlas, 0, 0, 0, (GLint)v.Z, (GLsizei)(6 * v.Nx), (GLsizei)v.Ny, (GLsizei)v.Nz, GL_RGBA, GL_FLOAT,
-                             (GLsizei)(out.size() * sizeof(float)), out.data());
+        const size_t slice = (size_t)6 * v.Nx * v.Ny * 4;    // (a slice at a time: one layer a read)
+        for (uint32_t z = 0; z < v.Nz; z++)
+            Gfx::ReadTexture(m_Atlas, 0, v.Z + z, 0, 0, 6 * v.Nx, v.Ny, Gfx::Format::RGBA32F, out.data() + z * slice, slice * sizeof(float));
 #endif
     }
 
@@ -373,7 +379,7 @@ namespace Engine {
                         }
                     }
             s.swap(fixed);
-            glTextureSubImage3D(m_Atlas, 0, 0, 0, (GLint)v.Z, (GLsizei)(6 * nx), (GLsizei)ny, (GLsizei)nz, GL_RGBA, GL_FLOAT, s.data());
+            Gfx::UploadTexture(m_Atlas, 0, 0, 0, v.Z, 6 * nx, ny, nz, Gfx::Format::RGBA32F, s.data(), s.size() * sizeof(float));
         }
         v.Invalid = bad;
         auto d = std::make_shared<LightVolumeData>();
@@ -439,7 +445,7 @@ namespace Engine {
         std::vector<char> data((size_t)6 * v.Nx * v.Ny * v.Nz * 8);
         in.read(data.data(), (std::streamsize)data.size());
         if (!in) return false;
-        glTextureSubImage3D(m_Atlas, 0, 0, 0, (GLint)v.Z, (GLsizei)(6 * v.Nx), (GLsizei)v.Ny, (GLsizei)v.Nz, GL_RGBA, GL_HALF_FLOAT, data.data());
+        Gfx::UploadTexture(m_Atlas, 0, 0, 0, v.Z, 6 * v.Nx, v.Ny, v.Nz, Gfx::Format::RGBA16F, data.data(), data.size());
         return true;
     }
 
@@ -449,8 +455,9 @@ namespace Engine {
         std::error_code ec;
         std::filesystem::create_directories(m_CacheDir, ec);
         std::vector<char> data((size_t)6 * v.Nx * v.Ny * v.Nz * 8);
-        glGetTextureSubImage(m_Atlas, 0, 0, 0, (GLint)v.Z, (GLsizei)(6 * v.Nx), (GLsizei)v.Ny, (GLsizei)v.Nz, GL_RGBA, GL_HALF_FLOAT,
-                             (GLsizei)data.size(), data.data());
+        const size_t slice = data.size() / std::max(v.Nz, 1u);
+        for (uint32_t z = 0; z < v.Nz; z++)
+            Gfx::ReadTexture(m_Atlas, 0, v.Z + z, 0, 0, 6 * v.Nx, v.Ny, Gfx::Format::RGBA16F, data.data() + z * slice, slice);
         const std::string path = m_CacheDir + IdName(id) + ".mdbvol";
         {
             std::ofstream out(path + ".tmp", std::ios::binary);
