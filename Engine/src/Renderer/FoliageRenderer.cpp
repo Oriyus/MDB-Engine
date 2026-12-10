@@ -9,7 +9,7 @@
 #include "Scene/Terrain.h"
 #include "Core/Profiler.h"
 
-#include <glad/glad.h>
+#include "RHI/Gfx.h"
 #include <glm/gtc/matrix_transform.hpp>
 #include <algorithm>
 #include <chrono>
@@ -254,8 +254,8 @@ namespace Engine {
             float Strength = 0.0f, DrawDistance = 0.0f;
             bool Shown = false;                   // drawn this frame (not hidden in the editor)
             ~Field() {
-                if (Buffer) glDeleteBuffers(1, &Buffer);
-                if (Trample) glDeleteTextures(1, &Trample);
+                if (Buffer) Gfx::DeleteBuffer(Buffer);
+                if (Trample) Gfx::DeleteTexture(Trample);
             }
         };
         std::unordered_map<uint64_t, std::unique_ptr<Field>> Fields;   // by the entity's IDComponent
@@ -336,7 +336,7 @@ namespace Engine {
         size_t ShadeBufferSize = 0;
         bool ShadeDirty = true;
         std::unordered_map<uint64_t, uint32_t> ShadeOffset;    // by field id: its first cell in the buffer
-        ~Impl() { if (ShadeBuffer) glDeleteBuffers(1, &ShadeBuffer); }
+        ~Impl() { if (ShadeBuffer) Gfx::DeleteBuffer(ShadeBuffer); }
 
         // The ground shade map of a field from its clumps: each clump adds its footprint (about 0.2 m across x its
         // width, more for taller grass) to the cells round it, bilinearly; one 3 x 3 blur; coverage = 1 - exp(-sum).
@@ -782,21 +782,16 @@ namespace Engine {
                 ch.Max = mx + glm::vec3(0.6f, maxHeight * 1.2f + 0.1f, 0.6f);
                 field.Chunks.push_back(ch);
             }
-            if (!field.Buffer) glCreateBuffers(1, &field.Buffer);
-            glNamedBufferData(field.Buffer, std::max<size_t>(all.size(), 1) * sizeof(Clump), all.empty() ? nullptr : all.data(), GL_STATIC_DRAW);
+            if (!field.Buffer) field.Buffer = Gfx::CreateBuffer(std::max<size_t>(all.size(), 1) * sizeof(Clump), nullptr, Gfx::BufferStorage);
+            Gfx::BufferData(field.Buffer, std::max<size_t>(all.size(), 1) * sizeof(Clump), all.empty() ? nullptr : all.data());
             field.MaxHeight = maxHeight;
             BuildGroundShade(field, f, world, size, all);
 
             // The trample map over the area (kept when the size is unchanged, so a re-scatter keeps the trails)
             const int tw = std::clamp((int)std::ceil(size.x / kTexel), 4, kMaxTrample), th = std::clamp((int)std::ceil(size.y / kTexel), 4, kMaxTrample);
             if (!field.Trample || tw != field.TW || th != field.TH) {
-                if (field.Trample) glDeleteTextures(1, &field.Trample);
-                glCreateTextures(GL_TEXTURE_2D, 1, &field.Trample);
-                glTextureStorage2D(field.Trample, 1, GL_RG32F, tw, th);
-                glTextureParameteri(field.Trample, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-                glTextureParameteri(field.Trample, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-                glTextureParameteri(field.Trample, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-                glTextureParameteri(field.Trample, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+                if (field.Trample) Gfx::DeleteTexture(field.Trample);
+                field.Trample = Gfx::CreateRenderTexture(Gfx::Format::RG32F, (uint32_t)tw, (uint32_t)th);   // linear, clamped
                 field.TW = tw; field.TH = th;
                 field.Push.assign(size_t(tw) * th, glm::vec2(0.0f));
                 field.Active = false;
@@ -845,7 +840,8 @@ namespace Engine {
                 }
             }
             if (field.Dirty) {
-                glTextureSubImage2D(field.Trample, 0, 0, 0, field.TW, field.TH, GL_RG, GL_FLOAT, field.Push.data());
+                Gfx::UploadTexture(field.Trample, 0, 0, 0, 0, (uint32_t)field.TW, (uint32_t)field.TH, 1, Gfx::Format::RG32F,
+                                   field.Push.data(), field.Push.size() * sizeof(field.Push[0]));
                 field.Dirty = false;
             }
         }
@@ -891,9 +887,9 @@ namespace Engine {
         shader.SetFloat("u_Time", I.Time);
         shader.SetInt("u_NoGroundShade", 1);         // the blades don't shade themselves
 
-        const GLboolean culling = glIsEnabled(GL_CULL_FACE);
-        glDisable(GL_CULL_FACE);                                       // blades are seen from both sides
-        glColorMaski(1, GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);       // keep the entity IDs: clicks pick what is under the grass
+        const Gfx::Cull culling = Gfx::CullMode();
+        Gfx::SetCull(Gfx::Cull::None);                                 // blades are seen from both sides
+        Gfx::SetColorMask(1, false, false, false, false);              // keep the entity IDs: clicks pick what is under the grass
         const Frustum frustum(camera.GetViewProjection());
         const glm::vec3 eye = camera.Position;
 
@@ -940,8 +936,8 @@ namespace Engine {
             shader.SetFloat("u_FadeEnd", fadeEnd);
             shader.SetMat4("u_FieldInvWorld", glm::inverse(world));
             shader.SetVec2("u_FieldSize", glm::max(f.Size, glm::vec2(0.1f)));
-            glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 4, field.Buffer);
-            glBindTextureUnit(8, field.Trample);
+            Gfx::BindStorageBuffer(4, field.Buffer);
+            Gfx::BindTexture(8, field.Trample);
 
             for (const Impl::Chunk& ch : field.Chunks) {
                 const float d = glm::distance(eye, glm::clamp(eye, ch.Min, ch.Max));
@@ -958,8 +954,8 @@ namespace Engine {
             }
         }
 
-        glColorMaski(1, GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-        if (culling) glEnable(GL_CULL_FACE);
+        Gfx::SetColorMask(1, true, true, true, true);
+        Gfx::SetCull(culling);
         for (auto it = I.Fields.begin(); it != I.Fields.end();) {   // fields whose entity is gone
             if (it->second->Seen) { ++it; continue; }
             it = I.Fields.erase(it);
@@ -969,7 +965,7 @@ namespace Engine {
 
     void FoliageRenderer::BindGroundShade(const Camera& camera) {
         Impl& I = *m_Impl;
-        if (!I.ShadeBuffer) glCreateBuffers(1, &I.ShadeBuffer);
+        if (!I.ShadeBuffer) I.ShadeBuffer = Gfx::CreateBuffer(Impl::kShadeHeader, nullptr, Gfx::BufferStorage);
         // The cells of every field, after the header (again only when a field scattered or went away)
         if (I.ShadeDirty || I.ShadeBufferSize == 0) {
             I.ShadeDirty = false;
@@ -977,11 +973,11 @@ namespace Engine {
             size_t cells = 0;
             for (auto& [id, field] : I.Fields) { I.ShadeOffset[id] = (uint32_t)cells; cells += field->ShadeCells.size(); }
             I.ShadeBufferSize = Impl::kShadeHeader + std::max<size_t>(cells, 1) * 4;
-            glNamedBufferData(I.ShadeBuffer, (GLsizeiptr)I.ShadeBufferSize, nullptr, GL_DYNAMIC_DRAW);
+            Gfx::BufferData(I.ShadeBuffer, I.ShadeBufferSize, nullptr);
             for (auto& [id, field] : I.Fields)
                 if (!field->ShadeCells.empty())
-                    glNamedBufferSubData(I.ShadeBuffer, (GLintptr)(Impl::kShadeHeader + size_t(I.ShadeOffset[id]) * 4),
-                        (GLsizeiptr)(field->ShadeCells.size() * 4), field->ShadeCells.data());
+                    Gfx::BufferSubData(I.ShadeBuffer, Impl::kShadeHeader + size_t(I.ShadeOffset[id]) * 4,
+                        field->ShadeCells.size() * 4, field->ShadeCells.data());
         }
         // This frame's fields: shown, shading, within this camera's grass distance (the nearest first if more than fit)
         struct Pick { float Distance; uint64_t Id; Impl::Field* F; };
@@ -1013,8 +1009,8 @@ namespace Engine {
             g.Range = glm::vec4(f.ShadeMinY, f.ShadeMaxY, (float)I.ShadeOffset[picks[i].Id], 0.0f);
             std::memcpy(header.data() + 16 + i * sizeof(Impl::ShadeFieldGpu), &g, sizeof(g));
         }
-        glNamedBufferSubData(I.ShadeBuffer, 0, (GLsizeiptr)header.size(), header.data());
-        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 10, I.ShadeBuffer);
+        Gfx::BufferSubData(I.ShadeBuffer, 0, header.size(), header.data());
+        Gfx::BindStorageBuffer(10, I.ShadeBuffer);
     }
 
 } // namespace Engine

@@ -588,18 +588,21 @@ namespace Engine {
         uint32_t CopyDepth(uint32_t width, uint32_t height) { return CopyDepthInto(DepthCopy, DepthCopyW, DepthCopyH, width, height); }
         uint32_t CopyDepthInto(uint32_t& tex, uint32_t& texW, uint32_t& texH, uint32_t width, uint32_t height) {
             if (!tex || texW != width || texH != height) {
-                if (tex) glDeleteTextures(1, &tex);
-                glCreateTextures(GL_TEXTURE_2D, 1, &tex);
-                glTextureStorage2D(tex, 1, GL_DEPTH24_STENCIL8, (GLsizei)width, (GLsizei)height);
-                glTextureParameteri(tex, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-                glTextureParameteri(tex, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-                glTextureParameteri(tex, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-                glTextureParameteri(tex, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+                if (tex) Gfx::DeleteTexture(tex);
+                Gfx::TextureDesc d;
+                d.Fmt = Gfx::DescribeTexture(HDR->GetDepthAttachment()).Fmt;   // the same format (a copy needs it)
+                d.Width = width;
+                d.Height = height;
+                tex = Gfx::CreateTexture(d);
+                Gfx::SamplerDesc s;
+                s.Min = s.Mag = Gfx::Filter::Nearest;
+                s.Mipmaps = false;
+                s.U = s.V = Gfx::Wrap::Clamp;
+                Gfx::SetSampler(tex, s);
                 texW = width;
                 texH = height;
             }
-            glCopyImageSubData(HDR->GetDepthAttachment(), GL_TEXTURE_2D, 0, 0, 0, 0,
-                tex, GL_TEXTURE_2D, 0, 0, 0, 0, (GLsizei)width, (GLsizei)height, 1);
+            Gfx::CopyTexture(HDR->GetDepthAttachment(), 0, 0, tex, 0, 0, width, height);
             return tex;
         }
         std::unique_ptr<ParticleRenderer> Particles;
@@ -875,19 +878,20 @@ namespace Engine {
         }
         ShadowContext* shadows = rendered ? &I.Shadows : nullptr;     // the editor's simple views have no shadows
         const Environment* env = rendered ? I.Env.get() : nullptr;
-        // Vulkan (roadmap Phase 3 item 2, first stage): the passes ported to the RHI so far, in the same order as below:
-        // shadow maps, the lit opaque scene, the sky, see-through parts, the tone map. The rest (pre-pass, grass, AO,
-        // TAA, bloom, fog, particles, decals, probes, the editor's overlays) are left out until they are ported.
+        // Vulkan (roadmap Phase 3 item 2, in stages): the passes ported to the RHI so far, in the same order as below:
+        // shadow maps, the depth pre-pass (opaque + grass), contact shadows, SSAO on the ambient light, the lit opaque
+        // scene, grass, the sky, see-through parts, bloom, the tone map, FXAA and sharpening. The rest (TAA, fog,
+        // particles, decals, probes, the editor's overlays) are left out until they are ported.
         if (Gfx::IsVulkan()) {
             const uint32_t w = I.RenderW, h = I.RenderH;
             scene.MipBias = 0.0f;
             const glm::mat4 vp = camera.GetUnjitteredViewProjection();
-            for (Shader* s : { I.Lit.get(), I.LitArea.get() }) {
+            for (Shader* s : { I.Lit.get(), I.LitArea.get(), I.FoliageShader.get(), I.FoliageArea.get(), I.FoliagePrepass.get() }) {
                 s->SetMat4("u_CurViewProjection", vp);
                 s->SetMat4("u_PrevViewProjection", vp);
-                s->SetFloat("u_SceneWindTimePrev", scene.WindTimePrev);
-                s->SetInt("u_ViewMode", 0);
             }
+            for (Shader* s : { I.Lit.get(), I.LitArea.get() }) s->SetFloat("u_SceneWindTimePrev", scene.WindTimePrev);
+            for (Shader* s : { I.Lit.get(), I.LitArea.get(), I.FoliageShader.get(), I.FoliageArea.get() }) s->SetInt("u_ViewMode", 0);
             I.HighlightSorted.clear();
             I.Draws->Highlight = &I.HighlightSorted;
             I.Draws->WantBoxes = false;
@@ -901,19 +905,62 @@ namespace Engine {
             I.HDR->Bind();
             I.HDR->Clear(0.005f, 0.005f, 0.01f, 1.0f);
             I.Shadows.ContactDepth = 0; I.Shadows.AOMap = 0; I.Shadows.SSRColor = 0;
+            const bool prepass = DepthPrepass;
+            if (prepass) {
+                PROFILE_SCOPE("Depth pre-pass");
+                Gfx::SetColorMask(0, false, false, false, false);
+                Gfx::SetColorMask(1, false, false, false, false);
+                scene.Render(camera, *I.Prepass, *I.Draws, nullptr, nullptr, Scene::RenderPass::Opaque);
+                if (shadows && I.Shadows.Settings.Enabled && I.Shadows.Settings.ContactLength > 0.0f)
+                    I.Shadows.ContactDepth = I.CopyDepthInto(I.ContactDepth, I.ContactDepthW, I.ContactDepthH, I.HDR->GetWidth(), I.HDR->GetHeight());
+                I.Foliage->Render(scene, camera, *I.FoliagePrepass, *I.Draws, nullptr, nullptr, true);   // advances wind, trampling
+                Gfx::SetColorMask(0, true, true, true, true);
+                Gfx::SetColorMask(1, true, true, true, true);
+                Gfx::SetDepthFunc(Gfx::Compare::LessEqual);
+                Gfx::SetDepthWrite(false);
+            }
+            I.Foliage->BindGroundShade(camera);
+            if (Post.AOEnabled && prepass && shadows) {   // AO on the ambient light only (lit.frag), from the pre-pass depth
+                PROFILE_SCOPE("SSAO");
+                I.AO->Resize(std::max(w / 2, 1u), std::max(h / 2, 1u));
+                I.SSAOShader->SetFloat("u_NoiseOffset", 0.0f);
+                I.AO->Compute(I.HDR->GetDepthAttachment(), camera.GetProjection(), *I.SSAOShader, *I.SSAOBlur);
+                I.HDR->Bind();
+                Gfx::SetDepthFunc(Gfx::Compare::LessEqual);
+                Gfx::SetDepthWrite(false);
+                I.Shadows.AOMap = I.AO->GetOutput();
+                I.Shadows.AOStrength = Post.AOStrength;
+                I.Shadows.ScreenSize = glm::vec2((float)I.HDR->GetWidth(), (float)I.HDR->GetHeight());
+            }
             Shader& lit = I.Draws->AreaLights ? *I.LitArea : *I.Lit;
             { PROFILE_SCOPE("Opaque pass"); scene.Render(camera, lit, *I.Draws, shadows, env); }
+            I.Shadows.ContactDepth = 0;
+            { PROFILE_SCOPE("Foliage"); I.Foliage->Render(scene, camera, I.Draws->AreaLights ? *I.FoliageArea : *I.FoliageShader, *I.Draws, shadows, env, !prepass); }
+            I.Shadows.AOMap = 0;
+            if (prepass) {
+                Gfx::SetDepthFunc(Gfx::Compare::Less);
+                Gfx::SetDepthWrite(true);
+            }
             if (env) I.Env->DrawSkybox(camera, scene.AmbientIntensity);
             { PROFILE_SCOPE("See-through pass"); scene.Render(camera, lit, *I.Draws, shadows, env, Scene::RenderPass::Transparent); }
             PostSettings post = Post;
-            post.AOEnabled = false;
-            post.BloomEnabled = false;
-            post.Chromatic = 0.0f;
+            post.AOEnabled = false;                   // (in the lighting above)
+            uint32_t bloomTex = 0;
+            if (post.BloomEnabled) {
+                PROFILE_SCOPE("Bloom");
+                I.Glow->Resize(w, h);
+                I.Glow->Compute(I.HDR->GetColorAttachment(), *I.BloomDown, *I.BloomUp);
+                bloomTex = I.Glow->GetOutput();
+            }
+            post.Chromatic = ReduceMotion ? 0.0f : scene.CameraFx.ChromaticAberration;
+            post.Sharpen = scene.CameraFx.Sharpen;
+            if (ReduceMotion) post.Grain = 0.0f;
             post.ColorVision = ColorVision;
             post.ColorVisionStrength = ColorVisionStrength;
             post.ColorVisionSimulate = ColorVisionSimulate;
             I.Final->Resize(w, h);
-            I.Final->Apply(I.HDR->GetColorAttachment(), 0, 0, *I.Post, post);
+            I.Final->Apply(I.HDR->GetColorAttachment(), 0, bloomTex, *I.Post, post);
+            I.Final->ApplyFinal(*I.FXAA, *I.Sharpen, post.FXAA, post.Sharpen);   // no TAA on Vulkan yet: FXAA when asked
             I.EndTimer();
             return;
         }

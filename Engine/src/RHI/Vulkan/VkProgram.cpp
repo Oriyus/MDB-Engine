@@ -78,7 +78,17 @@ namespace Engine::Gfx::Vk {
             }
             linked.addShader(&sh);
         }
-        if (!linked.link(msg) || !linked.mapIO()) {
+        // The GLSL IO mapper matches varyings by name across the stages, as GL links them (the default resolver numbers each
+        // stage's in / out by declaration order: foliage.vert declares its outputs in another order than lit.vert, and
+        // lit.frag read the wrong ones: NaN grass)
+        std::unique_ptr<glslang::TIoMapper> ioMapper(glslang::GetGlslIoMapper());
+        std::unique_ptr<glslang::TIoMapResolver> resolver;
+        bool ok = linked.link(msg);
+        if (ok) {
+            resolver.reset(linked.getGlslIoResolver(StageOf(0, compute)));   // (the mapper needs one; it covers every stage)
+            ok = resolver && linked.mapIO(resolver.get(), ioMapper.get());
+        }
+        if (!ok) {
             error = std::string("link: ") + linked.getInfoLog();
             return 0;
         }
