@@ -4,6 +4,7 @@
 #include "Renderer/Shader.h"
 #include "Core/Log.h"
 
+#include "RHI/Gfx.h"
 #include <glad/glad.h>
 #include <glm/gtc/matrix_access.hpp>
 #include <algorithm>
@@ -37,63 +38,48 @@ namespace Engine {
         // A buffer of at least `bytes`, made anew (orphaned) each frame like the draw list's
         void Fill(uint32_t buf, size_t& cap, const void* data, size_t bytes) {
             if (bytes > cap || cap == 0) cap = std::max<size_t>({ bytes, cap * 2, 256 });
-            glNamedBufferData(buf, (GLsizeiptr)cap, nullptr, GL_DYNAMIC_DRAW);
-            if (data && bytes) glNamedBufferSubData(buf, 0, (GLsizeiptr)bytes, data);
+            Gfx::BufferData(buf, cap, nullptr);
+            if (data && bytes) Gfx::BufferSubData(buf, 0, bytes, data);
         }
+        void Zero16(uint32_t buf) { const uint32_t z[4] = {}; Gfx::BufferSubData(buf, 0, 16, z); }
+
+        // The program bound before a dispatch, put back after (GL: the driver's own, as before; Vulkan: Gfx's)
+        struct KeepProgram {
+            int Program = 0;
+            KeepProgram() {
+                if (Gfx::IsGL()) glGetIntegerv(GL_CURRENT_PROGRAM, &Program);
+                else Program = (int)Gfx::CurrentProgram();
+            }
+            ~KeepProgram() {
+                if (Gfx::IsGL()) glUseProgram((GLuint)Program);
+                else Gfx::UseProgram((uint32_t)Program);
+            }
+        };
     }
 
     OcclusionCulling::OcclusionCulling() {
-        glCreateBuffers(1, &m_Entries);
-        glCreateBuffers(1, &m_Flags);
-        glCreateBuffers(1, &m_Commands);
-        glCreateBuffers(3, m_Out);
-        glCreateBuffers(1, &m_StatsBuf);
-        glNamedBufferStorage(m_StatsBuf, 16, nullptr, 0);         // GPU memory: the shader's atomics (copied into the ring in End)
-        glCreateBuffers(kRing, m_Ring);
-        glCreateBuffers(kRing, m_SRing);
+        for (uint32_t* b : { &m_Entries, &m_Flags, &m_Commands, &m_Out[0], &m_Out[1], &m_Out[2], &m_SEntries, &m_SCommands, &m_SOut })
+            *b = Gfx::CreateBuffer(256);
+        m_StatsBuf = Gfx::CreateBuffer(16, nullptr, Gfx::BufferStorage);   // the shader's atomics (copied into the ring in End)
+        m_SStats = Gfx::CreateBuffer(16, nullptr, Gfx::BufferStorage);
+        m_LEntries = Gfx::CreateBuffer(kMaxLights * sizeof(Entry), nullptr, Gfx::BufferStorage);
+        m_LFlags = Gfx::CreateBuffer((kMaxLights + 1) * 4, nullptr, Gfx::BufferStorage);
         for (int i = 0; i < kRing; i++) {
-            const GLbitfield f = GL_MAP_READ_BIT | GL_MAP_PERSISTENT_BIT | GL_MAP_COHERENT_BIT;
-            glNamedBufferStorage(m_Ring[i], 16, nullptr, f | GL_CLIENT_STORAGE_BIT);
-            m_RingPtr[i] = glMapNamedBufferRange(m_Ring[i], 0, 16, f);
-            glNamedBufferStorage(m_SRing[i], 16, nullptr, f | GL_CLIENT_STORAGE_BIT);
-            m_SRingPtr[i] = glMapNamedBufferRange(m_SRing[i], 0, 16, f);
-        }
-        glCreateBuffers(1, &m_SEntries);
-        glCreateBuffers(1, &m_SCommands);
-        glCreateBuffers(1, &m_SOut);
-        glCreateBuffers(1, &m_SStats);
-        glNamedBufferStorage(m_SStats, 16, nullptr, GL_DYNAMIC_STORAGE_BIT);
-        glCreateBuffers(1, &m_LEntries);
-        glNamedBufferStorage(m_LEntries, kMaxLights * sizeof(Entry), nullptr, GL_DYNAMIC_STORAGE_BIT);
-        glCreateBuffers(1, &m_LFlags);
-        glNamedBufferStorage(m_LFlags, (kMaxLights + 1) * 4, nullptr, 0);
-        glCreateBuffers(kRing, m_LRing);
-        for (int i = 0; i < kRing; i++) {
-            const GLbitfield f = GL_MAP_READ_BIT | GL_MAP_PERSISTENT_BIT | GL_MAP_COHERENT_BIT;
-            glNamedBufferStorage(m_LRing[i], (kMaxLights + 1) * 4, nullptr, f | GL_CLIENT_STORAGE_BIT);
-            m_LRingPtr[i] = glMapNamedBufferRange(m_LRing[i], 0, (kMaxLights + 1) * 4, f);
+            m_Ring[i] = Gfx::CreateReadbackBuffer(16);
+            m_RingPtr[i] = const_cast<void*>(Gfx::MappedBuffer(m_Ring[i]));
+            m_SRing[i] = Gfx::CreateReadbackBuffer(16);
+            m_SRingPtr[i] = const_cast<void*>(Gfx::MappedBuffer(m_SRing[i]));
+            m_LRing[i] = Gfx::CreateReadbackBuffer((kMaxLights + 1) * 4);
+            m_LRingPtr[i] = const_cast<void*>(Gfx::MappedBuffer(m_LRing[i]));
         }
     }
 
     OcclusionCulling::~OcclusionCulling() {
-        for (int i = 0; i < kRing; i++) if (m_RingPtr[i]) glUnmapNamedBuffer(m_Ring[i]);
-        for (int i = 0; i < kRing; i++) if (m_SRingPtr[i]) glUnmapNamedBuffer(m_SRing[i]);
-        for (int i = 0; i < kRing; i++) if (m_LRingPtr[i]) glUnmapNamedBuffer(m_LRing[i]);
-        glDeleteBuffers(kRing, m_LRing);
-        glDeleteBuffers(1, &m_LEntries);
-        glDeleteBuffers(1, &m_LFlags);
-        glDeleteBuffers(kRing, m_Ring);
-        glDeleteBuffers(kRing, m_SRing);
-        glDeleteBuffers(1, &m_SEntries);
-        glDeleteBuffers(1, &m_SCommands);
-        glDeleteBuffers(1, &m_SOut);
-        glDeleteBuffers(1, &m_SStats);
-        glDeleteBuffers(1, &m_Entries);
-        glDeleteBuffers(1, &m_Flags);
-        glDeleteBuffers(1, &m_Commands);
-        glDeleteBuffers(3, m_Out);
-        glDeleteBuffers(1, &m_StatsBuf);
-        if (m_HiZ) glDeleteTextures(1, &m_HiZ);
+        for (int i = 0; i < kRing; i++) { Gfx::DeleteBuffer(m_Ring[i]); Gfx::DeleteBuffer(m_SRing[i]); Gfx::DeleteBuffer(m_LRing[i]); }
+        for (uint32_t b : { m_Entries, m_Flags, m_Commands, m_Out[0], m_Out[1], m_Out[2], m_SEntries, m_SCommands, m_SOut,
+                            m_StatsBuf, m_SStats, m_LEntries, m_LFlags })
+            Gfx::DeleteBuffer(b);
+        if (m_HiZ) Gfx::DeleteTexture(m_HiZ);
     }
 
     bool OcclusionCulling::Supported() { return true; }
@@ -170,8 +156,7 @@ namespace Engine {
         size_t outCap = m_OutCap;
         for (int p = 0; p < 3; p++) { outCap = m_OutCap; Fill(m_Out[p], outCap, nullptr, list.Indices.size() * 4); }
         m_OutCap = outCap;
-        const uint32_t zero = 0;
-        glClearNamedBufferData(m_StatsBuf, GL_R32UI, GL_RED_INTEGER, GL_UNSIGNED_INT, &zero);
+        Zero16(m_StatsBuf);
 
         m_ViewProj = viewProj;
         Dispatch(0, m_HasHistory ? m_PrevViewProj : viewProj, !m_HasHistory);
@@ -197,13 +182,18 @@ namespace Engine {
         auto pow2 = [](uint32_t v) { uint32_t p = 1; while (p < v) p <<= 1; return p; };
         const glm::uvec2 size(pow2((width + 1) / 2), pow2((height + 1) / 2));
         if (size != m_HiZSize) {
-            if (m_HiZ) glDeleteTextures(1, &m_HiZ);
+            if (m_HiZ) Gfx::DeleteTexture(m_HiZ);
             m_HiZSize = size;
             m_HiZLevels = 1 + (int)std::floor(std::log2((float)std::max(size.x, size.y)));
-            glCreateTextures(GL_TEXTURE_2D, 1, &m_HiZ);
-            glTextureStorage2D(m_HiZ, m_HiZLevels, GL_R32F, (GLsizei)size.x, (GLsizei)size.y);
-            glTextureParameteri(m_HiZ, GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_NEAREST);
-            glTextureParameteri(m_HiZ, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+            Gfx::TextureDesc d;
+            d.Fmt = Gfx::Format::R32F;
+            d.Width = size.x; d.Height = size.y;
+            d.Levels = (uint32_t)m_HiZLevels;
+            m_HiZ = Gfx::CreateTexture(d);
+            Gfx::SamplerDesc s;                          // nearest, every level
+            s.Min = s.Mag = s.Mip = Gfx::Filter::Nearest;
+            s.U = s.V = Gfx::Wrap::Clamp;
+            Gfx::SetSampler(m_HiZ, s);
             m_HasHistory = false;
         }
         m_Screen = glm::uvec2(width, height);
@@ -299,11 +289,10 @@ namespace Engine {
         Fill(m_SEntries, m_SEntryCap, m_SEntryData.data(), m_SEntryData.size() * sizeof(Entry));
         Fill(m_SCommands, m_SCmdCap, m_SCmdData.data(), m_SCmdData.size() * 4);
         Fill(m_SOut, m_SOutCap, nullptr, list.Indices.size() * 4);
-        const uint32_t zero = 0;
-        glClearNamedBufferData(m_SStats, GL_R32UI, GL_RED_INTEGER, GL_UNSIGNED_INT, &zero);
+        Zero16(m_SStats);
 
-        GLint program = 0;
-        glGetIntegerv(GL_CURRENT_PROGRAM, &program);
+        {
+        KeepProgram keep;
         Shader& cs = *m_CullShader;
         cs.SetMat4("u_ViewProj", viewProj);
         cs.SetVec2("u_Screen", glm::vec2(m_Screen));
@@ -313,17 +302,17 @@ namespace Engine {
         cs.SetInt("u_Count", (int)n);
         cs.SetInt("u_CmdBase", 0);
         cs.Bind();
-        glBindTextureUnit(kHiZUnit, m_HiZ);
-        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 11, m_SEntries);
-        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 12, m_Flags);      // unused in phase 3 (must be bound)
-        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 13, m_SCommands);
-        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 14, m_SOut);
-        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 15, m_SStats);
-        glDispatchCompute((n + 63) / 64, 1, 1);
-        glMemoryBarrier(GL_COMMAND_BARRIER_BIT | GL_SHADER_STORAGE_BARRIER_BIT | GL_BUFFER_UPDATE_BARRIER_BIT);
-        glBindTextureUnit(kHiZUnit, 0);
-        glUseProgram((GLuint)program);
-        glCopyNamedBufferSubData(m_SStats, m_SRing[m_SRingAt], 0, 0, 16);
+        Gfx::BindTexture(kHiZUnit, m_HiZ);
+        Gfx::BindStorageBuffer(11, m_SEntries);
+        Gfx::BindStorageBuffer(12, m_Flags);      // unused in phase 3 (must be bound)
+        Gfx::BindStorageBuffer(13, m_SCommands);
+        Gfx::BindStorageBuffer(14, m_SOut);
+        Gfx::BindStorageBuffer(15, m_SStats);
+        Gfx::Dispatch((n + 63) / 64, 1, 1);
+        Gfx::ComputeBarrier();
+        Gfx::BindTexture(kHiZUnit, 0);
+        }
+        Gfx::CopyBuffer(m_SStats, 0, m_SRing[m_SRingAt], 0, 16);
         m_SRingAt = (m_SRingAt + 1) % kRing;
         m_SFrames++;
         (void)tested;
@@ -343,28 +332,27 @@ namespace Engine {
     }
 
     void OcclusionCulling::BuildHiZ(uint32_t depthTex) {
-        GLint program = 0;
-        glGetIntegerv(GL_CURRENT_PROGRAM, &program);
+        KeepProgram keep;
         m_HiZShader->Bind();
         glm::uvec2 src = m_Screen;
         for (int l = 0; l < m_HiZLevels; l++) {
             const glm::uvec2 dst = l == 0 ? m_HiZSize : glm::max(src / 2u, glm::uvec2(1u));   // GL's own mip sizes
             m_HiZShader->SetInt("u_FromDepth", l == 0 ? 1 : 0);
             m_HiZShader->SetIVec4("u_Sizes", glm::ivec4((int)src.x, (int)src.y, (int)dst.x, (int)dst.y));
-            if (l == 0) glBindTextureUnit(kHiZUnit, depthTex);
-            else glBindImageTexture(0, m_HiZ, l - 1, GL_FALSE, 0, GL_READ_ONLY, GL_R32F);
-            glBindImageTexture(1, m_HiZ, l, GL_FALSE, 0, GL_WRITE_ONLY, GL_R32F);
-            glDispatchCompute((dst.x + 7) / 8, (dst.y + 7) / 8, 1);
-            glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
+            if (l == 0) Gfx::BindTexture(kHiZUnit, depthTex);
+            else Gfx::BindImage(0, m_HiZ, (uint32_t)l - 1, Gfx::Format::R32F);
+            Gfx::BindImage(1, m_HiZ, (uint32_t)l, Gfx::Format::R32F);
+            Gfx::Dispatch((dst.x + 7) / 8, (dst.y + 7) / 8, 1);
+            Gfx::ComputeBarrier();
             src = dst;
         }
-        glBindTextureUnit(kHiZUnit, 0);
-        glUseProgram((GLuint)program);
+        Gfx::BindTexture(kHiZUnit, 0);
+        Gfx::BindImage(0, 0, 0, Gfx::Format::R32F);
+        Gfx::BindImage(1, 0, 0, Gfx::Format::R32F);
     }
 
     void OcclusionCulling::Dispatch(int phase, const glm::mat4& viewProj, bool acceptAll) {
-        GLint program = 0;
-        glGetIntegerv(GL_CURRENT_PROGRAM, &program);
+        KeepProgram keep;
         Shader& cs = *m_CullShader;
         cs.SetMat4("u_ViewProj", viewProj);
         cs.SetVec2("u_Screen", glm::vec2(m_Screen));
@@ -374,17 +362,15 @@ namespace Engine {
         cs.SetInt("u_Count", (int)m_Count);
         cs.SetInt("u_CmdBase", (int)(phase * m_CmdCount));
         cs.Bind();
-        glBindTextureUnit(kHiZUnit, acceptAll ? 0 : m_HiZ);
-        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 11, m_Entries);
-        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 12, m_Flags);
-        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 13, m_Commands);
-        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 14, m_Out[phase]);
-        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 15, m_StatsBuf);
-        glDispatchCompute((m_Count + 63) / 64, 1, 1);
-        // the draws read the commands and the indices next
-        glMemoryBarrier(GL_COMMAND_BARRIER_BIT | GL_SHADER_STORAGE_BARRIER_BIT | GL_BUFFER_UPDATE_BARRIER_BIT);
-        glBindTextureUnit(kHiZUnit, 0);
-        glUseProgram((GLuint)program);
+        Gfx::BindTexture(kHiZUnit, acceptAll ? 0 : m_HiZ);
+        Gfx::BindStorageBuffer(11, m_Entries);
+        Gfx::BindStorageBuffer(12, m_Flags);
+        Gfx::BindStorageBuffer(13, m_Commands);
+        Gfx::BindStorageBuffer(14, m_Out[phase]);
+        Gfx::BindStorageBuffer(15, m_StatsBuf);
+        Gfx::Dispatch((m_Count + 63) / 64, 1, 1);
+        Gfx::ComputeBarrier();                           // the draws read the commands and the indices next
+        Gfx::BindTexture(kHiZUnit, 0);
     }
 
     void OcclusionCulling::Phase1(DrawList& list, uint32_t depthTex) {
@@ -411,7 +397,7 @@ namespace Engine {
         if (list.Cull.Section < 0) return;
         // the counts of this frame, read kRing frames later. No fence: they are only statistics, and a fence each frame
         // (glFenceSync flushes the commands) cost more than the culling saved
-        glCopyNamedBufferSubData(m_StatsBuf, m_Ring[m_RingAt], 0, 0, 16);
+        Gfx::CopyBuffer(m_StatsBuf, 0, m_Ring[m_RingAt], 0, 16);
         m_RingAt = (m_RingAt + 1) % kRing;
         m_Frames++;
         list.Cull.Section = -1;
@@ -471,12 +457,12 @@ namespace Engine {
             e.Sweep = glm::vec4(0.0f, 0.0f, 0.0f, 1.0f);       // the shadow rules: off the screen / behind = unseen
             e.Instance = e.Cmd = e.First = e.Slot = 0;
         }
-        glNamedBufferSubData(m_LEntries, 0, n * sizeof(Entry), m_LEntryData.data());
+        Gfx::BufferSubData(m_LEntries, 0, n * sizeof(Entry), m_LEntryData.data());
         const uint32_t stamp = m_LNextStamp++;
         if (m_LNextStamp == 0) m_LNextStamp = 1;
 
-        GLint program = 0;
-        glGetIntegerv(GL_CURRENT_PROGRAM, &program);
+        {
+        KeepProgram keep;
         Shader& cs = *m_CullShader;
         cs.SetMat4("u_ViewProj", vp);
         cs.SetVec2("u_Screen", glm::vec2(m_Screen));
@@ -486,17 +472,17 @@ namespace Engine {
         cs.SetInt("u_Count", (int)n);
         cs.SetInt("u_CmdBase", (int)stamp);                 // phase 4: the stamp thread 0 writes into flags[0]
         cs.Bind();
-        glBindTextureUnit(kHiZUnit, m_HiZ);
-        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 11, m_LEntries);
-        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 12, m_LFlags);
-        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 13, m_Commands);    // unused in phase 4 (must be bound)
-        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 14, m_Out[2]);
-        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 15, m_StatsBuf);
-        glDispatchCompute((n + 63) / 64, 1, 1);
-        glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
-        glBindTextureUnit(kHiZUnit, 0);
-        glUseProgram((GLuint)program);
-        glCopyNamedBufferSubData(m_LFlags, m_LRing[s], 0, 0, (n + 1) * 4);
+        Gfx::BindTexture(kHiZUnit, m_HiZ);
+        Gfx::BindStorageBuffer(11, m_LEntries);
+        Gfx::BindStorageBuffer(12, m_LFlags);
+        Gfx::BindStorageBuffer(13, m_Commands);    // unused in phase 4 (must be bound)
+        Gfx::BindStorageBuffer(14, m_Out[2]);
+        Gfx::BindStorageBuffer(15, m_StatsBuf);
+        Gfx::Dispatch((n + 63) / 64, 1, 1);
+        Gfx::ComputeBarrier();
+        Gfx::BindTexture(kHiZUnit, 0);
+        }
+        Gfx::CopyBuffer(m_LFlags, 0, m_LRing[s], 0, (n + 1) * 4);
         m_LStamp[s] = stamp;
         m_LFrame[s] = frame;
         m_LKeys[s].assign(keys.begin(), keys.begin() + n);

@@ -912,10 +912,19 @@ namespace Engine {
             for (Shader* s : { I.Lit.get(), I.LitArea.get(), I.FoliageShader.get(), I.FoliageArea.get() }) s->SetInt("u_ViewMode", 0);
             I.HighlightSorted.clear();
             I.Draws->Highlight = &I.HighlightSorted;
-            I.Draws->WantBoxes = false;
+            // Occlusion culling and the GPU scene as on GL (sun shadow caster culling, off by default, is GL only)
+            I.FrameNumber++;
+            const bool occlusion = rendered && DepthPrepass && scene.OcclusionCulling && !I.Oracle && OcclusionCulling::Supported();
+            if (!occlusion && I.Occlusion) I.Occlusion->Reset();
+            I.Draws->WantBoxes = occlusion;
             I.Draws->WantShadowBoxes = false;
-            I.Draws->Gpu = nullptr;
-            I.Shadows.HiddenLights.clear();
+            if (occlusion && I.Occlusion) I.Shadows.HiddenLights = I.Occlusion->HiddenLights();
+            else I.Shadows.HiddenLights.clear();
+            if (!I.Still && GpuScene::Supported()) {
+                I.Still = std::make_unique<GpuScene>();
+                I.Still->SetShaderDir(I.EngineDir + "Shaders");
+            }
+            I.Draws->Gpu = I.Still.get();
             if (scene.Reflections.Enabled != I.SSRVariant) {   // screen-space reflections: the lit shaders' variant
                 I.SSRVariant = scene.Reflections.Enabled;
                 I.ApplyLitInjections();
@@ -939,10 +948,53 @@ namespace Engine {
                 PROFILE_SCOPE("Depth pre-pass");
                 Gfx::SetColorMask(0, false, false, false, false);
                 Gfx::SetColorMask(1, false, false, false, false);
+                bool culling = false;
+                if (occlusion) {
+                    PROFILE_SCOPE("Occlusion culling");
+                    if (!I.Occlusion) {
+                        I.Occlusion = std::make_unique<OcclusionCulling>();
+                        I.Occlusion->SetShaderDir(I.EngineDir + "Shaders");
+                    }
+                    culling = I.Occlusion->Begin(*I.Draws, view.GetViewProjection(), I.HDR->GetWidth(), I.HDR->GetHeight());
+                    I.HDR->Bind();
+                }
                 scene.Render(view, *I.Prepass, *I.Draws, nullptr, nullptr, Scene::RenderPass::Opaque);
+                if (culling) {
+                    { PROFILE_SCOPE("Occlusion culling"); I.Occlusion->Phase1(*I.Draws, I.HDR->GetDepthAttachment()); }
+                    I.HDR->Bind();
+                    scene.Render(view, *I.Prepass, *I.Draws, nullptr, nullptr, Scene::RenderPass::Opaque);
+                }
                 if (shadows && I.Shadows.Settings.Enabled && I.Shadows.Settings.ContactLength > 0.0f)
                     I.Shadows.ContactDepth = I.CopyDepthInto(I.ContactDepth, I.ContactDepthW, I.ContactDepthH, I.HDR->GetWidth(), I.HDR->GetHeight());
                 I.Foliage->Render(scene, view, *I.FoliagePrepass, *I.Draws, nullptr, nullptr, true);   // advances wind, trampling
+                if (culling) { PROFILE_SCOPE("Occlusion culling"); I.Occlusion->Phase2(*I.Draws, I.HDR->GetDepthAttachment()); }
+                if (occlusion && I.Occlusion && I.Still && I.Still->Ready()) {   // the GPU scene's lit pass against this pyramid
+                    PROFILE_SCOPE("GPU scene");
+                    uint32_t tex = 0;
+                    int levels = 0;
+                    glm::uvec2 screen(0);
+                    glm::mat4 vp(1.0f);
+                    if (I.Occlusion->Pyramid(I.HDR->GetDepthAttachment(), view.GetViewProjection(), I.HDR->GetWidth(), I.HDR->GetHeight(),
+                                             tex, levels, screen, vp)) {
+                        I.Still->CullLit(tex, levels, screen, vp);
+                        I.Still->CameraSection = 0;
+                    }
+                }
+                if (occlusion && I.Occlusion) {          // lamps whose reach nothing seen is in (read a few frames later)
+                    PROFILE_SCOPE("Occlusion culling");
+                    I.LightSpheres.clear();
+                    I.LightKeys.clear();
+                    for (const PointLightData& l : I.Draws->Lights) {
+                        if (l.AtlasEntry < 0 || l.AtlasEntry >= (int)I.Shadows.AtlasEntries.size()) continue;
+                        const auto& ae = I.Shadows.AtlasEntries[(size_t)l.AtlasEntry];
+                        if (ae.Tile == 0) continue;
+                        I.LightSpheres.push_back(glm::vec4(l.Pos, ae.Far + l.Extent));
+                        I.LightKeys.push_back(ae.Entity);
+                    }
+                    I.Occlusion->TestLights(I.LightSpheres, I.LightKeys, I.FrameNumber, I.HDR->GetDepthAttachment(),
+                                            view.GetViewProjection(), I.HDR->GetWidth(), I.HDR->GetHeight());
+                }
+                I.HDR->Bind();
                 Gfx::SetColorMask(0, true, true, true, true);
                 Gfx::SetColorMask(1, true, true, true, true);
                 Gfx::SetDepthFunc(Gfx::Compare::LessEqual);
@@ -980,6 +1032,14 @@ namespace Engine {
             }
             if (taa) I.HDR->SetVelocityWrites(true);    // motion vectors from the opaque scene and the grass
             { PROFILE_SCOPE("Opaque pass"); scene.Render(view, lit, *I.Draws, shadows, env); }
+            if (I.Occlusion && I.Draws->Cull.Section >= 0) {   // the other passes draw the whole list again
+                I.Occlusion->End(*I.Draws);
+                const OcclusionCulling::Stats& st = I.Occlusion->LastStats();
+                RenderStats::OcclusionTested = st.Tested;
+                RenderStats::OcclusionCulled = st.Culled;
+                RenderStats::OcclusionPhase0 = st.Phase0;
+                RenderStats::OcclusionPhase1 = st.Phase1;
+            }
             I.Shadows.ContactDepth = 0;
             I.Shadows.SSRColor = 0;
             { PROFILE_SCOPE("Foliage"); I.Foliage->Render(scene, view, I.Draws->AreaLights ? *I.FoliageArea : *I.FoliageShader, *I.Draws, shadows, env, !prepass); }

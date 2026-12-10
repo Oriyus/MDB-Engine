@@ -485,6 +485,7 @@ namespace Engine::Gfx::Vk {
     void Scissor(bool on, int x, int y, int w, int h) { auto& s = S(); s.ScissorOn = on; s.ScX = x; s.ScY = y; s.ScW = w; s.ScH = h; s.StateDirty = true; }
 
     void BindTexture(uint32_t unit, uint32_t tex) { if (unit < kMaxUnits) S().Units[unit] = tex; }
+    void BindImage(uint32_t unit, uint32_t tex, uint32_t level, Format) { if (unit < 8) S().ImageBinds[unit] = { tex, level }; }
     void BindSampler(uint32_t unit, const SamplerDesc* sd) {
         auto& s = S();
         if (unit >= kMaxUnits) return;
@@ -613,6 +614,15 @@ namespace Engine::Gfx::Vk {
                 key.push_back(b.Offset ^ (b.Bytes << 40));
                 break;
             }
+            case Program::Kind::Image:
+                for (uint32_t e = 0; e < n; e++) {
+                    const uint32_t unit = r.Slot + e;
+                    const State::ImgBind b = unit < 8 ? s.ImageBinds[unit] : State::ImgBind{};
+                    Image* img = Get(s.Images, b.Tex);
+                    key.push_back(((uint64_t)b.Tex << 32) | (img ? img->Generation : 0));
+                    key.push_back(b.Level);
+                }
+                break;
             default: break;
             }
         }
@@ -671,8 +681,15 @@ namespace Engine::Gfx::Vk {
                     w.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
                     const size_t first = images.size();
                     for (uint32_t e = 0; e < n; e++) {
-                        Image* img = Get(s.Images, DummyTexture(VK_IMAGE_VIEW_TYPE_2D, 0, false));
-                        images.push_back({ VK_NULL_HANDLE, SampledView(*img, VK_IMAGE_VIEW_TYPE_2D), VK_IMAGE_LAYOUT_GENERAL });
+                        const uint32_t unit = r.Slot + e;
+                        const State::ImgBind b = unit < 8 ? s.ImageBinds[unit] : State::ImgBind{};
+                        Image* img = Get(s.Images, b.Tex);
+                        if (img && !img->Swapchain && b.Level < img->D.Levels && img->D.Type == TextureType::Tex2D)
+                            images.push_back({ VK_NULL_HANDLE, ViewOf(*img, VK_IMAGE_VIEW_TYPE_2D, b.Level, 1, 0, 1), VK_IMAGE_LAYOUT_GENERAL });
+                        else {
+                            img = Get(s.Images, DummyTexture(VK_IMAGE_VIEW_TYPE_2D, 0, false));
+                            images.push_back({ VK_NULL_HANDLE, SampledView(*img, VK_IMAGE_VIEW_TYPE_2D), VK_IMAGE_LAYOUT_GENERAL });
+                        }
                     }
                     w.pImageInfo = images.data() + first;
                     break;

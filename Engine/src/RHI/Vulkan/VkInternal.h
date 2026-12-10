@@ -176,6 +176,8 @@ namespace Engine::Gfx::Vk {
         std::array<uint32_t, kMaxUnits> Units{};
         std::array<SamplerDesc, kMaxUnits> UnitSampler{};
         std::array<bool, kMaxUnits> UnitSamplerOn{};
+        struct ImgBind { uint32_t Tex = 0, Level = 0; };
+        std::array<ImgBind, 8> ImageBinds{};          // storage images (Gfx::BindImage)
         struct BufBind { uint32_t Buf = 0; size_t Offset = 0, Bytes = 0; };
         std::array<BufBind, kMaxBuffers> Storage{}, UniformBufs{};
         std::array<glm::vec4, kMaxAttribs> Generic{};

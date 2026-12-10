@@ -4,6 +4,7 @@
 #include "Core/Log.h"
 #include "Core/Profiler.h"
 
+#include "RHI/Gfx.h"
 #include <glad/glad.h>
 #include <algorithm>
 #include <cmath>
@@ -34,7 +35,7 @@ namespace Engine {
         void Grow(uint32_t buf, size_t& cap, size_t bytes) {
             if (bytes <= cap && cap != 0) return;
             cap = std::max<size_t>({ bytes, cap * 2, 256 });
-            glNamedBufferData(buf, (GLsizeiptr)cap, nullptr, GL_DYNAMIC_DRAW);
+            Gfx::BufferData(buf, cap, nullptr);
         }
 
         // The six planes of a view-projection (Gribb / Hartmann), normalised: inside where dot(n, p) + d >= 0
@@ -50,28 +51,18 @@ namespace Engine {
     }
 
     GpuScene::GpuScene() {
-        glCreateBuffers(1, &m_Instances);
-        glCreateBuffers(1, &m_Records);
-        glCreateBuffers(1, &m_Firsts);
-        glCreateBuffers(1, &m_Views);
-        glCreateBuffers(1, &m_Commands);
-        glCreateBuffers(1, &m_Out);
-        glCreateBuffers(1, &m_TemplateBuf);
-        glCreateBuffers(1, &m_Stats);
-        glNamedBufferStorage(m_Stats, 16, nullptr, GL_DYNAMIC_STORAGE_BIT);
-        glCreateBuffers(kRing, m_Ring);
+        for (uint32_t* b : { &m_Instances, &m_Records, &m_Firsts, &m_Views, &m_Commands, &m_Out, &m_TemplateBuf })
+            *b = Gfx::CreateBuffer(256);
+        m_Stats = Gfx::CreateBuffer(16, nullptr, Gfx::BufferStorage);
         for (int i = 0; i < kRing; i++) {
-            const GLbitfield f = GL_MAP_READ_BIT | GL_MAP_PERSISTENT_BIT | GL_MAP_COHERENT_BIT;
-            glNamedBufferStorage(m_Ring[i], 16, nullptr, f | GL_CLIENT_STORAGE_BIT);
-            m_RingPtr[i] = glMapNamedBufferRange(m_Ring[i], 0, 16, f);
+            m_Ring[i] = Gfx::CreateReadbackBuffer(16);
+            m_RingPtr[i] = const_cast<void*>(Gfx::MappedBuffer(m_Ring[i]));
         }
     }
 
     GpuScene::~GpuScene() {
-        for (int i = 0; i < kRing; i++) if (m_RingPtr[i]) glUnmapNamedBuffer(m_Ring[i]);
-        glDeleteBuffers(kRing, m_Ring);
-        uint32_t bufs[] = { m_Instances, m_Records, m_Firsts, m_Views, m_Commands, m_Out, m_TemplateBuf, m_Stats };
-        glDeleteBuffers((GLsizei)std::size(bufs), bufs);
+        for (int i = 0; i < kRing; i++) Gfx::DeleteBuffer(m_Ring[i]);
+        for (uint32_t b : { m_Instances, m_Records, m_Firsts, m_Views, m_Commands, m_Out, m_TemplateBuf, m_Stats }) Gfx::DeleteBuffer(b);
     }
 
     bool GpuScene::Supported() { return true; }
@@ -152,16 +143,16 @@ namespace Engine {
             r.Extent = glm::vec4(parts[i].Extent, 0.0f);
             r.Info.z = i;
         }
-        GLint align = 256;
-        glGetIntegerv(GL_SHADER_STORAGE_BUFFER_OFFSET_ALIGNMENT, &align);
+        GLint align = 256;                                   // (Vulkan: no device allows more than 256)
+        if (Gfx::IsGL()) glGetIntegerv(GL_SHADER_STORAGE_BUFFER_OFFSET_ALIGNMENT, &align);
         const uint32_t a = (uint32_t)std::max(align / 4, 1);
         m_Stride = (uint32_t)((parts.size() + a - 1) / a * a);
 
         std::vector<InstanceData> inst(parts.size());
         for (size_t i = 0; i < parts.size(); i++) inst[i] = parts[i].Inst;
-        glNamedBufferData(m_Instances, (GLsizeiptr)(inst.size() * sizeof(InstanceData)), inst.data(), GL_STATIC_DRAW);
-        glNamedBufferData(m_Records, (GLsizeiptr)(m_RecordData.size() * sizeof(Record)), m_RecordData.data(), GL_DYNAMIC_DRAW);
-        glNamedBufferData(m_Firsts, (GLsizeiptr)(std::max<size_t>(firsts.size(), 1) * 4), firsts.empty() ? nullptr : firsts.data(), GL_STATIC_DRAW);
+        Gfx::BufferData(m_Instances, inst.size() * sizeof(InstanceData), inst.data());
+        Gfx::BufferData(m_Records, m_RecordData.size() * sizeof(Record), m_RecordData.data());
+        Gfx::BufferData(m_Firsts, std::max<size_t>(firsts.size(), 1) * 4, firsts.empty() ? nullptr : firsts.data());
         m_TemplateCap = 0;                                   // the per-section template copies grow again in CullViews
         m_Cull.Commands = m_Commands;
         m_Cull.Indices = m_Out;
@@ -178,7 +169,7 @@ namespace Engine {
         // its records: never drawn again (Info.w = 0)
         for (uint32_t p = m.FirstPart; p < m.FirstPart + m.Parts && p < m_RecordData.size(); p++) {
             m_RecordData[p].Info.w = 0;
-            glNamedBufferSubData(m_Records, (GLintptr)(p * sizeof(Record) + offsetof(Record, Info) + 12), 4, &m_RecordData[p].Info.w);
+            Gfx::BufferSubData(m_Records, p * sizeof(Record) + offsetof(Record, Info) + 12, 4, &m_RecordData[p].Info.w);
         }
     }
 
@@ -191,7 +182,7 @@ namespace Engine {
 
         // Last frame's counts into the ring; the slot about to be reused holds those of kRing frames ago (no wait)
         if (m_Frames > 0) {
-            glCopyNamedBufferSubData(m_Stats, m_Ring[m_RingAt], 0, 0, 16);
+            Gfx::CopyBuffer(m_Stats, 0, m_Ring[m_RingAt], 0, 16);
             m_RingLit[m_RingAt] = m_LitWas;
             m_RingAt = (m_RingAt + 1) % kRing;
         }
@@ -227,8 +218,8 @@ namespace Engine {
         // Per frame: the views, fresh commands (instance counts 0, copied from a template on the GPU), room for the indices
         // (made anew each frame: writing into the one last frame's dispatch still reads made the CPU wait for the GPU)
         if (m_ViewData.size() * sizeof(View) > m_ViewCap) m_ViewCap = std::max<size_t>(m_ViewData.size() * sizeof(View) * 2, 4096);
-        glNamedBufferData(m_Views, (GLsizeiptr)m_ViewCap, nullptr, GL_STREAM_DRAW);
-        glNamedBufferSubData(m_Views, 0, (GLsizeiptr)(m_ViewData.size() * sizeof(View)), m_ViewData.data());
+        Gfx::BufferData(m_Views, m_ViewCap, nullptr);
+        Gfx::BufferSubData(m_Views, 0, m_ViewData.size() * sizeof(View), m_ViewData.data());
         const size_t sectionBytes = size_t(m_CmdCount) * 5 * 4;
         if (m_TemplateCap < sectionBytes * (size_t)m_Sections) {
             const int cap = std::max(m_Sections, 8) * 2;
@@ -236,15 +227,15 @@ namespace Engine {
             all.reserve(m_Template.size() * (size_t)cap);
             for (int s = 0; s < cap; s++) all.insert(all.end(), m_Template.begin(), m_Template.end());
             m_TemplateCap = sectionBytes * (size_t)cap;
-            glNamedBufferData(m_TemplateBuf, (GLsizeiptr)m_TemplateCap, all.data(), GL_STATIC_DRAW);
+            Gfx::BufferData(m_TemplateBuf, m_TemplateCap, all.data());
             m_CmdCap = 0;
         }
         Grow(m_Commands, m_CmdCap, m_TemplateCap);
-        glCopyNamedBufferSubData(m_TemplateBuf, m_Commands, 0, 0, (GLsizeiptr)(sectionBytes * (size_t)m_Sections));
+        Gfx::CopyBuffer(m_TemplateBuf, 0, m_Commands, 0, sectionBytes * (size_t)m_Sections);
         Grow(m_Out, m_OutCap, size_t(m_Stride) * 4 * (size_t)m_Sections);
-        const uint32_t zero = 0;
-        glClearNamedBufferData(m_Stats, GL_R32UI, GL_RED_INTEGER, GL_UNSIGNED_INT, &zero);
-        glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_BUFFER_UPDATE_BARRIER_BIT);
+        const uint32_t zero[4] = {};
+        Gfx::BufferSubData(m_Stats, 0, 16, zero);
+        Gfx::ComputeBarrier();
         m_Cull.Commands = m_Commands;
         m_Cull.Indices = m_Out;
 
@@ -259,9 +250,9 @@ namespace Engine {
         m_Shader->SetMat4("u_ViewProj", viewProj);
         m_Shader->SetVec2("u_Screen", glm::vec2(screen));
         m_Shader->SetInt("u_Levels", levels);
-        glBindTextureUnit(kHiZUnit, hiz);
+        Gfx::BindTexture(kHiZUnit, hiz);
         Dispatch(0, 1);
-        glBindTextureUnit(kHiZUnit, 0);
+        Gfx::BindTexture(kHiZUnit, 0);
         m_LitCulled = m_LitWas = true;
     }
 
@@ -276,19 +267,19 @@ namespace Engine {
         cs.SetInt("u_Stride", (int)m_Stride);
         cs.SetInt("u_HiZ", kHiZUnit);
         cs.Bind();
-        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 11, m_Records);
-        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 12, m_Views);
-        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 13, m_Commands);
-        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 14, m_Out);
-        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 15, m_Firsts);
-        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 16, m_Stats);
-        glDispatchCompute((uint32_t)(m_PartCount + 63) / 64, (uint32_t)sections, 1);
-        glMemoryBarrier(GL_COMMAND_BARRIER_BIT | GL_SHADER_STORAGE_BARRIER_BIT);
+        Gfx::BindStorageBuffer(11, m_Records);
+        Gfx::BindStorageBuffer(12, m_Views);
+        Gfx::BindStorageBuffer(13, m_Commands);
+        Gfx::BindStorageBuffer(14, m_Out);
+        Gfx::BindStorageBuffer(15, m_Firsts);
+        Gfx::BindStorageBuffer(16, m_Stats);
+        Gfx::Dispatch((uint32_t)(m_PartCount + 63) / 64, (uint32_t)sections, 1);
+        Gfx::ComputeBarrier();
     }
 
     DrawList::GpuCull& GpuScene::Bind(int section) {
-        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, m_Instances);
-        glBindBufferRange(GL_SHADER_STORAGE_BUFFER, 1, m_Out, (GLintptr)(size_t(section) * m_Stride * 4), (GLsizeiptr)(size_t(m_Stride) * 4));
+        Gfx::BindStorageBuffer(0, m_Instances);
+        Gfx::BindStorageBuffer(1, m_Out, size_t(section) * m_Stride * 4, size_t(m_Stride) * 4);
         m_Cull.Section = section;
         return m_Cull;
     }

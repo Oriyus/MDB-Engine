@@ -429,6 +429,14 @@ namespace Engine::Gfx {
     // ---- bindings ----
     static GLuint g_GLSamplers[64] = {};
     void BindTexture(uint32_t unit, uint32_t tex) { MDB_VK(BindTexture(unit, tex)); glBindTextureUnit(unit, tex); }
+    void BindImage(uint32_t unit, uint32_t tex, uint32_t level, Format f) {
+        MDB_VK(BindImage(unit, tex, level, f));
+#ifndef __EMSCRIPTEN__
+        glBindImageTexture(unit, tex, (GLint)level, GL_FALSE, 0, GL_READ_WRITE, GLInternal(f));
+#else
+        (void)unit; (void)tex; (void)level; (void)f;
+#endif
+    }
     void BindSampler(uint32_t unit, const SamplerDesc* s) {
         MDB_VK(BindSampler(unit, s));
         if (unit >= 64) return;

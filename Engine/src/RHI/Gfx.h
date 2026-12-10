@@ -172,6 +172,8 @@ namespace Engine::Gfx {
     void BindTexture(uint32_t unit, uint32_t tex);                   // 0 = none
     void BindSampler(uint32_t unit, const SamplerDesc* s);           // overrides the texture's sampling on that unit (nullptr = its own)
     void BindStorageBuffer(uint32_t binding, uint32_t buf, size_t offset = 0, size_t bytes = 0);
+    // One level of a 2D texture as a compute shader's storage image (glBindImageTexture, read and write); 0 = none. Not on the web
+    void BindImage(uint32_t unit, uint32_t tex, uint32_t level, Format f);
     void BindUniformBuffer(uint32_t binding, uint32_t buf, size_t offset = 0, size_t bytes = 0);
 
     // ---- programs ----
