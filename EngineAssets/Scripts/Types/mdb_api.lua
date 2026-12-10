@@ -271,6 +271,12 @@ function Character:move(v) end
 ---@param speed number
 function Character:jump(speed) end
 
+--- Move at once by velocity x dt (no gravity added: the velocity is all of it), for on_net_simulate; the
+--- fixed steps leave it alone this frame. Returns grounded.
+---@param v vec3
+---@param dt number
+function Character:step(v, dt) end
+
 --- Crouch / stand up: a new height (and radius) with the feet kept where they are. False if there is no room.
 ---@param height number
 ---@param radius? number
@@ -317,7 +323,7 @@ function Body:add_impulse(i) end
 ---@field parent_bone string the bone of the parent's animated model this entity rides (nil / "": none). Its local transform stays what it is at the model's rest pose; the bone's move from rest carries it.
 ---@field mesh Mesh (read only) e.mesh   -> nil or { color, emissive, metallic, roughness (per-object overrides of the material's values: reading gives the override, else the first part's material; clear_overrides() removes them), geometry ("cube" "sphere" ...), opacity (0..1; below 1 makes an opaque mesh "blend"), alpha_mode ("opaque" "cutout" "blend"), alpha_cutoff, cast_shadows, static (merged when Play starts; read-only in effect during Play), wind (sway in the scene's wind: 0 still, 1 a tree), double_sided (back faces drawn too), specular, unlit (read only: the material's), lods (levels of detail: a list of { geometry, distance }, nearest first; reading gives a copy, assign a whole list to change them), cull_distance (metres; 0 = drawn at any distance), lod (read only: the level drawn last frame, 0 = geometry, #lods + 1 = beyond cull_distance), material ("Materials/x.mat", "" = none; setting it gives every part that file), materials (one path per part, "" = the model's own or the Default; a copy, assign a whole list); a missing file is an error }
 ---@field light Light (read only) e.light  -> nil or { color, intensity, shadows, range (metres, 0 = automatic), reach (read only: the range in use), radius (its size, m: softer shadows, wider highlights), contact_shadows (bool), shape ("sphere" / "tube" / "rect": area lights; a tube runs along local X, a rect is local X by Y shining along -Z), width, height (m, before scale), spot_angle (the cone's full angle in degrees, along local -Z; 0 = a point light), spot_blend (0..1: the soft edge), cookie (an image under Assets the light shines through, "Textures/x.png"; "" = none; spots project it along the cone, points wrap it round as a 2:1 panorama centred on local -Z; its top follows local +Y), cookie_columns / cookie_rows (a flipbook grid, left to right, top row first), cookie_fps (0 = hold cookie_frame), cookie_frame, profile (an IES file, "Lights/x.ies": brightness by direction, 0 degrees along local -Z; "" = none) }
----@field character Character (read only) e.character -> nil or a character controller (CharacterControllerComponent: walks, steps, slopes, platforms) { move(v)   the wanted sideways velocity, m/s, world (y ignored); kept until changed: set it every frame wanted    (read) that velocity jump(speed) -> bool   leave the ground upwards at speed m/s; false (nothing) unless grounded velocity  (read) what it moved with last step; (write) a launch / knock-up: an upward y lasts until it lands, the sideways part becomes the wanted move grounded, on_steep_ground (sliding down ground steeper than max_slope), ground_normal, ground_velocity (a moving platform's), ground_point, ground_entity (nil in the air) set_size(height [, radius]) -> bool   crouch / stand: the feet stay; false if there is no room radius, height, center (read); max_slope (degrees), step_height, stick_down, mass, push_strength (newtons), gravity_scale, pushable (other characters push it, by mass; read / write) avoid (steer the wanted move round other characters), avoid_priority (0..1: two avoiders share the steering by it; 1 = others make way), avoid_horizon (seconds ahead it looks), avoid_yield (m/s it steps aside at when standing and about to be walked into; 0 = never); steer (read) the sideways velocity it was given last step (= the move unless avoiding: face this way) } Teleport by setting e.position. Gravity is applied for you; physics never turns it.
+---@field character Character (read only) e.character -> nil or a character controller (CharacterControllerComponent: walks, steps, slopes, platforms) { move(v)   the wanted sideways velocity, m/s, world (y ignored); kept until changed: set it every frame wanted    (read) that velocity jump(speed) -> bool   leave the ground upwards at speed m/s; false (nothing) unless grounded step(velocity, dt) -> grounded   move at once by velocity x dt (no gravity added), sweeping like a fixed step; the fixed steps leave it alone that frame (for on_net_simulate: replays) velocity  (read) what it moved with last step; (write) a launch / knock-up: an upward y lasts until it lands, the sideways part becomes the wanted move grounded, on_steep_ground (sliding down ground steeper than max_slope), ground_normal, ground_velocity (a moving platform's), ground_point, ground_entity (nil in the air) set_size(height [, radius]) -> bool   crouch / stand: the feet stay; false if there is no room radius, height, center (read); max_slope (degrees), step_height, stick_down, mass, push_strength (newtons), gravity_scale, pushable (other characters push it, by mass; read / write) avoid (steer the wanted move round other characters), avoid_priority (0..1: two avoiders share the steering by it; 1 = others make way), avoid_horizon (seconds ahead it looks), avoid_yield (m/s it steps aside at when standing and about to be walked into; 0 = never); steer (read) the sideways velocity it was given last step (= the move unless avoiding: face this way) } Teleport by setting e.position. Gravity is applied for you; physics never turns it.
 ---@field body Body (read only) e.body   -> nil or { velocity, angular_velocity, type, trigger, lock_rotation, mass, add_force(v) (newtons, lasts this frame: call each frame), add_impulse(v) }
 ---@field joint Joint (read only) e.joint  -> nil or a joint to another body or the world (JointComponent) { type ("fixed", "point", "hinge", "slider", "distance"), connected (entity or nil = the world), anchor, connected_anchor, axis, limits ({ min, max } or nil), motor ("off", "velocity", "position"), motor_target, motor_force, friction, spring, damping, break_force (0 = never), collide_connected, broken (false mends it); read only: active, angle (hinge, degrees), position (slider, metres), length, force (newtons, last step) }
 ---@field vehicle Vehicle (read only)
@@ -1210,6 +1216,17 @@ function NetTestPeer:level(scene, entry) end
 
 ---@param share number
 function NetTestPeer:simulate_loss(share) end
+
+--- tests: any message, the engine's own ($ names) included, and the peer's clocks
+---@param name string
+---@param data any
+---@param o? table
+function NetTestPeer:send_raw(name, data, o) end
+
+function NetTestPeer:time() end
+
+---@param delay? number
+function NetTestPeer:view_time(delay) end
 
 function NetTestPeer:stats() end
 
@@ -3092,10 +3109,43 @@ function net.owner(se) end
 ---@param se Entity
 function net.is_mine(se) end
 
---- An entity's Network settings (sync, delay, predict, smooth); a table changes them (adding the component)
+--- An entity's Network settings (sync, delay, predict, smooth, authority); a table changes them (adding the component)
 ---@param se Entity
 ---@param t? table
 function net.settings(se, t) end
+
+--- The host's clock now (seconds; a client's estimate), and the host time of what this peer shows `delay` seconds
+--- behind (default 0.1, the usual Delay): send it with a shot so the host can look where the shooter looked
+function net.time() end
+
+---@param delay? number
+function net.view_time(delay) end
+
+function net.rtt() end
+
+---@param se Entity
+---@return any
+function net.prediction(se) end
+
+function net.replaying() end
+
+---@param seconds? number
+function net.history(seconds) end
+
+--- Where a networked entity was at a host time (its recorded poses): position, rotation (Euler radians)
+---@param se Entity
+---@param time number
+---@return any, any
+function net.pose_at(se, time) end
+
+--- A ray against the networked entities as they were at { time } (host time; default now) and the level as it is:
+--- { entity, point, normal, distance, rewound } or nil
+---@param origin vec3
+---@param dir vec3
+---@param maxDistance number
+---@param o? table
+---@return any
+function net.rewind_raycast(origin, dir, maxDistance, o) end
 
 ---@param hz? number
 function net.send_rate(hz) end

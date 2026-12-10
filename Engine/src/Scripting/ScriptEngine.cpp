@@ -289,6 +289,13 @@ namespace Engine {
             "move", [charPhys](const CharRef& c, const glm::vec3& v) { charPhys(c).SetCharacterMove(c.E.Handle, v); },
             "wanted", sol::readonly_property([charPhys](const CharRef& c) { return charPhys(c).GetCharacterMove(c.E.Handle); }),
             "jump", [charPhys](const CharRef& c, float speed) { return charPhys(c).CharacterJump(c.E.Handle, speed); },
+            // Move at once by velocity x dt (no gravity added: the velocity is all of it), for on_net_simulate; the
+            // fixed steps leave it alone this frame. Returns grounded.
+            "step", [this, charPhys](const CharRef& c, const glm::vec3& v, float dt) {
+                bool grounded = false;
+                charPhys(c).StepCharacterNow(*ActiveScene, c.E.Handle, v, dt, &grounded);
+                return grounded;
+            },
             "velocity", sol::property(
                 [charPhys](const CharRef& c) { return charPhys(c).GetCharacterState(c.E.Handle).Velocity; },
                 [charPhys](const CharRef& c, const glm::vec3& v) { charPhys(c).SetCharacterVelocity(c.E.Handle, v); }),

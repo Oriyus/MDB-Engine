@@ -141,6 +141,13 @@ namespace Engine {
         // something (no room to stand up). On success the component is updated too.
         bool SetCharacterShape(entt::entity e, float height, float radius, const glm::vec3& center);
         uint32_t CharacterCount() const;
+        // Move a character at once by velocity x dt from where its entity is now (no gravity: the velocity is all of
+        // it), sweeping, walking stairs and keeping to the floor like a step; the entity's transform follows. For
+        // prediction (net: replaying inputs). For the next Step it is left alone (no fixed steps, no write-back), as
+        // after HoldCharacter. Returns false without a character; `grounded` = standing on walkable ground after it.
+        bool StepCharacterNow(Scene& scene, entt::entity e, const glm::vec3& velocity, float dt, bool* grounded = nullptr);
+        // Keep the next Step's fixed steps off this character (something else places it this frame: the network)
+        void HoldCharacter(entt::entity e);
 
         // ---- Joints (JointComponent): built in Sync after the bodies (both need one: a RigidBody each, or the
         // world), at the poses they have then; rebuilt when the joint's shape-defining settings or either body change.

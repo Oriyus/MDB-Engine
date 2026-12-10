@@ -7,6 +7,9 @@
 //   "$despawn" { u }                                                               it is gone (owner or host only)
 //   "$owner"   { u, o }                                                            the host handed it to peer o
 //   "$level"   { s: scene file, e: entry, j: true for a joiner }                   the host's level: clients go there
+// Host authority with prediction (NetworkComponent::HostMoves; unreliable):
+//   "$in"      { u, k: epoch, s: first sequence, i: [[dt, input], ...] }   owner -> host: its newest inputs (up to 8)
+//   "$ps"      { u, k: epoch, a: last input used, x: pose, d: on_net_save }  host -> owner, at the send rate
 #include "Runtime/GameSession.h"
 #include "Network/NetSession.h"
 #include "Scene/Scene.h"
@@ -35,6 +38,17 @@ namespace Engine {
             p = { x[0].get<float>(), x[1].get<float>(), x[2].get<float>() };
             q = glm::normalize(glm::quat(x[6].get<float>(), x[3].get<float>(), x[4].get<float>(), x[5].get<float>()));
         }
+        void WorldPose(Scene& scene, entt::entity e, glm::vec3& p, glm::quat& q) {
+            glm::vec3 s;
+            Scene::Decompose(scene.GetWorldMatrix(e), p, q, s);
+        }
+        void SetPose(Scene& scene, entt::entity e, const glm::vec3& p, const glm::quat& q) {
+            scene.SetWorldPosition(e, p);
+            scene.SetWorldRotation(e, q);
+        }
+        constexpr size_t kMaxPending = 256;           // inputs an owner keeps waiting for the host (older ones dropped)
+        constexpr size_t kInputsSent = 8;             // the newest inputs in each "$in" (a lost packet's are in the next)
+        constexpr int kInputsPerFrame = 32;           // the host uses at most this many of one owner's inputs a frame
     }
 
     // Test hooks (both apps): MDB_NET_HOST=<port> hosts, MDB_NET_JOIN=<address>[:<port>] joins, at the first Start;
@@ -125,6 +139,7 @@ namespace Engine {
         if (n.Online() && !n.IsServer()) return false;        // the host decides
         if (owner == 0) owner = NetSession::kHostId;
         reg.get<NetworkComponent>(e).Owner = owner;
+        m_NetPredict.erase(m_Scene.GetID(e));
         if (n.Online()) n.Send(NetSession::kAll, "$owner", { { "u", m_Scene.GetID(e) }, { "o", owner } });
         return true;
     }
@@ -151,6 +166,42 @@ namespace Engine {
         else if (name == "$owner") {
             if (e == entt::null || from != NetSession::kHostId || !reg.all_of<NetworkComponent>(e)) return;
             reg.get<NetworkComponent>(e).Owner = data.value("o", NetSession::kHostId);
+            m_NetPredict.erase(uid);                          // a new owner: its inputs count from the start
+        }
+        else if (name == "$in") {                             // the owner's inputs for an entity the host moves
+            if (e == entt::null || !m_Net->IsServer()) return;
+            const auto* nc = reg.try_get<NetworkComponent>(e);
+            if (!nc || !nc->HostMoves || nc->Owner != from) return;
+            NetPredicted& p = m_NetPredict[uid];
+            const uint32_t epoch = data.value("k", 0u);
+            if (epoch != p.Epoch) { p = NetPredicted{}; p.Epoch = epoch; }   // the owner started again
+            const uint32_t first = data.value("s", 0u);
+            const json& list = data.contains("i") ? data["i"] : json();
+            if (!list.is_array()) return;
+            for (size_t k = 0; k < list.size(); k++) {
+                const uint32_t seq = first + (uint32_t)k;
+                if (seq <= p.Seq || seq <= p.Queued || !list[k].is_array() || list[k].size() < 2) continue;
+                NetInputFrame f;
+                f.Seq = seq;
+                f.Dt = std::clamp(list[k][0].is_number() ? list[k][0].get<float>() : 0.0f, 0.0f, 0.1f);
+                f.Data = list[k][1];
+                p.Queue.push_back(std::move(f));
+                p.Queued = seq;
+            }
+        }
+        else if (name == "$ps") {                             // the host's answer: where it is after our input a
+            if (e == entt::null || from != NetSession::kHostId) return;
+            const auto* nc = reg.try_get<NetworkComponent>(e);
+            if (!nc || !nc->HostMoves || nc->Owner != m_Net->Id()) return;
+            auto it = m_NetPredict.find(uid);
+            if (it == m_NetPredict.end() || data.value("k", 0u) != it->second.Epoch) return;   // an answer to an older run
+            NetPredicted& p = it->second;
+            const uint32_t ack = data.value("a", 0u);
+            if (ack < p.ServerAck) return;                    // came after a newer one
+            p.ServerAck = ack;
+            PoseFrom(data.value("x", json()), p.ServerPos, p.ServerRot);
+            p.ServerData = data.contains("d") ? data["d"] : json();
+            p.HasServer = true;
         }
         else if (name == "$level") {                          // the host went to a level (or a joiner learns it)
             if (from != NetSession::kHostId || m_Net->IsServer()) return;
@@ -220,7 +271,8 @@ namespace Engine {
         const uint32_t me = n.Id();
         for (auto [e, nc, id] : reg.view<NetworkComponent, IDComponent>().each()) {
             auto* rb = reg.try_get<RigidBodyComponent>(e);
-            const bool mine = !online || nc.Owner == me;
+            // (the host moves the ones it has authority over itself: NetPredict)
+            const bool mine = !online || nc.Owner == me || (nc.HostMoves && n.IsServer());
             if (mine) {
                 nc.HasShown = false;
                 if (nc.MadeKinematic) {
@@ -231,6 +283,7 @@ namespace Engine {
             }
             if (rb && rb->Type == BodyType::Dynamic) { rb->Type = BodyType::Kinematic; nc.MadeKinematic = true; m_Physics->Invalidate(e); }
             if (!nc.Sync) continue;
+            m_Physics->HoldCharacter(e);                      // a character placed from here: no gravity between updates
             NetSnapshot s;
             if (nc.Predict > 0.0f) {
                 // shown now, not Delay behind: extrapolated, and a correction eased in rather than jumped to
@@ -266,7 +319,19 @@ namespace Engine {
             std::vector<std::pair<uint64_t, NetSnapshot>> states;
             const uint32_t me = n.Id();
             for (auto [e, nc, id] : m_Scene.Registry().view<NetworkComponent, IDComponent>().each()) {
-                if (!nc.Sync || nc.Owner != me) continue;
+                const bool sends = nc.HostMoves ? n.IsServer() : nc.Owner == me;
+                if (nc.HostMoves && n.IsServer() && nc.Owner != me) {
+                    // its owner's answer: where it is after the last input used (+ the script's own state)
+                    auto it = m_NetPredict.find(id.ID);
+                    if (it != m_NetPredict.end() && it->second.Seq > 0) {
+                        json d;
+                        m_Scripts->CallEntity(e, "on_net_save", {}, &d);
+                        json msg = { { "u", id.ID }, { "k", it->second.Epoch }, { "a", it->second.Seq }, { "x", PoseJson(m_Scene, e) } };
+                        if (!d.is_null()) msg["d"] = std::move(d);
+                        n.Send(nc.Owner, "$ps", msg, false);
+                    }
+                }
+                if (!nc.Sync || !sends) continue;
                 NetSnapshot s;
                 glm::vec3 scale;
                 Scene::Decompose(m_Scene.GetWorldMatrix(e), s.Position, s.Rotation, scale);
@@ -275,6 +340,309 @@ namespace Engine {
             n.SendStates(states);
         }
         n.Flush();
+    }
+
+    // ------------------------------------------------------------------ host authority with prediction
+
+    // One input through the entity's on_net_simulate (the same code on the host, the owner and in replays)
+    bool GameSession::NetSimulate(entt::entity e, NetPredicted& p, const json& input, float dt) {
+        if (m_Scripts->CallEntity(e, "on_net_simulate", { input, dt })) return true;
+        if (!p.Warned && !m_Scripts->HasEntityFunction(e, "on_net_simulate")) {
+            p.Warned = true;
+            ENGINE_WARN("Network: '{}' is moved by the host (authority \"host\") but its script has no on_net_simulate", m_Scene.Registry().get<TagComponent>(e).Tag);
+        }
+        return false;
+    }
+
+    void GameSession::NetPredict(float dt) {
+        NetSession& n = *m_Net;
+        auto& reg = m_Scene.Registry();
+        const bool online = n.Online();
+        const uint32_t me = online ? n.Id() : NetSession::kHostId;
+        const bool server = !online || n.IsServer();
+        dt = std::clamp(dt, 0.0f, 0.1f);
+        m_NetFrame++;
+        std::vector<entt::entity> list;
+        for (auto [e, nc] : reg.view<NetworkComponent>().each()) if (nc.HostMoves) list.push_back(e);
+        for (entt::entity e : list) {
+            if (!reg.valid(e)) continue;
+            const auto& nc = reg.get<NetworkComponent>(e);
+            const uint64_t uid = m_Scene.GetID(e);
+            NetPredicted& p = m_NetPredict[uid];
+            p.Seen = m_NetFrame;
+            const bool mine = !online || nc.Owner == me;
+            if (server) {
+                if (mine) {                                   // the host's own: no one to wait for
+                    json in;
+                    m_Scripts->CallEntity(e, "on_net_input", {}, &in);
+                    if (NetSimulate(e, p, in, dt)) { p.Seq++; p.Applied++; }
+                }
+                else {                                        // the owner's inputs, in order, as they came
+                    int budget = kInputsPerFrame;
+                    while (!p.Queue.empty() && budget-- > 0) {
+                        NetInputFrame f = std::move(p.Queue.front());
+                        p.Queue.pop_front();
+                        if (f.Seq <= p.Seq) continue;
+                        NetSimulate(e, p, f.Data, f.Dt);
+                        p.Seq = f.Seq;
+                        p.Applied++;
+                    }
+                }
+                m_Physics->HoldCharacter(e);                  // only its inputs move it (no gravity in between)
+                continue;
+            }
+            if (!mine) continue;                              // someone else's: shown from replication (NetReceive)
+
+            // The owner: back to where its own simulation had it (the eased correction is only shown) ...
+            if (p.Epoch == 0) p.Epoch = (uint32_t)(Scene::NewID() | 1u);
+            if (p.HasSim) SetPose(m_Scene, e, p.SimPos, p.SimRot);
+            if (p.HasServer) NetReconcile(e, p);              // ... the host's word and the inputs it hasn't used ...
+            json in;                                          // ... this frame's input, at once
+            m_Scripts->CallEntity(e, "on_net_input", {}, &in);
+            NetInputFrame f;
+            f.Seq = ++p.Seq;
+            f.Dt = dt;
+            f.Data = std::move(in);
+            NetSimulate(e, p, f.Data, f.Dt);
+            p.Pending.push_back(f);
+            while (p.Pending.size() > kMaxPending) p.Pending.pop_front();
+            WorldPose(m_Scene, e, p.SimPos, p.SimRot);
+            p.HasSim = true;
+            // the difference from a correction fades out
+            if (nc.Smooth > 0.0f) {
+                const float k = std::exp(-dt / nc.Smooth);
+                p.ErrPos *= k;
+                p.ErrRot = glm::normalize(glm::slerp(glm::quat(1.0f, 0.0f, 0.0f, 0.0f), p.ErrRot, k));
+            }
+            else { p.ErrPos = glm::vec3(0.0f); p.ErrRot = glm::quat(1.0f, 0.0f, 0.0f, 0.0f); }
+            if (glm::length(p.ErrPos) > 1e-5f || std::abs(p.ErrRot.w) < 0.999999f)
+                SetPose(m_Scene, e, p.SimPos + p.ErrPos, glm::normalize(p.ErrRot * p.SimRot));
+            m_Physics->HoldCharacter(e);
+            // the newest inputs to the host (a lost packet's are in the next one)
+            if (online && !p.Pending.empty()) {
+                const size_t count = std::min(p.Pending.size(), kInputsSent);
+                json items = json::array();
+                for (size_t k = p.Pending.size() - count; k < p.Pending.size(); k++)
+                    items.push_back(json::array({ p.Pending[k].Dt, p.Pending[k].Data }));
+                n.Send(NetSession::kHostId, "$in", { { "u", uid }, { "k", p.Epoch }, { "s", p.Pending[p.Pending.size() - count].Seq }, { "i", items } }, false);
+            }
+        }
+        for (auto it = m_NetPredict.begin(); it != m_NetPredict.end();)
+            it = it->second.Seen == m_NetFrame ? std::next(it) : m_NetPredict.erase(it);
+    }
+
+    // The host's answer: go back to where it says, replay the inputs it hasn't used yet, and show the old place
+    // easing into the new one
+    void GameSession::NetReconcile(entt::entity e, NetPredicted& p) {
+        p.HasServer = false;
+        if (p.ServerAck < p.Reconciled) return;
+        p.Reconciled = p.ServerAck;
+        const glm::vec3 shownPos = p.SimPos + p.ErrPos;
+        const glm::quat shownRot = glm::normalize(p.ErrRot * p.SimRot);
+        const glm::vec3 oldSim = p.SimPos;
+        while (!p.Pending.empty() && p.Pending.front().Seq <= p.ServerAck) p.Pending.pop_front();
+        SetPose(m_Scene, e, p.ServerPos, p.ServerRot);
+        if (!p.ServerData.is_null()) m_Scripts->CallEntity(e, "on_net_load", { p.ServerData });
+        m_NetReplaying = true;
+        for (const NetInputFrame& f : p.Pending) { NetSimulate(e, p, f.Data, f.Dt); p.Replayed++; }
+        m_NetReplaying = false;
+        WorldPose(m_Scene, e, p.SimPos, p.SimRot);
+        p.LastError = glm::length(p.SimPos - oldSim);
+        if (p.LastError > 0.001f) p.Corrections++;
+        const auto& nc = m_Scene.Registry().get<NetworkComponent>(e);
+        if (nc.Smooth <= 0.0f || glm::length(shownPos - p.SimPos) > 4.0f) {
+            p.ErrPos = glm::vec3(0.0f); p.ErrRot = glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+        }
+        else {
+            p.ErrPos = shownPos - p.SimPos;
+            p.ErrRot = glm::normalize(shownRot * glm::inverse(p.SimRot));
+        }
+    }
+
+    json GameSession::NetPrediction(entt::entity e) const {
+        const auto& reg = const_cast<Scene&>(m_Scene).Registry();
+        if (!reg.valid(e)) return nullptr;
+        const auto* nc = reg.try_get<NetworkComponent>(e);
+        if (!nc || !nc->HostMoves) return nullptr;
+        auto it = m_NetPredict.find(m_Scene.GetID(e));
+        if (it == m_NetPredict.end()) return nullptr;
+        const NetPredicted& p = it->second;
+        const NetSession& n = *m_Net;
+        const bool online = n.Online();
+        const bool mine = !online || nc->Owner == (online ? n.Id() : NetSession::kHostId);
+        const char* role = (!online || n.IsServer()) ? "host" : (mine ? "owner" : "other");
+        return { { "role", role }, { "seq", p.Seq }, { "ack", p.ServerAck }, { "pending", (int)p.Pending.size() },
+                 { "queued", (int)p.Queue.size() }, { "applied", p.Applied }, { "corrections", p.Corrections },
+                 { "replayed", p.Replayed }, { "last_error", p.LastError }, { "error", glm::length(p.ErrPos) } };
+    }
+
+    // ------------------------------------------------------------------ lag compensation
+
+    void GameSession::SetNetHistory(float seconds) { m_NetHistorySeconds = std::clamp(seconds, 0.05f, 5.0f); }
+
+    void GameSession::NetRecordHistory() {
+        auto& reg = m_Scene.Registry();
+        const double now = m_Net->HostTime();
+        for (auto [e, nc, id] : reg.view<NetworkComponent, IDComponent>().each()) {
+            auto& h = m_NetPoses[id.ID];
+            NetPose s;
+            s.T = now;
+            WorldPose(m_Scene, e, s.P, s.Q);
+            if (!h.empty() && now < h.back().T) h.clear();    // the clock went back (a new session): start again
+            h.push_back(s);
+            while (h.size() > 2 && h[1].T < now - m_NetHistorySeconds) h.pop_front();
+        }
+        if ((m_NetFrame & 63) == 0)                           // now and then: forget the gone
+            for (auto it = m_NetPoses.begin(); it != m_NetPoses.end();)
+                it = m_Scene.FindByID(it->first) == entt::null ? m_NetPoses.erase(it) : std::next(it);
+    }
+
+    bool GameSession::NetPoseAt(entt::entity e, double time, glm::vec3& pos, glm::quat& rot) const {
+        const auto& reg = const_cast<Scene&>(m_Scene).Registry();
+        if (!reg.valid(e)) return false;
+        auto it = m_NetPoses.find(m_Scene.GetID(e));
+        if (it == m_NetPoses.end() || it->second.empty()) {
+            WorldPose(const_cast<Scene&>(m_Scene), e, pos, rot);   // (not networked yet: as it is now)
+            return true;
+        }
+        const auto& h = it->second;
+        if (time <= h.front().T) { pos = h.front().P; rot = h.front().Q; return true; }
+        if (time >= h.back().T) { pos = h.back().P; rot = h.back().Q; return true; }
+        auto b = std::lower_bound(h.begin(), h.end(), time, [](const NetPose& s, double t) { return s.T < t; });
+        auto a = b - 1;
+        const float k = b->T > a->T ? (float)((time - a->T) / (b->T - a->T)) : 1.0f;
+        pos = glm::mix(a->P, b->P, k);
+        rot = glm::normalize(glm::slerp(a->Q, b->Q, k));
+        return true;
+    }
+
+    namespace {
+        // A ray (unit direction) against shapes: distance along it, or < 0
+        float RaySphere(const glm::vec3& o, const glm::vec3& d, const glm::vec3& c, float r) {
+            const glm::vec3 oc = o - c;
+            const float b = glm::dot(oc, d), cc = glm::dot(oc, oc) - r * r;
+            const float h = b * b - cc;
+            if (h < 0.0f) return -1.0f;
+            const float t = -b - std::sqrt(h);
+            return t >= 0.0f ? t : (cc <= 0.0f ? 0.0f : -1.0f);
+        }
+        float RayCapsule(const glm::vec3& o, const glm::vec3& d, const glm::vec3& pa, const glm::vec3& pb, float r) {
+            const glm::vec3 ba = pb - pa, oa = o - pa;
+            const float baba = glm::dot(ba, ba), bard = glm::dot(ba, d), baoa = glm::dot(ba, oa);
+            const float rdoa = glm::dot(d, oa), oaoa = glm::dot(oa, oa);
+            const float a = baba - bard * bard;
+            if (baba > 1e-10f && a > 1e-8f) {
+                const float b = baba * rdoa - baoa * bard, c = baba * oaoa - baoa * baoa - r * r * baba;
+                const float h = b * b - a * c;
+                if (h < 0.0f) return -1.0f;
+                const float t = (-b - std::sqrt(h)) / a;
+                const float y = baoa + t * bard;
+                if (y > 0.0f && y < baba && t >= 0.0f) return t;
+            }
+            const float t1 = RaySphere(o, d, pa, r), t2 = RaySphere(o, d, pb, r);   // the caps (and a ray along the axis)
+            if (t1 < 0.0f) return t2;
+            if (t2 < 0.0f) return t1;
+            return std::min(t1, t2);
+        }
+        // An oriented box (centre, rotation, half sizes): distance and the face's normal
+        float RayBox(const glm::vec3& o, const glm::vec3& d, const glm::vec3& c, const glm::quat& q, const glm::vec3& half, glm::vec3& normal) {
+            const glm::quat iq = glm::inverse(q);
+            const glm::vec3 lo = iq * (o - c), ld = iq * d;
+            float tmin = -1e30f, tmax = 1e30f;
+            int axis = -1;
+            float sign = 1.0f;
+            for (int i = 0; i < 3; i++) {
+                if (std::abs(ld[i]) < 1e-9f) {
+                    if (lo[i] < -half[i] || lo[i] > half[i]) return -1.0f;
+                    continue;
+                }
+                float t1 = (-half[i] - lo[i]) / ld[i], t2 = (half[i] - lo[i]) / ld[i];
+                float s = -1.0f;
+                if (t1 > t2) { std::swap(t1, t2); s = 1.0f; }
+                if (t1 > tmin) { tmin = t1; axis = i; sign = s; }
+                tmax = std::min(tmax, t2);
+                if (tmin > tmax) return -1.0f;
+            }
+            if (tmax < 0.0f) return -1.0f;
+            glm::vec3 n(0.0f);
+            if (axis >= 0) n[axis] = sign;
+            normal = q * n;
+            return std::max(tmin, 0.0f);
+        }
+    }
+
+    bool GameSession::NetRewindRaycast(const glm::vec3& origin, const glm::vec3& direction, float maxDistance, double time, entt::entity ignore, NetRayHit& hit) {
+        const float len = glm::length(direction);
+        if (len < 1e-8f || maxDistance <= 0.0f) return false;
+        const glm::vec3 d = direction / len;
+        auto& reg = m_Scene.Registry();
+        float best = maxDistance;
+        bool found = false;
+        RayHit rh;                                            // the level, as it is now
+        if (m_Physics->Raycast(origin, d, maxDistance, rh, ignore, true)) {
+            best = rh.Distance;
+            hit = NetRayHit{ rh.Entity, rh.Point, rh.Normal, rh.Distance, false };
+            found = true;
+        }
+        for (auto [e, nc] : reg.view<NetworkComponent>().each()) {
+            if (e == ignore) continue;
+            glm::vec3 p; glm::quat q;
+            if (!NetPoseAt(e, time, p, q)) continue;
+            glm::vec3 pn, sc; glm::quat qn;
+            Scene::Decompose(m_Scene.GetWorldMatrix(e), pn, qn, sc);   // the size as it is now
+            const glm::vec3 s = glm::abs(sc);
+            float t = -1.0f;
+            glm::vec3 normal(0.0f);
+            bool round = false;                               // sphere / capsule: the normal from the axis
+            glm::vec3 pa(0.0f), pb(0.0f);
+            if (const auto* cc = reg.try_get<CharacterControllerComponent>(e)) {
+                const float r = cc->Radius * std::max(s.x, s.z);
+                const float half = std::max(0.5f * cc->Height * s.y - r, 0.0f);
+                const glm::vec3 c = p + q * (cc->Center * s), up = q * glm::vec3(0.0f, 1.0f, 0.0f);
+                pa = c - up * half; pb = c + up * half;
+                t = RayCapsule(origin, d, pa, pb, r); round = true;
+            }
+            else if (const auto* rb = reg.try_get<RigidBodyComponent>(e); rb && rb->Shape == ColliderShape::Sphere) {
+                pa = pb = p + q * (rb->Center * s);
+                t = RaySphere(origin, d, pa, 0.5f * rb->Size.x * std::max(s.x, std::max(s.y, s.z))); round = true;
+            }
+            else if (rb && rb->Shape == ColliderShape::Capsule) {
+                const float r = 0.5f * rb->Size.x * std::max(s.x, s.z);
+                const float half = std::max(0.5f * rb->Size.y * s.y - r, 0.0f);
+                const glm::vec3 c = p + q * (rb->Center * s), up = q * glm::vec3(0.0f, 1.0f, 0.0f);
+                pa = c - up * half; pb = c + up * half;
+                t = RayCapsule(origin, d, pa, pb, r); round = true;
+            }
+            else {
+                glm::vec3 lc(0.0f), half(0.5f);
+                if (rb && rb->Shape == ColliderShape::Box) { lc = rb->Center; half = 0.5f * rb->Size; }
+                else if (const auto* mr = reg.try_get<MeshRendererComponent>(e); mr && mr->Geometry) {
+                    glm::vec3 mn, mx;
+                    mr->Geometry->GetLocalBounds(mn, mx);
+                    glm::vec3 lo(1e30f), hi(-1e30f);          // through LocalOffset (its box, in the entity's space)
+                    for (int k = 0; k < 8; k++) {
+                        const glm::vec3 corner((k & 1) ? mx.x : mn.x, (k & 2) ? mx.y : mn.y, (k & 4) ? mx.z : mn.z);
+                        const glm::vec3 w = glm::vec3(mr->LocalOffset * glm::vec4(corner, 1.0f));
+                        lo = glm::min(lo, w); hi = glm::max(hi, w);
+                    }
+                    lc = 0.5f * (lo + hi); half = 0.5f * (hi - lo);
+                }
+                t = RayBox(origin, d, p + q * (lc * s), q, half * s, normal);
+            }
+            if (t < 0.0f || t >= best) continue;
+            const glm::vec3 point = origin + d * t;
+            if (round) {
+                const glm::vec3 ab = pb - pa;
+                const float l2 = glm::dot(ab, ab);
+                const float u = l2 > 1e-10f ? std::clamp(glm::dot(point - pa, ab) / l2, 0.0f, 1.0f) : 0.0f;
+                const glm::vec3 axisPoint = pa + ab * u;
+                normal = glm::length(point - axisPoint) > 1e-6f ? glm::normalize(point - axisPoint) : -d;
+            }
+            best = t;
+            hit = NetRayHit{ e, point, normal, t, true };
+            found = true;
+        }
+        return found;
     }
 
 } // namespace Engine

@@ -1008,6 +1008,11 @@ namespace Engine {
         // ahead (Delay unused); corrections are eased over Smooth seconds (0 = snap; more than 4 m away always snaps)
         float Predict = 0.0f;
         float Smooth = 0.1f;
+        // Host authority with prediction (rollback): the owner sends its inputs (the script's on_net_input) to the
+        // host, which moves it (on_net_simulate) and answers with where it is and the last input it used; the owner
+        // moves it at once by the same code, and on each answer goes back to it and replays the inputs the host hasn't
+        // used yet, easing the difference over Smooth seconds. Others show it Delay behind, as usual.
+        bool HostMoves = false;
         // runtime (not in scene files)
         glm::vec3 ShownPos{ 0.0f };           // where a predicted entity is shown (eased towards the prediction)
         glm::quat ShownRot{ 1.0f, 0.0f, 0.0f, 0.0f };

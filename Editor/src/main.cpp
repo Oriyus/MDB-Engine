@@ -9082,9 +9082,23 @@ private:
                 ImGui::DragFloat("Ease corrections", &n.Smooth, 0.005f, 0.0f, 2.0f, "%.3f s");
                 ImGui::SetItemTooltip("A wrong guess is put right over about this long (0 = at once; over 4 m always at once)");
             }
+            ImGui::Checkbox("The host moves it", &n.HostMoves);
+            ImGui::SetItemTooltip("Host authority with prediction: the owner sends its inputs (on_net_input), the host moves it\n"
+                                  "(on_net_simulate); the owner moves it at once by the same code and replays what the host\n"
+                                  "hasn't answered yet when the host's word comes. Corrections ease over 'Ease corrections'.");
+            if (n.HostMoves && !predict) {
+                ImGui::DragFloat("Ease corrections##host", &n.Smooth, 0.005f, 0.0f, 2.0f, "%.3f s");
+                ImGui::SetItemTooltip("A difference from the host's answer is put right over about this long (0 = at once)");
+            }
             if (m_PlayState != PlayState::Edit && m_Session && m_Session->Network() && m_Session->Network()->Online()) {
                 const uint32_t me = m_Session->Network()->Id();
                 ImGui::TextDisabled("Owner: %u%s%s", n.Owner, n.Owner == me ? " (this peer)" : "", n.Prefab.empty() ? "" : ", spawned");
+            }
+            if (n.HostMoves && m_PlayState != PlayState::Edit && m_Session) {
+                const nlohmann::json p = m_Session->NetPrediction(e.GetHandle());
+                if (p.is_object())
+                    ImGui::TextDisabled("Inputs %u, waiting %d, corrections %u, last %.3f m",
+                        p.value("seq", 0u), p.value("pending", 0), p.value("corrections", 0u), p.value("last_error", 0.0f));
             }
             else ImGui::TextDisabled("Owned by the host (net.spawn and net.set_owner change that)");
             if (ImGui::Button("Remove##net")) e.Remove<NetworkComponent>();

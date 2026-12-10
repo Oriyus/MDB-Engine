@@ -115,6 +115,13 @@ namespace Engine {
         void SetNetSendRate(float hz) override;
         void SetNetFollowCarry(const std::vector<uint64_t>& ids) override { m_NetFollowCarry = ids; }
         bool ChangingLevel() const override { return m_LevelChanging; }
+        // Host authority with prediction and lag compensation (GameSessionNet.cpp; see ScriptHost)
+        nlohmann::json NetPrediction(entt::entity e) const override;
+        bool NetReplaying() const override { return m_NetReplaying; }
+        bool NetPoseAt(entt::entity e, double time, glm::vec3& pos, glm::quat& rot) const override;
+        bool NetRewindRaycast(const glm::vec3& origin, const glm::vec3& dir, float maxDistance, double time, entt::entity ignore, NetRayHit& hit) override;
+        float NetHistory() const override { return m_NetHistorySeconds; }
+        void SetNetHistory(float seconds) override;
         bool ScreenPixels(std::vector<uint8_t>& rgba, int& width, int& height) override {
             return m_Thumbnail && m_Thumbnail(rgba, width, height, 320) && width > 0 && height > 0;
         }
@@ -176,6 +183,40 @@ namespace Engine {
         void NetWelcome(uint32_t id);
         entt::entity NetMake(const std::string& prefab, uint64_t uid, const glm::vec3& pos, const glm::quat& rot, uint32_t owner);
         std::unique_ptr<NetSession> m_Net;
+        // Host authority with prediction (NetworkComponent::HostMoves), per entity uid. The owner keeps its inputs
+        // until the host has used them (Pending), the pose its own simulation reached (Sim) and the eased difference
+        // shown on top of it (Err); the host keeps the owner's inputs waiting (Queue) and the last one used.
+        struct NetInputFrame { uint32_t Seq = 0; float Dt = 0.0f; nlohmann::json Data; };
+        struct NetPredicted {
+            uint32_t Epoch = 0;                   // the owner's run of inputs (a new one starts the host's count again)
+            uint32_t Seq = 0;                     // owner: the last input made; host: the last input used
+            std::deque<NetInputFrame> Pending;    // owner: inputs the host hasn't answered yet
+            std::deque<NetInputFrame> Queue;      // host: the owner's inputs not used yet
+            uint32_t Queued = 0;                  // host: the newest input queued
+            bool HasSim = false;
+            glm::vec3 SimPos{ 0.0f }; glm::quat SimRot{ 1.0f, 0.0f, 0.0f, 0.0f };
+            glm::vec3 ErrPos{ 0.0f }; glm::quat ErrRot{ 1.0f, 0.0f, 0.0f, 0.0f };
+            bool HasServer = false;               // owner: an answer came, not used yet
+            uint32_t ServerAck = 0, Reconciled = 0;
+            glm::vec3 ServerPos{ 0.0f }; glm::quat ServerRot{ 1.0f, 0.0f, 0.0f, 0.0f };
+            nlohmann::json ServerData;
+            uint32_t Corrections = 0, Replayed = 0, Applied = 0;
+            float LastError = 0.0f;
+            uint64_t Seen = 0;
+            bool Warned = false;
+        };
+        std::unordered_map<uint64_t, NetPredicted> m_NetPredict;
+        uint64_t m_NetFrame = 0;
+        bool m_NetReplaying = false;
+        void NetPredict(float dt);         // after the scripts: inputs, simulation, the host's answers (GameSessionNet.cpp)
+        void NetReconcile(entt::entity e, NetPredicted& p);
+        bool NetSimulate(entt::entity e, NetPredicted& p, const nlohmann::json& input, float dt);
+        // Lag compensation: each networked entity's world pose by host time (NetSession::HostTime), the last
+        // m_NetHistorySeconds of them
+        struct NetPose { double T = 0.0; glm::vec3 P{ 0.0f }; glm::quat Q{ 1.0f, 0.0f, 0.0f, 0.0f }; };
+        std::unordered_map<uint64_t, std::deque<NetPose>> m_NetPoses;
+        float m_NetHistorySeconds = 1.0f;
+        void NetRecordHistory();
         float m_NetRate = 20.0f, m_NetAcc = 0.0f;
         bool m_LevelChanging = false;      // EnterLevel's Stop / Start keep the network session
         // Levels for everyone: a client follows the host's "$level" (m_NetFollowing while it asks for it; its own

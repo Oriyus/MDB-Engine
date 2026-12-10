@@ -120,6 +120,8 @@ namespace Engine {
         double HelloAt = -1.0, JoinStarted = 0.0, JoinTimeout = 5.0;
         std::vector<NetEvent> Events;
         std::unordered_map<uint64_t, std::deque<NetSnapshot>> States;
+        double HostOffset = 0.0;                          // a client: arrival here minus the host's clock reading
+        bool HasOffset = false;
 
         double Now() const { return std::chrono::duration<double>(std::chrono::steady_clock::now() - Start).count(); }
         uint32_t Ms() const { return (uint32_t)(Now() * 1000.0); }
@@ -138,6 +140,24 @@ namespace Engine {
     }
 
     double NetSession::Now() const { return m_Impl->Now(); }
+
+    double NetSession::HostTime() const {
+        const Impl& I = *m_Impl;
+        if (m_Status != Status::Connected || !I.HasOffset) return I.Now();
+        return I.Now() - I.HostOffset + 0.5 * HostRtt();
+    }
+
+    double NetSession::ViewTime(float delay) const {
+        const Impl& I = *m_Impl;
+        if (m_Status != Status::Connected || !I.HasOffset) return I.Now() - delay;
+        return I.Now() - I.HostOffset - delay;
+    }
+
+    float NetSession::HostRtt() const {
+        if (m_Status != Status::Connected) return 0.0f;
+        auto it = m_Impl->Links.find(kHostId);
+        return it != m_Impl->Links.end() ? it->second.Rtt : 0.0f;
+    }
 
     // ------------------------------------------------------------------ sockets
     namespace {
@@ -214,6 +234,7 @@ namespace Engine {
     bool NetSession::SecureHost() const { return m_Status == Status::Hosting && m_Impl->WsHost && m_Impl->WsHost->Secure(); }
 
     bool NetSession::Join(const std::string& address, uint16_t port, const std::string& name, std::string& error, float timeout, bool verifyTls) {
+        m_Impl->HasOffset = false;
         Leave("left");
         if (IsWsUrl(address)) {                           // over a WebSocket (browsers, or a desktop that asks)
             Impl& I = *m_Impl;
@@ -694,6 +715,13 @@ namespace Engine {
                 if (rtt >= 0.0f && rtt < 10.0f) link->Rtt = link->Rtt > 0.0f ? link->Rtt * 0.8f + rtt * 0.2f : rtt;
             }
             link->Echo = theirTime; link->EchoAt = now;
+            if (m_Status == Status::Connected && link->Id == kHostId) {
+                // the host's clock: arrival - reading = its offset + this packet's delay; keep the least delayed, slowly
+                // letting go of it (a delay that grows for good)
+                const double off = now - theirTime / 1000.0;
+                if (!I.HasOffset) { I.HostOffset = off; I.HasOffset = true; }
+                else I.HostOffset = off < I.HostOffset ? I.HostOffset + (off - I.HostOffset) * 0.5 : I.HostOffset + (off - I.HostOffset) * 0.01;
+            }
             for (auto it = link->Unacked.begin(); it != link->Unacked.end() && it->first <= ack;) it = link->Unacked.erase(it);
             const uint32_t linkId = link->Id;
             while (r.Ok && r.I < r.N) {

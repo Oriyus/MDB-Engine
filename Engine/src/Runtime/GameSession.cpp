@@ -377,6 +377,8 @@ namespace Engine {
         *m_Fog = FogOfWar{};
         m_Scene.Fog = FogOfWarState{};
         m_Physics->Reset();
+        m_NetPredict.clear();
+        m_NetPoses.clear();
         m_Streams->Reset();              // what is streamed in stays in the scene (the caller restores or replaces it)
         m_Scene.GroundRay = nullptr;
         m_Scene.Grounded = nullptr;
@@ -462,10 +464,12 @@ namespace Engine {
         { PROFILE_SCOPE("Network"); NetReceive(realDt); }   // before the scripts: what others did and where their things are
         { PROFILE_SCOPE("Level streaming"); m_Streams->Update(); }   // before the scripts: what streams in starts this frame
         { PROFILE_SCOPE("Scripts"); m_Scripts->Update(m_Scene, stepDt); }   // Lua on_update
+        { PROFILE_SCOPE("Network prediction"); NetPredict(stepDt); }   // host-moved entities: inputs, simulation, corrections
         { PROFILE_SCOPE("Physics"); m_Physics->Step(m_Scene, stepDt, singleStep); }   // physics overrides dynamic transforms
         { PROFILE_SCOPE("Navigation"); UpdateNavigation(realDt); }
         m_Scripts->DispatchCollisions(m_Scene);            // on_collision_* / on_trigger_*
         { PROFILE_SCOPE("Audio"); m_Audio->Update(m_Scene, realDt); }   // entity sounds follow their transforms (occlusion: real time)
+        NetRecordHistory();                                // where networked things were (lag compensation)
         NetSendStates(realDt);                             // where this peer's things ended up
         if (m_Scripts->ConsumeRestartRequest()) m_Campaign->Pending = PendingKind::Restart;   // scene.restart(): next frame (a replay plays it too)
     }

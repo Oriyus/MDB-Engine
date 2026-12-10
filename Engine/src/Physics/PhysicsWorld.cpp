@@ -449,6 +449,8 @@ namespace Engine {
         float WaterSurface = 0.0f;
         glm::vec3 WaterCurrent{ 0.0f };
         entt::entity Water = entt::null;
+        // Steps since StepCharacterNow / HoldCharacter last moved or held it: up to 1 = the fixed steps leave it alone
+        int ManualAge = 100;
     };
 
     // Keeps the two bodies of a joint from colliding with each other (JointComponent::CollideConnected off). A body
@@ -2855,6 +2857,8 @@ namespace Engine {
         I.Sync(scene);
         SyncWaterWaves(scene);                    // the waves floating things ride: as the water materials draw them
 
+        for (auto& [e, cb] : I.Characters) if (cb.ManualAge < 100) cb.ManualAge++;
+
         I.Accumulator += std::min(dt, 0.25f);
         int steps = (int)(I.Accumulator / kFixedStep);
         if (steps > kMaxSteps) { steps = kMaxSteps; I.Accumulator = 0.0f; }
@@ -3057,7 +3061,7 @@ namespace Engine {
                 // wanting a velocity and moving, they push each other (which also decides who moves first)
                 std::vector<std::pair<entt::entity, CharBinding*>> chars;
                 chars.reserve(I.Characters.size());
-                for (auto& [e, cb] : I.Characters) chars.push_back({ e, &cb });
+                for (auto& [e, cb] : I.Characters) if (cb.ManualAge > 1) chars.push_back({ e, &cb });   // not moved by hand
                 I.AvoidCharacters(reg, chars);           // steer round each other first (sets each one's Steer)
                 for (auto& [e, cb] : chars) I.PrepareCharacter(*cb, reg.get<CharacterControllerComponent>(e), kFixedStep);
                 I.PushCharacters(reg, chars);
@@ -3120,6 +3124,7 @@ namespace Engine {
         I.PlaceWheels(scene, alpha);
         I.Cloths->Write(scene, alpha);
         for (auto& [e, cb] : I.Characters) {               // position only: physics never turns a character
+            if (cb.ManualAge <= 1) continue;               // moved by hand (StepCharacterNow): already where it is
             auto& t = reg.get<TransformComponent>(e);
             const glm::vec3 pos = Between(cb.PrevPos, cb.CurPos, alpha);
             if (reg.all_of<ParentComponent>(e)) scene.SetWorldPosition(e, pos);
@@ -3222,6 +3227,45 @@ namespace Engine {
     glm::vec3 PhysicsWorld::GetCharacterMove(entt::entity e) {
         CharBinding* c = m_Impl->FindCharacter(e);
         return c ? c->Move : glm::vec3(0.0f);
+    }
+
+    bool PhysicsWorld::StepCharacterNow(Scene& scene, entt::entity e, const glm::vec3& velocity, float dt, bool* grounded) {
+        Impl& I = *m_Impl;
+        CharBinding* cb = I.FindCharacter(e);
+        if (!cb || !scene.Registry().valid(e)) return false;
+        const auto& c = scene.Registry().get<CharacterControllerComponent>(e);
+        dt = std::clamp(dt, 0.0f, 0.1f);
+        glm::vec3 pos, scale;
+        glm::quat q;
+        I.WorldPose(e, pos, q, scale);
+        JPH::CharacterVirtual& ch = *cb->Ch;
+        ch.SetPosition(JPH::RVec3(pos.x, pos.y, pos.z));
+        ch.SetLinearVelocity(ToJolt(velocity));
+        if (dt > 0.0f) {
+            JPH::CharacterVirtual::ExtendedUpdateSettings us;
+            us.mStickToFloorStepDown = JPH::Vec3(0.0f, velocity.y > 0.0f ? 0.0f : -std::max(c.StickDown, 0.0f), 0.0f);
+            us.mWalkStairsStepUp = JPH::Vec3(0.0f, std::max(c.StepHeight, 0.0f), 0.0f);
+            ch.ExtendedUpdate(dt, I.System.GetGravity() * c.GravityScale, us, I.System.GetDefaultBroadPhaseLayerFilter(Layers::Moving),
+                I.System.GetDefaultLayerFilter(Layers::Moving), CharacterFilter(I.OwnRagdollParts(e)), {}, I.Temp);
+        }
+        else ch.RefreshContacts(I.System.GetDefaultBroadPhaseLayerFilter(Layers::Moving), I.System.GetDefaultLayerFilter(Layers::Moving), {}, {}, I.Temp);
+        const JPH::RVec3 p = ch.GetPosition();
+        const glm::vec3 now((float)p.GetX(), (float)p.GetY(), (float)p.GetZ());
+        cb->Moved = dt > 0.0f ? glm::vec2(now.x - pos.x, now.z - pos.z) / dt : glm::vec2(0.0f);
+        cb->PrevPos = cb->CurPos = now;
+        auto& t = scene.Registry().get<TransformComponent>(e);
+        if (scene.Registry().all_of<ParentComponent>(e)) scene.SetWorldPosition(e, now);
+        else t.Position = now;
+        cb->WrittenPos = t.Position;
+        cb->Jump = 0.0f;
+        cb->Launched = false;
+        cb->ManualAge = 0;
+        if (grounded) *grounded = ch.GetGroundState() == JPH::CharacterBase::EGroundState::OnGround;
+        return true;
+    }
+
+    void PhysicsWorld::HoldCharacter(entt::entity e) {
+        if (auto it = m_Impl->Characters.find(e); it != m_Impl->Characters.end()) it->second.ManualAge = 0;
     }
 
     bool PhysicsWorld::CharacterJump(entt::entity e, float speed) {

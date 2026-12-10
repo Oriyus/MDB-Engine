@@ -1,0 +1,21 @@
+{
+  "components": {
+    "character": { "center": [0.0, 0.9, 0.0], "height": 1.8, "radius": 0.4 },
+    "meshRenderer": {
+      "alphaCutoff": 0.5,
+      "alphaMode": "opaque",
+      "castShadows": true,
+      "geometry": "capsule",
+      "localOffset": [0.8, 0.0, 0.0, 0.0, 0.0, 0.9, 0.0, 0.0, 0.0, 0.0, 0.8, 0.0, 0.0, 0.9, 0.0, 1.0],
+      "materials": ["Materials/Generated/Ball.mat"],
+      "opacity": 1.0,
+      "static": false,
+      "useModelMaterials": false
+    },
+    "network": { "authority": "host" },
+    "script": { "path": "Scripts/net_runner.lua" }
+  },
+  "name": "Net Runner",
+  "transform": { "position": [0.0, 0.0, 0.0], "rotation": [0.0, 0.0, 0.0], "scale": [1.0, 1.0, 1.0] },
+  "version": 1
+}

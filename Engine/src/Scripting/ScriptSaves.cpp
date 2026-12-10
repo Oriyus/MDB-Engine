@@ -5,6 +5,35 @@
 
 namespace Engine {
 
+    bool ScriptEngine::HasEntityFunction(entt::entity e, const std::string& name) const {
+        const Impl& m = *m_Impl;
+        auto it = m.Instances.find(e);
+        if (it == m.Instances.end() || !it->second.Enabled) return false;
+        const sol::object f = const_cast<ScriptInstance&>(it->second).Env[name];
+        return f.get_type() == sol::type::function;
+    }
+
+    bool ScriptEngine::CallEntity(entt::entity e, const std::string& name, const std::vector<nlohmann::json>& args, nlohmann::json* result) {
+        Impl& m = *m_Impl;
+        auto it = m.Instances.find(e);
+        if (it == m.Instances.end() || !it->second.Enabled) return false;
+        ScriptInstance& inst = it->second;
+        sol::protected_function f = inst.Env[name];
+        if (!f.valid() || f.get_type() != sol::type::function) return false;
+        std::vector<sol::object> values;
+        values.reserve(args.size());
+        try { for (const auto& a : args) values.push_back(m.FromJson(a)); }
+        catch (const std::exception& ex) { m.ReportError("[script] " + inst.Path + " (" + name + " arguments): " + ex.what()); return false; }
+        auto r = f(inst.Self, sol::as_args(values));
+        if (!m.Check(r, inst, name.c_str())) return false;
+        if (result) {
+            sol::object value = r;
+            try { *result = m.ToJson(value); }
+            catch (const std::exception& ex) { m.ReportError("[script] " + inst.Path + " (" + name + "): " + ex.what()); return false; }
+        }
+        return true;
+    }
+
     nlohmann::json ScriptEngine::Impl::ToJson(const sol::object& o, int depth) {
         using json = nlohmann::json;
         if (depth > 32) throw std::runtime_error("tables nested more than 32 deep (a table that contains itself?)");
@@ -252,13 +281,17 @@ namespace Engine {
             auto* nc = se.Owner->Registry().try_get<NetworkComponent>(e);
             return !n.Online() || !nc || nc->Owner == n.Id();
         });
-        // An entity's Network settings (sync, delay, predict, smooth); a table changes them (adding the component)
+        // An entity's Network settings (sync, delay, predict, smooth, authority); a table changes them (adding the component)
         net.set_function("settings", [this, entityOf, checkKeys](const ScriptEntity& se, sol::optional<sol::table> t) {
             const entt::entity e = entityOf(se, "settings");
             auto& reg = se.Owner->Registry();
             if (t) {
-                checkKeys(*t, { "sync", "delay", "predict", "smooth" }, "net.settings");
+                checkKeys(*t, { "sync", "delay", "predict", "smooth", "authority" }, "net.settings");
                 auto& nc = reg.get_or_emplace<NetworkComponent>(e);
+                if (auto v = t->get<sol::optional<std::string>>("authority")) {
+                    if (*v != "owner" && *v != "host") throw std::runtime_error("net.settings: authority is \"owner\" or \"host\", not \"" + *v + "\"");
+                    nc.HostMoves = *v == "host";
+                }
                 if (auto v = t->get<sol::optional<bool>>("sync")) nc.Sync = *v;
                 if (auto v = t->get<sol::optional<float>>("delay")) nc.Delay = std::clamp(*v, 0.0f, 2.0f);
                 if (auto v = t->get<sol::optional<float>>("predict")) nc.Predict = std::clamp(*v, 0.0f, 1.0f);
@@ -267,7 +300,51 @@ namespace Engine {
             const auto* nc = reg.try_get<NetworkComponent>(e);
             if (!nc) return sol::make_object(*Lua, sol::lua_nil);
             return sol::make_object(*Lua, Lua->create_table_with("sync", nc->Sync, "delay", nc->Delay, "predict", nc->Predict,
-                "smooth", nc->Smooth, "owner", nc->Owner, "spawned", !nc->Prefab.empty()));
+                "smooth", nc->Smooth, "owner", nc->Owner, "spawned", !nc->Prefab.empty(), "authority", nc->HostMoves ? "host" : "owner"));
+        });
+        // ---- host authority with prediction, lag compensation
+        // The host's clock now (seconds; a client's estimate), and the host time of what this peer shows `delay` seconds
+        // behind (default 0.1, the usual Delay): send it with a shot so the host can look where the shooter looked
+        net.set_function("time", [session]() { return session("time").HostTime(); });
+        net.set_function("view_time", [session](sol::optional<float> delay) { return session("view_time").ViewTime(delay.value_or(0.1f)); });
+        net.set_function("rtt", [session]() { return session("rtt").HostRtt(); });
+        net.set_function("prediction", [this, entityOf](const ScriptEntity& se) -> sol::object {
+            const entt::entity e = entityOf(se, "prediction");
+            if (!Host) return sol::make_object(*Lua, sol::lua_nil);
+            return FromJson(Host->NetPrediction(e));
+        });
+        net.set_function("replaying", [this]() { return Host && Host->NetReplaying(); });
+        net.set_function("history", [this](sol::optional<float> seconds) {
+            if (!Host) throw std::runtime_error("net.history: networking needs a game session");
+            if (seconds) Host->SetNetHistory(*seconds);
+            return Host->NetHistory();
+        });
+        // Where a networked entity was at a host time (its recorded poses): position, rotation (Euler radians)
+        net.set_function("pose_at", [this, entityOf](const ScriptEntity& se, double time) -> std::tuple<sol::object, sol::object> {
+            const entt::entity e = entityOf(se, "pose_at");
+            glm::vec3 p; glm::quat q;
+            if (!Host || !Host->NetPoseAt(e, time, p, q)) return { sol::make_object(*Lua, sol::lua_nil), sol::make_object(*Lua, sol::lua_nil) };
+            return { sol::make_object(*Lua, p), sol::make_object(*Lua, Scene::EulerFromQuat(q)) };
+        });
+        // A ray against the networked entities as they were at { time } (host time; default now) and the level as it is:
+        // { entity, point, normal, distance, rewound } or nil
+        net.set_function("rewind_raycast", [this, session, checkKeys](const glm::vec3& origin, const glm::vec3& dir, float maxDistance,
+                                                                       sol::optional<sol::table> o) -> sol::object {
+            if (!Host) throw std::runtime_error("net.rewind_raycast: networking needs a game session");
+            double time = session("rewind_raycast").HostTime();
+            entt::entity ignore = entt::null;
+            if (o) {
+                checkKeys(*o, { "time", "ignore" }, "net.rewind_raycast");
+                if (auto t = o->get<sol::optional<double>>("time")) time = *t;
+                if (auto ig = o->get<sol::optional<ScriptEntity>>("ignore"); ig && ig->Valid()) ignore = ig->Handle;
+            }
+            const double now = session("rewind_raycast").HostTime();
+            time = std::clamp(time, now - Host->NetHistory(), now);
+            ScriptHost::NetRayHit h;
+            if (!Host->NetRewindRaycast(origin, dir, maxDistance, time, ignore, h)) return sol::make_object(*Lua, sol::lua_nil);
+            sol::table t = Lua->create_table_with("point", h.Point, "normal", h.Normal, "distance", h.Distance, "rewound", h.Rewound, "time", time);
+            if (h.Entity != entt::null && ActiveScene && ActiveScene->Registry().valid(h.Entity)) t["entity"] = MakeEntity(h.Entity);
+            return t;
         });
         net.set_function("send_rate", [this](sol::optional<float> hz) {
             if (!Host) throw std::runtime_error("net.send_rate: networking needs a game session");
@@ -329,6 +406,19 @@ namespace Engine {
                 return p.S->IsServer() && p.S->Send(NetSession::kAll, "$level", { { "s", scene }, { "e", entry.value_or("") } });
             },
             "simulate_loss", [](NetTestPeer& p, float share) { p.S->SimulateLoss(share); },
+            // tests: any message, the engine's own ($ names) included, and the peer's clocks
+            "send_raw", [this, checkKeys](NetTestPeer& p, const std::string& name, sol::object data, sol::optional<sol::table> o) {
+                uint32_t to = NetSession::kAll;
+                bool reliable = true;
+                if (o) {
+                    checkKeys(*o, { "to", "reliable" }, "peer:send_raw");
+                    to = (*o).get<sol::optional<uint32_t>>("to").value_or(NetSession::kAll);
+                    reliable = (*o).get<sol::optional<bool>>("reliable").value_or(true);
+                }
+                return p.S->Send(to, name, ToJson(data), reliable);
+            },
+            "time", [](NetTestPeer& p) { return p.S->HostTime(); },
+            "view_time", [](NetTestPeer& p, sol::optional<float> delay) { return p.S->ViewTime(delay.value_or(0.1f)); },
             "stats", [this](NetTestPeer& p) {
                 const NetStats& s = p.S->Stats();
                 return Lua->create_table_with("bytes_sent", (double)s.BytesSent, "bytes_received", (double)s.BytesReceived,

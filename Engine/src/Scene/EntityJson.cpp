@@ -427,6 +427,7 @@ namespace Engine {
             if (n.Delay != 0.1f) jn["delay"] = n.Delay;
             if (n.Predict > 0.0f) jn["predict"] = n.Predict;
             if (n.Smooth != 0.1f) jn["smooth"] = n.Smooth;
+            if (n.HostMoves) jn["authority"] = "host";
             j["network"] = jn;
         }
         if (e.Has<MapMarkerComponent>()) {
@@ -1038,6 +1039,7 @@ namespace Engine {
             n.Delay = std::clamp(j["network"].value("delay", 0.1f), 0.0f, 2.0f);
             n.Predict = std::clamp(j["network"].value("predict", 0.0f), 0.0f, 1.0f);
             n.Smooth = std::clamp(j["network"].value("smooth", 0.1f), 0.0f, 2.0f);
+            n.HostMoves = j["network"].value("authority", std::string("owner")) == "host";
             if (e.Has<NetworkComponent>()) { n.Owner = e.Get<NetworkComponent>().Owner; n.Prefab = e.Get<NetworkComponent>().Prefab; }
             e.Add<NetworkComponent>(n);
         }

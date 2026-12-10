@@ -72,6 +72,25 @@ namespace Engine {
         // What a client takes along when the host moves everyone to another level (net.follow_carry)
         virtual void SetNetFollowCarry(const std::vector<uint64_t>& ids) { (void)ids; }
         virtual bool ChangingLevel() const { return false; }   // inside a level change's Stop / Start (test peers stay)
+        // Host authority with prediction (NetworkComponent::HostMoves): an entity's prediction state as JSON (null if
+        // none): { seq, ack, pending, corrections, replayed, last_error, error, applied, role ("owner" / "host" /
+        // "other") }; NetReplaying = inside a correction's replay of inputs (scripts skip sounds and effects then)
+        virtual nlohmann::json NetPrediction(entt::entity e) const { (void)e; return nullptr; }
+        virtual bool NetReplaying() const { return false; }
+        // Lag compensation: where a networked entity was at a host time (its recorded poses, kept NetHistory seconds),
+        // and a ray against every networked entity as it was then (the level: as it is now)
+        struct NetRayHit {
+            entt::entity Entity = entt::null;
+            glm::vec3 Point{ 0.0f }, Normal{ 0.0f };
+            float Distance = 0.0f;
+            bool Rewound = false;                // a networked entity (as it was), not the level
+        };
+        virtual bool NetPoseAt(entt::entity e, double time, glm::vec3& pos, glm::quat& rot) const { (void)e; (void)time; (void)pos; (void)rot; return false; }
+        virtual bool NetRewindRaycast(const glm::vec3& origin, const glm::vec3& dir, float maxDistance, double time, entt::entity ignore, NetRayHit& hit) {
+            (void)origin; (void)dir; (void)maxDistance; (void)time; (void)ignore; (void)hit; return false;
+        }
+        virtual float NetHistory() const { return 1.0f; }
+        virtual void SetNetHistory(float seconds) { (void)seconds; }
         // The last finished picture, scaled down (as save thumbnails: rows bottom first, RGBA8); false = none
         virtual bool ScreenPixels(std::vector<uint8_t>& rgba, int& width, int& height) { (void)rgba; (void)width; (void)height; return false; }
         virtual bool ScreenPixelsFull(std::vector<uint8_t>& rgba, int& width, int& height) { (void)rgba; (void)width; (void)height; return false; }   // at its full size
@@ -203,6 +222,8 @@ namespace Engine {
     //                 move(v)   the wanted sideways velocity, m/s, world (y ignored); kept until changed: set it every frame
     //                 wanted    (read) that velocity
     //                 jump(speed) -> bool   leave the ground upwards at speed m/s; false (nothing) unless grounded
+    //                 step(velocity, dt) -> grounded   move at once by velocity x dt (no gravity added), sweeping like a
+    //                           fixed step; the fixed steps leave it alone that frame (for on_net_simulate: replays)
     //                 velocity  (read) what it moved with last step; (write) a launch / knock-up: an upward y lasts
     //                           until it lands, the sideways part becomes the wanted move
     //                 grounded, on_steep_ground (sliding down ground steeper than max_slope), ground_normal,
@@ -579,6 +600,11 @@ namespace Engine {
         void AddScriptRestore(const nlohmann::json& scripts);
         // Destroy an entity (and its subtree) when nothing iterates, calling on_destroy, like e:destroy()
         void DestroyLater(entt::entity e);
+        // A function of an entity's script (`name` in its environment, e.g. "on_net_simulate") called with self and
+        // the arguments (JSON -> Lua, as saves do). False if the entity has no running script or no such function, or
+        // it failed (reported like any script error); its result (Lua -> JSON) goes into *result.
+        bool CallEntity(entt::entity e, const std::string& name, const std::vector<nlohmann::json>& args, nlohmann::json* result = nullptr);
+        bool HasEntityFunction(entt::entity e, const std::string& name) const;
         void SetViewAspect(float aspect);          // width / height of the game view, for scene.screen_ray
         // minimap.bake{}: the app (which owns the renderer) draws the level from above into a picture. Called with the
         // absolute file, the middle (x, z), the size in metres and the picture's pixels; returns "" when written, else why not

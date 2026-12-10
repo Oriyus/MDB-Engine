@@ -112,6 +112,13 @@ namespace Engine {
         bool PredictState(uint64_t uid, float maxAhead, NetSnapshot& out, glm::vec3& velocity) const;
         void ForgetState(uint64_t uid);
         double Now() const;                             // this session's clock, seconds
+        // The host's clock (its Now(), seconds) at this moment: the host's own; a client's estimated from the clock
+        // readings in the host's packets (their offset from arrival, the least delayed kept) plus half the round trip
+        double HostTime() const;
+        // The host time of what replication shows `delay` seconds behind here (RemoteState): the moment a client was
+        // looking at, for lag compensation. Packets' travel time cancels out (states are stamped on arrival).
+        double ViewTime(float delay) const;
+        float HostRtt() const;                          // a client's round trip to the host, seconds (0: host / offline)
         // A test hook: drop this share (0..1) of the packets this peer sends, at random (reliable messages get there
         // anyway, later)
         void SimulateLoss(float share) { m_Loss = share < 0.0f ? 0.0f : (share > 1.0f ? 1.0f : share); }
