@@ -1,6 +1,7 @@
 // Lua <-> JSON, save games, networking (net.*) (part of ScriptEngine: see ScriptEngineImpl.h)
 #include "Scripting/ScriptEngineImpl.h"
 #include "Renderer/GpuTimer.h"
+#include "RHI/Gfx.h"
 
 namespace Engine {
 
@@ -520,6 +521,8 @@ namespace Engine {
             t["render_scale"] = v.RenderScale;
             t["dynamic_resolution"] = v.DynamicResolution;
             t["target_fps"] = v.TargetFps;
+            t["renderer"] = v.Renderer;
+            t["active_renderer"] = std::string(Gfx::IsVulkan() ? "vulkan" : "opengl");
             return t;
         });
         video.set_function("set", [this](const std::string& key, sol::object value) {
@@ -552,6 +555,11 @@ namespace Engine {
             else if (key == "target_fps") {
                 if (value.get_type() != sol::type::number) throw std::runtime_error("video.set: target_fps takes a number");
                 v.TargetFps = std::clamp((int)std::lround(value.as<double>()), 30, 240);
+            }
+            else if (key == "renderer") {
+                const std::string r = value.is<std::string>() ? value.as<std::string>() : std::string();
+                if (!RendererKnown(r)) throw std::runtime_error("video.set: renderer takes \"opengl\" or \"vulkan\"");
+                v.Renderer = r;
             }
             else throw std::runtime_error("video.set: unknown setting '" + key + "'");
             Video->SetVideo(v);

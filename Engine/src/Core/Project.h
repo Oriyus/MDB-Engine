@@ -69,6 +69,7 @@ namespace Engine {
         std::string Scene = "main.json";
         uint32_t Width = 1280, Height = 720;
         bool Fullscreen = false, VSync = true;
+        std::string Renderer = "opengl";       // the default graphics API of the Game: "opengl" or "vulkan" (players may change it)
         std::vector<std::string> Exclude;
         std::vector<std::string> Include;      // shipped even if nothing seems to use them (same patterns)
         bool AllAssets = false;                // ship every asset, used or not

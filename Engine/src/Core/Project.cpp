@@ -38,6 +38,8 @@ namespace Engine {
             p.Height = j.value("height", p.Height);
             p.Fullscreen = j.value("fullscreen", p.Fullscreen);
             p.VSync = j.value("vsync", p.VSync);
+            p.Renderer = j.value("renderer", p.Renderer);
+            if (p.Renderer != "opengl" && p.Renderer != "vulkan") p.Renderer = "opengl";
             if (j.contains("exclude") && j["exclude"].is_array())
                 for (const auto& e : j["exclude"]) if (e.is_string()) p.Exclude.push_back(e.get<std::string>());
             if (j.contains("include") && j["include"].is_array())
@@ -116,6 +118,7 @@ namespace Engine {
         j["height"] = Height;
         j["fullscreen"] = Fullscreen;
         j["vsync"] = VSync;
+        if (Renderer != "opengl") j["renderer"] = Renderer;
         j["exclude"] = Exclude;
         if (!Include.empty()) j["include"] = Include;
         if (AllAssets) j["allAssets"] = true;

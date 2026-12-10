@@ -19,6 +19,7 @@ namespace Engine {
         // The app can draw with Vulkan (RHI): --vulkan / MDB_RENDERER=vulkan then pick it (Gfx::ChooseBackend). The Game
         // only, so far: the editor's windows still call OpenGL directly.
         bool AllowVulkan = false;
+        bool PreferVulkan = false;   // Vulkan unless --opengl / MDB_RENDERER=opengl says otherwise (the Game's "renderer" setting)
         bool Splash = false;
         std::string SplashTitle, SplashSubtitle;
     };

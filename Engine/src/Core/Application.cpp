@@ -27,7 +27,8 @@ namespace Engine {
         {   // the renderer: Vulkan when asked for and allowed (RHI/Gfx.h), else OpenGL
             std::vector<char*> argv;
             for (auto& a : s_Args) argv.push_back(const_cast<char*>(a.c_str()));
-            const Gfx::Backend wanted = Gfx::ChooseBackend((int)argv.size(), argv.data());
+            const Gfx::Backend wanted = Gfx::ChooseBackend((int)argv.size(), argv.data(),
+                props.PreferVulkan ? Gfx::Backend::Vulkan : Gfx::Backend::OpenGL);
             if (wanted == Gfx::Backend::Vulkan && !props.AllowVulkan) ENGINE_WARN("Vulkan was asked for, but this app draws with OpenGL only so far");
             Gfx::SetBackend(props.AllowVulkan ? wanted : Gfx::Backend::OpenGL);
         }

@@ -27,18 +27,19 @@ namespace Engine::Gfx {
 #endif
     }
 
-    Backend ChooseBackend(int argc, char** argv) {
-        Backend b = Backend::OpenGL;
+    Backend ChooseBackend(int argc, char** argv, Backend fallback) {
+        Backend b = fallback;
+        bool asked = false;
         if (const char* env = std::getenv("MDB_RENDERER")) {
-            if (!std::strcmp(env, "vulkan")) b = Backend::Vulkan;
+            if (!std::strcmp(env, "vulkan")) { b = Backend::Vulkan; asked = true; }
             else if (!std::strcmp(env, "opengl")) b = Backend::OpenGL;
         }
         for (int i = 1; i < argc; i++) {
-            if (!std::strcmp(argv[i], "--vulkan")) b = Backend::Vulkan;
+            if (!std::strcmp(argv[i], "--vulkan")) { b = Backend::Vulkan; asked = true; }
             else if (!std::strcmp(argv[i], "--opengl")) b = Backend::OpenGL;
         }
         if (b == Backend::Vulkan && !VulkanBuilt()) {
-            ENGINE_WARN("Vulkan was asked for, but this build has no Vulkan backend: OpenGL");
+            if (asked) ENGINE_WARN("Vulkan was asked for, but this build has no Vulkan backend: OpenGL");
             b = Backend::OpenGL;
         }
         return b;

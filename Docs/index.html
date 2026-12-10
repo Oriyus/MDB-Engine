@@ -187,6 +187,7 @@ Tools/run_tests.sh [-c Debug|Release] [-f "ui_*"] [-t 150] [-e editor]   # every
 <p>The game can draw with Vulkan instead of OpenGL: start it with <code>--vulkan</code> (or set <code>MDB_RENDERER=vulkan</code>). It needs a GPU and driver with Vulkan 1.3 and a few common extensions (dynamic vertex input, extended dynamic state 3, depth clip control). If Vulkan can't start, the game says why in its log and uses OpenGL. Nothing extra is needed to build it: the Vulkan headers and the shader compiler (glslang) are downloaded by CMake like the other libraries.</p>
 <pre><code class="sh">.\build\bin\Debug\Game.exe --project Examples --scene village.json --vulkan
 .\build\bin\Debug\Game.exe --opengl          # OpenGL even when MDB_RENDERER says otherwise</code></pre>
+<p><b>Choosing it without the command line.</b> A project sets the game's default with <code>"renderer": "vulkan"</code> in <code>project.json</code> (File › Build Game › Renderer); players pick it in the pause menu's <b>Settings › Video › Renderer</b>, kept in their <code>settings.json</code> (<code>video.renderer</code>), and scripts with <code>video.set("renderer", "vulkan")</code>. The choice applies the <i>next</i> time the game starts (the graphics device is made before anything else). Who wins: <code>--vulkan</code> / <code>--opengl</code>, then <code>MDB_RENDERER</code>, then the player's setting, then the project's, then OpenGL. A web build is always WebGL.</p>
 <ul>
   <li><b>What it draws so far.</b> The renderer is moving to Vulkan in stages. Now: every mesh (skinned, alpha-cut, double-sided, see-through), materials and textures (BC7 / BC5 too), sun shadows in cascades, lamp shadows from the shadow atlas, the sky and its lighting, the tone map and colour grading, and the whole game UI. Not yet: grass, ambient occlusion, TAA and render scale, bloom, volumetric fog and clouds, particles, decals, reflection probes and light volumes, clustered lamps (lamps without shadows), camera effects. Those simply don't appear on Vulkan for now.</li>
   <li><b>The editor</b> stays on OpenGL for now; <code>--vulkan</code> there is ignored with a warning.</li>
@@ -1577,6 +1578,7 @@ perception.can_see(self, player)                 -- 0..1 right now (teams ignore
   Build/              File &gt; Build Game puts the shippable game here</code></pre>
 <pre><code class="json">// project.json (every field optional)
 { "title": "My Game", "scene": "main.json", "width": 1600, "height": 900, "fullscreen": true, "vsync": true,
+  "renderer": "opengl",       // or "vulkan" (a preview): the game's default; players may change it
   "exclude": ["Scripts/*_test.lua"],
   "fonts": { "regular": "Fonts/MyFont-Regular.ttf", "bold": "Fonts/MyFont-Bold.ttf", "cjk": "Fonts/NotoSansJP-Regular.ttf" } }</code></pre>
 <p><b>fonts</b> sets the game UI's two fonts (TrueType files under Assets): <i>regular</i> for laid-out labels and <code>ui.text</code> with <code>regular = true</code>, <i>bold</i> for titles, buttons, <code>{b}</code> markup and other <code>ui.text</code>. <i>cjk</i> is the font for the Chinese / Japanese / Korean characters your texts use (see Localization; else Windows' own). Without it (or if a file is missing, which the log says) the engine's own are used: Segoe UI on Windows, Roboto / Droid Sans on the web. They load with Latin (Latin-1, Extended-A and -B, Vietnamese), Greek, Cyrillic, general punctuation and currency signs (see <a href="#localization">Localization</a>). <b>language</b> names the default string table (<code>Assets/Localization/&lt;code&gt;.json</code>, else <code>en</code>). Ship the font's licence with it (e.g. <code>Fonts/OFL.txt</code>). The editor reads them when it opens the project.</p>
@@ -1643,7 +1645,7 @@ perception.can_see(self, player)                 -- 0..1 right now (teams ignore
 <tr><td><code>--quit-after s</code></td><td>Close after s seconds (tests)</td></tr>
 <tr><td><code>MDB_TEST_SCRIPT=Scripts/x.lua</code> (environment)</td><td>Adds an entity "Test" running that script, as in the editor: the Lua tests run in the Game too, and in the web build with <code>?MDB_TEST_SCRIPT=Scripts/x.lua&amp;scene=x.json</code> (pack the tests: Examples excludes <code>*_test.lua</code> from shipped games)</td></tr>
 </table>
-<p>Keys: <b>Esc</b> (or the gamepad's <b>Start</b>) pause menu (Resume / Settings / Restart / Quit; R and Q work too; Settings has an Audio tab, a volume slider and mute per bus, a Controls tab to rebind every action for keyboard / mouse and gamepad, and an <a href="#engine-subtitles">Accessibility</a> tab (subtitles, sound captions, colour filter, reduced motion); Esc or B goes back), <b>F11</b> or <b>Alt+Enter</b> full screen, <b>F3</b> the profiler overlay. Release builds have no console window. File › Build Game (or the <code>package_game</code> target, for Examples) builds a ready-to-zip folder.</p>
+<p>Keys: <b>Esc</b> (or the gamepad's <b>Start</b>) pause menu (Resume / Settings / Restart / Quit; R and Q work too; Settings has an Audio tab, a volume slider and mute per bus, a Controls tab to rebind every action for keyboard / mouse and gamepad, and an <a href="#engine-subtitles">Accessibility</a> tab (subtitles, sound captions, colour filter, reduced motion) and a Video tab (full screen, vertical sync, the renderer: OpenGL or Vulkan from the next start); Esc or B goes back), <b>F11</b> or <b>Alt+Enter</b> full screen, <b>F3</b> the profiler overlay. Release builds have no console window. File › Build Game (or the <code>package_game</code> target, for Examples) builds a ready-to-zip folder.</p>
 </section>
 
 <section class="doc" data-group="Engine" id="engine-database">
@@ -2597,7 +2599,8 @@ music.stinger(sound, { sync, volume }); music.playing(); music.state()
 <p><b>prefs.*</b> keeps a game's own options (gameplay switches, camera speed) across runs in the <code>prefs</code> key of the same file, written at once. Values are booleans, numbers or strings. Without a settings file (the editor) they last until the editor closes.</p>
 <pre><code class="lua">if video.available() then
     local v = video.get()     -- { fullscreen, vsync, shadows, ambient_occlusion, bloom, volumetric_fog,
-                              --   antialiasing = "off"|"fxaa"|"taa", brightness = 0.5..2 }
+                              --   antialiasing = "off"|"fxaa"|"taa", brightness = 0.5..2, render_scale, dynamic_resolution,
+                              --   target_fps, renderer = "opengl"|"vulkan" (from the next start), active_renderer (this run's) }
     video.set("fullscreen", not v.fullscreen)
     video.set("antialiasing", "fxaa")
     video.set("brightness", 1.2)

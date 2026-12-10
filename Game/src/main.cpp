@@ -174,6 +174,7 @@ namespace {
         // full screen / vsync are the defaults; the command line wins over both (and is not saved unless changed).
         c.Video.Fullscreen = c.Window.Fullscreen;
         c.Video.VSync = c.Window.VSync;
+        c.Video.Renderer = project.Renderer;   // project.json "renderer": the default graphics API
         const Engine::VideoSettings fromProject = c.Video;
         if (Engine::LoadVideoSettings(c.SettingsFile, c.Video)) {
             if (c.FullscreenArg) c.Video.Fullscreen = fromProject.Fullscreen;
@@ -181,6 +182,10 @@ namespace {
             c.Window.Fullscreen = c.Video.Fullscreen;
             c.Window.VSync = c.Video.VSync;
         }
+        // The renderer: --vulkan / --opengl / MDB_RENDERER win (Gfx::ChooseBackend), else the player's choice, else the project's
+#ifndef __EMSCRIPTEN__
+        c.Window.PreferVulkan = c.Video.Renderer == "vulkan";
+#endif
         return c;
     }
 
@@ -313,9 +318,9 @@ public:
         if (const char* page = std::getenv("MDB_PAUSE_MENU")) {
             const std::string p = page;
             m_Paused = true;
-            if (p == "audio" || p == "controls" || p == "accessibility") {
+            if (p == "audio" || p == "controls" || p == "accessibility" || p == "video") {
                 m_MenuPage = MenuPage::Settings;
-                m_SettingsTab = p == "controls" ? 1 : p == "accessibility" ? 2 : 0;
+                m_SettingsTab = p == "controls" ? 1 : p == "accessibility" ? 2 : p == "video" ? 3 : 0;
             }
         }
         LOG_INFO("Playing {} (saves in {})", m_Cfg.Scene, m_Cfg.SaveDir);
@@ -663,14 +668,16 @@ public:
         po.AnimTime = 0.12f;
         m_Menu.BeginPanel("settings", po);
         m_Menu.Label(Tr("menu.settings", "Settings"), MenuLabel(44.0f));
-        std::vector<std::string> tabs = { Tr("menu.audio", "Audio"), Tr("menu.controls", "Controls"), Tr("menu.accessibility", "Accessibility") };
+        std::vector<std::string> tabs = { Tr("menu.audio", "Audio"), Tr("menu.controls", "Controls"), Tr("menu.accessibility", "Accessibility"),
+                                          Tr("menu.video", "Video") };
         const bool languages = Engine::Localization::Get().Languages().size() > 1;   // a Language tab when there is a choice
         if (languages) tabs.push_back(Tr("menu.language", "Language"));
         m_SettingsTab = std::min(m_Menu.Tabs("settings_tab", tabs, m_SettingsTab), (int)tabs.size() - 1);
         m_Menu.Space(6.0f);
         if (m_SettingsTab == 1) DrawControlsTab();
         else if (m_SettingsTab == 2) DrawAccessibilityTab();
-        else if (m_SettingsTab == 3) DrawLanguageTab();
+        else if (m_SettingsTab == 3) DrawVideoTab();
+        else if (m_SettingsTab == 4) DrawLanguageTab();
         else DrawAudioTab();
 
         m_Menu.Space(6.0f);
@@ -684,6 +691,50 @@ public:
         m_Menu.Label(Tr("menu.esc_back", "Esc back"), MenuLabel(15.0f, true));
         m_Menu.EndPanel();
         if (leave) LeaveSettings();
+    }
+
+    // Video: full screen, vsync and the renderer (the graphics API: OpenGL or Vulkan where the build has it, used from
+    // the next start; settings.json "video.renderer", project.json "renderer" the default). Saved with video.* changes.
+    void DrawVideoTab() {
+        using namespace Engine;
+        VideoSettings v = m_Video;
+        bool changed = false;
+        auto row = [&](const std::string& label) {
+            m_Menu.BeginRow(14.0f);
+            UITextOptions t;
+            t.Size = 20.0f; t.Width = 250.0f; t.Align = 2; t.Bold = true;
+            m_Menu.Label(label, t);
+        };
+        auto toggle = [&](const char* id, const std::string& label, bool& value) {
+            row(label);
+            UIButtonOptions b;
+            b.Id = id; b.W = 140.0f; b.H = 34.0f; b.Size = 19.0f;
+            b.HasColor = !value; b.Color = glm::vec3(0.22f, 0.22f, 0.26f);
+            if (m_Menu.Button(value ? Tr("menu.on", "On") : Tr("menu.off", "Off"), b)) { value = !value; changed = true; }
+            m_Menu.EndRow();
+        };
+        toggle("video_fullscreen", Tr("menu.fullscreen", "Full screen"), v.Fullscreen);
+        toggle("video_vsync", Tr("menu.vsync", "Vertical sync"), v.VSync);
+        if (Gfx::VulkanBuilt()) {
+            row(Tr("menu.renderer", "Renderer"));
+            UIButtonOptions b;
+            b.Id = "video_renderer"; b.W = 300.0f; b.H = 34.0f; b.Size = 19.0f;
+            const bool vk = v.Renderer == "vulkan";
+            if (m_Menu.Button(vk ? Tr("menu.renderer_vulkan", "Vulkan (preview)") : Tr("menu.renderer_opengl", "OpenGL"), b)) {
+                v.Renderer = vk ? "opengl" : "vulkan";
+                changed = true;
+            }
+            m_Menu.EndRow();
+            if (v.Renderer != (Gfx::IsVulkan() ? "vulkan" : "opengl")) {
+                m_Menu.Space(4.0f);
+                m_Menu.Label(Tr("menu.renderer_restart", "The renderer changes the next time the game starts."), MenuLabel(17.0f, true));
+            }
+        }
+        if (changed) {
+            m_Video = v;
+            ApplyVideo();
+            SaveVideo();
+        }
     }
 
     // Language: a button per string table (Runtime/Localization); the choice applies at once and is saved with the

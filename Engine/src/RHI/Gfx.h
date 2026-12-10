@@ -30,8 +30,9 @@ namespace Engine::Gfx {
     inline bool IsGL() { return Active() == Backend::OpenGL; }
     const char* BackendName(Backend b);
     // Chosen once, before the window is made: --vulkan / --opengl on the command line, else MDB_RENDERER=vulkan|opengl,
-    // else OpenGL. Vulkan needs a desktop build with MDB_VULKAN; falls back to OpenGL (logged) when it can't start.
-    Backend ChooseBackend(int argc, char** argv);
+    // else `fallback` (the app's preference: the Game's video setting "renderer"). Vulkan needs a desktop build with
+    // MDB_VULKAN; falls back to OpenGL (logged) when it can't start.
+    Backend ChooseBackend(int argc, char** argv, Backend fallback = Backend::OpenGL);
     void SetBackend(Backend b);
     bool VulkanBuilt();
 

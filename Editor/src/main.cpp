@@ -1415,6 +1415,12 @@ public:
         changed |= ImGui::Checkbox("Full screen", &project.Fullscreen);
         ImGui::SameLine();
         changed |= ImGui::Checkbox("VSync", &project.VSync);
+        {   // project.json "renderer": the game's default graphics API (players may change it: Settings > Video)
+            int r = project.Renderer == "vulkan" ? 1 : 0;
+            ImGui::SetNextItemWidth(220.0f);
+            if (ImGui::Combo("Renderer", &r, "OpenGL\0Vulkan (preview)\0")) { project.Renderer = r ? "vulkan" : "opengl"; changed = true; }
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("The graphics API the game starts with. Players can change it in the pause menu's Settings > Video;\n--vulkan / --opengl on the command line win over both. The web build is always WebGL.");
+        }
         ImGui::Text("Leave out (files under Assets, one per line, * matches anything):");
         char excludeBuf[2048];
         std::snprintf(excludeBuf, sizeof(excludeBuf), "%s", m_BuildExclude.c_str());

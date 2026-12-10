@@ -20,6 +20,8 @@ namespace Engine {
         return -1;
     }
 
+    bool RendererKnown(const std::string& name) { return name == "opengl" || name == "vulkan"; }
+
     bool LoadVideoSettings(const std::string& file, VideoSettings& video) {
         json v;
         if (!ReadSettingsSection(file, "video", v) || !v.is_object()) return false;
@@ -37,6 +39,8 @@ namespace Engine {
             s.RenderScale = std::clamp(v.value("renderScale", s.RenderScale), 0.5f, 1.0f);
             s.DynamicResolution = v.value("dynamicResolution", s.DynamicResolution);
             s.TargetFps = std::clamp(v.value("targetFps", s.TargetFps), 30, 240);
+            const std::string renderer = v.value("renderer", s.Renderer);
+            if (RendererKnown(renderer)) s.Renderer = renderer;
             video = s;
             return true;
         }
@@ -53,6 +57,7 @@ namespace Engine {
             { "volumetricFog", video.VolumetricFog }, { "antiAliasing", AntiAliasingName(video.AntiAliasing) },
             { "brightness", video.Brightness },
             { "renderScale", video.RenderScale }, { "dynamicResolution", video.DynamicResolution }, { "targetFps", video.TargetFps },
+            { "renderer", video.Renderer },
         };
         return WriteSettingsSection(file, "video", v);
     }

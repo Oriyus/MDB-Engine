@@ -337,7 +337,8 @@ namespace Engine {
     //   video settings: video.available() is false there, get() returns nil and set() does nothing (false).
     //   video.available() -> bool
     //   video.get() -> { fullscreen, vsync, shadows, ambient_occlusion, bloom, volumetric_fog (bools),
-    //                    antialiasing = "off"|"fxaa"|"taa", brightness (0.5..2, times the level's exposure) }
+    //                    antialiasing = "off"|"fxaa"|"taa", brightness (0.5..2, times the level's exposure),
+    //                    renderer = "opengl"|"vulkan" (used from the next start), active_renderer (read only: this run's) }
     //   video.set(key, value) -> true    one of get()'s keys; a wrong key or type is an error. The quality switches
     //                                    only turn off what the level has on.
     //   ---- prefs: the game's own player options (gameplay settings in an options menu), kept across runs in the
