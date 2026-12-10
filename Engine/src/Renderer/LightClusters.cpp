@@ -112,9 +112,9 @@ namespace Engine {
 
     LightClusters::~LightClusters() {
         for (uint32_t b : m_Buffers) Gfx::DeleteBuffer(b);
-        if (m_Readback) { glUnmapNamedBuffer(m_Readback); glDeleteBuffers(1, &m_Readback); }
-        if (m_StatsBuffer) glDeleteBuffers(1, &m_StatsBuffer);
-        for (void* fence : m_Fence) if (fence) glDeleteSync((GLsync)fence);
+        if (m_Readback) Gfx::DeleteBuffer(m_Readback);
+        if (m_StatsBuffer) Gfx::DeleteBuffer(m_StatsBuffer);
+        if (Gfx::IsGL()) for (void* fence : m_Fence) if (fence) glDeleteSync((GLsync)fence);
         if (m_CookieTex) Gfx::DeleteTexture(m_CookieTex);
         if (m_TileBuffer) Gfx::DeleteBuffer(m_TileBuffer);
     }
@@ -334,10 +334,13 @@ namespace Engine {
         const int slot = m_StatsSlot;
         if (!m_Fence[slot]) return;
         // Copied three frames ago: normally long done. If the GPU is further behind, skip these stats rather than stall
-        const GLenum r = glClientWaitSync((GLsync)m_Fence[slot], 0, 0);
-        glDeleteSync((GLsync)m_Fence[slot]);
-        m_Fence[slot] = nullptr;
-        if (r != GL_ALREADY_SIGNALED && r != GL_CONDITION_SATISFIED) return;
+        // (Vulkan: three frames ago is past the two in flight; the slot only notes that it was written)
+        if (Gfx::IsGL()) {
+            const GLenum r = glClientWaitSync((GLsync)m_Fence[slot], 0, 0);
+            glDeleteSync((GLsync)m_Fence[slot]);
+            m_Fence[slot] = nullptr;
+            if (r != GL_ALREADY_SIGNALED && r != GL_CONDITION_SATISFIED) return;
+        } else m_Fence[slot] = nullptr;
         const uint32_t* head = static_cast<const uint32_t*>(m_ReadbackPtr) + slot * kStatsHeader;   // persistent, coherent
         m_References = std::min(head[0], m_GpuIndexCapacity);
         m_MaxPerCluster = head[1];
@@ -353,10 +356,9 @@ namespace Engine {
     void LightClusters::Dispatch() {
         if (!m_DispatchPending) return;
         m_DispatchPending = false;
-        GLint program = 0;
-        glGetIntegerv(GL_CURRENT_PROGRAM, &program);   // put back after (a lazy dispatch from Bind runs mid-setup)
+        const uint32_t program = Gfx::CurrentProgram();   // put back after (a lazy dispatch from Bind runs mid-setup)
         DispatchGpu();
-        glUseProgram((GLuint)program);
+        Gfx::UseProgram(program);
     }
 
     void LightClusters::DispatchGpu() {
@@ -366,22 +368,18 @@ namespace Engine {
             // The counters live in GPU memory (the shader's atomics); after each dispatch their header is copied into
             // a slot of a mapped buffer the CPU reads a few frames later (reading the GPU buffer directly would wait
             // for every queued command)
-            glCreateBuffers(1, &m_StatsBuffer);
-            glNamedBufferStorage(m_StatsBuffer, kStatsBytes, nullptr, 0);
-            glCreateBuffers(1, &m_Readback);
-            const GLbitfield flags = GL_MAP_READ_BIT | GL_MAP_PERSISTENT_BIT | GL_MAP_COHERENT_BIT;
-            const GLsizeiptr bytes = kStatsRing * kStatsHeader * sizeof(uint32_t);
-            glNamedBufferStorage(m_Readback, bytes, nullptr, flags | GL_CLIENT_STORAGE_BIT);
-            m_ReadbackPtr = glMapNamedBufferRange(m_Readback, 0, bytes, flags);
+            m_StatsBuffer = Gfx::CreateBuffer(kStatsBytes, nullptr, Gfx::BufferStorage);
+            m_Readback = Gfx::CreateReadbackBuffer(kStatsRing * kStatsHeader * sizeof(uint32_t));
+            m_ReadbackPtr = const_cast<void*>(Gfx::MappedBuffer(m_Readback));
         }
         ReadGpuStats();
         if (m_GpuIndexCapacity == 0) m_GpuIndexCapacity = (uint32_t)Count * 32;
         const size_t cellBytes = (size_t)Count * sizeof(glm::uvec2), indexBytes = (size_t)m_GpuIndexCapacity * sizeof(uint32_t);
-        if (m_Capacity[1] != cellBytes) { m_Capacity[1] = cellBytes; glNamedBufferData(m_Buffers[1], (GLsizeiptr)cellBytes, nullptr, GL_DYNAMIC_COPY); }
-        if (m_Capacity[2] != indexBytes) { m_Capacity[2] = indexBytes; glNamedBufferData(m_Buffers[2], (GLsizeiptr)indexBytes, nullptr, GL_DYNAMIC_COPY); }
+        if (m_Capacity[1] != cellBytes) { m_Capacity[1] = cellBytes; Gfx::BufferData(m_Buffers[1], cellBytes, nullptr); }
+        if (m_Capacity[2] != indexBytes) { m_Capacity[2] = indexBytes; Gfx::BufferData(m_Buffers[2], indexBytes, nullptr); }
 
-        const uint32_t zero = 0;
-        glClearNamedBufferData(m_StatsBuffer, GL_R32UI, GL_RED_INTEGER, GL_UNSIGNED_INT, &zero);
+        static const std::vector<uint32_t> zeros(kStatsBytes / sizeof(uint32_t), 0u);   // the counters and light bits
+        Gfx::BufferSubData(m_StatsBuffer, 0, kStatsBytes, zeros.data());
 
         cs->SetMat4("u_View", m_View);
         cs->SetVec4("u_Lens", glm::vec4(m_TanH, m_TanV, m_Near, m_Far));
@@ -389,17 +387,18 @@ namespace Engine {
         cs->SetInt("u_LightCount", (int)m_LightCount);
         cs->SetInt("u_Capacity", (int)m_GpuIndexCapacity);
         cs->Bind();
-        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, m_Buffers[0]);
-        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 6, m_Buffers[1]);
-        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 7, m_Buffers[2]);
-        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 8, m_StatsBuffer);
-        glDispatchCompute(TilesX, TilesY, 1);            // a work group per screen tile, for all its slices
-        glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_BUFFER_UPDATE_BARRIER_BIT);   // the shaders and the copy see the writes
+        Gfx::BindStorageBuffer(5, m_Buffers[0]);
+        Gfx::BindStorageBuffer(6, m_Buffers[1]);
+        Gfx::BindStorageBuffer(7, m_Buffers[2]);
+        Gfx::BindStorageBuffer(8, m_StatsBuffer);
+        Gfx::Dispatch(TilesX, TilesY, 1);                // a work group per screen tile, for all its slices
+        Gfx::ComputeBarrier();                           // the shaders and the copy see the writes
         if (m_ReadbackPtr) {
-            glCopyNamedBufferSubData(m_StatsBuffer, m_Readback, 0, (GLintptr)(m_StatsSlot * kStatsHeader * sizeof(uint32_t)),
-                                     kStatsHeader * sizeof(uint32_t));
-            if (m_Fence[m_StatsSlot]) glDeleteSync((GLsync)m_Fence[m_StatsSlot]);
-            m_Fence[m_StatsSlot] = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+            Gfx::CopyBuffer(m_StatsBuffer, 0, m_Readback, m_StatsSlot * kStatsHeader * sizeof(uint32_t), kStatsHeader * sizeof(uint32_t));
+            if (Gfx::IsGL()) {
+                if (m_Fence[m_StatsSlot]) glDeleteSync((GLsync)m_Fence[m_StatsSlot]);
+                m_Fence[m_StatsSlot] = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+            } else m_Fence[m_StatsSlot] = (void*)1;      // (a mark: written)
         }
         m_StatsSlot = (m_StatsSlot + 1) % kStatsRing;
     }

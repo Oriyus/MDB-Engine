@@ -915,7 +915,6 @@ namespace Engine {
             I.Draws->WantBoxes = false;
             I.Draws->WantShadowBoxes = false;
             I.Draws->Gpu = nullptr;
-            scene.GpuLightBinning = false;            // (the GPU binning compute pass is not ported yet)
             I.Shadows.HiddenLights.clear();
             if (scene.Reflections.Enabled != I.SSRVariant) {   // screen-space reflections: the lit shaders' variant
                 I.SSRVariant = scene.Reflections.Enabled;
