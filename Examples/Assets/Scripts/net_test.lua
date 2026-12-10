@@ -198,12 +198,14 @@ add{ done = function() return peer:status() == "offline" end, frames = 600, run 
 end }
 
 function on_update(self, dt)
-    if scene.platform() == "web" then       -- browsers have no UDP: they join ws:// addresses only, and can't host
+    if scene.platform() == "web" then       -- browsers have no UDP: they join ws:// addresses, and host by WebRTC only
         if step == 1 then
-            check("web: can't host", net.available() and not net.can_host() and net.status() == "offline")
-            local ok, err = net.host{ port = PORT }
+            check("web: no UDP hosting", net.available() and not net.can_host() and net.status() == "offline")
+            local ok, err = net.host{ port = PORT }    -- players come through a lobby (rtc_test)
+            local hosting = net.status() == "hosting"
+            net.leave()
             local ok2, err2 = net.join("127.0.0.1", { port = PORT })
-            check("web: host and a UDP join fail with a reason", not ok and err and err:find("browser", 1, true) ~= nil
+            check("web: hosts by WebRTC, a UDP join fails with a reason", ok == net.webrtc() and hosting == net.webrtc()
                 and not ok2 and err2 and err2:find("ws://", 1, true) ~= nil, tostring(err) .. " / " .. tostring(err2))
             log(string.format("net_test: %d passed, %d failed", passed, failed))
             step = 2

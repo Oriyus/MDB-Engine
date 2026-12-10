@@ -177,7 +177,7 @@ namespace Engine {
             int i = 1;
             for (const NetPeerInfo& p : n.Peers())
                 out[i++] = Lua->create_table_with("id", p.Id, "name", p.Name, "ping", p.Ping, "host", p.Host, "websocket", p.WebSocket, "secure", p.Secure,
-                                                  "relayed", p.Relayed);
+                                                  "relayed", p.Relayed, "webrtc", p.WebRtc);
             return out;
         };
         auto sendOpts = [this, checkKeys](NetSession& n, const std::string& name, const sol::object& data, sol::optional<sol::table> o, const char* fn) {
@@ -363,6 +363,22 @@ namespace Engine {
         };
         net.set_function("simulate_nat", [session, natMode](const std::string& mode) { session("simulate_nat").SimulateNat(natMode(mode, "net.simulate_nat")); });
         net.set_function("relayed", [session]() { return session("relayed").Relayed(); });
+        // WebRTC (browsers): a browser hosts (its players join through a lobby) and joins browsers' games
+        net.set_function("webrtc", []() { return NetRtc::Available(); });
+        net.set_function("ice_servers", [this](sol::optional<sol::table> list) {
+            if (list) {
+                std::vector<std::string> urls;
+                for (auto& [k, v] : *list) {
+                    if (!v.is<std::string>()) throw std::runtime_error("net.ice_servers: a list of \"stun:...\" / \"turn:...\" urls");
+                    urls.push_back(v.as<std::string>());
+                }
+                NetRtc::SetIceServers(urls);
+            }
+            sol::table out = Lua->create_table();
+            int i = 1;
+            for (const auto& u : NetRtc::IceServers()) out[i++] = u;
+            return out;
+        });
         net.set_function("entity", [this](int64_t uid) -> sol::object {
             const entt::entity e = ActiveScene ? ActiveScene->FindByID((uint64_t)uid) : entt::null;
             if (e == entt::null) return sol::make_object(*Lua, sol::lua_nil);

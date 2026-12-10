@@ -1,6 +1,7 @@
 #include "Network/NetSession.h"
 #include "Network/NetSocket.h"
 #include "Network/Lobby.h"
+#include "Network/WebRtc.h"
 #include "Network/WebSocket.h"
 #include "Core/Log.h"
 #include <algorithm>
@@ -49,7 +50,8 @@ namespace Engine {
             uint16_t Port = 0;    // network byte order
             uint32_t Ws = 0;      // a WebSocket link instead: the host's connection id (a client's host link: 1)
             uint32_t Relay = 0;   // or through a lobby's relay: its id
-            bool operator==(const Addr& o) const { return Ip == o.Ip && Port == o.Port && Ws == o.Ws && Relay == o.Relay; }
+            uint32_t Rtc = 0;     // or a WebRTC data channel (browsers): NetRtc's id
+            bool operator==(const Addr& o) const { return Ip == o.Ip && Port == o.Port && Ws == o.Ws && Relay == o.Relay && Rtc == o.Rtc; }
         };
         uint64_t AddrKey(const Addr& a) { return ((uint64_t)a.Ip << 16) | a.Port; }
 
@@ -107,6 +109,8 @@ namespace Engine {
         uint32_t JoinNonce = 0;                           // this join's hello number
         std::vector<uint32_t> HostRelays;                 // a host's relays (ids the lobby gave it)
         std::unordered_map<uint64_t, bool> SentTo;        // (SimulateNat) addresses this socket sent to
+        std::map<std::string, uint32_t> Rtc;              // WebRTC links by the lobby's ticket
+        bool RtcHost = false;                             // hosting in a browser (WebRTC only)
 
         double Now() const { return std::chrono::duration<double>(std::chrono::steady_clock::now() - Start).count(); }
         uint32_t Ms() const { return (uint32_t)(Now() * 1000.0); }
@@ -186,10 +190,69 @@ namespace Engine {
             I.WsHost ? (I.WsHost->Secure() ? ", WebSocket too (ws:// and wss://)" : ", WebSocket too") : "");
         return true;
 #else
-        (void)port; (void)maxPeers; (void)name; (void)websocket;
-        error = "a browser can't host (it can join a ws:// address)";
-        return false;
+        (void)websocket;
+        if (tls && !tls->Certificate.empty()) { error = "a browser can't host wss:// (it hosts by WebRTC, without a certificate)"; return false; }
+        if (!NetRtc::Available()) { error = "a browser without WebRTC can't host (it can join a ws:// address)"; return false; }
+        Impl& I = *m_Impl;                                 // players come through a lobby, over WebRTC
+        I.MaxPeers = std::clamp(maxPeers, 1, 64);
+        I.NextClientId = 2;
+        I.RtcHost = true;
+        m_Status = Status::Hosting;
+        m_Id = kHostId;
+        m_Port = port;
+        m_Name = name.empty() ? "Host" : name;
+        m_Stats = NetStats{};
+        ENGINE_INFO("Network: hosting in the browser (up to {} players, joining through a lobby by WebRTC)", I.MaxPeers);
+        return true;
 #endif
+    }
+
+    bool NetSession::JoinRtc(const std::string& ticket, const std::string& name, std::string& error, float timeout) {
+        m_Impl->HasOffset = false;
+        Leave("left");
+        if (!NetRtc::Available()) { error = "WebRTC is only in browsers (a browser's game takes browsers)"; return false; }
+        if (ticket.empty()) { error = "no ticket from the lobby"; return false; }
+        Impl& I = *m_Impl;
+        const uint32_t id = NetRtc::Create(true);
+        if (!id) { error = "can't make a WebRTC connection"; return false; }
+        I.Rtc[ticket] = id;
+        I.HostAddr = Addr{ 0, 0, 0, 0, id };
+        Impl::Link host;
+        host.Id = kHostId;
+        host.Address = I.HostAddr;
+        host.LastHeard = I.Now();
+        I.Links[kHostId] = host;
+        I.HelloAt = -1.0;
+        I.JoinStarted = I.Now();
+        I.JoinTimeout = std::max(timeout, 2.0f);
+        m_Status = Status::Connecting;
+        m_Id = 0;
+        m_Port = 0;
+        m_Name = name.empty() ? "Player" : name;
+        m_Stats = NetStats{};
+        ENGINE_INFO("Network: joining a browser's game (WebRTC)");
+        return true;
+    }
+
+    void NetSession::RtcSignal(const std::string& ticket, const json& data) {
+        Impl& I = *m_Impl;
+        auto it = I.Rtc.find(ticket);
+        if (it != I.Rtc.end()) { NetRtc::Signal(it->second, data); return; }
+        if (m_Status != Status::Hosting || !I.RtcHost || data.value("type", std::string()) != "offer") return;
+        if ((int)I.Links.size() >= I.MaxPeers) return;
+        const uint32_t id = NetRtc::Create(false);         // a joiner's offer: answer it
+        if (!id) return;
+        I.Rtc[ticket] = id;
+        NetRtc::Signal(id, data);
+    }
+
+    std::vector<std::pair<std::string, json>> NetSession::TakeRtcSignals() {
+        std::vector<std::pair<std::string, json>> out;
+        for (auto& [ticket, id] : m_Impl->Rtc) {
+            json j;
+            while (NetRtc::TakeSignal(id, j)) out.emplace_back(ticket, std::move(j));
+        }
+        return out;
     }
 
     bool NetSession::SecureHost() const { return m_Status == Status::Hosting && m_Impl->WsHost && m_Impl->WsHost->Secure(); }
@@ -317,6 +380,14 @@ namespace Engine {
     struct NetSessionAccess {
         static void SendRaw(NetSession& s, const Addr& to, const std::vector<uint8_t>& bytes) {
             NetSession::Impl& I = *s.m_Impl;
+            if (to.Rtc) {                                  // a WebRTC data channel: unordered, may lose (like UDP)
+                if (s.m_Loss > 0.0f) {
+                    s.m_LossRng ^= s.m_LossRng << 13; s.m_LossRng ^= s.m_LossRng >> 17; s.m_LossRng ^= s.m_LossRng << 5;
+                    if ((s.m_LossRng & 0xFFFFFF) / 16777216.0f < s.m_Loss) { s.m_Stats.Dropped++; return; }
+                }
+                if (NetRtc::Send(to.Rtc, bytes.data(), bytes.size())) { s.m_Stats.BytesSent += bytes.size(); s.m_Stats.PacketsSent++; }
+                return;
+            }
             if (to.Ws) {                                   // a WebSocket link: TCP, never lost
                 bool ok = false;
                 if (I.WsJoin) ok = I.WsJoin->Send(bytes.data(), bytes.size());
@@ -383,6 +454,9 @@ namespace Engine {
         I.SentTo.clear();
         I.RelayId = 0;
         I.JoinNonce = 0;
+        for (auto& [t, id] : I.Rtc) NetRtc::Close(id);
+        I.Rtc.clear();
+        I.RtcHost = false;
         I.LastAnnounce = I.PunchAt = I.RelayAskAt = -1.0;
         m_Status = Status::Offline;
         m_Id = 0;
@@ -396,10 +470,10 @@ namespace Engine {
         std::vector<NetPeerInfo> out;
         if (m_Status == Status::Hosting)
             for (const auto& [id, l] : I.Links)
-                out.push_back({ id, l.Name, l.Rtt, false, l.Address.Ws != 0, l.Address.Ws != 0 && I.WsHost && I.WsHost->Secure(l.Address.Ws), l.Address.Relay != 0 });
+                out.push_back({ id, l.Name, l.Rtt, false, l.Address.Ws != 0, l.Address.Ws != 0 && I.WsHost && I.WsHost->Secure(l.Address.Ws), l.Address.Relay != 0, l.Address.Rtc != 0 });
         else if (m_Status == Status::Connected) {
             if (auto it = I.Links.find(kHostId); it != I.Links.end())
-                out.push_back({ kHostId, it->second.Name, it->second.Rtt, true, I.WsJoin != nullptr, I.WsJoin && I.WsJoin->Secure(), it->second.Address.Relay != 0 });
+                out.push_back({ kHostId, it->second.Name, it->second.Rtt, true, I.WsJoin != nullptr, I.WsJoin && I.WsJoin->Secure(), it->second.Address.Relay != 0, it->second.Address.Rtc != 0 });
             for (const auto& [id, p] : I.Others) out.push_back(p);
         }
         std::sort(out.begin(), out.end(), [](const NetPeerInfo& a, const NetPeerInfo& b) { return a.Id < b.Id; });
@@ -552,7 +626,7 @@ namespace Engine {
     void NetSession::Update(float dt) {
         (void)dt;
         Impl& I = *m_Impl;
-        bool anySocket = I.WsJoin || I.WsHost;
+        bool anySocket = I.WsJoin || I.WsHost || I.RtcHost || !I.Rtc.empty();   // (WebRTC: browsers)
 #ifdef MDB_SOCKETS
         anySocket = anySocket || I.Sock != kNoSocket;
 #endif
@@ -712,6 +786,19 @@ namespace Engine {
             std::vector<WsMessage> msgs;
             I.WsJoin->Poll(msgs);
             for (WsMessage& m : msgs) incoming.push_back({ I.HostAddr, std::move(m.Data) });
+        }
+        for (auto it = I.Rtc.begin(); it != I.Rtc.end();) {   // WebRTC data channels
+            const uint32_t id = it->second;
+            std::vector<uint8_t> b;
+            while (NetRtc::Receive(id, b)) incoming.push_back({ Addr{ 0, 0, 0, 0, id }, std::move(b) });
+            const int st = NetRtc::State(id);
+            if (st == 0 || st == 3) {
+                if (m_Status == Status::Connecting && I.HostAddr.Rtc == id) { Leave(st == 3 ? "can't connect (WebRTC)" : "the host closed the connection"); return; }
+                bool linked = false;
+                for (auto& [lid, l] : I.Links) if (l.Address.Rtc == id) { l.Gone = "closed the connection"; linked = true; }
+                if (!linked || m_Status == Status::Hosting) { NetRtc::Close(id); it = I.Rtc.erase(it); continue; }
+            }
+            ++it;
         }
 
         for (Incoming& pk : incoming) {
@@ -882,6 +969,10 @@ namespace Engine {
                 const std::string name = it->second.Name;
                 const std::string reason = gone ? it->second.Gone : "timed out";
                 if (it->second.Address.Ws && I.WsHost) I.WsHost->Drop(it->second.Address.Ws);
+                if (const uint32_t rtc = it->second.Address.Rtc) {
+                    NetRtc::Close(rtc);
+                    for (auto r = I.Rtc.begin(); r != I.Rtc.end();) r = r->second == rtc ? I.Rtc.erase(r) : std::next(r);
+                }
                 it = I.Links.erase(it);
                 for (auto& [oid, o] : I.Links) {
                     Impl::Pending p; p.Bytes = Encode("$left", { { "id", id }, { "reason", reason } }, m_Id, oid);

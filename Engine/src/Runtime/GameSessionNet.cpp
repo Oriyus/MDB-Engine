@@ -19,6 +19,7 @@
 #include "Physics/PhysicsWorld.h"
 #include "Scripting/ScriptEngine.h"
 #include "Network/Lobby.h"
+#include "Network/WebRtc.h"
 #include "Core/Log.h"
 #include <algorithm>
 #include <cmath>
@@ -401,6 +402,16 @@ namespace Engine {
                 const uint16_t port = (uint16_t)ev.Data.value("port", 0);
                 std::string target = address, err;
                 bool ok = true;
+                const bool browserGame = ev.Data.value("browser", false);
+                if (browserGame) {                            // a browser hosts it: WebRTC, set up through the lobby
+                    if (!NetRtc::Available()) err = "a browser's game: only browsers can join it (WebRTC)";
+                    else if (n.JoinRtc(ev.Data.value("ticket", std::string()), m_LobbyName, err, std::max(m_LobbyTimeout, 15.0f))) err.clear();
+                    if (!err.empty()) m_Scripts->EmitEvent("lobby_fail", { { "request", req }, { "reason", err } });
+                    else if (match) m_Scripts->EmitEvent("lobby_matched", { { "request", req }, { "hosting", false }, { "id", ev.Data.value("id", std::string()) } });
+                    m_LobbyJoinReq = m_LobbyMatchReq = 0;
+                    m_Scripts->EmitEvent(ev.Name, ev.Data);
+                    continue;
+                }
                 if (!NetSession::CanHost()) {
                     if (!ev.Data.value("ws", false)) { ok = false; err = "that game doesn't take browsers"; }
                     else target = "ws://" + address + ":" + std::to_string(port);
@@ -420,7 +431,7 @@ namespace Engine {
             else if (match && ev.Name == "lobby_none") {     // nothing to join: host one and list it
                 std::string err;
                 LobbyPublish pub = m_LobbyMatchPub ? *m_LobbyMatchPub : LobbyPublish{};
-                if (!NetSession::CanHost()) err = "no game to join (a browser can't host)";
+                if (!NetSession::CanHost() && !NetRtc::Available()) err = "no game to join (this browser can't host)";
                 else if (n.Host(m_LobbyMatchPort, pub.Max, m_LobbyName, err)) {
                     pub.Port = n.Port();
                     pub.Players = 1;
@@ -432,8 +443,13 @@ namespace Engine {
                 m_LobbyMatchReq = 0;
             }
             else if (ours && ev.Name == "lobby_fail") m_LobbyJoinReq = m_LobbyMatchReq = 0;
+            else if (ev.Name == "lobby_signal") {            // WebRTC setup from the other end
+                if (ev.Data.contains("data")) n.RtcSignal(ev.Data.value("ticket", std::string()), ev.Data["data"]);
+                continue;                                     // (not for the scripts)
+            }
             m_Scripts->EmitEvent(ev.Name, ev.Data);
         }
+        for (auto& [ticket, data] : n.TakeRtcSignals()) m_Lobby->Signal(ticket, data);
     }
 
     // ------------------------------------------------------------------ host authority with prediction

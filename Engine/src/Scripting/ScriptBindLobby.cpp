@@ -50,7 +50,7 @@ namespace Engine {
             return j;
         };
         auto publishOf = [this, checkKeys](const sol::table& t, const std::string& fn, bool test) {
-            if (test) checkKeys(t, { "name", "game", "version", "max_players", "players", "tags", "websocket", "port" }, fn);
+            if (test) checkKeys(t, { "name", "game", "version", "max_players", "players", "tags", "websocket", "port", "browser" }, fn);
             else checkKeys(t, { "name", "game", "version", "max_players", "tags", "websocket" }, fn);
             LobbyPublish p;
             p.Name = t.get<sol::optional<std::string>>("name").value_or("Game");
@@ -68,6 +68,7 @@ namespace Engine {
 #ifdef __EMSCRIPTEN__
             p.Browser = true;
 #endif
+            if (test) p.Browser = t.get<sol::optional<bool>>("browser").value_or(p.Browser);   // (tests: list a browser's game)
             return p;
         };
 
@@ -165,6 +166,7 @@ namespace Engine {
             "error", [](LobbyTestClient& c) { return c.C->Error(); },
             "list", [queryOf](LobbyTestClient& c, sol::optional<sol::table> q) { return c.C->List(queryOf(q, "client:list", false)); },
             "join", [](LobbyTestClient& c, const std::string& id) { return c.C->Join(id); },
+            "signal", [this](LobbyTestClient& c, const std::string& ticket, sol::object data) { c.C->Signal(ticket, ToJson(data)); },
             "match", [queryOf](LobbyTestClient& c, sol::optional<sol::table> q) { return c.C->Match(queryOf(q, "client:match", false)); },
             "publish", [publishOf](LobbyTestClient& c, sol::table t) { c.C->Publish(publishOf(t, "client:publish", true)); },
             "set_players", [](LobbyTestClient& c, int n) { c.C->SetPlayers(n); },

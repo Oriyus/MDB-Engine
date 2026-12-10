@@ -18,6 +18,8 @@
 //                     host sends a few packets that way, opening its router to the joiner), relay { ticket } -> relay
 //                     { id } (and to the host: relay { id }): then "MDBR" u32 magic + u32 id + a game packet, both ways,
 //                     are passed on by the lobby between the two (for routers punching can't get through)
+// WebRTC between browsers: client -> server signal { ticket, data } (from the joiner: to the game's host, and the
+//                     ticket remembers the joiner; from the host: to that joiner) -> the other gets signal { ticket, data }
 #include "Network/NetSession.h"      // NetEvent
 #include <nlohmann/json.hpp>
 #include <memory>
@@ -98,6 +100,9 @@ namespace Engine {
         void Unpublish();
         const std::string& PublishedId() const;
         const std::string& PublishedToken() const;    // proves a game socket's announce is this host's
+        // WebRTC setup messages (Network/WebRtc.h) between a joiner and the host of the game a join's ticket is for:
+        // the lobby passes them on (event lobby_signal { ticket, data } at the other end)
+        void Signal(const std::string& ticket, const nlohmann::json& data);
         bool Publishing() const;
         bool OverUdp() const;                         // (not a WebSocket: game sockets can reach it too)
 

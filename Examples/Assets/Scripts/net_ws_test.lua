@@ -5,7 +5,7 @@
 -- other through the host, transforms reach the WebSocket peer, a WebSocket peer that goes away is gone at once (no 5 s
 -- timeout), bad addresses fail with a reason, and websocket = false hosts UDP only.
 -- In a browser it joins ws://127.0.0.1:27117 instead: a desktop Game.exe hosting there with Scripts/Test/net_echo_host.lua
--- (hosting port 27117 by its net host test hook) answers; with nobody there it checks only that a browser can't host.
+-- (hosting port 27117 by its net host test hook) answers; with nobody there it checks only how a browser hosts.
 -- Run unattended: MDB_SCENE=demo.json MDB_AUTOPLAY=1 MDB_TEST_SCRIPT=Scripts/net_ws_test.lua
 -- Prints "net_ws_test: PASS ..." / "FAIL ..." lines and a summary.
 
@@ -140,9 +140,10 @@ local function webSteps()
     local w = {}
     local function wadd(t) w[#w + 1] = t end
     wadd{ run = function()
-        check("web: can't host, but can join", net.available() and not net.can_host())
-        local ok, err = net.host{ port = PORT }
-        check("web: hosting fails with a reason", not ok and err ~= nil, err)
+        check("web: no UDP hosting, but can join", net.available() and not net.can_host())
+        local ok, err = net.host{ port = PORT }          -- hosting by WebRTC only (players through a lobby: rtc_test)
+        check("web: hosting is WebRTC only", ok == net.webrtc() and (ok or err ~= nil), err)
+        net.leave()
         local ok2, err2 = net.join(WEB_HOST, { name = "Browser", timeout = 3 })
         check("web: joining " .. WEB_HOST, ok2, err2)
     end }

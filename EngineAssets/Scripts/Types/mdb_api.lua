@@ -1364,6 +1364,10 @@ function LobbyTestClient:list(q) end
 ---@param id string
 function LobbyTestClient:join(id) end
 
+---@param ticket string
+---@param data any
+function LobbyTestClient:signal(ticket, data) end
+
 ---@param q? table
 function LobbyTestClient:match(q) end
 
@@ -3197,6 +3201,12 @@ function net.simulate_loss(share) end
 function net.simulate_nat(mode) end
 
 function net.relayed() end
+
+--- WebRTC (browsers): a browser hosts (its players join through a lobby) and joins browsers' games
+function net.webrtc() end
+
+---@param list? table
+function net.ice_servers(list) end
 
 ---@param uid integer
 ---@return any

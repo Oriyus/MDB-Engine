@@ -73,6 +73,7 @@
 #include <stdexcept>
 #include "Network/NetSession.h"
 #include "Network/Lobby.h"
+#include "Network/WebRtc.h"
 #include "Renderer/LightProbeVolumes.h"
 #include "Scene/Water.h"
 #include "Scene/Spline.h"

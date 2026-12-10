@@ -22,6 +22,7 @@ namespace Engine {
         bool WebSocket = false;                 // joined over a WebSocket (a browser): the host's view of its clients
         bool Secure = false;                    // ... over wss:// (TLS)
         bool Relayed = false;                   // through a lobby's relay (its router let nothing else in)
+        bool WebRtc = false;                    // a browser's WebRTC data channel (browser to browser)
     };
 
     // Something that happened, for the scripts (ScriptEngine turns them into on_event calls): "net_connected" { id },
@@ -94,6 +95,12 @@ namespace Engine {
         bool JoinVia(const std::vector<std::string>& candidates, const std::string& lobbyAddress, const std::string& ticket,
                      int relay, const std::string& name, std::string& error, float timeout = 10.0f);
         bool Relayed() const;                           // a client whose way to the host is the lobby's relay
+        // WebRTC (browsers, Network/WebRtc.h): a browser hosts with Host() (its players come through a lobby, by WebRTC)
+        // and joins a browser's game with JoinRtc (the ticket from the lobby's join answer). The setup messages go
+        // through the lobby: RtcSignal gives this session the other end's, TakeRtcSignals the ones to send (by ticket).
+        bool JoinRtc(const std::string& ticket, const std::string& name, std::string& error, float timeout = 15.0f);
+        void RtcSignal(const std::string& ticket, const nlohmann::json& data);
+        std::vector<std::pair<std::string, nlohmann::json>> TakeRtcSignals();
         // A test hook: behave as if behind a router. 1 = "restricted": UDP packets only from addresses this socket sent
         // to (hole punching gets through), 2 = "blocked": none (only a relay does); the lobby always gets through
         void SimulateNat(int mode) { m_Nat = mode < 0 ? 0 : (mode > 2 ? 2 : mode); }

@@ -94,7 +94,7 @@ namespace Engine {
             std::string Token;               // the host's game socket proves itself with it (announce)
             NetSock::Address GameSocket;     // where that socket is seen (announce): the way in through its router
         };
-        struct Ticket { std::string Game; double Made = 0.0; NetSock::Address Joiner; };
+        struct Ticket { std::string Game; double Made = 0.0; NetSock::Address Joiner; std::string JoinerClient; };
         struct Relay { NetSock::Address A, B; double Used = 0.0; uint64_t Bytes = 0; };
         std::map<std::string, Ticket> Tickets;
         std::map<uint32_t, Relay> Relays;
@@ -234,6 +234,7 @@ namespace Engine {
             }
             else if (op == "update") {
                 for (auto& [id, g] : Games) if (g.Owner == key) g.G.Players = std::clamp(m.value("players", g.G.Players), 0, 256);
+                Send(c, { { "op", "pong" } });            // (it is also the keep-alive of a host: it must hear back)
             }
             else if (op == "unpublish") {
                 for (auto it = Games.begin(); it != Games.end();) it = it->second.Owner == key ? Games.erase(it) : std::next(it);
@@ -268,6 +269,23 @@ namespace Engine {
                 }
                 if (best) Send(c, JoinAnswer(*best, c, r));
                 else Send(c, { { "op", "none" }, { "r", r } });
+            }
+            else if (op == "signal") {                    // WebRTC setup between a joiner and a host
+                const std::string ticket = m.value("ticket", std::string());
+                auto t = Tickets.find(ticket);
+                auto g = t == Tickets.end() ? Games.end() : Games.find(t->second.Game);
+                if (g == Games.end()) { Send(c, { { "op", "fail" }, { "r", r }, { "reason", "no such ticket" } }); return; }
+                const json fwd = { { "op", "signal" }, { "ticket", ticket }, { "data", m.contains("data") ? m["data"] : json() } };
+                t->second.Made = now;
+                if (key == g->second.Owner) {
+                    auto j = Clients.find(t->second.JoinerClient);
+                    if (j != Clients.end()) Send(j->second, fwd);
+                }
+                else {
+                    t->second.JoinerClient = key;
+                    auto o = Clients.find(g->second.Owner);
+                    if (o != Clients.end()) Send(o->second, fwd);
+                }
             }
             else if (op == "bye") Forget(key);
         }
@@ -536,6 +554,10 @@ namespace Engine {
 
     int LobbyClient::Join(const std::string& id) { return m_Impl->Request({ { "op", "join" }, { "id", id } }); }
 
+    void LobbyClient::Signal(const std::string& ticket, const json& data) {
+        if (m_Impl->St == Status::Connected) m_Impl->SendNow({ { "op", "signal" }, { "ticket", ticket }, { "data", data } });
+    }
+
     int LobbyClient::Match(const json& query) {
         json m = query.is_object() ? query : json::object();
         m["op"] = "match";
@@ -596,6 +618,8 @@ namespace Engine {
                 I.Events.push_back({ "lobby_join", e });
             }
             else if (op == "none") I.Events.push_back({ "lobby_none", { { "request", r } } });
+            else if (op == "signal")
+                I.Events.push_back({ "lobby_signal", { { "ticket", m.value("ticket", std::string()) }, { "data", m.contains("data") ? m["data"] : json() } } });
             else if (op == "fail") I.Events.push_back({ "lobby_fail", { { "request", r }, { "reason", m.value("reason", std::string()) } } });
         }
 
