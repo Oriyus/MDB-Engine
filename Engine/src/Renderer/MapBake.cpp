@@ -6,6 +6,7 @@
 #include "Renderer/Thumbnail.h"
 #include "Scene/Scene.h"
 #include "Core/Log.h"
+#include "RHI/Gfx.h"
 #include <glad/glad.h>
 #include <glm/gtc/quaternion.hpp>
 #include <algorithm>
@@ -63,7 +64,10 @@ namespace Engine {
 #ifndef __EMSCRIPTEN__
         if (read && w == pixels && h == pixels) {     // clear where only the sky was drawn
             std::vector<float> depth((size_t)w * h);
-            glGetTextureImage(r.GetFramebuffer().GetDepthAttachment(), 0, GL_DEPTH_COMPONENT, GL_FLOAT, (GLsizei)(depth.size() * sizeof(float)), depth.data());
+            if (Gfx::IsVulkan())
+                Gfx::ReadTexture(r.GetFramebuffer().GetDepthAttachment(), 0, 0, 0, 0, (uint32_t)w, (uint32_t)h, Gfx::Format::Depth32F, depth.data(), depth.size() * sizeof(float));
+            else
+                glGetTextureImage(r.GetFramebuffer().GetDepthAttachment(), 0, GL_DEPTH_COMPONENT, GL_FLOAT, (GLsizei)(depth.size() * sizeof(float)), depth.data());
             for (size_t i = 0; i < depth.size(); i++) rgba[i * 4 + 3] = depth[i] >= 0.999999f ? 0 : 255;
         }
 #endif

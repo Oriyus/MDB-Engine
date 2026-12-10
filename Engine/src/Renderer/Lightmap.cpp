@@ -89,7 +89,7 @@ namespace Engine {
 
     // ---------------------------------------------------------------- the set
     LightmapSet::~LightmapSet() {
-        if (m_Texture) glDeleteTextures(1, &m_Texture);
+        if (m_Texture) Gfx::DeleteTexture(m_Texture);
     }
 
     namespace {
@@ -212,11 +212,16 @@ namespace Engine {
 
     uint32_t LightmapSet::Texture() {
         if (m_Texture || PageCount <= 0) return m_Texture;
-        glCreateTextures(GL_TEXTURE_2D_ARRAY, 1, &m_Texture);
         // layers: the light pages, then the mask pages, then the direction pages (when there are any)
         const int layers = PageCount * (1 + (MaskPages.empty() ? 0 : 1) + (DirPages.empty() ? 0 : 1));
-        glTextureStorage3D(m_Texture, 1, GL_RGBA16F, PageSize, PageSize, layers);
-        glTextureSubImage3D(m_Texture, 0, 0, 0, 0, PageSize, PageSize, PageCount, GL_RGBA, GL_HALF_FLOAT, Pages.data());
+        Gfx::TextureDesc d;
+        d.Type = Gfx::TextureType::Tex2DArray;
+        d.Fmt = Gfx::Format::RGBA16F;
+        d.Width = d.Height = (uint32_t)PageSize;
+        d.Layers = (uint32_t)layers;
+        m_Texture = Gfx::CreateTexture(d);
+        const size_t pageBytes = (size_t)PageSize * PageSize * 8;
+        Gfx::UploadTexture(m_Texture, 0, 0, 0, 0, PageSize, PageSize, PageCount, Gfx::Format::RGBA16F, Pages.data(), pageBytes * PageCount);
         // RGBA8 pages go up as half floats: WebGL2 takes only half floats or floats into an RGBA16F texture
         auto upload = [&](const std::vector<uint8_t>& bytes, int first) {
             if (bytes.empty()) return;
@@ -224,14 +229,14 @@ namespace Engine {
             uint16_t table[256];
             for (int v = 0; v < 256; v++) table[v] = glm::packHalf1x16(v / 255.0f);
             for (size_t k = 0; k < bytes.size(); k++) half[k] = table[bytes[k]];
-            glTextureSubImage3D(m_Texture, 0, 0, 0, first, PageSize, PageSize, PageCount, GL_RGBA, GL_HALF_FLOAT, half.data());
+            Gfx::UploadTexture(m_Texture, 0, 0, 0, (uint32_t)first, PageSize, PageSize, PageCount, Gfx::Format::RGBA16F, half.data(), half.size() * 2);
         };
         upload(MaskPages, MaskLayers());
         upload(DirPages, DirLayer());
-        glTextureParameteri(m_Texture, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-        glTextureParameteri(m_Texture, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-        glTextureParameteri(m_Texture, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-        glTextureParameteri(m_Texture, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        Gfx::SamplerDesc s;                              // linear, one level, clamped
+        s.Mipmaps = false;
+        s.U = s.V = s.W = Gfx::Wrap::Clamp;
+        Gfx::SetSampler(m_Texture, s);
         return m_Texture;
     }
 

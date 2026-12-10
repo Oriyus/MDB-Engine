@@ -8,6 +8,7 @@
 #include "Core/Log.h"
 #include "Renderer/DiskCache.h"
 
+#include "RHI/Gfx.h"
 #include <glad/glad.h>
 #include <glm/gtc/matrix_transform.hpp>
 
@@ -238,17 +239,43 @@ SGOut GraphSurface(SGIn IN) {
             atlas->Radius = std::max(glm::length(mx - mn) * 0.5f, 1e-3f);
             const int N = atlas->Frames, S = atlas->FrameSize, W = N * S;
 
-            // GL state to put back
+            // GL state to put back (Vulkan: the program and viewport; the passes after set the rest themselves)
+            const bool vk = Gfx::IsVulkan();
             GLint prevFb = 0, prevProgram = 0, prevViewport[4] = {};
+            GLuint tex[2] = {}, depthRb = 0, fb = 0;
+            GLboolean depth = GL_TRUE, cull = GL_TRUE, blend = GL_FALSE, scissor = GL_FALSE, depthMask = GL_TRUE;
+            if (vk) {
+                prevProgram = (GLint)Gfx::CurrentProgram();
+                Gfx::GetViewport(prevViewport);
+                tex[0] = Gfx::CreateRenderTexture(Gfx::Format::RGBA8, W, W, false);
+                tex[1] = Gfx::CreateRenderTexture(Gfx::Format::RGBA8, W, W, false);
+                Gfx::TextureDesc dd;
+                dd.Fmt = Gfx::Format::Depth32F;
+                dd.Width = dd.Height = (uint32_t)W;
+                depthRb = Gfx::CreateTexture(dd);
+                fb = Gfx::CreateFramebufferWith(tex[0], depthRb);
+                Gfx::FramebufferTexture(fb, 1, tex[1]);
+                Gfx::FramebufferDrawBuffers(fb, 3);
+                Gfx::BindFramebuffer(fb);
+                Gfx::Scissor(false);
+                Gfx::SetBlend(-1, Gfx::BlendState{});
+                Gfx::Viewport(0, 0, W, W);
+                Gfx::ClearColor(0, glm::vec4(0.0f));
+                Gfx::ClearColor(1, glm::vec4(0.5f, 0.5f, 1.0f, 0.0f));
+                Gfx::SetDepthWrite(true);
+                Gfx::ClearDepth(1.0f);
+                Gfx::SetDepthTest(true);
+                Gfx::SetDepthFunc(Gfx::Compare::Less);
+                Gfx::SetCull(Gfx::Cull::None);           // cards are thin, both faces show
+            }
+            if (!vk) {
             glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &prevFb);
             glGetIntegerv(GL_CURRENT_PROGRAM, &prevProgram);
             glGetIntegerv(GL_VIEWPORT, prevViewport);
-            const GLboolean depth = glIsEnabled(GL_DEPTH_TEST), cull = glIsEnabled(GL_CULL_FACE), blend = glIsEnabled(GL_BLEND),
-                            scissor = glIsEnabled(GL_SCISSOR_TEST);
-            GLboolean depthMask = GL_TRUE;
+            depth = glIsEnabled(GL_DEPTH_TEST); cull = glIsEnabled(GL_CULL_FACE); blend = glIsEnabled(GL_BLEND);
+            scissor = glIsEnabled(GL_SCISSOR_TEST);
             glGetBooleanv(GL_DEPTH_WRITEMASK, &depthMask);
 
-            GLuint tex[2] = {}, depthRb = 0, fb = 0;
             glCreateTextures(GL_TEXTURE_2D, 2, tex);
             glTextureStorage2D(tex[0], 1, GL_RGBA8, W, W);
             glTextureStorage2D(tex[1], 1, GL_RGBA8, W, W);
@@ -273,6 +300,7 @@ SGOut GraphSurface(SGIn IN) {
             glEnable(GL_DEPTH_TEST);
             glDepthFunc(GL_LESS);
             glDisable(GL_CULL_FACE);                     // cards are thin, both faces show
+            }
 
             shader->Bind();
             const uint32_t parts = std::max(geometry.SubmeshCount(), 1u);
@@ -284,7 +312,7 @@ SGOut GraphSurface(SGIn IN) {
                 const glm::vec3 up = glm::cross(fd, right);
                 const glm::mat4 view = glm::lookAt(atlas->Center + fd * (2.0f * r), atlas->Center, up);
                 const glm::mat4 proj = glm::ortho(-r, r, -r, r, 0.01f * r, 4.0f * r);
-                glViewport(x * S, y * S, S, S);
+                Gfx::Viewport(x * S, y * S, S, S);
                 shader->SetMat4("u_ViewProjection", proj * view);
                 shader->SetVec3("u_Right", right);
                 shader->SetVec3("u_Up", up);
@@ -312,6 +340,19 @@ SGOut GraphSurface(SGIn IN) {
 
             // read back, fill the empty texels' colour, make the textures
             std::vector<uint8_t> albedo((size_t)W * W * 4), normal((size_t)W * W * 4);
+            if (vk) {
+                Gfx::ReadTexture(tex[0], 0, 0, 0, 0, W, W, Gfx::Format::RGBA8, albedo.data(), albedo.size());
+                Gfx::ReadTexture(tex[1], 0, 0, 0, 0, W, W, Gfx::Format::RGBA8, normal.data(), normal.size());
+                Gfx::BindFramebuffer(0);
+                Gfx::DeleteFramebuffer(fb);
+                Gfx::DeleteTexture(tex[0]);
+                Gfx::DeleteTexture(tex[1]);
+                Gfx::DeleteTexture(depthRb);
+                Gfx::UseProgram((uint32_t)prevProgram);
+                Gfx::Viewport(prevViewport[0], prevViewport[1], prevViewport[2], prevViewport[3]);
+                Gfx::SetDepthTest(true);
+                Gfx::SetCull(Gfx::Cull::Back);
+            } else {
             // glReadPixels, not glGetTextureImage: the web build has only the former
             GLint prevRead = 0;
             glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &prevRead);
@@ -334,6 +375,7 @@ SGOut GraphSurface(SGIn IN) {
             if (blend) glEnable(GL_BLEND); else glDisable(GL_BLEND);
             if (scissor) glEnable(GL_SCISSOR_TEST); else glDisable(GL_SCISSOR_TEST);
             glDepthMask(depthMask);
+            }
 
             auto job = std::make_shared<Job>();
             job->Atlas = atlas;

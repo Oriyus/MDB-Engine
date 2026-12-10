@@ -9,6 +9,7 @@
 #include "Runtime/Subtitles.h"
 #include "Runtime/Online.h"
 #include "Core/Project.h"
+#include "RHI/Gfx.h"
 #include <glad/glad.h>
 #include <cmath>
 
@@ -349,8 +350,14 @@ namespace Engine {
             case ScriptUIItem::Type::Map: {
                 const Texture2D* tex = textures ? textures->Get(it.Text) : nullptr;
                 if (!tex) break;
-                glTextureParameteri(tex->GetID(), GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);   // past the picture: its edge (clear)
-                glTextureParameteri(tex->GetID(), GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+                if (Gfx::IsGL()) {                   // past the picture: its edge (clear)
+                    glTextureParameteri(tex->GetID(), GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+                    glTextureParameteri(tex->GetID(), GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+                } else {
+                    Gfx::SamplerDesc s;
+                    s.U = s.V = Gfx::Wrap::Clamp;
+                    Gfx::SetSampler(tex->GetID(), s);
+                }
                 const ImVec2 c = at(it.X, it.Y);
                 const float r = it.Size * scale * 0.5f;
                 const float cs = std::cos(it.Rotation), sn = std::sin(it.Rotation);

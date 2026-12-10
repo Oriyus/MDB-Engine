@@ -6,6 +6,7 @@
 #include "Core/Rumble.h"
 #include "Runtime/Online.h"
 #include "Core/SplashScreen.h"
+#include "Renderer/Impostor.h"
 #include "Renderer/RenderStats.h"
 #include "Renderer/Texture.h"
 #include "RHI/Gfx.h"
@@ -85,6 +86,9 @@ namespace Engine {
         m_Finished = true;
         OnShutdown();
         Online::Shutdown();            // pending stats stored, Steam shut down
+        // Impostor bakes live in a static cache: let them go now, while the graphics device is up. Left to static
+        // destruction, a bake's std::async future waited on a thread pool that is gone at exit (the Vulkan Game hung there)
+        Impostors::Clear();
     }
 
     bool Application::ModalFrame(const std::function<void()>& ui) {

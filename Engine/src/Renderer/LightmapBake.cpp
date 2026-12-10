@@ -7,6 +7,7 @@
 #include "Renderer/Mesh.h"
 #include "Renderer/ReflectionProbes.h"
 #include "Renderer/Texture.h"
+#include "RHI/Gfx.h"
 #include "Scene/Scene.h"
 #include "Scene/Terrain.h"
 
@@ -46,13 +47,39 @@ namespace Engine {
         // skinned models give no vertices (GetPartVertices false), so they unwrap to nothing; checked here to keep them out as occluders too
         bool IsSkinnedGeometry(const MeshRendererComponent& mr) { std::vector<Vertex> v; std::vector<uint32_t> i; return !mr.Geometry->GetPartVertices(0, v, i); }
 
+        // Vulkan: one level of a texture as RGBA floats 0..1 (stored values, rows bottom first as GL gives them): read as RGBA8,
+        // which the backend also decodes BC7 / BC5 into on the GPU. Its size in w / h; false if it can't be read.
+        bool ReadLevelVk(uint32_t id, uint32_t level, int& w, int& h, std::vector<float>& px) {
+            const Gfx::TextureDesc d = Gfx::DescribeTexture(id);
+            if (level >= d.Levels) return false;
+            w = (int)std::max(1u, d.Width >> level);
+            h = (int)std::max(1u, d.Height >> level);
+            std::vector<uint8_t> bytes((size_t)w * h * 4);
+            const Gfx::Format out = d.Fmt == Gfx::Format::SRGBA8 || d.Fmt == Gfx::Format::BC7_SRGB ? Gfx::Format::SRGBA8 : Gfx::Format::RGBA8;
+            if (!Gfx::ReadTexture(id, level, 0, 0, 0, (uint32_t)w, (uint32_t)h, out, bytes.data(), bytes.size())) return false;
+            px.resize(bytes.size());
+            for (size_t i = 0; i < bytes.size(); i++) px[i] = bytes[i] / 255.0f;
+            return true;
+        }
+
         // A texture's average colour (its 1 x 1 mip read back; stored values, so sRGB ones are decoded here)
         glm::vec3 AverageColor(const Texture2D* tex, std::unordered_map<const Texture2D*, glm::vec3>& cache) {
             if (!tex) return glm::vec3(1.0f);
             if (auto it = cache.find(tex); it != cache.end()) return it->second;
             glm::vec3 avg(1.0f);
             const uint32_t id = tex->GetID();
-            if (id) {
+            if (id && Gfx::IsVulkan()) {
+                const Gfx::TextureDesc d = Gfx::DescribeTexture(id);
+                int lw = 0, lh = 0;
+                std::vector<float> px;
+                if (ReadLevelVk(id, d.Levels > 0 ? d.Levels - 1 : 0, lw, lh, px) && lw * lh <= 4096) {
+                    glm::vec3 sum(0.0f);
+                    for (size_t i = 0; i < (size_t)lw * lh; i++) sum += glm::vec3(px[i * 4], px[i * 4 + 1], px[i * 4 + 2]);
+                    avg = sum / (float)(lw * lh);
+                    if (tex->IsSRGB()) avg = ToLinear(avg);
+                }
+            }
+            else if (id) {
                 GLint w = 0, h = 0, levels = 0, fmt = 0;
                 glGetTextureLevelParameteriv(id, 0, GL_TEXTURE_WIDTH, &w);
                 glGetTextureLevelParameteriv(id, 0, GL_TEXTURE_HEIGHT, &h);
@@ -84,7 +111,29 @@ namespace Engine {
             if (!tex) return -1;
             if (auto it = cache.find(tex); it != cache.end()) return it->second;
             int index = -1;
-            if (const uint32_t id = tex->GetID()) {
+            const uint32_t vid = Gfx::IsVulkan() ? tex->GetID() : 0;
+            if (vid) {
+                const Gfx::TextureDesc d = Gfx::DescribeTexture(vid);
+                const uint32_t levels = std::max(d.Levels, 1u);
+                for (uint32_t level = 0; level < levels; level++) {
+                    if (std::max(d.Width >> level, d.Height >> level) > 128 && level + 1 < levels) continue;
+                    int w = 0, h = 0;
+                    std::vector<float> px;
+                    if (!ReadLevelVk(vid, level, w, h, px)) break;
+                    Bake::Texture t;
+                    t.Width = w; t.Height = h;
+                    t.Texels.resize((size_t)w * h);
+                    for (size_t i = 0; i < t.Texels.size(); i++) {
+                        glm::vec3 c(px[i * 4], px[i * 4 + 1], px[i * 4 + 2]);
+                        if (tex->IsSRGB()) c = ToLinear(c);
+                        t.Texels[i] = glm::vec4(c, px[i * 4 + 3]);
+                    }
+                    index = (int)world.Textures.size();
+                    world.Textures.push_back(std::move(t));
+                    break;
+                }
+            }
+            else if (const uint32_t id = tex->GetID()) {
                 GLint levels = 0, fmt = 0;
                 glGetTextureParameteriv(id, GL_TEXTURE_IMMUTABLE_LEVELS, &levels);
                 glGetTextureLevelParameteriv(id, 0, GL_TEXTURE_INTERNAL_FORMAT, &fmt);
@@ -222,8 +271,24 @@ namespace Engine {
         if (env && env->IsReady() && env->EnvCube()) {
             const int level = 4;                                     // 512 >> 4 = 32 texels a face
             GLint size = 0;
-            glGetTextureLevelParameteriv(env->EnvCube(), level, GL_TEXTURE_WIDTH, &size);
-            if (size > 0 && size <= 64) {
+            if (Gfx::IsVulkan()) {
+                const Gfx::TextureDesc d = Gfx::DescribeTexture(env->EnvCube());
+                size = (GLint)std::max(1u, d.Width >> level);
+                std::vector<float> face((size_t)size * size * 4);
+                std::vector<float> faces;
+                bool ok = level < (int)d.Levels && size <= 64;
+                for (uint32_t f = 0; ok && f < 6; f++) {             // one face at a time, RGBA -> the tracer's RGB
+                    ok = Gfx::ReadTexture(env->EnvCube(), level, f, 0, 0, size, size, Gfx::Format::RGBA32F, face.data(), face.size() * sizeof(float));
+                    for (size_t i = 0; ok && i < (size_t)size * size; i++) faces.insert(faces.end(), { face[i * 4], face[i * 4 + 1], face[i * 4 + 2] });
+                }
+                if (ok) {
+                    world.SkyLight.Size = size;
+                    world.SkyLight.Faces = std::move(faces);
+                    world.SkyLight.Rotation = glm::radians(env->RotationDegrees);
+                }
+            }
+            else glGetTextureLevelParameteriv(env->EnvCube(), level, GL_TEXTURE_WIDTH, &size);
+            if (!Gfx::IsVulkan() && size > 0 && size <= 64) {
                 world.SkyLight.Size = size;
                 world.SkyLight.Faces.resize((size_t)size * size * 6 * 3);
                 glGetTextureImage(env->EnvCube(), level, GL_RGB, GL_FLOAT, (GLsizei)(world.SkyLight.Faces.size() * sizeof(float)), world.SkyLight.Faces.data());
