@@ -111,6 +111,10 @@ namespace Engine::Gfx {
     // A buffer the CPU reads without waiting: persistently mapped, the target of CopyBuffer. What a copy wrote is there
     // once the GPU has done it (read a few frames later; Vulkan: more than its 2 frames in flight). Not on the web (0).
     uint32_t CreateReadbackBuffer(size_t bytes);
+    // A region of a texture level into a buffer (a read-back buffer: read a few frames later, no wait), packed rows as
+    // `dataFormat` (the texture's own; GL: glGetTextureSubImage into a pixel-pack buffer). Not on the web
+    void CopyTextureToBuffer(uint32_t tex, uint32_t level, uint32_t x, uint32_t y, uint32_t w, uint32_t h, Format dataFormat,
+                             uint32_t buf, size_t offset);
     const void* MappedBuffer(uint32_t buf);                             // its contents (null: not a read-back buffer)
 
     // ---- vertex arrays ----

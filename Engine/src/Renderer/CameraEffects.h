@@ -1,5 +1,6 @@
 #pragma once
 #include "Scene/Scene.h"
+#include "RHI/Gfx.h"
 #include <glm/glm.hpp>
 #include <cstdint>
 #include <memory>
@@ -46,7 +47,7 @@ namespace Engine {
 
     private:
         struct Target { uint32_t Tex = 0, FBO = 0, W = 0, H = 0; };
-        void Ensure(Target& t, uint32_t w, uint32_t h, uint32_t format);
+        void Ensure(Target& t, uint32_t w, uint32_t h, Gfx::Format format);
         static void Free(Target& t);
         void Draw(const Target& t);
 

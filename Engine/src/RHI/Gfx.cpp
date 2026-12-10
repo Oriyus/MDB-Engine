@@ -257,6 +257,21 @@ namespace Engine::Gfx {
         MDB_VK(CopyBuffer(src, srcOffset, dst, dstOffset, bytes));
         if (bytes) glCopyNamedBufferSubData(src, dst, (GLintptr)srcOffset, (GLintptr)dstOffset, (GLsizeiptr)bytes);
     }
+    void CopyTextureToBuffer(uint32_t tex, uint32_t level, uint32_t x, uint32_t y, uint32_t w, uint32_t h, Format dataFormat,
+                             uint32_t buf, size_t offset) {
+        MDB_VK(CopyTextureToBuffer(tex, level, x, y, w, h, dataFormat, buf, offset));
+#ifndef __EMSCRIPTEN__
+        GLenum format = 0, type = 0;
+        GLData(dataFormat, format, type);
+        const size_t bytes = size_t(w) * h * BytesPerPixel(dataFormat);
+        glBindBuffer(GL_PIXEL_PACK_BUFFER, buf);
+        glGetTextureSubImage(tex, (GLint)level, (GLint)x, (GLint)y, 0, (GLsizei)w, (GLsizei)h, 1, format, type, (GLsizei)bytes,
+                             (void*)(intptr_t)offset);
+        glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+#else
+        (void)tex; (void)level; (void)x; (void)y; (void)w; (void)h; (void)dataFormat; (void)buf; (void)offset;
+#endif
+    }
     uint32_t CreateReadbackBuffer(size_t bytes) {
         MDB_VK(CreateReadbackBuffer(bytes));
 #ifdef __EMSCRIPTEN__

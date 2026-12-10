@@ -1030,7 +1030,7 @@ namespace Engine {
                                                 std::clamp(r.MaxRoughness, 0.05f, 1.0f), std::max(r.Thickness, 0.01f));
                 RenderStats::ScreenReflections = 1;
             }
-            if (taa) I.HDR->SetVelocityWrites(true);    // motion vectors from the opaque scene and the grass
+            if (writeVelocity) I.HDR->SetVelocityWrites(true);    // motion vectors from the opaque scene and the grass
             { PROFILE_SCOPE("Opaque pass"); scene.Render(view, lit, *I.Draws, shadows, env); }
             if (I.Occlusion && I.Draws->Cull.Section >= 0) {   // the other passes draw the whole list again
                 I.Occlusion->End(*I.Draws);
@@ -1044,7 +1044,7 @@ namespace Engine {
             I.Shadows.SSRColor = 0;
             { PROFILE_SCOPE("Foliage"); I.Foliage->Render(scene, view, I.Draws->AreaLights ? *I.FoliageArea : *I.FoliageShader, *I.Draws, shadows, env, !prepass); }
             I.Shadows.AOMap = 0;
-            if (taa) I.HDR->SetVelocityWrites(false);
+            if (writeVelocity) I.HDR->SetVelocityWrites(false);
             if (prepass) {
                 Gfx::SetDepthFunc(Gfx::Compare::Less);
                 Gfx::SetDepthWrite(true);
@@ -1142,6 +1142,29 @@ namespace Engine {
             uint32_t sceneColor = I.HDR->GetColorAttachment();
             if (taa) { PROFILE_SCOPE("TAA resolve"); sceneColor = I.ResolveTAA(view, curViewProj, I.OutW, I.OutH, 0.1f, ShowMotionVectors, jitterPx); }
             else if (scaled) { PROFILE_SCOPE("Upscale"); sceneColor = I.UpscaleSpatial(sceneColor, w, h, I.OutW, I.OutH); }
+            scene.CameraFxFocus = scene.CameraFx.FocusDistance;
+            if (camFx) {                              // depth of field, motion blur: on the resolved picture, before bloom
+                PROFILE_SCOPE("Camera effects");
+                CameraEffects::Frame f;
+                f.Color = sceneColor;
+                f.Depth = I.HDR->GetDepthAttachment();
+                f.Velocity = writeVelocity ? I.HDR->GetVelocityAttachment() : 0;
+                f.DepthScale = glm::vec2((float)w / (float)I.OutW, (float)h / (float)I.OutH);
+                f.Width = I.OutW;
+                f.Height = I.OutH;
+                f.InvViewProj = glm::inverse(view.GetViewProjection());
+                f.CurViewProj = curViewProj;
+                f.PrevViewProj = I.PrevViewProj;
+                f.Near = camera.GetNear();
+                f.Far = camera.GetFar();
+                f.Dt = std::max(scene.WindTime - scene.WindTimePrev, 0.0f);
+                Scene::CameraEffectSettings fx = scene.CameraFx;
+                if (ReduceMotion) fx.MotionBlur = false;     // accessibility
+                sceneColor = I.CamFx->Apply(fx, f);
+                scene.CameraFxFocus = I.CamFx->FocusNow();
+                if (I.CamFx->RanDepthOfField()) RenderStats::DepthOfField = 1;
+                if (I.CamFx->RanMotionBlur()) RenderStats::MotionBlur = 1;
+            }
             I.PrevViewProj = curViewProj;
             PostSettings post = Post;
             post.AOEnabled = false;                   // (in the lighting above)

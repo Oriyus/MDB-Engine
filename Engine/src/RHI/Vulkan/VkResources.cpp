@@ -520,6 +520,34 @@ namespace Engine::Gfx::Vk {
         }
     }
 
+    void CopyTextureToBuffer(uint32_t tex, uint32_t level, uint32_t x, uint32_t y, uint32_t w, uint32_t h, Format,
+                             uint32_t buf, size_t offset) {
+        auto& s = S();
+        Image* img = Get(s.Images, tex);
+        Buffer* b = Get(s.Buffers, buf);
+        if (!img || !b || !b->B || !w || !h || IsCompressed(img->D.Fmt)) return;
+        EndPass();
+        Barrier();
+        VkBufferImageCopy r{};
+        r.bufferOffset = offset;
+        r.imageSubresource = { img->Aspect & VK_IMAGE_ASPECT_DEPTH_BIT ? (VkImageAspectFlags)VK_IMAGE_ASPECT_DEPTH_BIT : img->Aspect, level, 0, 1 };
+        r.imageOffset = { (int32_t)x, (int32_t)y, 0 };
+        r.imageExtent = { w, h, 1 };
+        vkCmdCopyImageToBuffer(Cmd(), img->I, VK_IMAGE_LAYOUT_GENERAL, b->B, 1, &r);
+        s.NeedBarrier = true;
+        if (b->Mapped) {                   // made visible to the CPU (read once the frame's fence has passed)
+            VkMemoryBarrier2 mb{ VK_STRUCTURE_TYPE_MEMORY_BARRIER_2 };
+            mb.srcStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+            mb.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+            mb.dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT;
+            mb.dstAccessMask = VK_ACCESS_2_HOST_READ_BIT;
+            VkDependencyInfo di{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+            di.memoryBarrierCount = 1;
+            di.pMemoryBarriers = &mb;
+            vkCmdPipelineBarrier2(Cmd(), &di);
+        }
+    }
+
     size_t BufferSize(uint32_t buf) { Buffer* b = Get(S().Buffers, buf); return b ? b->Size : 0; }
 
     bool ReadBuffer(uint32_t buf, size_t offset, size_t bytes, void* out) {

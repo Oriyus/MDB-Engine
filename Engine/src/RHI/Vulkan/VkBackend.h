@@ -68,6 +68,8 @@ namespace Engine::Gfx::Vk {
     void SetLineWidth(float w);
     void BindTexture(uint32_t unit, uint32_t tex);
     void BindImage(uint32_t unit, uint32_t tex, uint32_t level, Format f);
+    void CopyTextureToBuffer(uint32_t tex, uint32_t level, uint32_t x, uint32_t y, uint32_t w, uint32_t h, Format dataFormat,
+                             uint32_t buf, size_t offset);
     void BindSampler(uint32_t unit, const SamplerDesc* s);
     void BindStorageBuffer(uint32_t binding, uint32_t buf, size_t offset, size_t bytes);
     void BindUniformBuffer(uint32_t binding, uint32_t buf, size_t offset, size_t bytes);
