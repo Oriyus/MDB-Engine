@@ -31,6 +31,9 @@ namespace Engine::Gfx::Vk {
     void BufferSubData(uint32_t buf, size_t offset, size_t bytes, const void* data);
     size_t BufferSize(uint32_t buf);
     bool ReadBuffer(uint32_t buf, size_t offset, size_t bytes, void* out);
+    void CopyBuffer(uint32_t src, size_t srcOffset, uint32_t dst, size_t dstOffset, size_t bytes);
+    uint32_t CreateReadbackBuffer(size_t bytes);
+    const void* MappedBuffer(uint32_t buf);
     uint32_t CreateVertexArray();
     void DeleteVertexArray(uint32_t vao);
     void VertexArrayBuffer(uint32_t vao, uint32_t binding, uint32_t buf, uint32_t stride, size_t offset);

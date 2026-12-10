@@ -474,6 +474,52 @@ namespace Engine::Gfx::Vk {
         FillBuffer(*b, offset, bytes, data);
     }
 
+    uint32_t CreateReadbackBuffer(size_t bytes) {
+        auto b = std::make_unique<Buffer>();
+        VkBufferCreateInfo bi{ VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
+        bi.size = std::max<size_t>(bytes, 16);
+        bi.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+        VmaAllocationCreateInfo ai{};
+        ai.usage = VMA_MEMORY_USAGE_AUTO;
+        ai.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
+        VmaAllocationInfo info{};
+        Check(vmaCreateBuffer(S().Alloc, &bi, &ai, &b->B, &b->A, &info), "read-back buffer");
+        b->Size = bytes;
+        b->Mapped = info.pMappedData;
+        std::memset(b->Mapped, 0, bytes);
+        return Add(S().Buffers, std::move(b));
+    }
+
+    const void* MappedBuffer(uint32_t buf) {
+        Buffer* b = Get(S().Buffers, buf);
+        if (!b || !b->Mapped) return nullptr;
+        vmaInvalidateAllocation(S().Alloc, b->A, 0, VK_WHOLE_SIZE);   // (a no-op on coherent memory)
+        return b->Mapped;
+    }
+
+    void CopyBuffer(uint32_t src, size_t srcOffset, uint32_t dst, size_t dstOffset, size_t bytes) {
+        auto& s = S();
+        Buffer* a = Get(s.Buffers, src);
+        Buffer* b = Get(s.Buffers, dst);
+        if (!a || !b || !a->B || !b->B || !bytes) return;
+        EndPass();
+        Barrier();
+        VkBufferCopy c{ srcOffset, dstOffset, bytes };
+        vkCmdCopyBuffer(Cmd(), a->B, b->B, 1, &c);
+        s.NeedBarrier = true;
+        if (b->Mapped) {                   // made visible to the CPU (read once the frame's fence has passed)
+            VkMemoryBarrier2 mb{ VK_STRUCTURE_TYPE_MEMORY_BARRIER_2 };
+            mb.srcStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+            mb.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+            mb.dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT;
+            mb.dstAccessMask = VK_ACCESS_2_HOST_READ_BIT;
+            VkDependencyInfo di{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+            di.memoryBarrierCount = 1;
+            di.pMemoryBarriers = &mb;
+            vkCmdPipelineBarrier2(Cmd(), &di);
+        }
+    }
+
     size_t BufferSize(uint32_t buf) { Buffer* b = Get(S().Buffers, buf); return b ? b->Size : 0; }
 
     bool ReadBuffer(uint32_t buf, size_t offset, size_t bytes, void* out) {

@@ -21,7 +21,9 @@ namespace Engine {
         if (!Profiler::Enabled() || !g_TimestampsWork) return;
         if (!m_Ready) {
             GLint bits = 0;
+#ifdef GL_QUERY_COUNTER_BITS
             glGetQueryiv(GL_TIMESTAMP, GL_QUERY_COUNTER_BITS, &bits);
+#endif
             if (bits == 0) {
                 g_TimestampsWork = false;
                 ENGINE_INFO("GPU timers: this driver has no timestamp queries (no GPU stage times)");

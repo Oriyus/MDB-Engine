@@ -118,7 +118,10 @@ namespace Engine::Gfx {
     static GLenum GLTarget(TextureType t) {
         switch (t) {
         case TextureType::Tex2DArray: return GL_TEXTURE_2D_ARRAY; case TextureType::Cube: return GL_TEXTURE_CUBE_MAP;
-        case TextureType::CubeArray: return GL_TEXTURE_CUBE_MAP_ARRAY; case TextureType::Tex3D: return GL_TEXTURE_3D;
+#ifdef GL_TEXTURE_CUBE_MAP_ARRAY
+        case TextureType::CubeArray: return GL_TEXTURE_CUBE_MAP_ARRAY;
+#endif
+        case TextureType::Tex3D: return GL_TEXTURE_3D;
         default: return GL_TEXTURE_2D;
         }
     }
@@ -171,7 +174,9 @@ namespace Engine::Gfx {
         }
         else glTextureParameteri(tex, GL_TEXTURE_COMPARE_MODE, GL_NONE);
         if (s.Anisotropy > 1.0f) glTextureParameterf(tex, 0x84FE /* GL_TEXTURE_MAX_ANISOTROPY */, s.Anisotropy);
+#ifndef __EMSCRIPTEN__                                 // (no LOD bias parameter in WebGL2)
         if (s.LodBias != 0.0f) glTextureParameterf(tex, GL_TEXTURE_LOD_BIAS, s.LodBias);
+#endif
         if (s.MinLod != -1000.0f) glTextureParameterf(tex, GL_TEXTURE_MIN_LOD, s.MinLod);
         if (s.MaxLod != 1000.0f) glTextureParameterf(tex, GL_TEXTURE_MAX_LOD, s.MaxLod);
     }
@@ -182,7 +187,9 @@ namespace Engine::Gfx {
         glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
         if (IsCompressed(dataFormat)) {
             if (d.Type == TextureType::Tex2D) glCompressedTextureSubImage2D(tex, (GLint)level, (GLint)x, (GLint)y, (GLsizei)w, (GLsizei)h, GLInternal(dataFormat), (GLsizei)bytes, data);
+#ifndef __EMSCRIPTEN__                             // (the web shim has 2D compressed uploads only)
             else glCompressedTextureSubImage3D(tex, (GLint)level, (GLint)x, (GLint)y, (GLint)layer, (GLsizei)w, (GLsizei)h, (GLsizei)layers, GLInternal(dataFormat), (GLsizei)bytes, data);
+#endif
         }
         else {
             GLenum format, type;
@@ -195,12 +202,17 @@ namespace Engine::Gfx {
     void GenerateMipmaps(uint32_t tex) { MDB_VK(GenerateMipmaps(tex)); glGenerateTextureMipmap(tex); }
     bool ReadTexture(uint32_t tex, uint32_t level, uint32_t layer, uint32_t x, uint32_t y, uint32_t w, uint32_t h, Format outFormat, void* out, size_t bytes) {
         MDB_VK(ReadTexture(tex, level, layer, x, y, w, h, outFormat, out, bytes));
+#ifdef __EMSCRIPTEN__                                  // (no texture read-back in WebGL2: callers read framebuffers there)
+        (void)tex; (void)level; (void)layer; (void)x; (void)y; (void)w; (void)h; (void)outFormat; (void)out; (void)bytes;
+        return false;
+#else
         GLenum format, type;
         GLData(outFormat, format, type);
         glPixelStorei(GL_PACK_ALIGNMENT, 1);
         glGetTextureSubImage(tex, (GLint)level, (GLint)x, (GLint)y, (GLint)layer, (GLsizei)w, (GLsizei)h, 1, format, type, (GLsizei)bytes, out);
         glPixelStorei(GL_PACK_ALIGNMENT, 4);
         return true;
+#endif
     }
     void CopyTexture(uint32_t src, uint32_t srcLevel, uint32_t srcLayer, uint32_t dst, uint32_t dstLevel, uint32_t dstLayer, uint32_t w, uint32_t h, uint32_t layers) {
         MDB_VK(CopyTexture(src, srcLevel, srcLayer, dst, dstLevel, dstLayer, w, h, layers));
@@ -225,11 +237,53 @@ namespace Engine::Gfx {
         g_GLBufferSize[id] = bytes;
         return id;
     }
-    void DeleteBuffer(uint32_t buf) { MDB_VK(DeleteBuffer(buf)); if (buf) { g_GLBufferSize.erase(buf); glDeleteBuffers(1, &buf); } }
+    static std::unordered_map<uint32_t, void*> g_GLMapped;   // read-back buffers' persistent mappings
+    void DeleteBuffer(uint32_t buf) {
+        MDB_VK(DeleteBuffer(buf));
+        if (!buf) return;
+        g_GLBufferSize.erase(buf);
+#ifndef __EMSCRIPTEN__
+        if (g_GLMapped.erase(buf)) glUnmapNamedBuffer(buf);
+#endif
+        glDeleteBuffers(1, &buf);
+    }
     void BufferData(uint32_t buf, size_t bytes, const void* data) { MDB_VK(BufferData(buf, bytes, data)); glNamedBufferData(buf, (GLsizeiptr)bytes, data, GL_DYNAMIC_DRAW); g_GLBufferSize[buf] = bytes; }
     void BufferSubData(uint32_t buf, size_t offset, size_t bytes, const void* data) { MDB_VK(BufferSubData(buf, offset, bytes, data)); if (bytes) glNamedBufferSubData(buf, (GLintptr)offset, (GLsizeiptr)bytes, data); }
+    void CopyBuffer(uint32_t src, size_t srcOffset, uint32_t dst, size_t dstOffset, size_t bytes) {
+        MDB_VK(CopyBuffer(src, srcOffset, dst, dstOffset, bytes));
+        if (bytes) glCopyNamedBufferSubData(src, dst, (GLintptr)srcOffset, (GLintptr)dstOffset, (GLsizeiptr)bytes);
+    }
+    uint32_t CreateReadbackBuffer(size_t bytes) {
+        MDB_VK(CreateReadbackBuffer(bytes));
+#ifdef __EMSCRIPTEN__
+        (void)bytes;
+        return 0;
+#else
+        GLuint id = 0;
+        glCreateBuffers(1, &id);
+        const GLbitfield f = GL_MAP_READ_BIT | GL_MAP_PERSISTENT_BIT | GL_MAP_COHERENT_BIT;
+        glNamedBufferStorage(id, (GLsizeiptr)bytes, nullptr, f | GL_CLIENT_STORAGE_BIT);
+        g_GLMapped[id] = glMapNamedBufferRange(id, 0, (GLsizeiptr)bytes, f);
+        g_GLBufferSize[id] = bytes;
+        return id;
+#endif
+    }
+    const void* MappedBuffer(uint32_t buf) {
+        MDB_VK(MappedBuffer(buf));
+        auto it = g_GLMapped.find(buf);
+        return it == g_GLMapped.end() ? nullptr : it->second;
+    }
     size_t BufferSize(uint32_t buf) { MDB_VK(BufferSize(buf)); auto it = g_GLBufferSize.find(buf); return it == g_GLBufferSize.end() ? 0 : it->second; }
-    bool ReadBuffer(uint32_t buf, size_t offset, size_t bytes, void* out) { MDB_VK(ReadBuffer(buf, offset, bytes, out)); glGetNamedBufferSubData(buf, (GLintptr)offset, (GLsizeiptr)bytes, out); return true; }
+    bool ReadBuffer(uint32_t buf, size_t offset, size_t bytes, void* out) {
+        MDB_VK(ReadBuffer(buf, offset, bytes, out));
+#ifdef __EMSCRIPTEN__
+        (void)buf; (void)offset; (void)bytes; (void)out;
+        return false;
+#else
+        glGetNamedBufferSubData(buf, (GLintptr)offset, (GLsizeiptr)bytes, out);
+        return true;
+#endif
+    }
 
     // ---- vertex arrays ----
     uint32_t CreateVertexArray() { MDB_VK(CreateVertexArray()); GLuint id = 0; glCreateVertexArrays(1, &id); return id; }
@@ -328,6 +382,16 @@ namespace Engine::Gfx {
     }
     void SetBlend(int i, const BlendState& b) {
         MDB_VK(SetBlend(i, b));
+#ifdef __EMSCRIPTEN__
+        // WebGL2 + OES_draw_buffers_indexed: blending is on or off for every attachment, and only the plain factors per
+        // attachment (the other attachments there are integer IDs or velocity, which the web never writes blended)
+        if (b.On) glEnable(GL_BLEND); else if (i <= 0) glDisable(GL_BLEND);
+        if (i <= 0) {
+            glBlendFuncSeparate(GLFactor(b.Src), GLFactor(b.Dst), GLFactor(b.SrcA), GLFactor(b.DstA));
+            glBlendEquationSeparate(GLOp(b.Op), GLOp(b.OpA));
+        }
+        else glBlendFunci((GLuint)i, GLFactor(b.Src), GLFactor(b.Dst));
+#else
         if (i < 0) {
             if (b.On) glEnable(GL_BLEND); else glDisable(GL_BLEND);
             glBlendFuncSeparate(GLFactor(b.Src), GLFactor(b.Dst), GLFactor(b.SrcA), GLFactor(b.DstA));
@@ -338,6 +402,7 @@ namespace Engine::Gfx {
             glBlendFuncSeparatei((GLuint)i, GLFactor(b.Src), GLFactor(b.Dst), GLFactor(b.SrcA), GLFactor(b.DstA));
             glBlendEquationSeparatei((GLuint)i, GLOp(b.Op), GLOp(b.OpA));
         }
+#endif
     }
     void SetColorMask(int i, bool r, bool g, bool b, bool a) {
         MDB_VK(SetColorMask(i, r, g, b, a));
@@ -417,22 +482,34 @@ namespace Engine::Gfx {
     }
     void DrawElementsIndirect(Primitive p, uint32_t buffer, size_t offset, uint32_t drawCount, uint32_t stride) {
         MDB_VK(DrawElementsIndirect(p, buffer, offset, drawCount, stride));
+#ifdef __EMSCRIPTEN__                                  // (WebGL2: no indirect draws or compute; callers check first)
+        (void)p; (void)buffer; (void)offset; (void)drawCount; (void)stride;
+#else
         glBindBuffer(GL_DRAW_INDIRECT_BUFFER, buffer);
-#ifndef __EMSCRIPTEN__
         if (drawCount > 1) { glMultiDrawElementsIndirect(GLPrim(p), GL_UNSIGNED_INT, (const void*)(uintptr_t)offset, (GLsizei)drawCount, (GLsizei)stride); return; }
-#endif
         glDrawElementsIndirect(GLPrim(p), GL_UNSIGNED_INT, (const void*)(uintptr_t)offset);
+#endif
     }
     void DrawArraysIndirect(Primitive p, uint32_t buffer, size_t offset) {
         MDB_VK(DrawArraysIndirect(p, buffer, offset));
+#ifdef __EMSCRIPTEN__
+        (void)p; (void)buffer; (void)offset;
+#else
         glBindBuffer(GL_DRAW_INDIRECT_BUFFER, buffer);
         glDrawArraysIndirect(GLPrim(p), (const void*)(uintptr_t)offset);
+#endif
     }
+#ifdef __EMSCRIPTEN__
+    void Dispatch(uint32_t, uint32_t, uint32_t) {}
+    void ComputeBarrier() {}
+#else
     void Dispatch(uint32_t x, uint32_t y, uint32_t z) { MDB_VK(Dispatch(x, y, z)); glDispatchCompute(x, y, z); }
     void ComputeBarrier() { MDB_VK(ComputeBarrier()); glMemoryBarrier(GL_ALL_BARRIER_BITS); }
+#endif
 
     Stats LastFrameStats() { MDB_VK(LastFrameStats()); return {}; }
 
+#ifndef __EMSCRIPTEN__
     // ---- GL stubs for the Vulkan backend ----
     // glad calls through function pointers; on Vulkan there is no GL context, so every pointer gets a stand-in. The
     // engine's unported GL calls then do nothing (each returns 0; on x64 the caller cleans up its own arguments, so one
@@ -457,11 +534,10 @@ namespace Engine::Gfx {
         if (!std::strncmp(name, "glGen", 5) && std::strncmp(name, "glGenerate", 10)) return (void*)&StubGen;   // (not glGenerateMipmap)
         return (void*)&StubZero;
     }
-    void InstallGLStubs() {
-#ifndef __EMSCRIPTEN__
-        gladLoadGLLoader((GLADloadproc)&StubLoader);
+    void InstallGLStubs() { gladLoadGLLoader((GLADloadproc)&StubLoader); }
+#else
+    void InstallGLStubs() {}
 #endif
-    }
 
 } // namespace Engine::Gfx
 

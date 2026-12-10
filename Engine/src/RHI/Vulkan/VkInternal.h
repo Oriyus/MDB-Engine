@@ -33,6 +33,7 @@ namespace Engine::Gfx::Vk {
         size_t Size = 0;
         uint32_t Uses = 0;
         uint32_t Generation = 0;     // changes when BufferData remakes it (descriptor sets cached on the old one)
+        void* Mapped = nullptr;      // a read-back buffer (host memory, mapped for its life)
     };
 
     struct Image {

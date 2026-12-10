@@ -302,7 +302,7 @@ namespace Engine {
             Scene::SetLightingSamplerUnits(*ParticleShadow);
             const glm::vec3 center = camera.Position;
             scene.SunShadowExtra = [this, dir, center](int, const glm::mat4& vp) {
-                glDepthMask(GL_TRUE);
+                Gfx::SetDepthWrite(true);
                 RenderStats::ParticleShadows += Particles->RenderShadows(ParticleDraws, vp, dir, center, *ParticleShadow, Shadows.Frame);
             };
         }
@@ -919,7 +919,7 @@ namespace Engine {
             I.Shadows.HiddenLights.clear();
             { PROFILE_SCOPE("Build draw list"); scene.BuildDrawList(*I.Draws, view, shadows); }
             I.Draws->Probes.clear(); I.Draws->ProbeTexture = 0; I.Draws->Volumes.clear(); I.Draws->VolumeTexture = 0;
-            if (shadows) { PROFILE_SCOPE("Shadow passes"); scene.RenderShadows(I.Shadows, *I.Draws); }
+            if (shadows) { PROFILE_SCOPE("Shadow passes"); I.ArmParticleShadows(scene, camera); scene.RenderShadows(I.Shadows, *I.Draws); scene.SunShadowExtra = nullptr; }
             I.HDR->Bind();
             I.HDR->Clear(0.005f, 0.005f, 0.01f, 1.0f);
             I.Shadows.ContactDepth = 0; I.Shadows.AOMap = 0; I.Shadows.SSRColor = 0;
@@ -968,11 +968,42 @@ namespace Engine {
                 RenderStats::Clouds = 1;
             }
             { PROFILE_SCOPE("See-through pass"); scene.Render(view, lit, *I.Draws, shadows, env, Scene::RenderPass::Transparent); }
+            uint32_t opaqueDepth = 0;                                // the scene's depth, copied once for fog and particles
+            auto depthCopy = [&]() { if (!opaqueDepth) opaqueDepth = I.CopyDepth(I.HDR->GetWidth(), I.HDR->GetHeight()); return opaqueDepth; };
             if (VolFog.Enabled && rendered) {                        // fog over the scene and the sky (glass as what is behind it)
                 PROFILE_SCOPE("Volumetric fog");
-                const uint32_t fogDepth = I.CopyDepth(I.HDR->GetWidth(), I.HDR->GetHeight());
-                I.FogPass->Render(scene, view, *I.VolFogMarch, *I.VolFogComposite, *I.Draws, &I.Shadows, I.Env.get(), fogDepth,
+                I.FogPass->Render(scene, view, *I.VolFogMarch, *I.VolFogComposite, *I.Draws, &I.Shadows, I.Env.get(), depthCopy(),
                                   I.HDR->GetWidth(), I.HDR->GetHeight(), VolFog);
+            }
+            {   // particles last: over glass, sky and fog
+                PROFILE_SCOPE("Particles");
+                scene.GatherParticles(view, I.ParticleDraws);
+                auto lighting = [&](Shader& s) {
+                    s.QuietMissing = true;
+                    scene.SetLightingUniforms(view, s, *I.Draws, &I.Shadows, I.Env.get());
+                };
+                // GPU emitters: simulated here (collisions read this frame's depth), drawn with the rest
+                I.GpuSim->Update(scene, view, GpuParticles::WantsDepth(scene) ? depthCopy() : 0, I.HDR->GetWidth(), I.HDR->GetHeight(),
+                                 I.ParticleDraws, lighting);
+                bool lit = false, pixel = false, soft = false;
+                for (const ParticleDraw& d : I.ParticleDraws) {
+                    if (d.Empty()) continue;
+                    lit = lit || (d.Lit > 0.0f && !d.GpuIndirect);
+                    pixel = pixel || d.PerPixel;
+                    soft = soft || d.Softness > 0.0f;
+                }
+                if (lit) lighting(*I.ParticleShader);
+                else Scene::SetLightingSamplerUnits(*I.ParticleShader);
+                if (I.ParticlePixel) {
+                    if (pixel) lighting(*I.ParticlePixel);
+                    else Scene::SetLightingSamplerUnits(*I.ParticlePixel);
+                }
+                const uint32_t softDepth = soft && rendered ? depthCopy() : 0;
+                I.HDR->Bind();
+                if (taa) I.HDR->SetVelocityWrites(true);             // fast sparks follow their own motion in TAA
+                I.Particles->Render(I.ParticleDraws, view, *I.ParticleShader, *I.RibbonShader, softDepth, taa, I.PrevViewProj,
+                                    I.ParticlePixel.get());
+                if (taa) I.HDR->SetVelocityWrites(false);
             }
             Framebuffer::Unbind();
             // the temporal resolve (at the output size: it upscales too), else a spatial upscale of a scaled frame
@@ -1280,7 +1311,7 @@ namespace Engine {
             if (writeVelocity) I.HDR->SetVelocityWrites(false);
             if (prepass) {
                 glDepthFunc(GL_LESS);
-                glDepthMask(GL_TRUE);
+                Gfx::SetDepthWrite(true);
             }
             // Ambient occlusion, on the opaque scene only: computed from its depth and multiplied into the HDR colour
             // now, before the sky, glass, volumetric fog and particles (which it must not darken: fog in front of a
@@ -1317,7 +1348,7 @@ namespace Engine {
                     glBindVertexArray(0);
                     glColorMaski(1, GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
                     glDisable(GL_BLEND);
-                    glDepthMask(GL_TRUE);
+                    Gfx::SetDepthWrite(true);
                     glEnable(GL_DEPTH_TEST);
                 }
                 I.Gpu.Mark("SSAO");
@@ -1429,7 +1460,7 @@ namespace Engine {
                     glBindVertexArray(0);
                     glColorMaski(1, GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
                     glDisable(GL_BLEND);
-                    glDepthMask(GL_TRUE);
+                    Gfx::SetDepthWrite(true);
                     glEnable(GL_DEPTH_TEST);
                 }
                 else scene.Render(view, I.Draws->AreaLights ? *I.LitArea : *I.Lit, *I.Draws, shadows, env, Scene::RenderPass::Transparent);
@@ -1457,7 +1488,7 @@ namespace Engine {
                 glBindFramebuffer(GL_FRAMEBUFFER, I.GlassFB);
                 glEnable(GL_DEPTH_TEST);
                 glDepthFunc(GL_LESS);
-                glDepthMask(GL_TRUE);
+                Gfx::SetDepthWrite(true);
                 glDisable(GL_BLEND);
                 scene.Render(view, *I.Prepass, *I.Draws, nullptr, nullptr, Scene::RenderPass::TransparentDepth);
                 I.HDR->Bind();

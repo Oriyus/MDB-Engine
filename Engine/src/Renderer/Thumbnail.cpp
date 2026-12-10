@@ -1,4 +1,5 @@
 #include "Renderer/Thumbnail.h"
+#include "RHI/Gfx.h"
 #include <glad/glad.h>
 #include <algorithm>
 #include <cmath>
@@ -13,16 +14,21 @@ namespace Engine {
                            std::vector<uint8_t>& rgba, int& outWidth, int& outHeight) {
         if (!texture || width == 0 || height == 0 || maxWidth <= 0) return false;
         std::vector<uint8_t> full(size_t(width) * height * 4);
-        GLint before = 0;
-        glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &before);
-        GLuint fb = 0;
-        glCreateFramebuffers(1, &fb);
-        glNamedFramebufferTexture(fb, GL_COLOR_ATTACHMENT0, texture, 0);
-        glBindFramebuffer(GL_READ_FRAMEBUFFER, fb);
-        glPixelStorei(GL_PACK_ALIGNMENT, 4);
-        glReadPixels(0, 0, (GLsizei)width, (GLsizei)height, GL_RGBA, GL_UNSIGNED_BYTE, full.data());
-        glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)before);
-        glDeleteFramebuffers(1, &fb);
+        if (Gfx::IsVulkan()) {   // (an HDR picture comes back clamped to 0..1, as glReadPixels gives it)
+            if (!Gfx::ReadTexture(texture, 0, 0, 0, 0, width, height, Gfx::Format::RGBA8, full.data(), full.size())) return false;
+        }
+        else {
+            GLint before = 0;
+            glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &before);
+            GLuint fb = 0;
+            glCreateFramebuffers(1, &fb);
+            glNamedFramebufferTexture(fb, GL_COLOR_ATTACHMENT0, texture, 0);
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, fb);
+            glPixelStorei(GL_PACK_ALIGNMENT, 4);
+            glReadPixels(0, 0, (GLsizei)width, (GLsizei)height, GL_RGBA, GL_UNSIGNED_BYTE, full.data());
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)before);
+            glDeleteFramebuffers(1, &fb);
+        }
 
         // box filter: each output pixel averages the source pixels it covers
         const int ow = std::min<int>(maxWidth, (int)width);

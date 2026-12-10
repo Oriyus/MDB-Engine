@@ -84,7 +84,9 @@ function on_update(self, dt)
     elseif phase == 7 and frame == WAIT then
         seen.cpu = centre()
         check("the lit cloud is seen", seen.cpu and seen.cpu.x > 0.05, f3(seen.cpu))
-        check("lit particles are counted", scene.render_stats().lit_particles > 100, scene.render_stats().lit_particles)
+        -- every particle of the cloud (how many there are depends on the frame rate: the Game runs faster than the editor)
+        local n = cloud.particles.count
+        check("lit particles are counted", n > 20 and scene.render_stats().lit_particles >= n * 0.9, scene.render_stats().lit_particles .. " of " .. n)
         lamp = scene.spawn("Red lamp", BLOB + vec3(1.2, 0, 1.0))
         lamp:add_light({ color = vec3(1, 0, 0), intensity = 6 })
         lamp.light.range = 5

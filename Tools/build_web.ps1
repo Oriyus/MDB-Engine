@@ -49,7 +49,7 @@ if (-not (Test-Path $cache)) {
 $cmake = "cmake"
 $line = Select-String -Path $cache -Pattern '^CMAKE_COMMAND:INTERNAL=(.+)$' | Select-Object -First 1
 if ($line -and (Test-Path $line.Matches[0].Groups[1].Value)) { $cmake = $line.Matches[0].Groups[1].Value }
-& $cmake --build $BuildDir --target Game
+& $cmake --build $BuildDir --target Game -- -k 0   # (every error at once, not the first)
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 if ($Out) {

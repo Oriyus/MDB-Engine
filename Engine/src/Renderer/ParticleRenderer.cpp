@@ -3,20 +3,65 @@
 #include "Renderer/Shader.h"
 #include "Renderer/Texture.h"
 #include "Renderer/RenderStats.h"
-#include <glad/glad.h>
+#include "RHI/Gfx.h"
 #include <glm/gtc/matrix_access.hpp>
 #include <algorithm>
+#include <cstring>
 
 namespace Engine {
 
+    // Every CPU-side draw's instances (or ribbon vertices) go into one buffer before drawing, each part at an aligned
+    // offset bound as a storage range: one upload a pass (on Vulkan an upload ends the render pass, so one per draw
+    // split the particle pass into as many passes)
+    static constexpr size_t kAlign = 256;
+    static size_t AlignUp(size_t n) { return (n + kAlign - 1) / kAlign * kAlign; }
+#ifdef __EMSCRIPTEN__
+    static constexpr bool kPacked = false;   // the web's storage buffers are textures bound whole: one upload a draw
+#else
+    static constexpr bool kPacked = true;
+#endif
+
     ParticleRenderer::ParticleRenderer() {
-        glCreateBuffers(1, &m_Buffer);
-        glCreateVertexArrays(1, &m_VAO);       // the quad corners come from gl_VertexID: no attributes
+        m_Buffer = Gfx::CreateBuffer(kAlign, nullptr, Gfx::BufferStorage);
+        m_Capacity = kAlign;
+        m_VAO = Gfx::CreateVertexArray();      // the quad corners come from gl_VertexID: no attributes
     }
 
     ParticleRenderer::~ParticleRenderer() {
-        glDeleteBuffers(1, &m_Buffer);
-        glDeleteVertexArrays(1, &m_VAO);
+        Gfx::DeleteBuffer(m_Buffer);
+        Gfx::DeleteVertexArray(m_VAO);
+    }
+
+    size_t ParticleRenderer::Pack(const std::vector<ParticleDraw>& draws, const std::vector<char>* include, bool shadows, std::vector<size_t>& offsets) {
+        offsets.assign(draws.size(), 0);
+        size_t total = 0;
+        auto bytesOf = [&](const ParticleDraw& d) -> size_t {
+            if (include && !(*include)[&d - draws.data()]) return 0;
+            if (!d.Ribbon.empty()) return shadows ? 0 : d.Ribbon.size() * sizeof(RibbonVertex);
+            if (d.GpuIndirect) return 0;
+            return d.Instances.size() * sizeof(ParticleInstance);
+        };
+        for (size_t i = 0; i < draws.size(); i++) { offsets[i] = total; total += AlignUp(bytesOf(draws[i])); }
+        if (total == 0 || !kPacked) return total;
+        m_Staging.resize(total);
+        for (size_t i = 0; i < draws.size(); i++) {
+            const ParticleDraw& d = draws[i];
+            const size_t n = bytesOf(d);
+            if (!n) continue;
+            std::memcpy(m_Staging.data() + offsets[i], !d.Ribbon.empty() ? (const void*)d.Ribbon.data() : (const void*)d.Instances.data(), n);
+        }
+        if (total > m_Capacity) m_Capacity = std::max(total, m_Capacity * 2);
+        Gfx::BufferData(m_Buffer, m_Capacity, nullptr);   // orphan, then fill
+        Gfx::BufferSubData(m_Buffer, 0, total, m_Staging.data());
+        return total;
+    }
+
+    void ParticleRenderer::BindData(size_t offset, const void* data, size_t bytes) {
+        if (kPacked) { Gfx::BindStorageBuffer(2, m_Buffer, offset, bytes); return; }
+        if (bytes > m_Capacity) m_Capacity = std::max(bytes, m_Capacity * 2);
+        Gfx::BufferData(m_Buffer, m_Capacity, nullptr);   // orphan, then fill
+        Gfx::BufferSubData(m_Buffer, 0, bytes, data);
+        Gfx::BindStorageBuffer(2, m_Buffer);
     }
 
     void ParticleRenderer::Render(std::vector<ParticleDraw>& draws, const Camera& camera, Shader& shader, Shader& ribbonShader,
@@ -24,6 +69,8 @@ namespace Engine {
         draws.erase(std::remove_if(draws.begin(), draws.end(), [](const ParticleDraw& d) { return d.Empty(); }), draws.end());
         if (draws.empty()) return;
         std::stable_sort(draws.begin(), draws.end(), [](const ParticleDraw& a, const ParticleDraw& b) { return a.Distance > b.Distance; });
+        std::vector<size_t> offsets;
+        Pack(draws, nullptr, false, offsets);                       // before any state: an upload may end a pass
 
         // The camera's right and up in world space: the rows of the view matrix
         const glm::mat4& view = camera.GetView();
@@ -44,26 +91,28 @@ namespace Engine {
             s->SetMat4("u_PrevViewProjection", prevViewProj);
 #endif
         }
-        if (depthTex) glBindTextureUnit(1, depthTex);
-        if (motion) glBlendFunci(2, GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);   // weight 0 or 1: keeps what was there, or replaces it
+        if (depthTex) Gfx::BindTexture(1, depthTex);
+        Gfx::BlendState over;
+        over.On = true;
+        if (motion) {                                  // weight 0 or 1: keeps what was there, or replaces it
+            Gfx::BlendState v = over;
+            v.Src = v.SrcA = Gfx::BlendFactor::SrcAlpha;
+            v.Dst = v.DstA = Gfx::BlendFactor::OneMinusSrcAlpha;
+            Gfx::SetBlend(2, v);
+        }
+        Gfx::SetDepthWrite(false);
+        Gfx::SetCull(Gfx::Cull::None);
+        Gfx::SetColorMask(1, false, false, false, false);   // leave the entity-ID target alone (not clickable)
+        Gfx::BindVertexArray(m_VAO);
 
-        glEnable(GL_BLEND);
-        glDepthMask(GL_FALSE);
-        glDisable(GL_CULL_FACE);
-        glColorMaski(1, GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);   // leave the entity-ID target alone (not clickable)
-        glBindVertexArray(m_VAO);
-
-        auto upload = [&](const void* data, size_t bytes) {
-            if (bytes > m_Capacity) m_Capacity = std::max(bytes, m_Capacity * 2);
-            glNamedBufferData(m_Buffer, (GLsizeiptr)m_Capacity, nullptr, GL_STREAM_DRAW);   // orphan, then fill
-            glNamedBufferSubData(m_Buffer, 0, (GLsizeiptr)bytes, data);
-            glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, m_Buffer);
-        };
-        for (const ParticleDraw& d : draws) {
+        for (size_t i = 0; i < draws.size(); i++) {
+            const ParticleDraw& d = draws[i];
             Shader& s = !d.Ribbon.empty() ? ribbonShader : (d.PerPixel && pixelShader ? *pixelShader : shader);
             s.Bind();
-            if (d.Additive) glBlendFunci(0, GL_ONE, GL_ONE);
-            else glBlendFunci(0, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);   // premultiplied "over"
+            Gfx::BlendState b = over;
+            b.Src = b.SrcA = Gfx::BlendFactor::One;
+            b.Dst = b.DstA = d.Additive ? Gfx::BlendFactor::One : Gfx::BlendFactor::OneMinusSrcAlpha;   // premultiplied "over"
+            Gfx::SetBlend(0, b);
             s.SetInt("u_UseTexture", d.Texture ? 1 : 0);
             s.SetFloat("u_Softness", depthTex ? d.Softness : 0.0f);
             s.SetVec2("u_Sheet", d.Texture ? glm::vec2(d.Sheet) : glm::vec2(1.0f));
@@ -74,25 +123,23 @@ namespace Engine {
             }
             if (d.Texture) d.Texture->Bind(0);
             if (!d.Ribbon.empty()) {                         // a trail: two vertices a point, 6 a segment
-                upload(d.Ribbon.data(), d.Ribbon.size() * sizeof(RibbonVertex));
-                glDrawArrays(GL_TRIANGLES, 0, (GLsizei)((d.Ribbon.size() / 2 - 1) * 6));
+                BindData(offsets[i], d.Ribbon.data(), d.Ribbon.size() * sizeof(RibbonVertex));
+                Gfx::DrawArrays(Gfx::Primitive::Triangles, 0, (uint32_t)((d.Ribbon.size() / 2 - 1) * 6));
                 RenderStats::DrawCalls++;
                 RenderStats::Trails++;
             }
 #ifndef __EMSCRIPTEN__
             else if (d.GpuIndirect) {                        // a GPU emitter: its own buffers, its count on the GPU
-                glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, d.GpuInstances);
-                glBindBuffer(GL_DRAW_INDIRECT_BUFFER, d.GpuIndirect);
-                glDrawArraysIndirect(GL_TRIANGLES, nullptr);
-                glBindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
+                Gfx::BindStorageBuffer(2, d.GpuInstances);
+                Gfx::DrawArraysIndirect(Gfx::Primitive::Triangles, d.GpuIndirect, 0);
                 RenderStats::DrawCalls++;
                 RenderStats::Particles += d.GpuCount;
                 RenderStats::GpuParticles += d.GpuCount;
             }
 #endif
             else {
-                upload(d.Instances.data(), d.Instances.size() * sizeof(ParticleInstance));
-                glDrawArraysInstanced(GL_TRIANGLES, 0, 6, (GLsizei)d.Instances.size());
+                BindData(offsets[i], d.Instances.data(), d.Instances.size() * sizeof(ParticleInstance));
+                Gfx::DrawArrays(Gfx::Primitive::Triangles, 0, 6, (uint32_t)d.Instances.size());
                 RenderStats::DrawCalls++;
                 RenderStats::Particles += (uint32_t)d.Instances.size();
                 if (motion)
@@ -101,16 +148,26 @@ namespace Engine {
             }
         }
 
-        glBindVertexArray(0);
-        glColorMaski(1, GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-        glEnable(GL_CULL_FACE);
-        glDepthMask(GL_TRUE);
-        glDisable(GL_BLEND);
+        Gfx::BindVertexArray(0);
+        Gfx::SetColorMask(1, true, true, true, true);
+        Gfx::SetCull(Gfx::Cull::Back);
+        Gfx::SetDepthWrite(true);
+        Gfx::SetBlend(-1, Gfx::BlendState{});
     }
 
     uint32_t ParticleRenderer::RenderShadows(const std::vector<ParticleDraw>& draws, const glm::mat4& viewProj, const glm::vec3& lightDir,
                                              const glm::vec3& center, Shader& shader, uint32_t frame) {
         uint32_t drawn = 0;
+        std::vector<size_t> offsets;
+        std::vector<char> casting(draws.size(), 0);
+        bool any = false;
+        for (size_t i = 0; i < draws.size(); i++) {
+            const ParticleDraw& d = draws[i];
+            casting[i] = d.CastShadows && d.Ribbon.empty() && !d.Empty() && d.ShadowDensity > 0.0f;
+            any = any || casting[i];
+        }
+        if (!any) return 0;
+        Pack(draws, &casting, true, offsets);
         // the quads' axes: across the light (like a camera looking along it)
         const glm::vec3 fwd = glm::normalize(lightDir);
         const glm::vec3 up0 = std::abs(fwd.y) > 0.99f ? glm::vec3(0, 0, 1) : glm::vec3(0, 1, 0);
@@ -123,37 +180,32 @@ namespace Engine {
         shader.SetFloat("u_Lit", 0.0f);
         shader.SetInt("u_Texture", 0);
         shader.SetFloat("u_ShadowFrame", (float)(frame % 64u));
-        glDisable(GL_CULL_FACE);
-        glBindVertexArray(m_VAO);
-        for (const ParticleDraw& d : draws) {
-            if (!d.CastShadows || !d.Ribbon.empty() || d.Empty() || d.ShadowDensity <= 0.0f) continue;
+        Gfx::SetCull(Gfx::Cull::None);
+        Gfx::BindVertexArray(m_VAO);
+        for (size_t i = 0; i < draws.size(); i++) {
+            if (!casting[i]) continue;
+            const ParticleDraw& d = draws[i];
             shader.SetInt("u_UseTexture", d.Texture ? 1 : 0);
             shader.SetVec2("u_Sheet", d.Texture ? glm::vec2(d.Sheet) : glm::vec2(1.0f));
             shader.SetFloat("u_Density", d.ShadowDensity);
             if (d.Texture) d.Texture->Bind(0);
 #ifndef __EMSCRIPTEN__
             if (d.GpuIndirect) {
-                glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, d.GpuInstances);
-                glBindBuffer(GL_DRAW_INDIRECT_BUFFER, d.GpuIndirect);
-                glDrawArraysIndirect(GL_TRIANGLES, nullptr);
-                glBindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
+                Gfx::BindStorageBuffer(2, d.GpuInstances);
+                Gfx::DrawArraysIndirect(Gfx::Primitive::Triangles, d.GpuIndirect, 0);
                 RenderStats::DrawCalls++;
                 drawn++;
                 continue;
             }
 #endif
             if (d.Instances.empty()) continue;
-            const size_t bytes = d.Instances.size() * sizeof(ParticleInstance);
-            if (bytes > m_Capacity) m_Capacity = std::max(bytes, m_Capacity * 2);
-            glNamedBufferData(m_Buffer, (GLsizeiptr)m_Capacity, nullptr, GL_STREAM_DRAW);
-            glNamedBufferSubData(m_Buffer, 0, (GLsizeiptr)bytes, d.Instances.data());
-            glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, m_Buffer);
-            glDrawArraysInstanced(GL_TRIANGLES, 0, 6, (GLsizei)d.Instances.size());
+            BindData(offsets[i], d.Instances.data(), d.Instances.size() * sizeof(ParticleInstance));
+            Gfx::DrawArrays(Gfx::Primitive::Triangles, 0, 6, (uint32_t)d.Instances.size());
             RenderStats::DrawCalls++;
             drawn++;
         }
-        glBindVertexArray(0);
-        glEnable(GL_CULL_FACE);
+        Gfx::BindVertexArray(0);
+        Gfx::SetCull(Gfx::Cull::Back);
         return drawn;
     }
 

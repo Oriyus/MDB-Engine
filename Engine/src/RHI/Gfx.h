@@ -107,6 +107,11 @@ namespace Engine::Gfx {
     void BufferSubData(uint32_t buf, size_t offset, size_t bytes, const void* data);
     size_t BufferSize(uint32_t buf);
     bool ReadBuffer(uint32_t buf, size_t offset, size_t bytes, void* out);   // waits for the GPU
+    void CopyBuffer(uint32_t src, size_t srcOffset, uint32_t dst, size_t dstOffset, size_t bytes);
+    // A buffer the CPU reads without waiting: persistently mapped, the target of CopyBuffer. What a copy wrote is there
+    // once the GPU has done it (read a few frames later; Vulkan: more than its 2 frames in flight). Not on the web (0).
+    uint32_t CreateReadbackBuffer(size_t bytes);
+    const void* MappedBuffer(uint32_t buf);                             // its contents (null: not a read-back buffer)
 
     // ---- vertex arrays ----
     enum class AttribType : uint8_t { Float, Float2, Float3, Float4, Int4, UByte4Norm };

@@ -72,8 +72,14 @@ namespace Engine {
                                const glm::vec3& center, Shader& shader, uint32_t frame);
 
     private:
+        // every CPU-side draw's data packed into m_Buffer (or only those include marks), each at an aligned offset; bytes used
+        size_t Pack(const std::vector<ParticleDraw>& draws, const std::vector<char>* include, bool shadows, std::vector<size_t>& offsets);
+        // a draw's data at binding 2: its packed range (desktop), or uploaded on its own (web)
+        void BindData(size_t offset, const void* data, size_t bytes);
+
         uint32_t m_Buffer = 0, m_VAO = 0;
         size_t m_Capacity = 0;
+        std::vector<uint8_t> m_Staging;
     };
 
 } // namespace Engine

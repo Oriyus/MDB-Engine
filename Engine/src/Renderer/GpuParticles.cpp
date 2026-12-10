@@ -6,6 +6,7 @@
 #include "Scene/Scene.h"
 #include "Scene/Components.h"
 #include "Renderer/RenderStats.h"
+#include "RHI/Gfx.h"
 #include "Core/Log.h"
 
 #include <glad/glad.h>
@@ -34,12 +35,11 @@ namespace Engine {
     bool ReadGpuParticleOrder(const ParticleEmitterComponent& pe, GpuParticleOrder& out) {
         out = GpuParticleOrder{};
         if (!pe.GpuSortedBuffer || !pe.GpuCountersBuffer) return false;
-        glFinish();
-        int count = 0;
-        glGetNamedBufferSubData(pe.GpuCountersBuffer, 4, 4, &count);
+        int count = 0;                                    // (both reads wait for the GPU)
+        Gfx::ReadBuffer(pe.GpuCountersBuffer, 4, 4, &count);
         count = std::clamp(count, 0, std::max(pe.MaxParticles, 0));
         std::vector<ParticleInstance> inst((size_t)count);
-        if (count) glGetNamedBufferSubData(pe.GpuSortedBuffer, 0, (GLsizeiptr)count * (GLsizeiptr)sizeof(ParticleInstance), inst.data());
+        if (count) Gfx::ReadBuffer(pe.GpuSortedBuffer, 0, (size_t)count * sizeof(ParticleInstance), inst.data());
         out.Count = count;
         out.BackToFront = true;
         float prev = 3.0e38f;
@@ -77,9 +77,8 @@ namespace Engine {
         uint32_t Seed = 0x9e3779b9u;
         // read-back ring: per frame, (live count, lowest height) of up to kRingEmitters emitters
         uint32_t Ring[kRing] = {};
-        const int* Mapped[kRing] = {};
         std::vector<uint32_t> RingKeys[kRing];
-        GLsync RingFence[kRing] = {};   // the copies into a slot are done (a driver may run more than 4 frames behind:
+        void* RingFence[kRing] = {};    // (GL only: Vulkan never runs more than 2 frames behind)   // the copies into a slot are done (a driver may run more than 4 frames behind:
                                         // WSL's D3D12 layer, llvmpipe; read before then, a slot held older frames' numbers)
 
         Shader* Get() {
@@ -105,27 +104,24 @@ namespace Engine {
                 int n = 1024;
                 while (n < em.Max) n <<= 1;
                 em.SortN = n;
-                uint32_t b[3];
-                glCreateBuffers(3, b);
-                em.Keys = b[0]; em.Index = b[1]; em.Sorted = b[2];
-                glNamedBufferData(em.Keys, (GLsizeiptr)n * 4, nullptr, GL_DYNAMIC_DRAW);
-                glNamedBufferData(em.Index, (GLsizeiptr)n * 4, nullptr, GL_DYNAMIC_DRAW);
-                glNamedBufferData(em.Sorted, (GLsizeiptr)em.Max * (GLsizeiptr)sizeof(ParticleInstance), nullptr, GL_DYNAMIC_DRAW);
+                em.Keys = Gfx::CreateBuffer((size_t)n * 4, nullptr, Gfx::BufferStorage);
+                em.Index = Gfx::CreateBuffer((size_t)n * 4, nullptr, Gfx::BufferStorage);
+                em.Sorted = Gfx::CreateBuffer((size_t)em.Max * sizeof(ParticleInstance), nullptr, Gfx::BufferStorage);
             }
             const uint32_t n = (uint32_t)em.SortN;
             s->Bind();
             s->SetVec3("u_CamPos", view.Position);
             s->SetVec3("u_CamFwd", -glm::vec3(glm::row(view.GetView(), 2)));
             s->SetInt("u_N_", (int)n);
-            glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 13, em.Counters);
-            glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 14, em.Out);
-            glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 15, em.Keys);
-            glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 16, em.Index);
-            glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 17, em.Sorted);
+            Gfx::BindStorageBuffer(13, em.Counters);
+            Gfx::BindStorageBuffer(14, em.Out);
+            Gfx::BindStorageBuffer(15, em.Keys);
+            Gfx::BindStorageBuffer(16, em.Index);
+            Gfx::BindStorageBuffer(17, em.Sorted);
             auto run = [&](int p, uint32_t groups) {
                 s->SetInt("u_Pass", p);
-                glDispatchCompute(groups, 1, 1);
-                glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
+                Gfx::Dispatch(groups, 1, 1);
+                Gfx::ComputeBarrier();
             };
             run(0, n / 512);
             run(3, n / 1024);                                    // stages 2 .. 1024 in shared memory
@@ -140,48 +136,48 @@ namespace Engine {
         }
 
         void Free(Emitter& em) {
-            const uint32_t b[7] = { em.Particles, em.Dead, em.Counters, em.Out, em.Keys, em.Index, em.Sorted };
-            glDeleteBuffers(7, b);
+            for (uint32_t b : { em.Particles, em.Dead, em.Counters, em.Out, em.Keys, em.Index, em.Sorted })
+                if (b) Gfx::DeleteBuffer(b);
             em = Emitter{};
         }
 
         void Reset(Emitter& em) {
             std::vector<uint32_t> dead((size_t)em.Max);
             std::iota(dead.begin(), dead.end(), 0u);
-            glNamedBufferSubData(em.Dead, 0, (GLsizeiptr)(dead.size() * 4), dead.data());
-            const uint32_t zero = 0;
-            glClearNamedBufferData(em.Particles, GL_R32UI, GL_RED_INTEGER, GL_UNSIGNED_INT, &zero);
+            Gfx::BufferSubData(em.Dead, 0, dead.size() * 4, dead.data());
+            if (Gfx::IsGL()) {
+                const uint32_t zero = 0;
+                glClearNamedBufferData(em.Particles, GL_R32UI, GL_RED_INTEGER, GL_UNSIGNED_INT, &zero);
+            }
+            else {
+                const std::vector<uint8_t> zeros((size_t)em.Max * sizeof(SimParticle), 0);
+                Gfx::BufferSubData(em.Particles, 0, zeros.size(), zeros.data());
+            }
             const int c[6] = { 6, 0, 0, 0, em.Max, INT_MAX };
-            glNamedBufferSubData(em.Counters, 0, sizeof(c), c);
+            Gfx::BufferSubData(em.Counters, 0, sizeof(c), c);
         }
 
         void Make(Emitter& em, int max) {
             em.Max = max;
-            uint32_t b[4];
-            glCreateBuffers(4, b);
-            em.Particles = b[0]; em.Dead = b[1]; em.Counters = b[2]; em.Out = b[3];
-            glNamedBufferData(em.Particles, (GLsizeiptr)max * (GLsizeiptr)sizeof(SimParticle), nullptr, GL_DYNAMIC_DRAW);
-            glNamedBufferData(em.Dead, (GLsizeiptr)max * 4, nullptr, GL_DYNAMIC_DRAW);
-            glNamedBufferData(em.Counters, 6 * 4, nullptr, GL_DYNAMIC_DRAW);
-            glNamedBufferData(em.Out, (GLsizeiptr)max * (GLsizeiptr)sizeof(ParticleInstance), nullptr, GL_DYNAMIC_DRAW);
+            em.Particles = Gfx::CreateBuffer((size_t)max * sizeof(SimParticle), nullptr, Gfx::BufferStorage);
+            em.Dead = Gfx::CreateBuffer((size_t)max * 4, nullptr, Gfx::BufferStorage);
+            em.Counters = Gfx::CreateBuffer(6 * 4, nullptr, Gfx::BufferStorage | Gfx::BufferIndirect);
+            em.Out = Gfx::CreateBuffer((size_t)max * sizeof(ParticleInstance), nullptr, Gfx::BufferStorage);
             Reset(em);
         }
 
         void EnsureRing() {
             if (Ring[0]) return;
-            glCreateBuffers(kRing, Ring);
-            const GLbitfield f = GL_MAP_READ_BIT | GL_MAP_PERSISTENT_BIT | GL_MAP_COHERENT_BIT;
-            for (int i = 0; i < kRing; i++) {
-                glNamedBufferStorage(Ring[i], kRingEmitters * 8, nullptr, f);
-                Mapped[i] = (const int*)glMapNamedBufferRange(Ring[i], 0, kRingEmitters * 8, f);
-            }
+            for (uint32_t& r : Ring) r = Gfx::CreateReadbackBuffer(kRingEmitters * 8);
         }
 
         ~Impl() {
             for (auto& [k, em] : Emitters) Free(em);
             if (Ring[0]) {
-                for (int i = 0; i < kRing; i++) { glUnmapNamedBuffer(Ring[i]); if (RingFence[i]) glDeleteSync(RingFence[i]); }
-                glDeleteBuffers(kRing, Ring);
+                for (int i = 0; i < kRing; i++) {
+                    if (RingFence[i] && Gfx::IsGL()) glDeleteSync((GLsync)RingFence[i]);
+                    Gfx::DeleteBuffer(Ring[i]);
+                }
             }
         }
     };
@@ -214,21 +210,23 @@ namespace Engine {
         // the GPU hasn't reached yet is skipped, the values stay as they were)
         const int slot = (int)(m->Frame % kRing);
         bool landed = false;
-        if (GLsync& fence = m->RingFence[slot]) {
-            const GLenum s = glClientWaitSync(fence, 0, 0);
+        if (Gfx::IsVulkan()) landed = !m->RingKeys[slot].empty();   // 4 frames ago: past the 2 in flight
+        else if (void*& fence = m->RingFence[slot]) {
+            const GLenum s = glClientWaitSync((GLsync)fence, 0, 0);
             landed = s == GL_ALREADY_SIGNALED || s == GL_CONDITION_SATISFIED;
-            glDeleteSync(fence);
+            glDeleteSync((GLsync)fence);
             fence = nullptr;
         }
-        if (landed) {
+        const int* mapped = landed ? (const int*)Gfx::MappedBuffer(m->Ring[slot]) : nullptr;
+        if (mapped) {
             const auto& keys = m->RingKeys[slot];
             for (size_t i = 0; i < keys.size(); i++) {
                 const entt::entity e = (entt::entity)keys[i];
                 if (!reg.valid(e)) continue;
                 auto* pe = reg.try_get<ParticleEmitterComponent>(e);
                 if (!pe || !pe->Gpu) continue;
-                pe->GpuAlive = (uint32_t)std::max(0, m->Mapped[slot][i * 2]);
-                pe->GpuLowest = pe->GpuAlive ? FromOrdered(m->Mapped[slot][i * 2 + 1]) : 0.0f;
+                pe->GpuAlive = (uint32_t)std::max(0, mapped[i * 2]);
+                pe->GpuLowest = pe->GpuAlive ? FromOrdered(mapped[i * 2 + 1]) : 0.0f;
             }
         }
         m->RingKeys[slot].clear();                       // (landed or not: the slot is filled again below)
@@ -246,7 +244,7 @@ namespace Engine {
             sh->SetVec2("u_DepthTexel", glm::vec2(1.0f / std::max(width, 1), 1.0f / std::max(height, 1)));
             sh->SetFloat("u_Time", scene.WindTime);
             sh->SetInt("u_Depth", 0);
-            if (depthTex) glBindTextureUnit(0, depthTex);
+            if (depthTex) Gfx::BindTexture(0, depthTex);
         }
         for (auto [e, pe] : emitters.each()) {
             if (!pe.Gpu || !sh) continue;
@@ -262,12 +260,12 @@ namespace Engine {
             pe.GpuDt = 0.0f;
             pe.GpuSpawn = 0;
             const int reset[2] = { 0, INT_MAX };
-            glNamedBufferSubData(em.Counters, 4, 4, &reset[0]);        // live count
-            glNamedBufferSubData(em.Counters, 20, 4, &reset[1]);       // lowest height
-            glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 11, em.Particles);
-            glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 12, em.Dead);
-            glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 13, em.Counters);
-            glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 14, em.Out);
+            Gfx::BufferSubData(em.Counters, 4, 4, &reset[0]);          // live count
+            Gfx::BufferSubData(em.Counters, 20, 4, &reset[1]);         // lowest height
+            Gfx::BindStorageBuffer(11, em.Particles);
+            Gfx::BindStorageBuffer(12, em.Dead);
+            Gfx::BindStorageBuffer(13, em.Counters);
+            Gfx::BindStorageBuffer(14, em.Out);
 
             const glm::mat4 world = scene.GetWorldMatrix(e);
             glm::vec3 gravity(0.0f, -9.81f * pe.GravityScale, 0.0f);
@@ -310,17 +308,17 @@ namespace Engine {
             if (spawn > 0) {
                 sh->SetInt("u_Pass", 0);
                 sh->SetInt("u_Count", spawn);
-                glDispatchCompute((GLuint)((spawn + 255) / 256), 1, 1);
-                glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
+                Gfx::Dispatch((uint32_t)((spawn + 255) / 256), 1, 1);
+                Gfx::ComputeBarrier();
             }
             sh->SetInt("u_Pass", 1);
-            glDispatchCompute((GLuint)((max + 255) / 256), 1, 1);
+            Gfx::Dispatch((uint32_t)((max + 255) / 256), 1, 1);
 
             pe.GpuSortedBuffer = 0;
             ParticleDraw d;
             d.GpuInstances = em.Out;
             if (pe.GpuSort && !pe.Additive) {                       // back to front: "over" blending shows the order
-                glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
+                Gfx::ComputeBarrier();
                 m->Sort(em, view);
                 d.GpuInstances = em.Sorted;
                 pe.GpuSortedBuffer = em.Sorted;
@@ -328,7 +326,7 @@ namespace Engine {
                 pe.GpuSortPos = view.Position;
                 pe.GpuSortFwd = -glm::vec3(glm::row(view.GetView(), 2));
                 sh->Bind();                                          // (Sort used its own program)
-                glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 13, em.Counters);
+                Gfx::BindStorageBuffer(13, em.Counters);
             }
             d.GpuIndirect = em.Counters;
             d.GpuCount = pe.GpuAlive;
@@ -343,21 +341,22 @@ namespace Engine {
             d.Distance = glm::length(glm::vec3(world[3]) - view.Position);
             draws.push_back(std::move(d));
         }
-        glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_COMMAND_BARRIER_BIT | GL_BUFFER_UPDATE_BARRIER_BIT);
+        Gfx::ComputeBarrier();
+        if (Gfx::IsGL()) glMemoryBarrier(GL_COMMAND_BARRIER_BIT | GL_BUFFER_UPDATE_BARRIER_BIT);   // (indirect reads, copies)
 
         // copy this frame's counts into the ring (read 4 frames from now); drop emitters gone for two frames
         auto& keys = m->RingKeys[slot];
         for (auto it = m->Emitters.begin(); it != m->Emitters.end();) {
             if (it->second.Seen + 2 < m->Frame) { m->Free(it->second); it = m->Emitters.erase(it); continue; }
             if (it->second.Seen == m->Frame && keys.size() < (size_t)kRingEmitters) {
-                const GLintptr at = (GLintptr)keys.size() * 8;
-                glCopyNamedBufferSubData(it->second.Counters, m->Ring[slot], 4, at, 4);
-                glCopyNamedBufferSubData(it->second.Counters, m->Ring[slot], 20, at + 4, 4);
+                const size_t at = keys.size() * 8;
+                Gfx::CopyBuffer(it->second.Counters, 4, m->Ring[slot], at, 4);
+                Gfx::CopyBuffer(it->second.Counters, 20, m->Ring[slot], at + 4, 4);
                 keys.push_back(it->first);
             }
             ++it;
         }
-        if (!keys.empty()) m->RingFence[slot] = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+        if (!keys.empty() && Gfx::IsGL()) m->RingFence[slot] = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
     }
 #endif
 
