@@ -818,7 +818,7 @@ public:
                 if (m_PlayState != PlayState::Edit) m_ReloadScripts = true;   // applied next frame
             }
             if (knSpawn) SpawnCube();
-            if (f && !ImGui::GetIO().KeyAlt) FrameSelected();
+            if (f && !ImGui::GetIO().KeyAlt && !m_Preview.PictureHovered()) FrameSelected();   // over the preview: its own F
             if (kdel) DeleteSelected();
             if (g && !ctrl) DeleteLastSpawned();
             if (f1) m_ShowUI = !m_ShowUI;
@@ -1033,7 +1033,7 @@ public:
             m_Renderer->Secondary = drawGame;
             if (drawScene) { PROFILE_SCOPE("Scene view"); m_Renderer->Render(m_Scene, view, vw, vh); }
         }
-        { PROFILE_SCOPE("Asset preview"); m_Preview.Render(dt, *m_Resources); }
+        { PROFILE_SCOPE("Asset preview"); m_Preview.OrbitSensitivity = m_Camera->OrbitSensitivity; m_Preview.Render(dt, *m_Resources); }
         if (m_PlayState == PlayState::Edit) { PROFILE_SCOPE("Asset thumbnails"); m_Thumbs.Update(*m_Resources, m_Session->Prefabs()); }
         { PROFILE_SCOPE("Material preview"); m_MaterialEditor.Render(dt); }
         { PROFILE_SCOPE("Shader graph preview"); m_ShaderGraph.Render(dt); }
@@ -5251,6 +5251,7 @@ private:
                 row("Alt + Middle drag", "Pan");
                 row("Alt + Right drag / wheel", "Zoom");
                 row("F", "Frame the selection");
+                row("Model preview", "The same (Alt optional); F frames the model or fitted bone");
                 row("1 / 2 / 3 / 4", "Wireframe / Solid / Textured / Rendered");
                 ImGui::SeparatorText("Tools");
                 row("Q / W / E / R", "Select / Move / Rotate / Scale");

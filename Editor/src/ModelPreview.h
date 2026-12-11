@@ -37,6 +37,9 @@ public:
     void ReloadShaders();
     // In its own window (the editor draws it there, any size, instead of in the Inspector); the header's button flips it
     bool PoppedOut = false;
+    // The mouse was over the picture last frame (its keys, like F, are its own then)
+    bool PictureHovered() const { return m_HoverFrame >= ImGui::GetFrameCount() - 1; }
+    float OrbitSensitivity = 0.3f;            // degrees per pixel: the editor gives it the Scene view's
     bool Closable = true;                   // the header's x button (the Material Editor's preview has none)
     std::string Title;                        // shown instead of the file name, when set
 
@@ -44,6 +47,7 @@ private:
     void Build(Engine::ResourceLibrary& resources);
     void ResetView();
     void UpdateCamera();
+    void FrameView();                         // F: the fitted bone (when fitting) or the model
 
     std::string m_EngineDir, m_AssetDir;
     std::string m_Path;                       // the asset shown
@@ -56,10 +60,9 @@ private:
     std::shared_ptr<Engine::Model> m_Model;
     entt::entity m_ModelEntity = entt::null, m_Ground = entt::null;
 
-    // Framing: the model's centre and radius after it is scaled to 2 m; the orbit around them
-    glm::vec3 m_Center{ 0.0f, 1.0f, 0.0f };
+    // Framing: the model's radius after it is scaled to 2 m (its centre: m_ModelCenter); the camera navigates as the
+    // Scene view's does (Camera::Orbit / Pan / Dolly about a pivot FocusDistance in front)
     float m_Radius = 1.0f;
-    float m_Yaw = 35.0f, m_Pitch = 18.0f, m_Distance = 4.0f;   // degrees, metres
     glm::vec3 m_FileSize{ 0.0f };             // bounds in file units
 
     uint32_t m_Width = 0, m_Height = 0;       // the picture's size last frame (pixels)
@@ -77,6 +80,7 @@ private:
     void DrawBoneFit();
     void DrawBoneMarker(const ImVec2& p0, const ImVec2& size);   // the fitted bone's head and axes on the picture
     bool BoneWorld(glm::mat4& out);           // the fitted bone in the preview scene (false: not posed)
+    int m_HoverFrame = -10;
     bool m_Follow = false;                    // Focus: the camera's centre stays on the fitted bone (until a pan or reset)
     glm::vec3 m_ModelCenter{ 0.0f, 1.0f, 0.0f };   // the centre the view resets to
     std::string FitFile() const;

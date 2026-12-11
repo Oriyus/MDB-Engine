@@ -97,7 +97,7 @@ void ModelPreview::Build(ResourceLibrary& resources) {
         mr.Materials.push_back(slot);
         m_ModelEntity = e.GetHandle();
         m_FileSize = glm::vec3(0.0f);
-        m_Center = m_ModelCenter = glm::vec3(0.0f, height * 0.5f, 0.0f);
+        m_ModelCenter = glm::vec3(0.0f, height * 0.5f, 0.0f);
         m_Radius = 0.5f * glm::length(glm::vec3(size, height, size)) * (m_Shape == 1 ? 1.0f : 0.85f);
         ResetView();
         if (m_Renderer) m_Renderer->ResetTemporalHistory();
@@ -129,7 +129,7 @@ void ModelPreview::Build(ResourceLibrary& resources) {
         wmn = glm::min(wmn, w);
         wmx = glm::max(wmx, w);
     }
-    m_Center = m_ModelCenter = (wmn + wmx) * 0.5f;
+    m_ModelCenter = (wmn + wmx) * 0.5f;
     m_Radius = std::max(0.5f * glm::length(wmx - wmn), 0.05f);
     ResetView();
 
@@ -137,23 +137,26 @@ void ModelPreview::Build(ResourceLibrary& resources) {
 }
 
 void ModelPreview::ResetView() {
-    m_Yaw = 35.0f;
-    m_Pitch = 18.0f;
-    m_Center = m_ModelCenter;
+    // from the front right, a little above, the whole model in view (Camera::Focus keeps the orientation)
     m_Follow = false;
-    // far enough for the bounding sphere to fit the vertical field of view, with a margin
-    m_Distance = m_Radius / std::sin(glm::radians(m_Camera.GetFov() * 0.5f)) * 1.05f;
+    m_Camera.SetAspect(m_Height ? (float)m_Width / (float)m_Height : 1.0f);
+    m_Camera.SetOrientation(-125.0f, -18.0f);
+    m_Camera.Focus(m_ModelCenter, m_Radius);
+}
+
+void ModelPreview::FrameView() {
+    // F, as in the Scene view: the fitted bone when fitting (a hand's breadth round it), else the whole model
+    glm::mat4 bone;
+    m_Camera.SetAspect(m_Height ? (float)m_Width / (float)m_Height : 1.0f);
+    if (m_FitOpen && BoneWorld(bone)) m_Camera.Focus(glm::vec3(bone[3]), m_Radius * 0.12f);
+    else { m_Follow = false; m_Camera.Focus(m_ModelCenter, m_Radius); }
 }
 
 void ModelPreview::UpdateCamera() {
-    m_Pitch = std::clamp(m_Pitch, -85.0f, 85.0f);
-    m_Distance = std::clamp(m_Distance, m_Radius * 0.02f, m_Radius * 30.0f);   // close enough for a finger
-    const float yaw = glm::radians(m_Yaw), pitch = glm::radians(m_Pitch);
-    const glm::vec3 dir(std::cos(pitch) * std::sin(yaw), std::sin(pitch), std::cos(pitch) * std::cos(yaw));
-    const glm::vec3 pos = m_Center + dir * m_Distance;
-    m_Camera.SetLens(m_Camera.GetFov(), std::max(0.01f, m_Distance * 0.02f), m_Distance + m_Radius * 40.0f);
     m_Camera.SetAspect(m_Height ? (float)m_Width / (float)m_Height : 1.0f);
-    m_Camera.SetPose(pos, glm::quatLookAt(glm::normalize(m_Center - pos), glm::vec3(0.0f, 1.0f, 0.0f)));
+    const float d = m_Camera.FocusDistance;
+    m_Camera.SetLens(m_Camera.GetFov(), std::max(0.005f, d * 0.02f), d + m_Radius * 40.0f);
+    m_Camera.Refresh();
 }
 
 // ---------------------------------------------------------------- frame
@@ -177,7 +180,8 @@ void ModelPreview::Render(float dt, ResourceLibrary& resources) {
         auto& mr = m_Scene.Registry().get<MeshRendererComponent>(m_Ground);
         mr.Hidden = !m_ShowGround;
     }
-    if (m_Spin) m_Yaw += dt * 20.0f;
+    m_Camera.OrbitSensitivity = OrbitSensitivity;
+    if (m_Spin) m_Camera.Orbit(dt * 20.0f / std::max(OrbitSensitivity, 0.01f), 0.0f);   // 20 degrees a second
     if (m_ModelEntity != entt::null && m_Scene.Registry().all_of<AnimatorComponent>(m_ModelEntity)) {
         auto& an = m_Scene.Registry().get<AnimatorComponent>(m_ModelEntity);
         const auto& clips = m_Model->AnimationNames();
@@ -190,7 +194,8 @@ void ModelPreview::Render(float dt, ResourceLibrary& resources) {
     if (m_Playing && m_ModelEntity != entt::null && m_Scene.Registry().all_of<AnimatorComponent>(m_ModelEntity))
         m_Time = m_Scene.Registry().get<AnimatorComponent>(m_ModelEntity).Time;
     glm::mat4 bone;
-    if (m_Follow && m_FitOpen && BoneWorld(bone)) m_Center = glm::vec3(bone[3]);   // Focus: the camera keeps to the bone
+    if (m_Follow && m_FitOpen && BoneWorld(bone))            // Focus: the pivot stays on the bone
+        m_Camera.Position = glm::vec3(bone[3]) - m_Camera.GetFront() * m_Camera.FocusDistance;
     UpdateCamera();
     m_Renderer->Render(m_Scene, m_Camera, m_Width, m_Height);
 }
@@ -229,7 +234,7 @@ void ModelPreview::Draw(float height) {
         return;
     }
 
-    // The picture, and the mouse on it: drag orbits, middle or Shift drag pans, right drag zooms, wheel zooms, double-click resets
+    // The picture, and the mouse on it: the Scene view's navigation, F frames, double-click resets
     m_Width = (uint32_t)size.x;
     m_Height = (uint32_t)size.y;
     m_Drawn = true;
@@ -249,29 +254,25 @@ void ModelPreview::Draw(float height) {
     if (ready && m_FitOpen && Animated()) DrawBoneMarker(p0, size);
 
     const ImGuiIO& io = ImGui::GetIO();
-    if (ImGui::IsItemActive()) {
-        if (ImGui::IsMouseDown(ImGuiMouseButton_Middle) || (ImGui::IsMouseDown(ImGuiMouseButton_Left) && io.KeyShift)) {
-            // pan: the centre moves in the picture's plane, as far as the mouse at that distance
-            const float yaw = glm::radians(m_Yaw), pitch = glm::radians(m_Pitch);
-            const glm::vec3 dir(std::cos(pitch) * std::sin(yaw), std::sin(pitch), std::cos(pitch) * std::cos(yaw));
-            const glm::vec3 right = glm::normalize(glm::cross(glm::vec3(0.0f, 1.0f, 0.0f), dir));
-            const glm::vec3 up = glm::cross(dir, right);
-            const float perPixel = 2.0f * m_Distance * std::tan(glm::radians(m_Camera.GetFov() * 0.5f)) / std::max(1.0f, size.y);
-            m_Center += (-right * io.MouseDelta.x + up * io.MouseDelta.y) * perPixel;
-            m_Follow = false;
+    m_Camera.OrbitSensitivity = OrbitSensitivity;
+    if (ImGui::IsItemActive()) {                               // as in the Scene view (Camera::Orbit / Pan / Dolly)
+        if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) m_Camera.Orbit(io.MouseDelta.x, io.MouseDelta.y);
+        else if (ImGui::IsMouseDown(ImGuiMouseButton_Middle)) {
+            m_Camera.Pan(io.MouseDelta.x, io.MouseDelta.y, size.y);
+            if (io.MouseDelta.x != 0.0f || io.MouseDelta.y != 0.0f) m_Follow = false;
         }
-        else if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
-            m_Yaw -= io.MouseDelta.x * 0.4f;
-            m_Pitch += io.MouseDelta.y * 0.4f;
-        }
-        else if (ImGui::IsMouseDown(ImGuiMouseButton_Right))
-            m_Distance *= std::exp(io.MouseDelta.y * 0.006f);
+        else if (ImGui::IsMouseDown(ImGuiMouseButton_Right)) m_Camera.Dolly((io.MouseDelta.x - io.MouseDelta.y) * 0.01f);
     }
     if (ImGui::IsItemHovered()) {
+        m_HoverFrame = ImGui::GetFrameCount();
         ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelY);       // the wheel zooms instead of scrolling the panel
-        if (io.MouseWheel != 0.0f) m_Distance *= std::pow(0.88f, io.MouseWheel);
+        if (io.MouseWheel != 0.0f) m_Camera.Dolly(io.MouseWheel * 0.15f);
         if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) ResetView();
-        if (!ImGui::IsItemActive()) ImGui::SetTooltip("Drag to orbit, middle-drag or Shift+drag to pan, wheel or right-drag to zoom, double-click to reset");
+        if (ImGui::IsKeyPressed(ImGuiKey_F, false) && !io.KeyCtrl) FrameView();
+        if (!ImGui::IsItemActive())
+            ImGui::SetTooltip("As in the Scene view (Alt optional): left drag orbits, middle drag pans,\n"
+                              "right drag or wheel zooms, F frames %s; double-click resets",
+                              m_FitOpen ? "the bone" : "the model");
     }
 
     // Options
@@ -366,7 +367,7 @@ void ModelPreview::DrawBoneFit() {
     if (following) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
     if (ImGui::Button("Focus")) {
         m_Follow = !m_Follow;
-        if (m_Follow) m_Distance = m_Radius * 0.35f;          // close: about a hand across the picture
+        if (m_Follow) m_Camera.FocusDistance = m_Radius * 0.35f;   // close: about a hand across the picture
     }
     if (following) ImGui::PopStyleColor();
     ImGui::SetItemTooltip(following ? "Following the bone: click (or pan, or double-click the picture) to stop"
