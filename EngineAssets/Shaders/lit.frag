@@ -505,26 +505,31 @@ vec4 ScreenReflection(vec3 P, vec3 Ng, vec3 R, vec3 V, float rough) {
     const int STEPS = 16;
     float jitter = ShadowNoise();
     float thickness = u_SSRParams.w;
-    float fPrev = 0.0, fHit = -1.0, prevDepth = c0.w;
+    // March until the ray goes behind what is seen, then find where it crossed (bisection between the last sample in
+    // front and this one) and only there ask whether it is a hit (within the thickness) or the ray passing behind
+    // something thin. Testing the thickness at the coarse samples themselves made rays that crossed a surface between two
+    // far-apart samples miss it, and which ones did changed with the camera's jitter every frame: flicker.
+    float fPrev = 0.0, hi = -1.0;
+    bool behind = false;
     for (int i = 1; i <= STEPS; i++) {
         float t = (float(i) - 1.0 + jitter) / float(STEPS);
         float f = fEnd * t * t * 0.5 + fEnd * t * 0.5;                 // denser near the start (where hits matter most)
-        vec2 s = mix(s0, s1, f);
         float rayDepth = 1.0 / mix(k0, k1, f);
-        float diff = rayDepth - SSRViewDepth(s);
-        // a hit: behind the depth seen, by less than the thickness plus how far this step went in depth (no gaps)
-        if (diff > 0.0 && diff < thickness + 0.01 * rayDepth + abs(rayDepth - prevDepth)) { fHit = f; break; }
+        bool now = rayDepth - SSRViewDepth(mix(s0, s1, f)) > 0.0;
+        if (now && !behind) {
+            float lo = fPrev, h = f;
+            for (int k = 0; k < 5; k++) {
+                float m = 0.5 * (lo + h);
+                if (1.0 / mix(k0, k1, m) - SSRViewDepth(mix(s0, s1, m)) > 0.0) h = m; else lo = m;
+            }
+            float rd = 1.0 / mix(k0, k1, h);
+            float step = abs(rd - 1.0 / mix(k0, k1, lo));
+            if (rd - SSRViewDepth(mix(s0, s1, h)) < thickness + 0.01 * rd + step) { hi = h; break; }
+        }
+        behind = now;
         fPrev = f;
-        prevDepth = rayDepth;
     }
-    if (fHit < 0.0) return vec4(0.0);
-    // refine between the last sample in front and the hit
-    float lo = fPrev, hi = fHit;
-    for (int i = 0; i < 4; i++) {
-        float m = 0.5 * (lo + hi);
-        float rayDepth = 1.0 / mix(k0, k1, m);
-        if (rayDepth - SSRViewDepth(mix(s0, s1, m)) > 0.0) hi = m; else lo = m;
-    }
+    if (hi < 0.0) return vec4(0.0);
     float w = 1.0 / mix(k0, k1, hi);
     float tWorld = abs(c1.w - c0.w) > 1e-4 * c0.w ? clamp((w - c0.w) / (c1.w - c0.w), 0.0, 1.0) : hi;   // clip space is linear along the ray
     vec3 hitPos = mix(start, end, tWorld);
