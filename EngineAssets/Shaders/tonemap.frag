@@ -97,9 +97,15 @@ void main() {
 
     if (u_Gamma == 1) mapped = pow(max(mapped, vec3(0.0)), vec3(1.0 / 2.2));
 
-    // Film grain: fine noise, new every frame, strongest in the mid tones
+    // Film grain: fine noise, new every frame, strongest in the mid tones. An integer hash (PCG3D, Jarzynski & Olano
+    // 2020) of the pixel and the frame: the old fract(sin(dot(...)) * 43758.5) ran out of float precision at
+    // screen-sized arguments and drew faint diagonal lines, most visible on light surfaces.
     if (u_Grain > 0.0) {
-        float n = fract(sin(dot(gl_FragCoord.xy + u_GrainSeed * 17.0, vec2(12.9898, 78.233))) * 43758.5453) - 0.5;
+        uvec3 h = uvec3(uvec2(gl_FragCoord.xy), uint(u_GrainSeed)) * 1664525u + 1013904223u;
+        h.x += h.y * h.z; h.y += h.z * h.x; h.z += h.x * h.y;
+        h ^= h >> 16u;
+        h.x += h.y * h.z; h.y += h.z * h.x; h.z += h.x * h.y;
+        float n = float(h.x) * (1.0 / 4294967296.0) - 0.5;
         mapped += n * u_Grain * (1.0 - abs(luma * 2.0 - 1.0) * 0.6);
     }
 
