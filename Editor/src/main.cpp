@@ -9368,6 +9368,55 @@ private:
             ImGui::PopID();
         }
 
+        if (e.Has<MotionMatchingComponent>() && ImGui::CollapsingHeader("Motion Matching", ImGuiTreeNodeFlags_DefaultOpen)) {
+            auto& m = e.Get<MotionMatchingComponent>();
+            ImGui::PushID("motionmatching");
+            ImGui::Checkbox("On", &m.Enabled);
+            auto listField = [](const char* label, std::vector<std::string>& list, const char* tip) {
+                std::string text;
+                for (const auto& s : list) text += (text.empty() ? "" : ", ") + s;
+                char buf[1024];
+                std::snprintf(buf, sizeof(buf), "%s", text.c_str());
+                if (ImGui::InputText(label, buf, sizeof(buf), ImGuiInputTextFlags_EnterReturnsTrue)) {
+                    list.clear();
+                    std::string cur;
+                    for (const char* p = buf;; p++) {
+                        if (*p == ',' || *p == 0) {
+                            while (!cur.empty() && cur.back() == ' ') cur.pop_back();
+                            size_t a = cur.find_first_not_of(' ');
+                            if (a != std::string::npos) list.push_back(cur.substr(a));
+                            cur.clear();
+                            if (*p == 0) break;
+                        }
+                        else cur += *p;
+                    }
+                }
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tip);
+            };
+            listField("Clips", m.Clips, "Clip names, separated by commas (Enter applies); empty = every clip of the model");
+            listField("Bones", m.Bones, "Bones compared, separated by commas; empty = feet / paws / hands and hips, found by name");
+            ImGui::Checkbox("Follow the character controller", &m.FollowCharacter);
+            ImGui::Checkbox("Turn to face where it goes", &m.Turn);
+            if (m.Turn) ImGui::DragFloat("Turn speed", &m.TurnSpeed, 5.0f, 0.0f, 2000.0f, "%.0f deg/s");
+            ImGui::DragFloat("Search every", &m.SearchInterval, 0.01f, 0.0f, 2.0f, "%.2f s");
+            ImGui::DragFloat("Blend time", &m.BlendTime, 0.01f, 0.0f, 2.0f, "%.2f s");
+            ImGui::DragFloat("Response time", &m.ResponseTime, 0.01f, 0.01f, 5.0f, "%.2f s");
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("How quickly the wanted path bends to a new velocity (half way in this time)");
+            ImGui::DragFloat("Pose weight", &m.PoseWeight, 0.05f, 0.0f, 10.0f);
+            ImGui::DragFloat("Velocity weight", &m.VelocityWeight, 0.05f, 0.0f, 10.0f);
+            ImGui::DragFloat("Trajectory weight", &m.TrajectoryWeight, 0.05f, 0.0f, 10.0f);
+            ImGui::DragFloat("Facing weight", &m.FacingWeight, 0.05f, 0.0f, 10.0f);
+            if (!e.Has<AnimatorComponent>()) ImGui::TextColored(ImVec4(1, 0.6f, 0.3f, 1), "Needs an Animator");
+            else if (!e.Get<AnimatorComponent>().Graph.empty()) ImGui::TextColored(ImVec4(1, 0.6f, 0.3f, 1), "Its Animator plays a graph: motion matching is off");
+            if (m_PlayState != PlayState::Edit && e.Has<AnimatorComponent>()) {
+                const auto& an = e.Get<AnimatorComponent>();
+                ImGui::TextDisabled("Playing %s at %.2f s, cost %.2f", an.ActiveClip.c_str(), an.Time, m.Cost);
+                ImGui::TextDisabled("%u searches, %u jumps, moving %.2f m/s", m.Searches, m.Jumps, glm::length(m.Measured));
+            }
+            if (ImGui::Button("Remove##motionmatching")) e.Remove<MotionMatchingComponent>();
+            ImGui::PopID();
+        }
+
         if (e.Has<FractureComponent>() && ImGui::CollapsingHeader("Fracture", ImGuiTreeNodeFlags_DefaultOpen)) {
             auto& f = e.Get<FractureComponent>();
             ImGui::PushID("fracture");
@@ -10232,6 +10281,10 @@ private:
             if (!e.Has<LevelStreamComponent>() && ImGui::MenuItem("Level Stream")) e.Add<LevelStreamComponent>();
             if (!e.Has<ReverbZoneComponent>() && ImGui::MenuItem("Reverb Zone")) e.Add<ReverbZoneComponent>();
             if (!e.Has<FractureComponent>() && ImGui::MenuItem("Fracture")) e.Add<FractureComponent>();
+            if (!e.Has<MotionMatchingComponent>() && ImGui::MenuItem("Motion Matching")) {
+                e.Add<MotionMatchingComponent>();
+                if (!e.Has<AnimatorComponent>()) e.Add<AnimatorComponent>();
+            }
             if (!e.Has<PerceptionComponent>() && ImGui::MenuItem("Perception")) e.Add<PerceptionComponent>();
             if (!e.Has<LipSyncComponent>() && ImGui::MenuItem("Lip Sync")) e.Add<LipSyncComponent>();
             if (!e.Has<WaterComponent>() && ImGui::MenuItem("Water")) e.Add<WaterComponent>();

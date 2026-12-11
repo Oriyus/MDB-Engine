@@ -1211,6 +1211,33 @@ namespace Engine {
         std::vector<float> MorphWeights;
     };
 
+    // Motion matching (Animation/MotionMatching.h): drives the entity's Animator (no graph) by picking, every
+    // SearchInterval seconds, the frame of its clips that best matches the pose it is in and the path it is asked to take
+    // (the wanted velocity: its Character Controller's move with FollowCharacter, else Velocity from scripts; facing
+    // along it unless Facing is set), and cross-fading there over BlendTime. Turn: the entity turns to face where it
+    // goes (TurnSpeed deg/s; the model's own forward, from its walking clips). In-place clips' speeds are measured from
+    // their planted feet unless ClipSpeeds gives them. JSON "motionMatching" (only what differs from the defaults).
+    struct MotionMatchingComponent {
+        bool Enabled = true;
+        std::vector<std::string> Clips;                 // the clips it may play ("" list = every clip of the model)
+        std::vector<std::string> Bones;                 // the bones compared (empty = feet / paws / hands + hips, found by name)
+        std::vector<std::pair<std::string, float>> ClipSpeeds;   // in-place clips: forward m/s (else measured)
+        float SearchInterval = 0.1f;                    // s between searches
+        float BlendTime = 0.2f;                         // s of cross-fade to a new frame
+        float PoseWeight = 0.5f, VelocityWeight = 0.5f, TrajectoryWeight = 2.0f, FacingWeight = 1.0f;
+        float ResponseTime = 0.25f;                     // s: how quickly the wanted path bends to a new velocity
+        bool FollowCharacter = true;
+        bool Turn = true;
+        float TurnSpeed = 270.0f;                       // deg/s
+        // runtime
+        glm::vec3 Velocity{ 0.0f };                     // wanted (scripts), m/s world
+        glm::vec3 Facing{ 0.0f };                       // wanted facing (0 = along the velocity)
+        glm::vec3 Measured{ 0.0f }, LastPos{ 0.0f };   // how it actually moves
+        bool HasLast = false;
+        float SinceSearch = 1e9f, Cost = 0.0f;
+        uint32_t Searches = 0, Jumps = 0;
+    };
+
     // A Lua script driving this entity while playing (see Scripting/ScriptEngine.h).
     // Path is relative to the asset directory, e.g. "Scripts/bob.lua".
     struct ScriptComponent {

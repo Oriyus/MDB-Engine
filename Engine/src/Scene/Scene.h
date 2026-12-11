@@ -60,6 +60,7 @@ namespace Engine {
         std::optional<LipSyncComponent>             LipSync;
         std::optional<WaterComponent>               Water;
         std::optional<FractureComponent>            Fracture;
+        std::optional<MotionMatchingComponent>      MotionMatching;
         std::optional<SplineComponent>              Spline;
         std::optional<RoadComponent>                Road;
         std::optional<NavLinkComponent>             NavLink;

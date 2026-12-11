@@ -532,6 +532,12 @@ function Entity:add_behavior(opts) end
 ---@param opts? table
 function Entity:add_fracture(opts) end
 
+--- e:add_motion_matching{ clips, bones, clip_speeds = { Walk = 1.2 }, search_interval, blend_time, pose_weight,
+--- velocity_weight, trajectory_weight, facing_weight, response_time, follow_character, turn, turn_speed, enabled }
+--- (adds an Animator when there is none)
+---@param opts? table
+function Entity:add_motion_matching(opts) end
+
 -- ---------------------------------------------------------------- ParticleEmitter
 
 ---@class ParticleEmitter
@@ -1417,6 +1423,40 @@ local Fracture = {}
 ---@param point? vec3
 ---@param impulse? vec3
 function Fracture:shatter(point, impulse) end
+
+-- ---------------------------------------------------------------- MotionMatching
+
+---@class MotionMatching
+---@field enabled boolean
+---@field velocity vec3 the wanted velocity (m/s, world; with follow_character its controller's move is used instead)
+---@field facing vec3 the wanted facing (a direction; 0 = along the velocity)
+---@field follow_character boolean
+---@field turn boolean
+---@field turn_speed number
+---@field search_interval number
+---@field blend_time number
+---@field response_time number
+---@field pose_weight number
+---@field velocity_weight number
+---@field trajectory_weight number
+---@field facing_weight number
+---@field clips table
+---@field bones table
+---@field clip any (read only) read-only: what it plays, how well that matched, how it moves
+---@field time any (read only)
+---@field cost any (read only)
+---@field searches any (read only)
+---@field jumps any (read only)
+---@field measured any (read only)
+local MotionMatching = {}
+
+--- m:search() -> jumped: search now (needs an Animator and a database)
+function MotionMatching:search() end
+
+--- m:database() -> { frames, dim, forward, bones = { names }, clips = { { name, speed, velocity, frames,
+--- root_motion, duration } } }, or nil + why
+---@return any, any
+function MotionMatching:database() end
 
 -- ---------------------------------------------------------------- music
 
@@ -3990,4 +4030,13 @@ function fracture.stats() end
 ---@param e Entity
 ---@param opts? table
 function fracture.geometry(e, opts) end
+
+-- ---------------------------------------------------------------- motion
+
+---@class mdb.motion
+motion = {}
+
+--- motion.bones(e) -> the bones it would compare when none are named (feet / paws / hands + hips)
+---@param e Entity
+function motion.bones(e) end
 

@@ -12,6 +12,7 @@
 #include "Scene/Components.h"
 #include "Scene/Terrain.h"
 #include "Animation/AnimGraph.h"
+#include "Animation/MotionMatching.h"
 #include "AI/BehaviorTree.h"
 #include "AI/Perception.h"
 #include "Scene/SceneSerializer.h"
@@ -185,6 +186,7 @@ namespace Engine {
         struct LipSyncRef { ScriptEntity E; };
         struct WaterRef { ScriptEntity E; };
         struct FractureRef { ScriptEntity E; };
+        struct MotionRef { ScriptEntity E; };
         struct SplineRef { ScriptEntity E; };
         struct RoadRef { ScriptEntity E; };
         struct NavLinkRef { ScriptEntity E; };
@@ -632,6 +634,12 @@ namespace Engine {
         void HandleImpacts(Scene& scene);
         void UpdateFracture(Scene& scene, float dt);
         void BindFractureApi();
+        // Motion matching (ScriptMotion.cpp): databases by model + settings, the per-frame search
+        std::map<std::string, std::shared_ptr<const MotionDatabase>> MotionDbs;
+        std::shared_ptr<const MotionDatabase> MotionDbFor(entt::entity e, const MotionMatchingComponent& mm, const MeshRendererComponent& mr, std::string* error = nullptr);
+        bool MotionSearch(Scene& scene, entt::entity e, MotionMatchingComponent& mm, AnimatorComponent& an, const MotionDatabase& db, bool force);
+        void UpdateMotionMatching(Scene& scene, float dt);
+        void BindMotionApi();
         nlohmann::json ToJson(const sol::object& o, int depth = 0);
         sol::object FromJson(const nlohmann::json& j);
         bool EnsureNav();

@@ -408,6 +408,27 @@ namespace Engine {
             if (!f.Dust) jf["dust"] = false;
             j["fracture"] = jf;
         }
+        if (e.Has<MotionMatchingComponent>()) {
+            const auto& m = e.Get<MotionMatchingComponent>();
+            const MotionMatchingComponent d;
+            json jm = json::object();
+            auto opt = [&](const char* key, float v, float dv) { if (v != dv) jm[key] = v; };
+            if (!m.Enabled) jm["enabled"] = false;
+            if (!m.Clips.empty()) jm["clips"] = m.Clips;
+            if (!m.Bones.empty()) jm["bones"] = m.Bones;
+            if (!m.ClipSpeeds.empty()) {
+                json sp = json::object();
+                for (const auto& [n, v] : m.ClipSpeeds) sp[n] = v;
+                jm["clipSpeeds"] = sp;
+            }
+            opt("searchInterval", m.SearchInterval, d.SearchInterval); opt("blendTime", m.BlendTime, d.BlendTime);
+            opt("poseWeight", m.PoseWeight, d.PoseWeight); opt("velocityWeight", m.VelocityWeight, d.VelocityWeight);
+            opt("trajectoryWeight", m.TrajectoryWeight, d.TrajectoryWeight); opt("facingWeight", m.FacingWeight, d.FacingWeight);
+            opt("responseTime", m.ResponseTime, d.ResponseTime); opt("turnSpeed", m.TurnSpeed, d.TurnSpeed);
+            if (!m.FollowCharacter) jm["followCharacter"] = false;
+            if (!m.Turn) jm["turn"] = false;
+            j["motionMatching"] = jm;
+        }
         if (e.Has<SplineComponent>()) {
             const auto& s = e.Get<SplineComponent>();
             json js = { { "points", s.Points } };
@@ -1133,6 +1154,27 @@ namespace Engine {
             f.Dust = jf.value("dust", true);
             e.Add<FractureComponent>(f);
         }
+        if (j.contains("motionMatching") && j["motionMatching"].is_object()) {
+            const auto& jm = j["motionMatching"];
+            MotionMatchingComponent m;
+            m.Enabled = jm.value("enabled", true);
+            if (jm.contains("clips") && jm["clips"].is_array()) for (const auto& c : jm["clips"]) if (c.is_string()) m.Clips.push_back(c.get<std::string>());
+            if (jm.contains("bones") && jm["bones"].is_array()) for (const auto& c : jm["bones"]) if (c.is_string()) m.Bones.push_back(c.get<std::string>());
+            if (jm.contains("clipSpeeds") && jm["clipSpeeds"].is_object())
+                for (auto it = jm["clipSpeeds"].begin(); it != jm["clipSpeeds"].end(); ++it)
+                    if (it.value().is_number()) m.ClipSpeeds.emplace_back(it.key(), std::max(it.value().get<float>(), 0.0f));
+            m.SearchInterval = std::clamp(jm.value("searchInterval", m.SearchInterval), 0.0f, 2.0f);
+            m.BlendTime = std::clamp(jm.value("blendTime", m.BlendTime), 0.0f, 2.0f);
+            m.PoseWeight = std::max(jm.value("poseWeight", m.PoseWeight), 0.0f);
+            m.VelocityWeight = std::max(jm.value("velocityWeight", m.VelocityWeight), 0.0f);
+            m.TrajectoryWeight = std::max(jm.value("trajectoryWeight", m.TrajectoryWeight), 0.0f);
+            m.FacingWeight = std::max(jm.value("facingWeight", m.FacingWeight), 0.0f);
+            m.ResponseTime = std::clamp(jm.value("responseTime", m.ResponseTime), 0.01f, 5.0f);
+            m.TurnSpeed = std::max(jm.value("turnSpeed", m.TurnSpeed), 0.0f);
+            m.FollowCharacter = jm.value("followCharacter", true);
+            m.Turn = jm.value("turn", true);
+            e.Add<MotionMatchingComponent>(m);
+        }
         if (j.contains("spline") && j["spline"].is_object()) {
             const auto& js = j["spline"];
             SplineComponent s;
@@ -1403,6 +1445,7 @@ namespace Engine {
         if (e.Has<LipSyncComponent>())          e.Remove<LipSyncComponent>();
         if (e.Has<WaterComponent>())            e.Remove<WaterComponent>();
         if (e.Has<FractureComponent>())         e.Remove<FractureComponent>();
+        if (e.Has<MotionMatchingComponent>())   e.Remove<MotionMatchingComponent>();
         if (e.Has<SplineComponent>())           e.Remove<SplineComponent>();
         if (e.Has<RoadComponent>())             e.Remove<RoadComponent>();
         if (e.Has<NavLinkComponent>())          e.Remove<NavLinkComponent>();

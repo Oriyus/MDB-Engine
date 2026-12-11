@@ -1,0 +1,17 @@
+{
+  "version": 3,
+  "entities": [
+    { "id": 7405000000000000001, "name": "Ground", "transform": { "position": [0, -0.5, 0], "rotation": [0, 0, 0], "scale": [24, 1, 24] },
+      "meshRenderer": { "localOffset": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1], "geometry": "cube", "materials": ["Materials/Terrain/grass.mat"], "static": true },
+      "rigidBody": { "type": 0, "shape": 0, "size": [1, 1, 1], "center": [0, 0, 0], "mass": 1, "friction": 0.8, "restitution": 0.0, "trigger": false } },
+    { "id": 7405000000000000002, "name": "Sun", "transform": { "position": [2, 4, 2], "rotation": [-0.9, 0.6, 0], "scale": [1, 1, 1] },
+      "directionalLight": { "color": [1, 0.96, 0.9], "intensity": 3, "castShadows": true } },
+    { "id": 7405000000000000003, "name": "Main Camera", "transform": { "position": [0, 2.2, 4.5], "rotation": [-0.4, 0, 0], "scale": [1, 1, 1] },
+      "camera": { "fov": 50, "primary": true },
+      "script": { "path": "Scripts/motion_matching_demo.lua" } }
+  ],
+  "settings": {
+    "camera": { "position": [0, 3, 7], "yaw": -90, "pitch": -20, "focusDistance": 7 },
+    "environment": { "map": "", "intensity": 1.0, "showSky": true, "blur": 0, "rotation": 0 }
+  }
+}

@@ -885,6 +885,14 @@ namespace Engine {
         if (auto* c = m_Registry.try_get<LipSyncComponent>(handle))          { s.LipSync = *c; s.LipSync->Weights.clear(); s.LipSync->Own = false; s.LipSync->Cues.reset(); }
         if (auto* c = m_Registry.try_get<WaterComponent>(handle))            s.Water = *c;
         if (auto* c = m_Registry.try_get<FractureComponent>(handle)) { s.Fracture = *c; s.Fracture->Broken = false; s.Fracture->Armed = 0.0f; }
+        if (auto* c = m_Registry.try_get<MotionMatchingComponent>(handle)) {
+            MotionMatchingComponent m;                    // settings only: the runtime starts over
+            m.Enabled = c->Enabled; m.Clips = c->Clips; m.Bones = c->Bones; m.ClipSpeeds = c->ClipSpeeds;
+            m.SearchInterval = c->SearchInterval; m.BlendTime = c->BlendTime; m.PoseWeight = c->PoseWeight;
+            m.VelocityWeight = c->VelocityWeight; m.TrajectoryWeight = c->TrajectoryWeight; m.FacingWeight = c->FacingWeight;
+            m.ResponseTime = c->ResponseTime; m.FollowCharacter = c->FollowCharacter; m.Turn = c->Turn; m.TurnSpeed = c->TurnSpeed;
+            s.MotionMatching = m;
+        }
         if (auto* c = m_Registry.try_get<SplineComponent>(handle))           s.Spline = *c;
         if (auto* c = m_Registry.try_get<RoadComponent>(handle))             s.Road = *c;
         if (auto* c = m_Registry.try_get<NavLinkComponent>(handle))          s.NavLink = *c;
@@ -937,6 +945,7 @@ namespace Engine {
         if (s.LipSync)          m_Registry.emplace<LipSyncComponent>(e, *s.LipSync);
         if (s.Water)            m_Registry.emplace<WaterComponent>(e, *s.Water);
         if (s.Fracture)         m_Registry.emplace<FractureComponent>(e, *s.Fracture);
+        if (s.MotionMatching)   m_Registry.emplace<MotionMatchingComponent>(e, *s.MotionMatching);
         if (s.Spline)           m_Registry.emplace<SplineComponent>(e, *s.Spline);
         if (s.Road)             m_Registry.emplace<RoadComponent>(e, *s.Road);
         if (s.NavLink)          m_Registry.emplace<NavLinkComponent>(e, *s.NavLink);

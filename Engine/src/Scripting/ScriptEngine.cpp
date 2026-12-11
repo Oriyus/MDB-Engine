@@ -392,6 +392,7 @@ namespace Engine {
         BindVisualScriptApi();           // vscript.* (ScriptBindVisual.cpp)
         BindLobbyApi();                  // lobby.* (ScriptBindLobby.cpp)
         BindFractureApi();               // fracture.*, e.fracture (ScriptFracture.cpp)
+        BindMotionApi();                 // motion.*, e.motion (ScriptMotion.cpp)
         BindViewsApi();                  // component views (ScriptBindViews.cpp, ScriptBindPhysicsViews.cpp, ScriptBindViews2.cpp)
         BindPhysicsViewsApi();
         BindViews2Api();
@@ -1310,6 +1311,7 @@ namespace Engine {
         m.UpdateSequences(scene, dt);   // after on_update: a cutscene wins over scripts moving the same things
         m.UpdateLipSync(scene, dt);     // after sequences (which may start sounds)
         m.UpdateFracture(scene, dt);    // broken pieces fade away
+        m.UpdateMotionMatching(scene, dt);   // after on_update / behaviours: they set where characters go
         m.UpdateQuests(dt);         // play time, check objectives (their events go out with the rest)
         if (m.Audio)                // music_started / music_bar / music_ended (seen by the audio engine's last update)
             for (const MusicEvent& me : m.Audio->TakeMusicEvents()) {
@@ -1492,6 +1494,7 @@ namespace Engine {
         m.LipCues.clear();
         m.Recorders.clear();
         m.FracturePieces.clear();   // (transient: gone with the restore)
+        m.MotionDbs.clear();        // models may change before the next Play
         m.InlineQuests.clear();     // quest.define lasts one Play
         m.QuestCode.clear();
         m.QuestCodeFailed.clear();

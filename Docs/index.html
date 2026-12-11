@@ -916,6 +916,18 @@ self.animator:set_ik(1, { type = "look", bone = "b_Head_05", target = player, ma
 <p>Example: <code>Scenes/retarget.json</code>, two rigs made by <code>Tools/generate_retarget_rigs.ps1</code>: <code>Models/Retarget/rig_a.gltf</code> (plain names, metres, its own clip Dance) and <code>rig_b.gltf</code> (Mixamo names, taller with longer legs, three spine bones, shoulders and toes, bones along +Y under a Z-up root in centimetres), whose <code>rig_b.clips.json</code> lists rig_a.gltf. Not yet: correcting different rest poses, IK-based fixing of feet and hands (feet can slide when leg proportions differ: foot placement helps), finger chains, retargeting blend-shape animation. See <a href="#script-retarget">Scripting › Retargeting</a>.</p>
 </section>
 
+<section class="doc" data-group="Engine" id="engine-motion-matching">
+<h2>Motion matching</h2>
+<p>A <b>Motion Matching</b> component (Add Component &gt; Motion Matching; it needs an Animator without a graph and an animated model) animates a character without a graph or clips chosen by script: you say where it should go, and every <b>Search every</b> seconds it picks the frame of its clips that best fits the pose it is in and the path it is asked to take, and cross-fades there over <b>Blend time</b>.</p>
+<ul>
+  <li><b>The database.</b> Built once per model and settings when first needed (the Fox's 3 clips: 159 frames in about 65 ms, Debug). Every clip is sampled 30 times a second; each frame keeps the positions and velocities of a few <b>bones</b> (by default the feet, paws or hands and the hips, found by name; or the ones named in <b>Bones</b>), in the frame where the character faces forward, plus where it will be and which way it will face 0.33, 0.67 and 1 s later. Each group is scaled by its spread and its size, then by its <b>weight</b> (Pose 0.5, Velocity 0.5, Trajectory 2, Facing 1), so a cost is a weighted sum of how far the pose, the feet's motion, the path and the facing are off.</li>
+  <li><b>How fast a clip moves.</b> A clip with root motion moves by its root bone. A clip made in place (the Fox's) is measured from its feet: while a foot is in the lowest quarter of its swing it sweeps back as fast as the body goes forward. The Fox measures Survey 0, Walk 0.90, Run 1.33 m/s. <b>Clip speeds</b> (Lua <code>clip_speeds</code>) give them when measuring gets it wrong. The model's forward is the way its fastest clip goes.</li>
+  <li><b>The search.</b> The wanted path is a spring from how it moves now towards the wanted velocity (half way in <b>Response time</b>). The wanted velocity is its Character Controller's move with <b>Follow the character controller</b>, else what a script sets; the facing is along it unless set. The nearest frame wins if it is at least 10% better than going on, not the same motion a moment away, and the last fade is over.</li>
+  <li><b>Turning.</b> With <b>Turn to face where it goes</b> it turns towards the wanted facing at <b>Turn speed</b> deg/s. Moving it stays the controller's (or the script's) job: in-place clips don't move anything.</li>
+</ul>
+<p>Example: <code>Scenes/motion_matching.json</code> (<code>Scripts/motion_matching_demo.lua</code>: a fox you drive, WASD and Shift to run, and two that wander, walking, galloping and stopping). The Inspector shows what it plays, the cost, searches, jumps and how fast it moves while playing. Not yet: a search structure for big databases (it compares every frame: fine for a few thousand), mirrored clips, tags (only this clip here), inertialization instead of cross-fades, matching on slopes and stairs. See <a href="#script-motion-matching">Scripting › Motion matching</a>.</p>
+</section>
+
 <section class="doc" data-group="Engine" id="engine-animgraph">
 <h2>Animation graphs</h2>
 <p>An <b>animation graph</b> (<code>Assets/AnimGraphs/&lt;name&gt;.json</code>, made in the <a href="#editor-animgraph">AnimGraph Editor</a>) is a set of state machines driven by parameters. Pick it as an Animator's <b>Graph</b> (Inspector) and it makes the pose instead of the Animator's clip; the Animator's own layers, IK, events and root motion still apply on top.</p>
@@ -1773,6 +1785,7 @@ end</code></pre>
 <tr><td><code>swim_test.lua</code></td><td>Swimming and floating: a character jumping in sends water_entered, swims with its feet swim_depth under, dives and comes back up, drifts with a current, swims at swim_speed, climbs out up a ramp and walks, swims again, leaps out with jump; a non-swimmer sinks; a ragdoll fox floats and one with buoyancy 0 sinks; a cloth floats on the surface and one with buoyancy 0 sinks; the settings (20; <code>MDB_SCENE=demo.json</code>)</td></tr>
 <tr><td><code>spline_road_test.lua</code></td><td>Splines, roads and rivers: length / samples / tangents / nearest point, the curve through its points, closed curves, world-space point editing, a road's strip, width and lift, a road lying on the terrain, carving a road and a river channel, a river floating a crate downstream, water.at's current, clone, remove, the errors (27; <code>MDB_SCENE=roads.json</code>)</td></tr>
 <tr><td><code>fracture_test.lua</code></td><td>Destruction: cut geometry (closed pieces whose volumes add up to a box exactly and to a sphere, the same seed giving the same pieces), a heavy ball breaking a wall and a light one not, the fractured event and the transient dynamic pieces, a crate's mass shared by its pieces, the inside material on the cut faces, fracture.explode in and out of reach, two levels of breaking, pieces fading out, unknown keys (30, in the browser too; <code>MDB_SCENE=demo.json</code>)</td></tr>
+<tr><td><code>motion_matching_test.lua</code></td><td>Motion matching: the database (every clip's frames, the paws and hips found by name, speeds measured from the feet in order, a level forward), a fox with a character controller playing Survey standing, Walk at walking speed, Run at running speed and Survey again when it stops, turning to face where it goes, a fox without a controller following its script's velocity, searches and jumps, unknown keys (19, in the browser too; <code>MDB_SCENE=demo.json</code>)</td></tr>
 <tr><td><code>water_float_test.lua</code></td><td>Water: a dropped crate splashes (event with its speed, particles) and floats part above the surface, a stone sinks, a current carries a crate, waves make one bob, body.submerged / water, lifting out sends water_left, water.height / water.at inside and outside, add_water's unknown keys, caustics counted in view, remove (18; <code>MDB_SCENE=demo.json</code>)</td></tr>
 <tr><td><code>worldmap_test.lua</code></td><td>The world map and the map's fog of war: settings, uncovering round a point only, the explored share, the fog drawn over the minimap, markers in unexplored land left out, opening centred on the player, the wheel zooming about the pointer, dragging, right-click waypoints set and removed, the waypoint on the minimap and cleared when reached, the explored map and waypoint in save games (26, web too; <code>MDB_SCENE=demo.json</code>, <code>MDB_SAVE_DIR</code>)</td></tr>
 <tr><td><code>marker_test.lua</code></td><td>Map markers, quest markers and the minimap: add_map_marker and its settings, markers.list, projecting points in front of and behind the camera, objective markers (entity, x y z, kill targets), giver markers, baking a map, to_map, the library drawing (24; <code>MDB_SCENE=demo.json</code>)</td></tr>
@@ -2875,6 +2888,28 @@ local n, r = retarget.clips(e, "Models/Mixamo/dance.glb", {
 e.animator:play("mx_Dance")
 retarget.part("mixamorig:LeftForeArm")   -- "forearm.l" (the body part a name means, "" for none)</code></pre>
 <p>A clip already on the model is not baked again (<code>retarget.clips</code> returns 0 for it). See <a href="#engine-retarget">Engine › Animation retargeting</a>.</p>
+</section>
+
+<section class="doc" data-group="Scripting" id="script-motion-matching">
+<h2>Motion matching</h2>
+<p><code>e:add_motion_matching{}</code> adds the component (and an Animator); an unknown key is an error.</p>
+<pre><code>fox:add_mesh{ geometry = "model:Models/Fox.glb", fit = 1.6 }
+fox:add_character{ radius = 0.3, height = 0.9, center = vec3(0, 0.45, 0) }
+fox:add_motion_matching{ clips = { "Survey", "Walk", "Run" },   -- default: every clip
+    clip_speeds = { Walk = 0.9 },        -- in-place clips: m/s (default: measured)
+    search_interval = 0.1, blend_time = 0.2, response_time = 0.25, turn_speed = 270,
+    pose_weight = 0.5, velocity_weight = 0.5, trajectory_weight = 2, facing_weight = 1 }
+fox.character:move(vec3(0.9, 0, 0))     -- it walks that way, turning to face it
+
+local m = other.motion                  -- nil without the component
+m.follow_character = false              -- no controller: the script moves it and says how
+m.velocity = vec3(0, 0, 1.3)            -- the wanted velocity (world m/s)
+m.facing = vec3(1, 0, 0)                -- the wanted facing (0 = along the velocity)
+print(m.clip, m.time, m.cost, m.searches, m.jumps, m.measured)
+m:search()                              -- search now; true if it jumped
+local db = m:database()                 -- { frames, dim, forward, bones, clips = { { name, speed, velocity, frames, root_motion, duration } } }
+motion.bones(fox)                       -- the bones it compares by default</code></pre>
+<p>Also <code>enabled, turn, clips, bones</code> and the weights as fields; <code>e:has("motion_matching")</code> / <code>e:remove("motion_matching")</code>. See <a href="#engine-motion-matching">Engine › Motion matching</a>.</p>
 </section>
 
 <section class="doc" data-group="Scripting" id="script-scene">
