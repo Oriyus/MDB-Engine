@@ -1,4 +1,5 @@
 #include "SequenceEditor.h"
+#include "EditorWidgets.h"
 #include <imgui_internal.h>
 
 #include "Scene/Scene.h"
@@ -422,7 +423,7 @@ bool SequenceEditor::BezierEditor(glm::vec4& h) {
     // A square graph: time across, progress up (room above and below for overshoot); the handles are the two dots
     bool changed = false;
     ImGui::TextDisabled("Bezier: drag the handles");
-    const float W = std::min(ImGui::GetContentRegionAvail().x, 220.0f), H = W;
+    const float W = std::min(StableAvailWidth(), 220.0f), H = W;
     const ImVec2 p0 = ImGui::GetCursorScreenPos();
     ImGui::InvisibleButton("##bezier", ImVec2(W, H));
     ImDrawList* dl = ImGui::GetWindowDrawList();

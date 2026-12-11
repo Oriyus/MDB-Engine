@@ -1,4 +1,5 @@
 #include "AssetBrowser.h"
+#include "EditorWidgets.h"
 #include "Platform.h"
 #include "Core/Log.h"
 
@@ -293,7 +294,7 @@ std::vector<AssetBrowser::Action> AssetBrowser::Draw(bool* open, const std::func
         }
         else {
             const float spacing = 8.0f;
-            const float avail = ImGui::GetContentRegionAvail().x;
+            const float avail = StableAvailWidth();   // (columns from the plain width flicker where the scrollbar comes and goes)
             const int columns = std::max(1, (int)((avail + spacing) / (m_TileSize + spacing)));
             for (size_t i = 0; i < m_Entries.size(); i++) {
                 if (i % columns != 0) ImGui::SameLine(0, spacing);

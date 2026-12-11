@@ -1,4 +1,6 @@
 #include "Core/Application.h"
+#include "Core/ImGuiLayer.h"
+#include "EditorWidgets.h"
 #include "Core/Env.h"
 #include "Core/SystemFonts.h"
 #include "Core/Input.h"
@@ -1013,8 +1015,12 @@ public:
             // GPU particles and bakes move on with the game's camera; the Scene view then draws the same moment as a
             // second view. One always draws (the paused debugger shows the last picture; scripts read the screen).
             PROFILE_SCOPE("Render");
-            bool drawGame = m_GameView && m_GameVisible;
+            // the Game view draws only while playing (or paused), or for a Sequencer camera preview: in Edit mode it
+            // waits for Play
+            const bool gameRuns = m_PlayState != PlayState::Edit || m_SeqCameraShown;
+            bool drawGame = m_GameView && m_GameVisible && gameRuns;
             bool drawScene = m_SceneVisible;
+            if (!gameRuns) m_GameRendered = false;
             if (!drawGame && !drawScene) {
                 if (m_PlayState != PlayState::Edit) drawGame = true;
                 else drawScene = true;
@@ -4772,7 +4778,7 @@ private:
                     m_MapPreview = std::filesystem::exists(file) ? std::make_shared<Engine::Texture2D>(file, false, false) : nullptr;
                 }
                 if (m_MapPreview && m_MapPreview->GetID()) {
-                    const float w = std::min(ImGui::GetContentRegionAvail().x, 260.0f);
+                    const float w = std::min(StableAvailWidth(), 260.0f);
                     ImGui::Image((ImTextureID)(intptr_t)m_MapPreview->GetID(), ImVec2(w, w), ImVec2(0, 1), ImVec2(1, 0));
                 }
             }
@@ -7578,7 +7584,9 @@ private:
                 ImGui::DockBuilderDockWindow("Game", right);
                 ImGui::DockBuilderFinish(left);
             }
-            else if (m_GameViewHook == "float") {
+            else if (m_GameViewHook == "float" || m_GameViewHook == "float-max" || m_GameViewHook == "float-restore") {
+                if (m_GameViewHook != "float") m_GameMaximizeAt = 20;   // (maximized once its OS window exists)
+                if (m_GameViewHook == "float-restore") m_GameRestoreAt = 80;   // (and back)
                 const ImGuiViewport* mv = ImGui::GetMainViewport();
                 ImGui::SetNextWindowDockID(0, ImGuiCond_Always);
                 ImGui::SetNextWindowPos(ImVec2(mv->Pos.x + mv->Size.x + 16.0f, mv->Pos.y + 40.0f), ImGuiCond_Always);
@@ -7591,6 +7599,10 @@ private:
             ImGui::SetNextWindowDockID(vp->DockId, ImGuiCond_FirstUseEver);   // the first time: a tab beside the Scene view
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
         const bool shown = ImGui::Begin("Game", &m_GameView, ImGuiWindowFlags_MenuBar | ImGuiWindowFlags_NoScrollbar);
+        if (m_GameMaximizeAt > 0 && --m_GameMaximizeAt == 0 && ImGui::GetWindowViewport() != ImGui::GetMainViewport())
+            Engine::ImGuiLayer::ToggleMaximized(ImGui::GetWindowViewport()->ID);   // MDB_GAME_VIEW=float-max|float-restore
+        if (m_GameRestoreAt > 0 && --m_GameRestoreAt == 0 && ImGui::GetWindowViewport() != ImGui::GetMainViewport())
+            Engine::ImGuiLayer::ToggleMaximized(ImGui::GetWindowViewport()->ID);
         ImGui::PopStyleVar();
         m_GameVisible = shown && m_GameView;
         if (shown && InFront()) m_FocusGameTab = 0;
@@ -7638,8 +7650,13 @@ private:
         m_GameOrigin = origin;
         ImGui::SetCursorScreenPos(origin);
         if (m_GameRendered) ImGui::Image((ImTextureID)(intptr_t)m_GameRenderer->GetOutput(), size, ImVec2(0, 1), ImVec2(1, 0));
-        else ImGui::InvisibleButton("##nopicture", size);
-        if (!m_GameHasCamera)                  // (no camera in the scene: the editor camera's view)
+        else {                                 // Edit mode: nothing runs here until Play
+            ImGui::InvisibleButton("##nopicture", size);
+            const char* msg = "The game runs here: press Play (Ctrl+P)";
+            const ImVec2 ts = ImGui::CalcTextSize(msg);
+            dl->AddText(ImVec2(origin.x + (size.x - ts.x) * 0.5f, origin.y + (size.y - ts.y) * 0.5f), IM_COL32(255, 255, 255, 110), msg);
+        }
+        if (m_GameRendered && !m_GameHasCamera)   // (no camera in the scene: the editor camera's view)
             dl->AddText(ImVec2(origin.x + 8.0f, origin.y + size.y - 22.0f), IM_COL32(255, 255, 255, 120),
                 "No game camera: the editor camera's view (Create > Camera, Primary)");
         m_GameHovered = ImGui::IsItemHovered() && m_PlayState != PlayState::Edit;
@@ -7661,7 +7678,7 @@ private:
                 Engine::Input::SetImeCaret(true, origin.x - base.x + x * size.x, origin.y - base.y + y * size.y, h * size.y);
             else Engine::Input::SetImeCaret(false);
         }
-        if (m_ShowGameStats) DrawStatsOverlay(origin, size);
+        if (m_ShowGameStats && m_GameRendered) DrawStatsOverlay(origin, size);
         ImGui::End();
     }
 
@@ -10686,6 +10703,8 @@ private:
     bool m_SeqCameraShown = false;        // a Sequencer camera preview was on last frame
     std::string m_GameViewHook;           // MDB_GAME_VIEW=split|float
     int m_GameViewHookFrames = 0;
+    int m_GameMaximizeAt = 0;             // frames until MDB_GAME_VIEW=float-max maximizes the torn-off Game view
+    int m_GameRestoreAt = 0;              // frames until MDB_GAME_VIEW=float-restore puts it back
     uint32_t m_CameraCuts = 0;                         // Scene::CameraCuts seen
     Engine::UIFonts m_GameFonts;                       // large fonts for script UI (null: the default font)
     float m_LoadAlpha = 0.0f, m_LoadProgress = 0.0f;   // the loading screen while playing (project.json "loadingScreen")

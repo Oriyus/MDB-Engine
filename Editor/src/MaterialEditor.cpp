@@ -1,4 +1,5 @@
 #include "MaterialEditor.h"
+#include "EditorWidgets.h"
 #include "AssetBrowser.h"
 
 #include "Renderer/MaterialAsset.h"
@@ -253,7 +254,7 @@ void MaterialEditor::Draw(bool* open) {
     if (!m_Status.empty()) ImGui::TextDisabled("%s", m_Status.c_str());
 
     m_Preview.SetAsset(m_Path);
-    m_Preview.Draw(std::clamp(ImGui::GetContentRegionAvail().x * 0.75f, 160.0f, 300.0f) + ImGui::GetFrameHeightWithSpacing() * 2.0f);
+    m_Preview.Draw(std::clamp(StableAvailWidth() * 0.75f, 160.0f, 300.0f) + ImGui::GetFrameHeightWithSpacing() * 2.0f);
 
     ImGui::BeginChild("##values", ImVec2(0, 0), ImGuiChildFlags_None);
     ImGui::PushItemWidth(-ImGui::GetContentRegionAvail().x * 0.36f);

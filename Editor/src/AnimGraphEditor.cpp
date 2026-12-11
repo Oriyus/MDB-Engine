@@ -1,4 +1,5 @@
 #include "AnimGraphEditor.h"
+#include "EditorWidgets.h"
 #include "Scene/Components.h"
 
 #include <algorithm>
@@ -1500,7 +1501,7 @@ void AnimGraphEditor::DrawStateProperties(AnimState& s) {
 void AnimGraphEditor::DrawBlend2DPlot(AnimState& s) {
     if (m_PlotState != s.Id) { m_PlotState = s.Id; m_PlotPoint = -1; m_PlotDrag = -2; }
     const float w = ImGui::GetContentRegionAvail().x;
-    const float h = std::clamp(w * 0.8f, 160.0f, 320.0f);
+    const float h = std::clamp(StableAvailWidth() * 0.8f, 160.0f, 320.0f);   // (not from w: a scrollbar coming and going would flicker)
     const ImVec2 p0 = ImGui::GetCursorScreenPos(), p1 = Add(p0, ImVec2(w, h));
     ImGui::InvisibleButton("##plot2d", ImVec2(w, h));
     const bool hovered = ImGui::IsItemHovered(), active = ImGui::IsItemActive();

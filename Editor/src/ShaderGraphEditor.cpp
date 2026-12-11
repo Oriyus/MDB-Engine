@@ -1,4 +1,5 @@
 #include "ShaderGraphEditor.h"
+#include "EditorWidgets.h"
 #include "AssetBrowser.h"
 
 #include "Renderer/Shader.h"
@@ -985,7 +986,7 @@ std::vector<std::string> ShaderGraphEditor::SubgraphFiles() const {
 }
 
 void ShaderGraphEditor::DrawSidePanel() {
-    m_Preview.Draw(std::clamp(ImGui::GetContentRegionAvail().x * 0.8f, 150.0f, 280.0f) + ImGui::GetFrameHeightWithSpacing() * 2.0f);
+    m_Preview.Draw(std::clamp(StableAvailWidth() * 0.8f, 150.0f, 280.0f) + ImGui::GetFrameHeightWithSpacing() * 2.0f);
     ImGui::SeparatorText("Settings");
     if (ImGui::Checkbox("Sub-graph", &m_Graph.IsSubgraph)) {
         if (m_Graph.IsSubgraph) {                       // its outputs node, if it has none yet
