@@ -115,7 +115,7 @@ namespace AssetRefs {
     //   - Lua: a string that is a prefab's or dialogue's bare name ("coin", "sage"), and a string naming a folder
     //     ("Dialogues/", from "Dialogues/" .. name .. ".json"): the whole folder is kept
     //   - scenes: an entity whose name is a dialogue's (npc.lua plays Dialogues/<name in lower case>.json)
-    //   - models: <stem>.clips.json and kit.json beside them; .obj / .fbx / .dae: the images in their folder
+    //   - models: <stem>.clips.json, <stem>.bones.json and kit.json beside them; .obj / .fbx / .dae: the images in their folder
     // Missing lists references from used files to files that don't exist.
     struct UsedAssets {
         std::vector<std::string> Files;               // relative to Assets, as on disk, sorted

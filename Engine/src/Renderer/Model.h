@@ -135,6 +135,19 @@ namespace Engine {
         int NodeCount() const { return (int)m_Nodes.size(); }
         bool IsBoneNode(int node) const;
         const std::vector<SkinSample>& SkinSamples() const { return m_SkinSamples; }
+        // ---- bone fit: a turn of the mesh a bone carries about the bone's head, in the bone's own axes (degrees, XYZ
+        // Euler). The bone itself doesn't move (its animation, anything attached to it), only its vertices: a hand
+        // turned to close round the weapon it holds. Kept in <model name>.bones.json beside the model,
+        // { "fits": { "hand_R": [x, y, z], ... } }, which ResourceLibrary::LoadModel reads; the Inspector's preview
+        // edits it. A change is live for everything drawing the model.
+        std::vector<std::string> BoneNames() const;                       // the skeleton nodes that are bones
+        glm::vec3 BoneFit(const std::string& bone) const;                 // degrees (0 when none)
+        void SetBoneFit(const std::string& bone, const glm::vec3& degrees);
+        const std::map<std::string, glm::vec3>& BoneFits() const { return m_BoneFits; }
+        void SetBoneFits(const std::map<std::string, glm::vec3>& fits);   // all at once (the others cleared)
+        bool LoadBoneFits(const std::string& file);                       // false: no file, or unreadable (logged)
+        bool SaveBoneFits(const std::string& file, std::string* error = nullptr) const;   // no fits: the file is removed
+        static std::string BoneFitFile(const std::string& modelFile);     // Models/Rig.glb -> Models/Rig.bones.json
         // Add the clips of another file made for the same skeleton (an animation-only .glb / .fbx): channels are
         // matched to this model's nodes by name (others are left out, with a warning); a clip named like one
         // already here is skipped. Returns how many were added (0 and *error on failure). ResourceLibrary does
@@ -233,6 +246,9 @@ namespace Engine {
         int MorphTarget(const std::string& name, float def);  // find or add
         std::vector<SkeletonNode> m_Nodes;
         std::vector<Bone> m_Bones;
+        std::vector<glm::mat4> m_BaseOffsets;                  // each bone's Offset as the file has it (before fits)
+        std::map<std::string, glm::vec3> m_BoneFits;           // bone name -> degrees (none zero)
+        void ApplyBoneFits();                                  // Offsets, rest palette and the levels, from the fits
         std::vector<Clip> m_Clips;
         std::vector<std::string> m_ClipNames;
         std::vector<glm::mat4> m_RestPalette;

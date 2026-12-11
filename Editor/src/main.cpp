@@ -1060,6 +1060,7 @@ public:
         if (m_ShowUI) {
             if (m_ShowHierarchy) { PROFILE_SCOPE("Hierarchy"); DrawHierarchyPanel(); }
             if (m_ShowInspector) { PROFILE_SCOPE("Inspector"); DrawInspectorPanel(); }
+            if (m_Preview.PoppedOut && m_Preview.Active()) DrawPreviewWindow();   // the model preview, popped out
             if (m_ShowSceneSettings) { PROFILE_SCOPE("Scene settings"); DrawSceneSettingsPanel(); }
             if (m_ShowConsole) { PROFILE_SCOPE("Console"); DrawConsolePanel(); }
             if (m_ShowAssets) {
@@ -8221,6 +8222,15 @@ private:
         }
     }
 
+    // The Inspector's model preview in its own window (its "Pop out" button): any size; closing the window docks it back
+    void DrawPreviewWindow() {
+        ImGui::SetNextWindowSize(ImVec2(720, 760), ImGuiCond_FirstUseEver);
+        bool open = true;
+        if (ImGui::Begin("Model Preview", &open)) m_Preview.Draw(ImGui::GetContentRegionAvail().y);
+        ImGui::End();
+        if (!open) m_Preview.PoppedOut = false;
+    }
+
     void DrawInspectorPanel() {
         using namespace Engine;
         ImGui::SetNextWindowPos(ImVec2(940, 10), ImGuiCond_FirstUseEver);
@@ -8234,7 +8244,7 @@ private:
             m_Preview.SetAsset(AssetBrowser::KindOf(sel) == AssetBrowser::Kind::Model || AssetBrowser::KindOf(sel) == AssetBrowser::Kind::Material ? sel : "");
         }
         float previewH = 0.0f;
-        if (m_Preview.Active()) {
+        if (m_Preview.Active() && !m_Preview.PoppedOut) {
             const float availH = ImGui::GetContentRegionAvail().y;
             previewH = std::min(m_Preview.PreferredHeight(ImGui::GetContentRegionAvail().x), availH * 0.7f);
         }

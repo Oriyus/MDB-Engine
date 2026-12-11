@@ -874,6 +874,7 @@ UsedAssets FindUsedAssets(const std::string& projectDir, const std::string& asse
         const std::string inFolder = folder.empty() ? std::string() : folder + "/";
         if (IsModelExtension(ext)) {
             add(inFolder + stem + ".clips.json", rel + " (its clip library)");
+            add(inFolder + stem + ".bones.json", rel + " (its bone fit)");
             add(inFolder + "kit.json", rel + " (its kit)");
             if (ext == ".obj") add(inFolder + stem + ".mtl", rel + " (its materials)");
             if (ext == ".obj" || ext == ".fbx" || ext == ".dae" || ext == ".3ds" || ext == ".blend") {

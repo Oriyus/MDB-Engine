@@ -1359,6 +1359,96 @@ namespace Engine {
         for (size_t b = 0; b < m_Bones.size(); b++) palette[b] = globals[m_Bones[b].Node] * m_Bones[b].Offset;
     }
 
+    // ---- bone fit
+    std::vector<std::string> Model::BoneNames() const {
+        std::vector<std::string> names;
+        for (const auto& b : m_Bones) names.push_back(m_Nodes[b.Node].Name);
+        return names;
+    }
+
+    glm::vec3 Model::BoneFit(const std::string& bone) const {
+        const auto it = m_BoneFits.find(bone);
+        return it == m_BoneFits.end() ? glm::vec3(0.0f) : it->second;
+    }
+
+    void Model::SetBoneFit(const std::string& bone, const glm::vec3& degrees) {
+        if (degrees == glm::vec3(0.0f)) m_BoneFits.erase(bone);
+        else m_BoneFits[bone] = degrees;
+        ApplyBoneFits();
+    }
+
+    void Model::SetBoneFits(const std::map<std::string, glm::vec3>& fits) {
+        m_BoneFits.clear();
+        for (const auto& [bone, deg] : fits) if (deg != glm::vec3(0.0f)) m_BoneFits[bone] = deg;
+        ApplyBoneFits();
+    }
+
+    void Model::ApplyBoneFits() {
+        if (m_Bones.empty()) return;
+        if (m_BaseOffsets.size() != m_Bones.size()) {          // first time: remember the file's offsets
+            m_BaseOffsets.clear();
+            for (const auto& b : m_Bones) m_BaseOffsets.push_back(b.Offset);
+        }
+        // Offset takes model space to bone space (the bone's head at the origin): a turn after it turns the vertices
+        // about the head, in the bone's axes, and the bone's own placement (globals) is left alone
+        for (size_t b = 0; b < m_Bones.size(); b++) {
+            const auto it = m_BoneFits.find(m_Nodes[m_Bones[b].Node].Name);
+            m_Bones[b].Offset = it == m_BoneFits.end() ? m_BaseOffsets[b]
+                : glm::mat4_cast(glm::quat(glm::radians(it->second))) * m_BaseOffsets[b];
+        }
+        std::vector<NodePose> rest;
+        SamplePose(-1, 0.0f, rest);
+        PoseToPalette(rest, m_RestPalette);
+        auto share = [&](Model* level) {
+            if (level && level->m_Bones.size() == m_Bones.size()) { level->m_Bones = m_Bones; level->m_RestPalette = m_RestPalette; }
+        };
+        for (auto& [percent, level] : m_Simplified) share(level.get());
+        for (auto& level : m_Lods) share(level.get());
+    }
+
+    std::string Model::BoneFitFile(const std::string& modelFile) {
+        std::string f = modelFile;                             // Models/Rig.glb -> Models/Rig.bones.json
+        const size_t dot = f.find_last_of('.');
+        if (dot != std::string::npos && f.find_first_of("/\\", dot) == std::string::npos) f.resize(dot);
+        return f + ".bones.json";
+    }
+
+    bool Model::LoadBoneFits(const std::string& file) {
+        std::error_code ec;
+        if (!IsSkinned() || !fs::exists(fs::u8path(file), ec)) return false;
+        std::map<std::string, glm::vec3> fits;
+        try {
+            std::ifstream in(fs::u8path(file));
+            const nlohmann::json j = nlohmann::json::parse(in);
+            const nlohmann::json all = j.value("fits", nlohmann::json::object());   // kept: items() doesn't own it
+            for (const auto& [bone, v] : all.items())
+                if (v.is_array() && v.size() == 3) fits[bone] = glm::vec3(v[0].get<float>(), v[1].get<float>(), v[2].get<float>());
+        }
+        catch (const std::exception& e) {
+            ENGINE_ERROR("Bone fit '{}': {}", file, e.what());
+            return false;
+        }
+        SetBoneFits(fits);
+        ENGINE_INFO("Bone fit '{}': {} bone(s)", file, m_BoneFits.size());
+        return true;
+    }
+
+    bool Model::SaveBoneFits(const std::string& file, std::string* error) const {
+        std::error_code ec;
+        if (m_BoneFits.empty()) {                              // nothing turned: no file
+            fs::remove(fs::u8path(file), ec);
+            if (ec && error) *error = ec.message();
+            return !ec;
+        }
+        nlohmann::json fits = nlohmann::json::object();
+        auto round = [](float v) { return std::round(v * 100.0f) / 100.0f; };
+        for (const auto& [bone, d] : m_BoneFits) fits[bone] = { round(d.x), round(d.y), round(d.z) };
+        std::ofstream out(fs::u8path(file));
+        if (!out) { if (error) *error = "can't write " + file; return false; }
+        out << nlohmann::json{ { "fits", fits } }.dump(2) << "\n";
+        return true;
+    }
+
     void Model::PoseToPalette(const std::vector<NodePose>& pose, std::vector<glm::mat4>& palette) const {
         std::vector<glm::mat4> globals;
         PoseToGlobals(pose, globals);

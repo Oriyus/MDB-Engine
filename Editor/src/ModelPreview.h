@@ -3,6 +3,8 @@
 #include "Scene/Scene.h"
 
 #include <entt/entt.hpp>
+#include <imgui.h>
+#include <map>
 #include <memory>
 #include <string>
 
@@ -11,7 +13,8 @@ namespace Engine { class SceneRenderer; class ResourceLibrary; class Model; }
 // The Inspector's preview of a model file selected in the Assets panel (glTF, GLB, FBX, OBJ ...): its own small
 // scene (the model scaled to 2 m and standing on a ground plane, a sun, the procedural sky) drawn by its own
 // SceneRenderer, so it never touches the level being edited. Drag to orbit, wheel to zoom, double-click to reset;
-// animated models play a clip. A material file (".mat") is shown on a sphere, cube or capsule instead.
+// animated models play a clip (paused: a slider picks the moment), and "Fit bones" turns the mesh a bone carries
+// about its head (a hand round the weapon it holds: Model::SetBoneFit, saved beside the model). A material file (".mat") is shown on a sphere, cube or capsule instead.
 //
 // Render (outside the ImGui frame, from OnUpdate) draws only if Draw ran the frame before, so a hidden preview
 // costs nothing. The renderer is made the first time a model is shown.
@@ -32,7 +35,9 @@ public:
     float PreferredHeight(float width) const;
 
     void ReloadShaders();
-    bool Closable = true;                     // the header's x button (the Material Editor's preview has none)
+    // In its own window (the editor draws it there, any size, instead of in the Inspector); the header's button flips it
+    bool PoppedOut = false;
+    bool Closable = true;                   // the header's x button (the Material Editor's preview has none)
     std::string Title;                        // shown instead of the file name, when set
 
 private:
@@ -64,4 +69,19 @@ private:
     bool IsMaterial() const;
     int m_Shape = 0, m_BuiltShape = -1;       // 0 sphere, 1 cube, 2 capsule
     int m_Clip = 0;
+    float m_Time = 0.0f;                      // seconds into the clip (set by the slider while paused)
+
+    // Bone fit (Model::SetBoneFit): turn the mesh a bone carries, live, saved to <model name>.bones.json
+    bool Animated() const;                    // a skinned model with clips
+    float ExtraRows() const { return Animated() ? (m_FitOpen ? 4.0f : 1.0f) : 0.0f; }   // timeline + bone fit rows
+    void DrawBoneFit();
+    void DrawBoneMarker(const ImVec2& p0, const ImVec2& size);   // the fitted bone's head and axes on the picture
+    bool BoneWorld(glm::mat4& out);           // the fitted bone in the preview scene (false: not posed)
+    bool m_Follow = false;                    // Focus: the camera's centre stays on the fitted bone (until a pan or reset)
+    glm::vec3 m_ModelCenter{ 0.0f, 1.0f, 0.0f };   // the centre the view resets to
+    std::string FitFile() const;
+    bool m_FitOpen = false;
+    std::string m_FitBone;                    // the bone being fitted
+    std::map<std::string, glm::vec3> m_FitSaved;   // the fits as on disk (Revert, and the unsaved mark)
+    std::string m_FitStatus;
 };

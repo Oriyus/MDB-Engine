@@ -444,7 +444,10 @@ namespace Engine {
             const auto folder = std::filesystem::u8path(Mounts::File(m_AssetDir, path)).parent_path();
             model->NativeSize = std::filesystem::exists(folder / "kit.json", ec);
             model->SetCacheKey(DiskCache::FileKey(Mounts::File(m_AssetDir, path), path));   // for its generated levels and impostor (Library)
-            if (model->IsSkinned()) AddClipLibrary(*model, path);
+            if (model->IsSkinned()) {
+                AddClipLibrary(*model, path);
+                model->LoadBoneFits(Model::BoneFitFile(Mounts::File(m_AssetDir, path)));   // <model name>.bones.json
+            }
         }
         return m_Models[path] = model;
     }
