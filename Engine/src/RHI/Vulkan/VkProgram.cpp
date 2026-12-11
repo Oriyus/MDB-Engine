@@ -325,8 +325,8 @@ namespace Engine::Gfx::Vk {
             return ViewOf(img, layered ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D, a.Level, 1, a.Layer < 0 ? 0 : (uint32_t)a.Layer, layered ? all : 1);
         };
         if (s.FB == 0) {
-            if (!s.HaveImage) return;
-            Image* img = Get(s.Images, s.SwapHandles[s.SwapIndex]);
+            if (!s.Tgt->HaveImage) return;
+            Image* img = Get(s.Images, s.Tgt->SwapHandles[s.Tgt->SwapIndex]);
             colors[0] = { VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
             colors[0].imageView = ViewOf(*img, VK_IMAGE_VIEW_TYPE_2D, 0, 1, 0, 1);
             colors[0].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
@@ -334,8 +334,8 @@ namespace Engine::Gfx::Vk {
             colors[0].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
             s.PassColor[0] = img->F;
             count = 1;
-            w = s.SwapExtent.width;
-            h = s.SwapExtent.height;
+            w = s.Tgt->SwapExtent.width;
+            h = s.Tgt->SwapExtent.height;
         }
         else {
             Framebuffer* fb = Get(s.FBs, s.FB);

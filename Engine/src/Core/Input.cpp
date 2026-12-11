@@ -10,13 +10,23 @@ namespace Engine {
         return Application::Get().GetWindow().GetNativeWindow();
     }
 
+    static std::vector<void*> s_ExtraWindows;   // (GLFWwindow*) torn-off panels' windows
+    void Input::SetExtraWindows(const std::vector<void*>& windows) { s_ExtraWindows = windows; }
+
     bool Input::IsKeyDown(int key) {
         int state = glfwGetKey(NativeWindow(), key);
-        return state == GLFW_PRESS || state == GLFW_REPEAT;
+        if (state == GLFW_PRESS || state == GLFW_REPEAT) return true;
+        for (void* w : s_ExtraWindows) {           // (GLFW keeps key state per window: the focused one has it)
+            state = glfwGetKey((GLFWwindow*)w, key);
+            if (state == GLFW_PRESS || state == GLFW_REPEAT) return true;
+        }
+        return false;
     }
 
     bool Input::IsMouseButtonDown(int button) {
-        return glfwGetMouseButton(NativeWindow(), button) == GLFW_PRESS;
+        if (glfwGetMouseButton(NativeWindow(), button) == GLFW_PRESS) return true;
+        for (void* w : s_ExtraWindows) if (glfwGetMouseButton((GLFWwindow*)w, button) == GLFW_PRESS) return true;
+        return false;
     }
 
     std::pair<float, float> Input::GetMousePosition() {

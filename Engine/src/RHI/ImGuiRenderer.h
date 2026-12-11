@@ -7,4 +7,5 @@ namespace Engine::ImGuiRHI {
     void Shutdown();
     void NewFrame();               // makes the font texture when the atlas changed
     void Render(ImDrawData* data); // into framebuffer 0 (the window)
+    void EnableViewports();        // torn-off panels: each OS window gets a window target (Gfx::CreateWindowTarget)
 }

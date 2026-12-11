@@ -119,14 +119,27 @@ namespace Engine::Gfx::Vk {
         std::vector<VkCommandBuffer> Cmds;
         uint32_t CmdIndex = 0;
         VkFence Fence = VK_NULL_HANDLE;
-        VkSemaphore Acquired = VK_NULL_HANDLE;
-        bool AcquireWaited = false;
         std::vector<VkDescriptorPool> DescPools;
         uint32_t DescPool = 0;
         Ring Uniforms, Staging;
         std::vector<std::function<void()>> Deletes;
         bool Recording = false;
         bool Submitted = false;
+    };
+
+    // A window drawn into: the app's, or a torn-off ImGui panel's (framebuffer 0 = the one being drawn, `State::Tgt`)
+    struct SwapTarget {
+        GLFWwindow* Window = nullptr;
+        VkSurfaceKHR Surface = VK_NULL_HANDLE;
+        VkSwapchainKHR Swapchain = VK_NULL_HANDLE;
+        VkFormat SwapFormat = VK_FORMAT_B8G8R8A8_UNORM;
+        VkExtent2D SwapExtent{};
+        std::vector<VkImage> SwapImages;
+        std::vector<uint32_t> SwapHandles;       // Image handles standing for them
+        std::vector<VkSemaphore> RenderDone;     // per swapchain image
+        std::array<VkSemaphore, kFrames> Acquired{};   // per frame in flight
+        uint32_t SwapIndex = 0;
+        bool SwapDirty = false, HaveImage = false;
     };
 
     struct State {
@@ -139,21 +152,16 @@ namespace Engine::Gfx::Vk {
         VkQueue Queue = VK_NULL_HANDLE;
         uint32_t QueueFamily = 0;
         VmaAllocator Alloc = nullptr;
-        VkSurfaceKHR Surface = VK_NULL_HANDLE;
-        GLFWwindow* Window = nullptr;
         bool HasEDS3Blend = false;
         float MaxAnisotropy = 1.0f;
         VkFormat Depth24 = VK_FORMAT_D24_UNORM_S8_UINT;
 
-        // the window's swapchain
-        VkSwapchainKHR Swapchain = VK_NULL_HANDLE;
-        VkFormat SwapFormat = VK_FORMAT_B8G8R8A8_UNORM;
-        VkExtent2D SwapExtent{};
-        std::vector<VkImage> SwapImages;
-        std::vector<uint32_t> SwapHandles;       // Image handles standing for them
-        std::vector<VkSemaphore> RenderDone;     // per swapchain image
-        uint32_t SwapIndex = 0;
-        bool VSync = true, SwapDirty = false, HaveImage = false;
+        // the windows: the app's and torn-off panels' (Extra: by handle = index + 1; null = gone)
+        SwapTarget Main;
+        std::vector<std::unique_ptr<SwapTarget>> Extra;
+        SwapTarget* Tgt = &Main;                 // framebuffer 0
+        std::vector<VkSemaphore> Waits;          // images acquired and not yet waited for by a submit
+        bool VSync = true;
 
         // frames
         std::array<FrameData, kFrames> Frames;

@@ -22,6 +22,9 @@ namespace Engine {
         bool PreferVulkan = false;   // Vulkan unless --opengl / MDB_RENDERER=opengl says otherwise (the Game's "renderer" setting)
         bool Splash = false;
         std::string SplashTitle, SplashSubtitle;
+        // ImGui windows may leave the main window: dragged out, a panel becomes an OS window of its own (another monitor).
+        // The editor; OpenGL only so far (the Vulkan ImGui renderer draws into the main window's swapchain alone).
+        bool ImGuiViewports = false;
     };
 
     class Window {

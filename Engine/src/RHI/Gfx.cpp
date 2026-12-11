@@ -57,6 +57,10 @@ namespace Engine::Gfx {
     void SetVSync(bool on) { MDB_VK(SetVSync(on)); (void)on; }
     void BeginFrame() { MDB_VK(BeginFrame()); }
     void EndFrame() { MDB_VK(EndFrame()); }
+    uint32_t CreateWindowTarget(void* w) { MDB_VK(CreateWindowTarget((GLFWwindow*)w)); (void)w; return 0; }
+    void DestroyWindowTarget(uint32_t id) { MDB_VK(DestroyWindowTarget(id)); (void)id; }
+    bool BeginWindowTarget(uint32_t id) { MDB_VK(BeginWindowTarget(id)); (void)id; return false; }
+    void EndWindowTarget() { MDB_VK(EndWindowTarget()); }
     void WaitIdle() { MDB_VK(WaitIdle()); glFinish(); }
     std::string DeviceName() {
         MDB_VK(DeviceName());

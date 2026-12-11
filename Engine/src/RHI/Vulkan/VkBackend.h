@@ -16,6 +16,10 @@ namespace Engine::Gfx::Vk {
     void SetVSync(bool on);
     void BeginFrame();
     void EndFrame();
+    uint32_t CreateWindowTarget(GLFWwindow* window);
+    void DestroyWindowTarget(uint32_t id);
+    bool BeginWindowTarget(uint32_t id);
+    void EndWindowTarget();
     void WaitIdle();
     std::string DeviceName();
     uint64_t FrameNumber();

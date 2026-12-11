@@ -715,7 +715,7 @@ namespace Engine {
             return tex;
         }
         std::unique_ptr<ParticleRenderer> Particles;
-        std::unique_ptr<GpuParticles> GpuSim;              // GPU emitters (compute; desktop)
+        std::shared_ptr<GpuParticles> GpuSim;              // GPU emitters (compute; desktop; shared with a second view)
         std::unique_ptr<Shader> RibbonShader;              // trails: ribbon.vert + particle.frag
         std::vector<ParticleDraw> ParticleDraws;           // reused each frame (last frame's cast the shadows: before Gather)
         std::unique_ptr<Shader> ParticlePixel;             // particle.vert / .frag lit per pixel (MDB_PARTICLE_PIXEL; desktop)
@@ -724,13 +724,16 @@ namespace Engine {
         std::unique_ptr<Environment> Env;
         // Lightmap bakes (Scene::LightmapBake)
         std::function<std::string(const std::shared_ptr<Renderable>&)> GeometryNamer;
-        std::unique_ptr<LightmapBaker> Baker;
-        int BakeRequestSeen = 0, BakeCancelSeen = 0;
-        Scene* BakeScene = nullptr;
-        std::string BakeOut;
+        struct BakeJob {                   // (shared with a second view: whichever draws first follows the bake)
+            std::unique_ptr<LightmapBaker> Baker;
+            int RequestSeen = 0, CancelSeen = 0;
+            Scene* S = nullptr;
+            std::string Out;
+        };
+        std::shared_ptr<BakeJob> Bake = std::make_shared<BakeJob>();
         void UpdateLightmapBake(Scene& scene);
-        std::unique_ptr<ReflectionProbes> Probes;   // reflection probes: captured scene cubemaps (ReflectionProbeComponent)
-        std::unique_ptr<LightProbeVolumes> Volumes; // light probe volumes: grids of baked light (LightProbeVolumeComponent)
+        std::shared_ptr<ReflectionProbes> Probes;   // reflection probes: captured scene cubemaps (ReflectionProbeComponent)
+        std::shared_ptr<LightProbeVolumes> Volumes; // light probe volumes: grids of baked light (LightProbeVolumeComponent)
         bool SSRVariant = false;
         bool CausticsVariant = false;            // Lit / LitArea are compiled with MDB_CAUSTICS (water with caustics seen lately)
         uint64_t CausticsLastSeen = 0;
@@ -813,7 +816,7 @@ namespace Engine {
             Shader::Injection{ "#define MDB_PARTICLE_PIXEL 1\n", "", "#define MDB_PARTICLE_PIXEL 1\n", "" });
         I.ParticlePixel->QuietMissing = true;
 #endif
-        I.GpuSim = std::make_unique<GpuParticles>(I.EngineDir + "Shaders");
+        I.GpuSim = std::make_shared<GpuParticles>(I.EngineDir + "Shaders");
         I.RibbonShader = std::make_unique<Shader>(I.ShaderPath("ribbon.vert"), I.ShaderPath("particle.frag"));
         I.DecalShader = rarely(I.ShaderPath("decal.vert"), I.ShaderPath("decal.frag"));
         I.Decals = std::make_unique<DecalRenderer>();
@@ -859,9 +862,9 @@ namespace Engine {
         I.SelectMask->QuietMissing = true;
 
         I.Env = std::make_unique<Environment>(engineDir + "Shaders/");
-        I.Probes = std::make_unique<ReflectionProbes>(engineDir + "Shaders/");
+        I.Probes = std::make_shared<ReflectionProbes>(engineDir + "Shaders/");
         I.Probes->SetCacheDir(assetDir.empty() ? std::string() : assetDir + "../Library/ProbeCache/");   // saved captures (Library is git-ignored)
-        I.Volumes = std::make_unique<LightProbeVolumes>(engineDir + "Shaders/");
+        I.Volumes = std::make_shared<LightProbeVolumes>(engineDir + "Shaders/");
         I.Volumes->SetCacheDir(assetDir.empty() ? std::string() : assetDir + "../Library/ProbeCache/");
         I.Probes->FillExtra = [v = I.Volumes.get()](Scene& s, const Camera& c, DrawList& l) { v->Fill(s, c, l); };   // captures see the volumes too
         I.EnvPending = true;      // the procedural sky, baked by the first Render, unless a scene asks for another first
@@ -884,12 +887,27 @@ namespace Engine {
 
     SceneRenderer::~SceneRenderer() = default;
 
+    void SceneRenderer::ShareWorldFrom(SceneRenderer& owner) {
+        Impl& I = *m_Impl;
+        const Impl& O = *owner.m_Impl;
+        I.GpuSim = O.GpuSim;
+        I.Probes = O.Probes;
+        I.Volumes = O.Volumes;
+        I.Bake = O.Bake;
+    }
+
     void SceneRenderer::Render(Scene& scene, const Camera& camera, uint32_t width, uint32_t height) {
+        // A secondary view: what it counts is put back afterwards, and the scene knows (Scene::SecondaryView)
+        struct SecondaryGuard {
+            Scene& S; bool On; RenderStats::Saved Kept;
+            SecondaryGuard(Scene& s, bool on) : S(s), On(on) { S.SecondaryView = on; if (on) Kept = RenderStats::Save(); }
+            ~SecondaryGuard() { S.SecondaryView = false; if (On) RenderStats::Restore(Kept); }
+        } secondaryGuard(scene, Secondary);
         Impl& I = *m_Impl;
         I.Gpu.BeginFrame();
-        Impostors::NewFrame();                           // one new impostor bake a frame
+        if (!Secondary) Impostors::NewFrame();           // one new impostor bake a frame
         if (!scene.Sky.Physical) I.BakePendingEnvironment();   // (a physical sky leaves the panorama asked for until it is off)
-        I.UpdateLightmapBake(scene);
+        if (!Secondary) I.UpdateLightmapBake(scene);   // (shared: the first view this frame follows it)
         scene.EnsureLightmaps(I.AssetDir);               // the scene's baked lighting file, when it changed
         width = std::max(width, 1u);
         height = std::max(height, 1u);
@@ -924,8 +942,10 @@ namespace Engine {
 
         // The wind keeps blowing in Edit mode and while paused (trees sway; see Scene::Wind)
         const auto now = std::chrono::steady_clock::now();
-        scene.WindTimePrev = scene.WindTime;
-        scene.WindTime += std::clamp(std::chrono::duration<float>(now - I.WindClock).count(), 0.0f, 0.1f);
+        if (!Secondary) {                                // (a second view draws the same moment)
+            scene.WindTimePrev = scene.WindTime;
+            scene.WindTime += std::clamp(std::chrono::duration<float>(now - I.WindClock).count(), 0.0f, 0.1f);
+        }
         I.WindClock = now;
 
         // The time of day places the sun; the physical sky follows the sun light (drawn live, its ambient light baked
@@ -965,7 +985,7 @@ namespace Engine {
                 RenderStats::SkyBakes++;
                 I.PhysSun = p.SunDir;
                 I.PhysClock = now;
-                if (changed) { I.Probes->RequestBakeAll(); I.Volumes->RequestBakeAll(); }   // a new sky, not the sun moving
+                if (changed && !Secondary) { I.Probes->RequestBakeAll(); I.Volumes->RequestBakeAll(); }   // a new sky, not the sun moving
                 I.PhysHash = h;
                 I.PhysOn = true;
             }
@@ -1050,16 +1070,16 @@ namespace Engine {
                 I.Still = std::make_unique<GpuScene>();
                 I.Still->SetShaderDir(I.EngineDir + "Shaders");
             }
-            I.Draws->Gpu = I.Still.get();
+            I.Draws->Gpu = Secondary ? nullptr : I.Still.get();   // (a second view draws every part itself)
             if (scene.Reflections.Enabled != I.SSRVariant) {   // screen-space reflections: the lit shaders' variant
                 I.SSRVariant = scene.Reflections.Enabled;
                 I.ApplyLitInjections();
             }
             if (rendered) {                           // reflection probes and light volumes: captured / baked before the view
                 const ReflectionProbes::Shaders capture{ I.Lit.get(), I.LitArea.get(), I.PointDepth.get(), I.SunDepth.get() };
-                I.Probes->Update(scene, capture, I.Env.get(), I.Shadows.Settings);
+                if (!Secondary) I.Probes->Update(scene, capture, I.Env.get(), I.Shadows.Settings);
                 I.Volumes->SetAutoRebake(LightVolumeAutoRebake);
-                I.Volumes->Update(scene, *I.Probes, capture, I.Env.get(), I.Shadows.Settings);
+                if (!Secondary) I.Volumes->Update(scene, *I.Probes, capture, I.Env.get(), I.Shadows.Settings);
             }
             scene.MipBias = scaled ? std::log2((float)w / (float)I.OutW) : 0.0f;   // (the captures reset it)
             { PROFILE_SCOPE("Build draw list"); scene.BuildDrawList(*I.Draws, view, shadows); }
@@ -1293,8 +1313,9 @@ namespace Engine {
                         scene.SetLightingUniforms(view, s, *I.Draws, &I.Shadows, I.Env.get());
                     };
                     // GPU emitters: simulated here (collisions read this frame's depth), drawn with the rest
-                    I.GpuSim->Update(scene, view, GpuParticles::WantsDepth(scene) ? depthCopy() : 0, I.HDR->GetWidth(), I.HDR->GetHeight(),
-                                     I.ParticleDraws, lighting);
+                    if (Secondary) I.GpuSim->AddDraws(scene, view, I.ParticleDraws);   // (simulated by the first view)
+                    else I.GpuSim->Update(scene, view, GpuParticles::WantsDepth(scene) ? depthCopy() : 0, I.HDR->GetWidth(), I.HDR->GetHeight(),
+                                          I.ParticleDraws, lighting);
                     bool lit = false, pixel = false, soft = false;
                     for (const ParticleDraw& d : I.ParticleDraws) {
                         if (d.Empty()) continue;
@@ -1326,7 +1347,7 @@ namespace Engine {
             uint32_t sceneColor = I.HDR->GetColorAttachment();
             if (taa) { PROFILE_SCOPE("TAA resolve"); sceneColor = I.ResolveTAA(view, curViewProj, I.OutW, I.OutH, 0.1f, ShowMotionVectors, jitterPx); }
             else if (scaled) { PROFILE_SCOPE("Upscale"); sceneColor = I.UpscaleSpatial(sceneColor, w, h, I.OutW, I.OutH); }
-            scene.CameraFxFocus = scene.CameraFx.FocusDistance;
+            if (!Secondary) scene.CameraFxFocus = scene.CameraFx.FocusDistance;   // (the Game view's, when there are two)
             if (camFx) {                              // depth of field, motion blur: on the resolved picture, before bloom
                 PROFILE_SCOPE("Camera effects");
                 CameraEffects::Frame f;
@@ -1345,7 +1366,7 @@ namespace Engine {
                 Scene::CameraEffectSettings fx = scene.CameraFx;
                 if (ReduceMotion) fx.MotionBlur = false;     // accessibility
                 sceneColor = I.CamFx->Apply(fx, f);
-                scene.CameraFxFocus = I.CamFx->FocusNow();
+                if (!Secondary) scene.CameraFxFocus = I.CamFx->FocusNow();
                 if (I.CamFx->RanDepthOfField()) RenderStats::DepthOfField = 1;
                 if (I.CamFx->RanMotionBlur()) RenderStats::MotionBlur = 1;
             }
@@ -1434,9 +1455,9 @@ namespace Engine {
 #endif
         if (rendered) {
             const ReflectionProbes::Shaders capture{ I.Lit.get(), I.LitArea.get(), I.PointDepth.get(), I.SunDepth.get() };
-            I.Probes->Update(scene, capture, I.Env.get(), I.Shadows.Settings);
+            if (!Secondary) I.Probes->Update(scene, capture, I.Env.get(), I.Shadows.Settings);
             I.Volumes->SetAutoRebake(LightVolumeAutoRebake);
-            I.Volumes->Update(scene, *I.Probes, capture, I.Env.get(), I.Shadows.Settings);
+            if (!Secondary) I.Volumes->Update(scene, *I.Probes, capture, I.Env.get(), I.Shadows.Settings);
         }
         scene.MipBias = scaled ? std::log2((float)width / (float)I.OutW) : 0.0f;   // every lit / pre-pass draw (SetLightingUniforms)
         // lamp shadows behind walls (OcclusionCulling::TestLights, a few frames old): only while occlusion culling runs
@@ -1448,7 +1469,7 @@ namespace Engine {
             I.Still = std::make_unique<GpuScene>();
             I.Still->SetShaderDir(I.EngineDir + "Shaders");
         }
-        I.Draws->Gpu = I.Still.get();
+        I.Draws->Gpu = Secondary ? nullptr : I.Still.get();   // (a second view draws every part itself)
         { PROFILE_SCOPE("Build draw list"); scene.BuildDrawList(*I.Draws, view, shadows); }
         {   // Parallax occlusion: compiled into the lit shaders while parts with it are drawn (on at once, off after 600 frames
             // without: the unused march cost the village 0.33 ms of opaque pass in registers alone)
@@ -1756,7 +1777,8 @@ namespace Engine {
                     s.QuietMissing = true;
                     scene.SetLightingUniforms(view, s, *I.Draws, &I.Shadows, I.Env.get());
                 };
-                I.GpuSim->Update(scene, view, simDepth, I.HDR->GetWidth(), I.HDR->GetHeight(), I.ParticleDraws, lighting);
+                if (Secondary) I.GpuSim->AddDraws(scene, view, I.ParticleDraws);   // (simulated by the first view)
+                else I.GpuSim->Update(scene, view, simDepth, I.HDR->GetWidth(), I.HDR->GetHeight(), I.ParticleDraws, lighting);
                 bool litCpu = false;
                 for (const ParticleDraw& d : I.ParticleDraws) litCpu = litCpu || (d.Lit > 0.0f && !d.GpuIndirect && !d.Empty());
                 if (litCpu) lighting(*I.ParticleShader);
@@ -1804,7 +1826,7 @@ namespace Engine {
         I.PrevViewProj = curViewProj;
 
         // Depth of field and motion blur on the resolved HDR picture (before bloom, so blurred lights still glow)
-        scene.CameraFxFocus = scene.CameraFx.FocusDistance;
+        if (!Secondary) scene.CameraFxFocus = scene.CameraFx.FocusDistance;   // (the Game view's, when there are two)
         if (camFx) {
             PROFILE_SCOPE("Camera effects");
             CameraEffects::Frame f;
@@ -1823,7 +1845,7 @@ namespace Engine {
             Scene::CameraEffectSettings fx = scene.CameraFx;
             if (ReduceMotion) fx.MotionBlur = false;     // accessibility
             sceneColor = I.CamFx->Apply(fx, f);
-            scene.CameraFxFocus = I.CamFx->FocusNow();
+            if (!Secondary) scene.CameraFxFocus = I.CamFx->FocusNow();
             if (I.CamFx->RanDepthOfField()) RenderStats::DepthOfField = 1;
             if (I.CamFx->RanMotionBlur()) RenderStats::MotionBlur = 1;
             I.Gpu.Mark("camera effects");
@@ -1918,6 +1940,11 @@ namespace Engine {
     // Starts a bake the scene asked for, follows a running one and, when it is done, saves it and puts it to use
     void SceneRenderer::Impl::UpdateLightmapBake(Scene& scene) {
         auto& st = scene.LightmapBake;
+        auto& Baker = Bake->Baker;
+        int& BakeRequestSeen = Bake->RequestSeen;
+        int& BakeCancelSeen = Bake->CancelSeen;
+        Scene*& BakeScene = Bake->S;
+        std::string& BakeOut = Bake->Out;
         if (st.Cancel != BakeCancelSeen) {
             BakeCancelSeen = st.Cancel;
             if (Baker && BakeScene == &scene) Baker->Cancel();

@@ -123,6 +123,7 @@ public:
         p.SplashTitle = "MDB Engine";
         p.SplashSubtitle = "Opening " + Projects::Current().Title;
         p.AllowVulkan = true;                             // --vulkan / MDB_RENDERER=vulkan (RHI/Gfx.h), else Window > Renderer
+        p.ImGuiViewports = true;                          // panels dragged out of the window become windows of their own (OpenGL)
         p.PreferVulkan = SavedRenderer() == "vulkan";
         return p;
     }
@@ -156,6 +157,11 @@ public:
         m_Resources->SetWriteGeneratedMaterials(true);   // older scenes' Mesh Renderer looks become files under Materials/Generated
         m_Renderer = std::make_unique<SceneRenderer>(Projects::EngineDir(), Projects::Current().AssetDir());
         m_Renderer->SetGeometryNamer([this](const std::shared_ptr<Renderable>& g) { return m_Resources->Registry().GeometryName(g); });
+        // The Game view: the same scene through its primary camera, as the game draws it. It draws first each frame (wind,
+        // GPU particles, probe and light volume bakes move on there); the Scene view's renderer shares those and draws second.
+        m_GameRenderer = std::make_unique<SceneRenderer>(Projects::EngineDir(), Projects::Current().AssetDir());
+        m_GameRenderer->SetGeometryNamer([this](const std::shared_ptr<Renderable>& g) { return m_Resources->Registry().GeometryName(g); });
+        m_Renderer->ShareWorldFrom(*m_GameRenderer);
         Splash::Report(0.10f, "Starting physics, audio and scripting");
         m_Session = std::make_unique<GameSession>(m_Scene, Projects::Current().AssetDir(), Projects::EngineDir(), m_Resources->Registry());
         m_Session->SetLoadingScreen(Projects::Current().Loading);
@@ -219,10 +225,11 @@ public:
             m_Session->SetSaveDirectory(dir);
         }
         m_Session->SetThumbnailSource([this](std::vector<uint8_t>& px, int& tw, int& th, int maxWidth) {   // save-game thumbnails (320 wide), screen reads
-            return m_Renderer && Engine::ReadTextureScaled(m_Renderer->GetOutput(), m_Renderer->GetWidth(), m_Renderer->GetHeight(), maxWidth, px, tw, th);
+            const Engine::SceneRenderer* r = m_GameRendered ? m_GameRenderer.get() : m_Renderer.get();   // the game's picture
+            return r && Engine::ReadTextureScaled(r->GetOutput(), r->GetWidth(), r->GetHeight(), maxWidth, px, tw, th);
         });
         m_Session->Scripts().SetMapBaker([this](const std::string& file, const glm::vec2& c, float size, int px) {   // minimap.bake{}
-            return m_Renderer ? Engine::BakeLevelMap(*m_Renderer, m_Scene, file, c, size, px) : std::string("no renderer");
+            return m_GameRenderer ? Engine::BakeLevelMap(*m_GameRenderer, m_Scene, file, c, size, px) : std::string("no renderer");
         });
         // The editor's own listening levels (Scene Settings > Audio), kept across runs
         if (LoadAudioMix(EditorAudioFile(), m_SavedMix)) m_Session->Audio().SetMix(m_SavedMix);
@@ -602,8 +609,11 @@ public:
             }
             m_ShowBuildGame = true;
         }
-        // MDB_GAME_CAMERA=0: Play shows the editor camera (Play > Play Through Game Camera off), so overlays show in captures
-        if (EnvVar("MDB_GAME_CAMERA") == "0") m_PlayThroughGameCamera = false;
+        // MDB_GAME_CAMERA=0: Play leaves the Scene view in front (Play > Show the Game View on Play off), so overlays show in captures
+        if (EnvVar("MDB_GAME_CAMERA") == "0") m_FocusGameOnPlay = false;
+        // MDB_GAME_VIEW=split (the Game view docked right of the Scene view: both draw) | float (torn off: its own OS window
+        // beside the editor's), for screen captures and tests
+        m_GameViewHook = EnvVar("MDB_GAME_VIEW");
         // Test hooks for the viewport: MDB_VIEW_MODE=wireframe|xray|solid|textured|rendered, MDB_SELECT=<entity name>
         if (auto vm = EnvVar("MDB_VIEW_MODE"); !vm.empty()) {
             if (vm == "wireframe" || vm == "xray") m_ViewMode = ViewMode::Wireframe;
@@ -724,8 +734,9 @@ public:
         }
         m_PlayCmd = PlayCmd::None;
         m_Session->Audio().SetPaused(m_PlayState == PlayState::Paused);
-        // input.lock_mouse: only while playing through the game camera with the Viewport focused (Esc stops Play)
-        m_Session->Scripts().SetMouseLookAllowed(m_PlayState == PlayState::Play && m_ViewingGame && m_ViewportFocused);
+        // input.lock_mouse: only while playing with the Game view focused (Esc stops Play)
+        m_Session->Scripts().SetMouseLookAllowed(m_PlayState == PlayState::Play && m_GameFocused && m_GameVisible);
+        const bool gameKeys = m_PlayState == PlayState::Play && m_GameFocused;   // the Game view has the keyboard
 
         if (m_ReloadScripts) {
             m_ReloadScripts = false;
@@ -744,7 +755,7 @@ public:
                                   (m_ShowMaterialEditor && m_MaterialEditor.IsFocused()) || (m_ShowShaderGraph && m_ShaderGraph.IsFocused()) ||
                                   (m_ShowVisualScript && m_VisualScript.IsFocused()) || (m_ShowStrings && m_Strings.IsFocused());   // those editors have their own shortcuts
         // A closable game panel is up (inventory, a menu): Escape is its Back, not Stop
-        const bool gameBack = m_PlayState == PlayState::Play && m_ViewingGame && m_Session->Scripts().WantsBack();
+        const bool gameBack = gameKeys && m_Session->Scripts().WantsBack();
         if (!typing && kesc && !dialogueKeys && !gameBack) {
             if (m_PlayState != PlayState::Edit) m_PlayCmd = PlayCmd::Stop;
             else if (!m_Stages.empty()) RequestStageBack(m_Stages.size() - 1);   // prefab mode: Esc goes back one level
@@ -768,8 +779,8 @@ public:
             else if (ks && shift) m_OpenSaveAs = true;
             else if (ks) SaveScene(m_SceneFile);
             if (kn && !shift) RequestNewScene();
-            if (kgGroup && !m_ViewingGame) GroupSelected();
-            if (ka && !m_ViewingGame) SelectAll();
+            if (kgGroup) GroupSelected();
+            if (ka) SelectAll();
         }
 
         bool f5 = EdgePressed(Key::F5, m_F5Down);
@@ -789,13 +800,14 @@ public:
         if (kp && ImGui::GetIO().KeyCtrl)
             m_PlayCmd = (m_PlayState == PlayState::Edit) ? PlayCmd::Play : PlayCmd::Stop;
 
-        // Looking through a game camera, the game owns the keyboard: only Esc, Ctrl+P, F1 and F5 stay
-        const bool editorKeys = !typing && !m_ViewingGame && !dialogueKeys;
+        // The Game view focused while playing: the game owns the keyboard: only Esc, Ctrl+P, F1 and F5 stay
+        const bool editorKeys = !typing && !gameKeys && !dialogueKeys;
         if (!editorKeys) knSpawn = f = g = kw = ke = kr = kq = kdel = kt = kh = false;
 
         if (!typing) {
             if (f5) {
                 m_Renderer->ReloadShaders();
+                m_GameRenderer->ReloadShaders();
                 m_Preview.ReloadShaders();
                 m_MaterialEditor.ReloadShaders();
                 m_ShaderGraph.ReloadShaders();
@@ -832,9 +844,12 @@ public:
                 SpawnBody(true, m_Camera->Position + m_Camera->GetFront() * 1.5f, m_Camera->GetFront() * 14.0f, false);
         }
 
-        // Render at the Viewport panel's size (from last frame's UI)
+        // Render at the Scene and Game panels' sizes (from last frame's UI; the Game view takes the Scene's until it shows)
         const uint32_t vw = (uint32_t)std::max(m_ViewportSize.x, 1.0f), vh = (uint32_t)std::max(m_ViewportSize.y, 1.0f);
         const float aspect = (float)vw / (float)vh;
+        const ImVec2 gameSize = m_GameSize.x >= 1.0f && m_GameSize.y >= 1.0f ? m_GameSize : m_ViewportSize;
+        const uint32_t gw = (uint32_t)std::max(gameSize.x, 1.0f), gh = (uint32_t)std::max(gameSize.y, 1.0f);
+        const float gameAspect = (float)gw / (float)gh;
 
         m_Camera->SetAspect(aspect);
         // Maya-style navigation (gathered by the Viewport panel during the last UI pass)
@@ -857,6 +872,7 @@ public:
                 if (m_Session->ApplyPending(s)) {
                     m_Renderer->ApplySettings(s);
                     m_Renderer->ResetTemporalHistory();   // a new level: a camera cut
+                    m_GameRenderer->ResetTemporalHistory();
                     ClearSelection();             // the old handles are gone
                     m_Spawned.clear();
                 }
@@ -866,14 +882,14 @@ public:
             // looking through the game camera (otherwise clicks belong to the editor)
             {
                 const ImVec2 mp = ImGui::GetIO().MousePos;
-                const float px = (mp.x - m_ViewportOrigin.x) / std::max(m_ViewportSize.x, 1.0f);
-                const float py = (mp.y - m_ViewportOrigin.y) / std::max(m_ViewportSize.y, 1.0f);
-                const bool over = m_ViewportHovered && m_ViewingGame;
+                const float px = (mp.x - m_GameOrigin.x) / std::max(gameSize.x, 1.0f);
+                const float py = (mp.y - m_GameOrigin.y) / std::max(gameSize.y, 1.0f);
+                const bool over = m_GameHovered;
                 m_Session->Scripts().SetPointer(px, py, over, ImGui::IsMouseDown(ImGuiMouseButton_Left),
                     over ? ImGui::GetIO().MouseWheel : 0.0f, ImGui::IsMouseDown(ImGuiMouseButton_Right));
-                m_Session->Scripts().SetViewAspect(aspect);   // for scene.screen_ray
-                // Typing reaches the game's text fields while the Viewport has the keyboard (not an ImGui text box)
-                m_Session->Scripts().SetKeyboard(m_ViewportFocused && m_ViewingGame && !ImGui::GetIO().WantTextInput);
+                m_Session->Scripts().SetViewAspect(gameAspect);   // for scene.screen_ray
+                // Typing reaches the game's text fields while the Game view has the keyboard (not an ImGui text box)
+                m_Session->Scripts().SetKeyboard(m_GameFocused && !ImGui::GetIO().WantTextInput);
             }
             { PROFILE_SCOPE("Session update"); m_Session->Update(dt, m_StepFrame); }   // scene.restart() is handled by the session
             if (m_Session->Scripts().ConsumeQuitRequest()) m_PlayCmd = PlayCmd::Stop;   // scene.quit(): the editor stops Play
@@ -886,37 +902,60 @@ public:
         }
         m_StepFrame = false;
 
-        // During Play, look through the scene's game camera (after scripts moved it this frame)
-        const bool wasViewingGame = m_ViewingGame;
-        m_ViewingGame = ((m_PlayState != PlayState::Edit && m_PlayThroughGameCamera) ||
-                         (m_PlayState == PlayState::Edit && m_ShowSequencer && m_Sequencer.WantsCameraView()))   // a sequence preview
-            && m_Session->UpdateGameCamera(*m_GameCamera, aspect);
+        // The Game view looks through the scene's primary camera (after scripts moved it this frame), in Edit mode too
+        // (a Sequencer preview with Camera view brings it to the front); the Scene view through the editor camera
+        const bool hadGameCamera = m_GameHasCamera;
+        m_GameHasCamera = m_Session->UpdateGameCamera(*m_GameCamera, gameAspect);
+        if (!m_GameHasCamera) {               // no camera in the scene: the Game view follows the editor camera (as Play did before)
+            *m_GameCamera = *m_Camera;
+            m_GameCamera->SetAspect(gameAspect);
+        }
+        if (m_GameHasCamera != hadGameCamera) m_GameRenderer->ResetTemporalHistory();   // a camera came or went: a cut
+        if (m_Scene.CameraCuts != m_CameraCuts) { m_CameraCuts = m_Scene.CameraCuts; m_GameRenderer->ResetTemporalHistory(); }   // a sequence cut
+        {
+            const bool seqCamera = m_PlayState == PlayState::Edit && m_ShowSequencer && m_Sequencer.WantsCameraView();
+            if (seqCamera && !m_SeqCameraShown && !m_GameVisible) { m_GameView = true; m_FocusGameTab = 30; }
+            m_SeqCameraShown = seqCamera;
+        }
         Camera& view = ViewCamera();
-        if (m_ViewingGame != wasViewingGame) m_Renderer->ResetTemporalHistory();   // switched cameras: a cut
-        if (m_Scene.CameraCuts != m_CameraCuts) { m_CameraCuts = m_Scene.CameraCuts; if (m_ViewingGame) m_Renderer->ResetTemporalHistory(); }   // a sequence cut
-        m_Session->SetListener(view);
+        m_Session->SetListener(m_PlayState != PlayState::Edit && m_GameHasCamera ? *m_GameCamera : view);   // heard where the game is seen
 
-        // Shading and the selection outline are editor views: the game camera shows the game as it is
-        m_Renderer->Mode = m_ViewingGame ? ViewMode::Rendered : m_ViewMode;
+        // Shading and the selection outline are editor views (the Scene view): the Game view shows the game as it is
+        m_Renderer->Mode = m_ViewMode;
         m_Renderer->XRay = m_WireXRay;
-        m_Renderer->ShowGrid = m_ShowGrid && !m_ViewingGame;   // the game camera shows the game as it is
-        m_Renderer->CameraEffectsOn = m_ViewingGame || m_EditCameraFx;   // depth of field / motion blur: the game camera, or asked for
-        // Render scale / dynamic resolution (Viewport > View > Render Scale): the game camera only (editor clicks read
-        // the scene's ID and depth pixels at the view's size)
-        m_Renderer->RenderScale = m_ViewingGame ? m_GameRenderScale : 1.0f;
-        m_Renderer->Dynamic.Enabled = m_ViewingGame && m_GameDynamicRes;
-        m_Renderer->Dynamic.TargetMs = 1000.0f / (float)std::max(m_GameTargetFps, 10);
-        m_Renderer->Dynamic.MaxScale = m_GameRenderScale;
+        m_Renderer->ShowGrid = m_ShowGrid;
+        m_Renderer->CameraEffectsOn = m_EditCameraFx;   // depth of field / motion blur in the Scene view only when asked for
+        m_Renderer->RenderScale = 1.0f;                 // (editor clicks read the scene's ID and depth pixels at the view's size)
+        m_Renderer->Dynamic.Enabled = false;
+        // The Game view: the level's render settings (Scene Settings edits the Scene view's renderer: copied over), full
+        // pipeline, camera effects, its render scale / dynamic resolution (Game > Render Scale)
+        {
+            Engine::SceneSettings gs;
+            m_Renderer->GatherSettings(gs);
+            m_GameRenderer->ApplySettings(gs);   // (an environment only bakes when it changes)
+            m_GameRenderer->Shadows().CascadeDebug = m_Renderer->Shadows().CascadeDebug;
+            m_GameRenderer->Mode = ViewMode::Rendered;
+            m_GameRenderer->ShowGrid = false;
+            m_GameRenderer->CameraEffectsOn = true;
+            m_GameRenderer->ShowMotionVectors = m_Renderer->ShowMotionVectors;
+            m_GameRenderer->DepthPrepass = m_Renderer->DepthPrepass;
+            m_GameRenderer->RenderScale = m_GameRenderScale;
+            m_GameRenderer->Dynamic.Enabled = m_GameDynamicRes;
+            m_GameRenderer->Dynamic.TargetMs = 1000.0f / (float)std::max(m_GameTargetFps, 10);
+            m_GameRenderer->Dynamic.MaxScale = m_GameRenderScale;
+        }
         {   // accessibility: the player's colour filter and reduced motion while playing (Play > Accessibility), or a
-            // preview of how a colour-blind eye sees the view (Viewport > Debug > Color Vision)
+            // preview of how a colour-blind eye sees it (Scene > Debug > Color Vision: both views)
             const Engine::AccessibilitySettings& acc = m_Session->Scripts().Accessibility();
             const bool playing = m_PlayState != PlayState::Edit;
-            m_Renderer->ColorVisionSimulate = m_SimulateColorVision > 0;
-            m_Renderer->ColorVision = m_SimulateColorVision > 0 ? m_SimulateColorVision : (playing ? acc.ColorVision : 0);
-            m_Renderer->ColorVisionStrength = m_SimulateColorVision > 0 ? 1.0f : acc.ColorVisionStrength;
-            m_Renderer->ReduceMotion = playing && acc.ReduceMotion;
+            for (Engine::SceneRenderer* r : { m_Renderer.get(), m_GameRenderer.get() }) {
+                r->ColorVisionSimulate = m_SimulateColorVision > 0;
+                r->ColorVision = m_SimulateColorVision > 0 ? m_SimulateColorVision : (playing ? acc.ColorVision : 0);
+                r->ColorVisionStrength = m_SimulateColorVision > 0 ? 1.0f : acc.ColorVisionStrength;
+                r->ReduceMotion = playing && acc.ReduceMotion;
+            }
         }
-        m_Renderer->LightVolumeAutoRebake = m_PlayState == PlayState::Edit;   // editing the level re-bakes light volumes
+        m_Renderer->LightVolumeAutoRebake = m_GameRenderer->LightVolumeAutoRebake = m_PlayState == PlayState::Edit;   // editing the level re-bakes light volumes
         m_Renderer->Highlight.clear();
         if (!m_PendingHide.empty()) {           // MDB_HIDE: names separated by commas (every entity of each name)
             std::stringstream names(m_PendingHide);
@@ -946,7 +985,7 @@ public:
             }
         }
         SyncSelection();
-        if (m_ShowOutline && !m_ViewingGame && !m_Selection.empty()) {
+        if (m_ShowOutline && !m_Selection.empty()) {
             // every selected entity and everything under it
             const std::unordered_set<entt::entity> selected(m_Selection.begin(), m_Selection.end());
             for (auto e : m_Scene.Registry().view<Engine::MeshRendererComponent>()) {
@@ -970,7 +1009,24 @@ public:
             m_Camera->GrassDistanceScale = grass;
         }
         UpdateEditorHidden();
-        { PROFILE_SCOPE("Render"); m_Renderer->Render(m_Scene, view, vw, vh); }
+        {   // the views that show (a docked tab in front, not collapsed; last frame's UI): the Game view first, so wind,
+            // GPU particles and bakes move on with the game's camera; the Scene view then draws the same moment as a
+            // second view. One always draws (the paused debugger shows the last picture; scripts read the screen).
+            PROFILE_SCOPE("Render");
+            bool drawGame = m_GameView && m_GameVisible;
+            bool drawScene = m_SceneVisible;
+            if (!drawGame && !drawScene) {
+                if (m_PlayState != PlayState::Edit) drawGame = true;
+                else drawScene = true;
+            }
+            if (drawGame) {
+                PROFILE_SCOPE("Game view");
+                m_GameRenderer->Render(m_Scene, *m_GameCamera, gw, gh);
+                m_GameRendered = true;
+            }
+            m_Renderer->Secondary = drawGame;
+            if (drawScene) { PROFILE_SCOPE("Scene view"); m_Renderer->Render(m_Scene, view, vw, vh); }
+        }
         { PROFILE_SCOPE("Asset preview"); m_Preview.Render(dt, *m_Resources); }
         if (m_PlayState == PlayState::Edit) { PROFILE_SCOPE("Asset thumbnails"); m_Thumbs.Update(*m_Resources, m_Session->Prefabs()); }
         { PROFILE_SCOPE("Material preview"); m_MaterialEditor.Render(dt); }
@@ -994,7 +1050,7 @@ public:
         ImGuiID dockspace = ImGui::DockSpaceOverViewport(0, ImGui::GetMainViewport());
         BuildDefaultLayoutOnce(dockspace);
 
-        { PROFILE_SCOPE("Viewport panel"); DrawViewportPanel(); }
+        { PROFILE_SCOPE("Viewport panel"); DrawViewportPanel(); DrawGamePanel(); }
         if (m_ShowUI) {
             if (m_ShowHierarchy) { PROFILE_SCOPE("Hierarchy"); DrawHierarchyPanel(); }
             if (m_ShowInspector) { PROFILE_SCOPE("Inspector"); DrawInspectorPanel(); }
@@ -1015,29 +1071,29 @@ public:
         }
         if (m_ShowDialogue) {
             // the first time: a tab beside the Viewport (saved layouts don't know the window yet)
-            if (ImGuiWindow* vp = ImGui::FindWindowByName("Viewport"); vp && vp->DockId)
+            if (ImGuiWindow* vp = ImGui::FindWindowByName("###Viewport"); vp && vp->DockId)
                 ImGui::SetNextWindowDockID(vp->DockId, ImGuiCond_FirstUseEver);
             m_Dialogue.Draw(&m_ShowDialogue);
         }
         if (m_ShowAnimGraph) {
-            if (ImGuiWindow* vp = ImGui::FindWindowByName("Viewport"); vp && vp->DockId)
+            if (ImGuiWindow* vp = ImGui::FindWindowByName("###Viewport"); vp && vp->DockId)
                 ImGui::SetNextWindowDockID(vp->DockId, ImGuiCond_FirstUseEver);
             LinkAnimGraphEditor();
             m_AnimGraph.Draw(&m_ShowAnimGraph);
         }
         if (m_ShowBehaviorTree) {
-            if (ImGuiWindow* vp = ImGui::FindWindowByName("Viewport"); vp && vp->DockId)
+            if (ImGuiWindow* vp = ImGui::FindWindowByName("###Viewport"); vp && vp->DockId)
                 ImGui::SetNextWindowDockID(vp->DockId, ImGuiCond_FirstUseEver);
             LinkBehaviorTreeEditor();
             m_BehaviorTree.Draw(&m_ShowBehaviorTree);
         }
         if (m_ShowDatabase) {
-            if (ImGuiWindow* vp = ImGui::FindWindowByName("Viewport"); vp && vp->DockId)
+            if (ImGuiWindow* vp = ImGui::FindWindowByName("###Viewport"); vp && vp->DockId)
                 ImGui::SetNextWindowDockID(vp->DockId, ImGuiCond_FirstUseEver);
             m_Database.Draw(&m_ShowDatabase);
         }
         if (m_ShowQuests) {
-            if (ImGuiWindow* vp = ImGui::FindWindowByName("Viewport"); vp && vp->DockId)
+            if (ImGuiWindow* vp = ImGui::FindWindowByName("###Viewport"); vp && vp->DockId)
                 ImGui::SetNextWindowDockID(vp->DockId, ImGuiCond_FirstUseEver);
             m_Quests.NpcIds.clear();
             for (const auto& n : m_Database.Data().Npcs) m_Quests.NpcIds.push_back(n.Id);
@@ -1045,7 +1101,7 @@ public:
             m_Quests.Draw(&m_ShowQuests);
         }
         if (m_ShowStrings) {
-            if (ImGuiWindow* vp = ImGui::FindWindowByName("Viewport"); vp && vp->DockId)
+            if (ImGuiWindow* vp = ImGui::FindWindowByName("###Viewport"); vp && vp->DockId)
                 ImGui::SetNextWindowDockID(vp->DockId, ImGuiCond_FirstUseEver);
             m_Strings.Draw(&m_ShowStrings);
         }
@@ -1068,7 +1124,7 @@ public:
             m_Network.Draw(&m_ShowNetwork, m_Session.get(), m_Scene, m_PlayState != PlayState::Edit);
         }
         if (m_ShowUIEditor) {
-            if (ImGuiWindow* vp = ImGui::FindWindowByName("Viewport"); vp && vp->DockId)
+            if (ImGuiWindow* vp = ImGui::FindWindowByName("###Viewport"); vp && vp->DockId)
                 ImGui::SetNextWindowDockID(vp->DockId, ImGuiCond_FirstUseEver);
             m_UIEditor.Draw(&m_ShowUIEditor);
         }
@@ -1102,12 +1158,12 @@ public:
             m_MaterialEditor.Draw(&m_ShowMaterialEditor);
         }
         if (m_ShowShaderGraph) {
-            if (ImGuiWindow* vp = ImGui::FindWindowByName("Viewport"); vp && vp->DockId)
+            if (ImGuiWindow* vp = ImGui::FindWindowByName("###Viewport"); vp && vp->DockId)
                 ImGui::SetNextWindowDockID(vp->DockId, ImGuiCond_FirstUseEver);   // a tab beside the Viewport
             m_ShaderGraph.Draw(&m_ShowShaderGraph);
         }
         if (m_ShowVisualScript) {
-            if (ImGuiWindow* vp = ImGui::FindWindowByName("Viewport"); vp && vp->DockId)
+            if (ImGuiWindow* vp = ImGui::FindWindowByName("###Viewport"); vp && vp->DockId)
                 ImGui::SetNextWindowDockID(vp->DockId, ImGuiCond_FirstUseEver);   // a tab beside the Viewport
             m_VisualScript.Draw(&m_ShowVisualScript);
         }
@@ -2069,7 +2125,7 @@ public:
     // ---- the script debugger
     void DrawScriptDebugger() {
         // the first time: a tab beside the Viewport (it wants room)
-        if (ImGuiWindow* vp = ImGui::FindWindowByName("Viewport"); vp && vp->DockId)
+        if (ImGuiWindow* vp = ImGui::FindWindowByName("###Viewport"); vp && vp->DockId)
             ImGui::SetNextWindowDockID(vp->DockId, ImGuiCond_FirstUseEver);
         if (m_FocusDebugger) { ImGui::SetNextWindowFocus(); m_FocusDebugger = false; }
         m_DebuggerWin.Mono = m_MonoFont;
@@ -2120,11 +2176,18 @@ public:
         ImGui::PopStyleColor();
         ImGui::PopStyleVar(2);
         ImGui::DockSpaceOverViewport(0, ImGui::GetMainViewport());
-        if (ImGui::Begin("Viewport")) {               // the last picture, as it was
+        if (ImGui::Begin("Scene###Viewport")) {       // the last pictures, as they were
             const ImVec2 avail = ImGui::GetContentRegionAvail();
             ImGui::Image((ImTextureID)(intptr_t)m_Renderer->GetOutput(), avail, ImVec2(0, 1), ImVec2(1, 0));
         }
         ImGui::End();
+        if (m_GameView && m_GameRendered) {
+            if (ImGui::Begin("Game")) {
+                const ImVec2 avail = ImGui::GetContentRegionAvail();
+                ImGui::Image((ImTextureID)(intptr_t)m_GameRenderer->GetOutput(), avail, ImVec2(0, 1), ImVec2(1, 0));
+            }
+            ImGui::End();
+        }
         if (m_ShowConsole) DrawConsolePanel();
         m_ShowDebugger = true;
         DrawScriptDebugger();
@@ -2140,6 +2203,11 @@ public:
         m_PlayCameraFx = m_Scene.CameraFx;         // scripts may change the camera effects (scene.camera_effects): likewise
         m_Session->Scripts().SetInputOverrides(nlohmann::json::object());   // every Play starts from input.json (input.set_bindings lasts one Play)
         m_PlayState = PlayState::Play;
+        if (m_FocusGameOnPlay) {          // the Game view in front, with the keyboard (Stop puts the Scene view back if it was)
+            m_GameAutoFocused = !m_GameVisible;
+            m_GameView = true;
+            m_FocusGameTab = 30;
+        }
     }
 
     void StopPlay() {
@@ -2152,6 +2220,7 @@ public:
         m_Snapshot.clear();
         m_Spawned.clear();            // those handles died with the old registry
         m_PlayState = PlayState::Edit;
+        if (m_GameAutoFocused) { m_FocusSceneTab = 30; m_GameAutoFocused = false; }
     }
 
     // Size a collider to the mesh's bounds
@@ -2436,7 +2505,7 @@ public:
     }
 
     // ------------------------------------------------------------ game camera
-    Engine::Camera& ViewCamera() { return m_ViewingGame ? *m_GameCamera : *m_Camera; }
+    Engine::Camera& ViewCamera() { return *m_Camera; }   // the Scene view's (the Game view's is m_GameCamera)
 
     // Small frustum outlines for camera entities, so they can be placed in the editor
     void DrawCameraFrustums(const ImVec2& origin, const ImVec2& size) {
@@ -3881,6 +3950,10 @@ private:
         c[ImGuiCol_TextSelectedBg] = ImVec4(0.26f, 0.53f, 0.90f, 0.35f);
         c[ImGuiCol_NavHighlight] = accent;
         c[ImGuiCol_ModalWindowDimBg] = ImVec4(0, 0, 0, 0.45f);
+        if (ImGui::GetIO().ConfigFlags & ImGuiConfigFlags_ViewportsEnable) {   // torn-off panels are OS windows: square, opaque
+            s.WindowRounding = 0.0f;
+            c[ImGuiCol_WindowBg].w = 1.0f;
+        }
     }
 
     // ------------------------------------------------------------------ main menu bar
@@ -3969,7 +4042,7 @@ private:
             ImGui::Separator();
             if (ImGui::MenuItem("Frame Selected", "F")) FrameSelected();
             ImGui::Separator();
-            if (ImGui::MenuItem("Reload Shaders", "F5")) { m_Renderer->ReloadShaders(); m_Preview.ReloadShaders(); m_MaterialEditor.ReloadShaders(); }
+            if (ImGui::MenuItem("Reload Shaders", "F5")) { m_Renderer->ReloadShaders(); m_GameRenderer->ReloadShaders(); m_Preview.ReloadShaders(); m_MaterialEditor.ReloadShaders(); }
             ImGui::EndMenu();
         }
 
@@ -3984,9 +4057,9 @@ private:
             if (ImGui::MenuItem(m_PlayState == PlayState::Paused ? "Resume" : "Pause", nullptr, false, playing)) m_PlayCmd = PlayCmd::Pause;
             if (ImGui::MenuItem("Step One Frame", nullptr, false, m_PlayState == PlayState::Paused)) m_PlayCmd = PlayCmd::Step;
             ImGui::Separator();
-            ImGui::MenuItem("Play Through Game Camera", nullptr, &m_PlayThroughGameCamera);
-            ImGui::SetItemTooltip("During Play, show the scene's primary Camera entity.\n"
-                "Untick to fly the editor camera (and use editor shortcuts) while the game runs.");
+            ImGui::MenuItem("Show the Game View on Play", nullptr, &m_FocusGameOnPlay);
+            ImGui::SetItemTooltip("Play brings the Game view to the front (and gives it the keyboard); Stop brings the Scene view back.\n"
+                "Untick to keep whichever is in front. The game has the keyboard while the Game view is focused.");
             if (ImGui::MenuItem("Reload Scripts", "F5", false, playing)) m_ReloadScripts = true;
             {   // the game's language (Assets/Localization/<code>.json): UI {@key} text, loc.get, translated dialogues
                 Engine::Localization& loc = Engine::Localization::Get();
@@ -4032,6 +4105,8 @@ private:
         }
 
         if (ImGui::BeginMenu("Window")) {
+            if (ImGui::MenuItem("Scene View")) m_FocusSceneTab = 30;
+            ImGui::MenuItem("Game View", nullptr, &m_GameView);
             ImGui::MenuItem("Hierarchy", nullptr, &m_ShowHierarchy);
             ImGui::MenuItem("Inspector", nullptr, &m_ShowInspector);
             ImGui::MenuItem("Scene Settings", nullptr, &m_ShowSceneSettings);
@@ -4438,14 +4513,10 @@ private:
                 : m_PlayState == PlayState::Play ? "Playing: changes are discarded on Stop" : "Paused: changes are discarded on Stop";
             const ImVec4 statusCol = m_PlayState == PlayState::Edit ? ImVec4(0.55f, 0.57f, 0.6f, 1.0f)
                 : m_PlayState == PlayState::Play ? ImVec4(1.0f, 0.6f, 0.2f, 1.0f) : ImVec4(1.0f, 0.85f, 0.3f, 1.0f);
-            const float camWidth = ImGui::CalcTextSize("Game camera").x + h + 8.0f;
-            const float rightWidth = ImGui::CalcTextSize(status).x + camWidth + 24.0f;
+            const float rightWidth = ImGui::CalcTextSize(status).x + 24.0f;
             ImGui::SameLine(std::max(ImGui::GetCursorPosX() + 16.0f, ImGui::GetWindowWidth() - rightWidth));
             ImGui::AlignTextToFramePadding();
             ImGui::TextColored(statusCol, "%s", status);
-            ImGui::SameLine(0, 16);
-            ImGui::Checkbox("Game camera", &m_PlayThroughGameCamera);
-            ImGui::SetItemTooltip("During Play, look through the scene's primary Camera entity");
         }
         ImGui::End();
         ImGui::PopStyleColor();
@@ -4728,8 +4799,8 @@ private:
         if (ImGui::CollapsingHeader("Camera Effects")) {
             auto& c = m_Scene.CameraFx;
             ImGui::PushID("camfx");
-            if (!m_ViewingGame && !m_EditCameraFx && (c.DepthOfField || c.MotionBlur))
-                ImGui::TextWrapped("Depth of field and motion blur show through the game camera, or here with Viewport > View > Camera Effects.");
+            if (!m_EditCameraFx && (c.DepthOfField || c.MotionBlur))
+                ImGui::TextWrapped("Depth of field and motion blur show in the Game view, and in the Scene view with its View > Camera Effects.");
             ImGui::Checkbox("Depth of field", &c.DepthOfField);
             ImGui::BeginDisabled(!c.DepthOfField);
             ImGui::Checkbox("Auto focus", &c.AutoFocus);
@@ -7482,10 +7553,134 @@ private:
         return over;
     }
 
-    void DrawViewportPanel() {
+    // The window being drawn is its dock node's selected tab (or not docked)
+    static bool InFront() {
+        ImGuiWindow* w = ImGui::GetCurrentWindow();
+        return !w->DockNode || !w->DockNode->TabBar || w->DockNode->TabBar->SelectedTabId == w->TabId;
+    }
+    // Bring a docked window's tab to the front (focusing a hidden tab doesn't select it) and give it the focus
+    static void FrontTab(const char* name) {
+        if (ImGuiWindow* w = ImGui::FindWindowByName(name); w && w->DockNode && w->DockNode->TabBar)
+            w->DockNode->TabBar->NextSelectedTabId = w->TabId;
+        ImGui::SetNextWindowFocus();
+    }
+
+    // The Game view: the scene through its primary camera as the game draws it (m_GameRenderer), the scripts' UI,
+    // subtitles, toasts and the loading screen over it; while playing it has the game's mouse and, focused, its keyboard.
+    // Aspect: free (the panel's) or fixed with bars. Drawn only while it shows (OnUpdate renders it first).
+    void DrawGamePanel() {
+        if (!m_GameView) { m_GameVisible = m_GameHovered = m_GameFocused = false; return; }
+        if (!m_GameViewHook.empty() && ++m_GameViewHookFrames >= 3) {      // MDB_GAME_VIEW (a few frames in: the windows exist)
+            ImGuiWindow* sv = ImGui::FindWindowByName("###Viewport");
+            if (m_GameViewHook == "split" && sv && sv->DockNode) {
+                ImGuiID left = sv->DockNode->ID, right = 0;
+                ImGui::DockBuilderSplitNode(left, ImGuiDir_Right, 0.5f, &right, &left);
+                ImGui::DockBuilderDockWindow("Game", right);
+                ImGui::DockBuilderFinish(left);
+            }
+            else if (m_GameViewHook == "float") {
+                const ImGuiViewport* mv = ImGui::GetMainViewport();
+                ImGui::SetNextWindowDockID(0, ImGuiCond_Always);
+                ImGui::SetNextWindowPos(ImVec2(mv->Pos.x + mv->Size.x + 16.0f, mv->Pos.y + 40.0f), ImGuiCond_Always);
+                ImGui::SetNextWindowSize(ImVec2(800.0f, 500.0f), ImGuiCond_Always);
+            }
+            m_GameViewHook.clear();
+        }
+        if (m_FocusGameTab > 0) { FrontTab("Game"); m_FocusGameTab--; }   // (asked again until it shows: a window docked this frame ignores it)
+        if (ImGuiWindow* vp = ImGui::FindWindowByName("###Viewport"); vp && vp->DockId)
+            ImGui::SetNextWindowDockID(vp->DockId, ImGuiCond_FirstUseEver);   // the first time: a tab beside the Scene view
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
-        ImGui::Begin("Viewport", nullptr, ImGuiWindowFlags_MenuBar);
+        const bool shown = ImGui::Begin("Game", &m_GameView, ImGuiWindowFlags_MenuBar | ImGuiWindowFlags_NoScrollbar);
         ImGui::PopStyleVar();
+        m_GameVisible = shown && m_GameView;
+        if (shown && InFront()) m_FocusGameTab = 0;
+        if (!shown) { m_GameHovered = m_GameFocused = false; ImGui::End(); return; }
+
+        static const char* kAspects[] = { "Free", "16:9", "16:10", "4:3", "21:9", "9:16 (portrait)" };
+        static const float kRatios[] = { 0.0f, 16.0f / 9.0f, 16.0f / 10.0f, 4.0f / 3.0f, 21.0f / 9.0f, 9.0f / 16.0f };
+        if (ImGui::BeginMenuBar()) {
+            ImGui::Dummy(ImVec2(2.0f, 0.0f));
+            if (ImGui::BeginMenu(kAspects[m_GameAspect])) {
+                for (int i = 0; i < 6; i++) if (ImGui::MenuItem(kAspects[i], nullptr, m_GameAspect == i)) m_GameAspect = i;
+                ImGui::EndMenu();
+            }
+            ImGui::SetItemTooltip("The picture's shape: the panel's own, or a fixed one with bars round it");
+            if (ImGui::BeginMenu("Render Scale")) {
+                ImGui::SetNextItemWidth(160);
+                ImGui::SliderFloat("Scale", &m_GameRenderScale, 0.5f, 1.0f, "%.2f");
+                ImGui::Checkbox("Dynamic resolution", &m_GameDynamicRes);
+                if (m_GameDynamicRes) { ImGui::SetNextItemWidth(160); ImGui::SliderInt("Target FPS", &m_GameTargetFps, 30, 240); }
+                ImGui::TextDisabled("Last frame: %.2f (%u x %u), GPU %.2f ms", m_GameRenderer->CurrentRenderScale(),
+                    m_GameRenderer->GetRenderWidth(), m_GameRenderer->GetRenderHeight(), m_GameRenderer->GpuFrameMs());
+                ImGui::EndMenu();
+            }
+            ImGui::MenuItem("Stats", nullptr, &m_ShowGameStats);
+            if (ImGui::BeginMenu("Options")) {
+                ImGui::MenuItem("Show on Play", nullptr, &m_FocusGameOnPlay);
+                ImGui::SetItemTooltip("Play brings this view to the front and gives it the keyboard; Stop brings the Scene view back");
+                ImGui::EndMenu();
+            }
+            ImGui::EndMenuBar();
+        }
+
+        // The picture's place: the whole panel, or the largest rectangle of the chosen shape in it
+        const ImVec2 avail = ImGui::GetContentRegionAvail();
+        const ImVec2 area = ImGui::GetCursorScreenPos();
+        ImVec2 size = ImVec2(std::max(avail.x, 1.0f), std::max(avail.y, 1.0f));
+        if (const float r = kRatios[m_GameAspect]; r > 0.0f) {
+            if (size.x / size.y > r) size.x = std::floor(size.y * r);
+            else size.y = std::floor(size.x / r);
+        }
+        const ImVec2 origin(std::floor(area.x + (avail.x - size.x) * 0.5f), std::floor(area.y + (avail.y - size.y) * 0.5f));
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        dl->AddRectFilled(area, ImVec2(area.x + avail.x, area.y + avail.y), IM_COL32(0, 0, 0, 255));
+        m_GameSize = size;
+        m_GameOrigin = origin;
+        ImGui::SetCursorScreenPos(origin);
+        if (m_GameRendered) ImGui::Image((ImTextureID)(intptr_t)m_GameRenderer->GetOutput(), size, ImVec2(0, 1), ImVec2(1, 0));
+        else ImGui::InvisibleButton("##nopicture", size);
+        if (!m_GameHasCamera)                  // (no camera in the scene: the editor camera's view)
+            dl->AddText(ImVec2(origin.x + 8.0f, origin.y + size.y - 22.0f), IM_COL32(255, 255, 255, 120),
+                "No game camera: the editor camera's view (Create > Camera, Primary)");
+        m_GameHovered = ImGui::IsItemHovered() && m_PlayState != PlayState::Edit;
+        m_GameFocused = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
+        if (m_PlayState != PlayState::Edit) {
+            const ImU32 col = m_PlayState == PlayState::Play ? IM_COL32(255, 140, 0, 255) : IM_COL32(255, 215, 0, 255);
+            dl->AddRect(ImVec2(origin.x + 1.5f, origin.y + 1.5f), ImVec2(origin.x + size.x - 1.5f, origin.y + size.y - 1.5f), col, 0.0f, 0, 3.0f);
+            // kept while paused: the scripts did not run again
+            DrawScriptUI(dl, m_GameFonts, m_Session->Scripts().UIItems(), origin, size, &m_UITextures);
+            Engine::DrawSubtitles(dl, m_GameFonts, m_Session->Scripts().SubtitleLines(), m_Session->Scripts().Accessibility(), origin, size);
+            Engine::DrawAchievementToasts(dl, m_GameFonts, Engine::Online::Toasts(), origin, size, &m_UITextures);
+            if (m_LoadAlpha > 0.0f)
+                DrawLoadingScreen(dl, m_GameFonts, m_Session->GetLoadingScreen(), m_LoadAlpha, m_LoadProgress, origin, size, &m_UITextures);
+        }
+        {
+            float x, y, h;                    // the IME's candidates by a script text field's caret (window pixels of the OS window it is in)
+            const ImVec2 base = ImGui::GetWindowViewport()->Pos;
+            if (m_PlayState == PlayState::Play && m_GameFocused && m_Session->Scripts().ImeCaret(x, y, h))
+                Engine::Input::SetImeCaret(true, origin.x - base.x + x * size.x, origin.y - base.y + y * size.y, h * size.y);
+            else Engine::Input::SetImeCaret(false);
+        }
+        if (m_ShowGameStats) DrawStatsOverlay(origin, size);
+        ImGui::End();
+    }
+
+    // The Scene view: the editor camera, shading modes, overlays, gizmos, picking. The window keeps its old id
+    // ("###Viewport"), so layouts saved before the Game view keep its place.
+    void DrawViewportPanel() {
+        if (m_FocusSceneTab > 0) { FrontTab("###Viewport"); m_FocusSceneTab--; }
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+        const bool shown = ImGui::Begin("Scene###Viewport", nullptr, ImGuiWindowFlags_MenuBar);
+        ImGui::PopStyleVar();
+        m_SceneVisible = shown;
+        if (shown && InFront()) m_FocusSceneTab = 0;
+        if (!shown) {                                   // a tab behind another, or collapsed: nothing to draw or click
+            m_ViewportHovered = m_ViewportFocused = false;
+            if (m_NavMode != NavMode::None && !ImGui::IsMouseDown(ImGuiMouseButton_Left) && !ImGui::IsMouseDown(ImGuiMouseButton_Middle) &&
+                !ImGui::IsMouseDown(ImGuiMouseButton_Right)) m_NavMode = NavMode::None;
+            ImGui::End();
+            return;
+        }
 
         // The viewport's own menu: what is drawn over the scene, debug views, the camera
         if (ImGui::BeginMenuBar()) {
@@ -7494,17 +7689,7 @@ private:
                 ImGui::MenuItem("Grid", nullptr, &m_ShowGrid);
                 ImGui::SetItemTooltip("The ground grid on y = 0: 1 m lines, 10 m and 100 m lines further out,\nthe X axis in red and the Z axis in blue (editor only, never rendered)");
                 ImGui::MenuItem("Camera Effects", nullptr, &m_EditCameraFx);
-                if (ImGui::BeginMenu("Render Scale")) {
-                    ImGui::TextDisabled("Through the game camera (Play)");
-                    ImGui::SetNextItemWidth(160);
-                    ImGui::SliderFloat("Scale", &m_GameRenderScale, 0.5f, 1.0f, "%.2f");
-                    ImGui::Checkbox("Dynamic resolution", &m_GameDynamicRes);
-                    if (m_GameDynamicRes) { ImGui::SetNextItemWidth(160); ImGui::SliderInt("Target FPS", &m_GameTargetFps, 30, 240); }
-                    ImGui::TextDisabled("Last frame: %.2f (%u x %u), GPU %.2f ms", Engine::RenderStats::RenderScale,
-                        Engine::RenderStats::RenderWidth, Engine::RenderStats::RenderHeight, Engine::RenderStats::GpuFrameMs);
-                    ImGui::EndMenu();
-                }
-                ImGui::SetItemTooltip("Depth of field and motion blur (Scene Settings > Camera Effects) in the editor's own view too.\nThrough the game camera they are always on.");
+                ImGui::SetItemTooltip("Depth of field and motion blur (Scene Settings > Camera Effects) in the Scene view too.\nThe Game view always has them.");
                 ImGui::MenuItem("Axis Gizmo", nullptr, &m_ShowAxisGizmo);
                 ImGui::SetItemTooltip("The world axes in the lower left corner; click one to look along it");
                 ImGui::MenuItem("Stats", nullptr, &m_ShowStatsOverlay);
@@ -7526,7 +7711,7 @@ private:
                     if (ImGui::MenuItem(kNames[i], kKeys[i], m_ViewMode == (ViewMode)i)) m_ViewMode = (ViewMode)i;
                 ImGui::Separator();
                 ImGui::MenuItem("X-Ray Wireframe", nullptr, &m_WireXRay);
-                ImGui::TextDisabled("The game camera always shows Rendered");
+                ImGui::TextDisabled("The Game view always shows Rendered");
                 ImGui::EndMenu();
             }
             if (ImGui::BeginMenu("Debug")) {
@@ -7578,7 +7763,6 @@ private:
                 for (const char* n : kShort) w += ImGui::CalcTextSize(n).x + st.FramePadding.x * 2.0f + st.ItemSpacing.x;
                 const float x = ImGui::GetWindowContentRegionMax().x - w;
                 if (x > ImGui::GetCursorPosX()) ImGui::SetCursorPosX(x);
-                ImGui::BeginDisabled(m_ViewingGame);
                 for (int i = 0; i < 4; i++) {
                     const bool on = m_ViewMode == (ViewMode)i;
                     if (on) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
@@ -7590,7 +7774,6 @@ private:
                     ImGui::PopStyleColor();
                     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("%s", kTips[i]);
                 }
-                ImGui::EndDisabled();
             }
             ImGui::EndMenuBar();
         }
@@ -7644,60 +7827,40 @@ private:
 
         const bool navigating = alt || m_NavMode != NavMode::None;
 
-        if (m_ShowColliders && !m_ViewingGame) DrawColliders(origin, size);
-        if (!m_ViewingGame) DrawJoints(origin, size);
-        if (!m_ViewingGame) DrawRagdolls(origin, size);
-        if (!m_ViewingGame && m_ShowFrustums) DrawCameraFrustums(origin, size);
-        if (!m_ViewingGame && m_ShowLightGizmos) { DrawReflectionProbes(origin, size); DrawLightVolumes(origin, size); DrawSunGizmos(origin, size); DrawPointLightGizmos(origin, size); }
-        if (!m_ViewingGame && m_ShowGrassBlockers) DrawGrassBlockers(origin, size);
-        if (!m_ViewingGame) DrawLevelStreams(origin, size);
-        if (!m_ViewingGame) DrawReverbZones(origin, size);
-        if (!m_ViewingGame) DrawPerception(origin, size);
-        if (!m_ViewingGame) DrawWaters(origin, size);
-        if (!m_ViewingGame) DrawSplines(origin, size);
-        if (!m_ViewingGame) DrawNavLinks(origin, size);
-        if (!m_ViewingGame) DrawDecalBoxes(origin, size);
-        if (!m_ViewingGame && m_ShowNavGrid && m_PlayState != PlayState::Edit) DrawNavGrid(origin, size);
-        if (!m_ViewingGame && m_ShowNavMesh && m_PlayState != PlayState::Edit) DrawNavMesh(origin, size);
-        if (m_PlayState != PlayState::Edit)   // kept while paused: the scripts did not run again
-        {
-            DrawScriptUI(ImGui::GetWindowDrawList(), m_GameFonts, m_Session->Scripts().UIItems(), origin, size, &m_UITextures);
-            Engine::DrawSubtitles(ImGui::GetWindowDrawList(), m_GameFonts, m_Session->Scripts().SubtitleLines(), m_Session->Scripts().Accessibility(), origin, size);
-            Engine::DrawAchievementToasts(ImGui::GetWindowDrawList(), m_GameFonts, Engine::Online::Toasts(), origin, size, &m_UITextures);
-        }
-        {
-            float x, y, h;                    // the IME's candidates by a script text field's caret (window pixels)
-            const ImVec2 base = ImGui::GetMainViewport()->Pos;
-            if (m_PlayState == PlayState::Play && m_ViewingGame && m_Session->Scripts().ImeCaret(x, y, h))
-                Engine::Input::SetImeCaret(true, origin.x - base.x + x * size.x, origin.y - base.y + y * size.y, h * size.y);
-            else Engine::Input::SetImeCaret(false);
-        }
-        if (m_PlayState != PlayState::Edit && m_LoadAlpha > 0.0f)
-            DrawLoadingScreen(ImGui::GetWindowDrawList(), m_GameFonts, m_Session->GetLoadingScreen(), m_LoadAlpha, m_LoadProgress,
-                origin, size, &m_UITextures);
-        if (m_ShowStatsOverlay && !m_ViewingGame) DrawStatsOverlay(origin, size);
+        if (m_ShowColliders) DrawColliders(origin, size);
+        DrawJoints(origin, size);
+        DrawRagdolls(origin, size);
+        if (m_ShowFrustums) DrawCameraFrustums(origin, size);
+        if (m_ShowLightGizmos) { DrawReflectionProbes(origin, size); DrawLightVolumes(origin, size); DrawSunGizmos(origin, size); DrawPointLightGizmos(origin, size); }
+        if (m_ShowGrassBlockers) DrawGrassBlockers(origin, size);
+        DrawLevelStreams(origin, size);
+        DrawReverbZones(origin, size);
+        DrawPerception(origin, size);
+        DrawWaters(origin, size);
+        DrawSplines(origin, size);
+        DrawNavLinks(origin, size);
+        DrawDecalBoxes(origin, size);
+        if (m_ShowNavGrid && m_PlayState != PlayState::Edit) DrawNavGrid(origin, size);
+        if (m_ShowNavMesh && m_PlayState != PlayState::Edit) DrawNavMesh(origin, size);
+        if (m_ShowStatsOverlay) DrawStatsOverlay(origin, size);
         if (m_ShowShadowAtlas) DrawShadowAtlas(origin, size);
-        if (m_ViewingGame) {
-            ImGui::GetWindowDrawList()->AddText(ImVec2(origin.x + 8.0f, origin.y + size.y - 22.0f),
-                IM_COL32(255, 255, 255, 110), "Game camera (Play > Play Through Game Camera)");
-        }
 
         // ---- Terrain brushes (a terrain selected and a tool chosen in the Inspector): they own the left button
         bool terrainTool = false;
-        if (!m_ViewingGame && m_PlayState == PlayState::Edit && !m_MouseLook && m_Selected != entt::null &&
+        if (m_PlayState == PlayState::Edit && !m_MouseLook && m_Selected != entt::null &&
             m_Scene.Registry().valid(m_Selected) && m_Scene.Registry().all_of<Engine::TerrainComponent>(m_Selected))
             terrainTool = m_TerrainEditor.Viewport(m_Scene, m_Selected, ViewCamera(), origin, size, imageHovered, navigating, io.DeltaTime);
 
         // ---- Drag handles on a selected light's range and cone (before the gizmo, which they win over)
-        const bool lightHandle = !m_ViewingGame && m_ShowLightGizmos && !terrainTool && !m_MouseLook &&
+        const bool lightHandle = m_ShowLightGizmos && !terrainTool && !m_MouseLook &&
             LightHandles(origin, size, imageHovered && !navigating && !ImGuizmo::IsUsing());
-        const bool splineHandle = !m_ViewingGame && !terrainTool && !m_MouseLook && !lightHandle &&
+        const bool splineHandle = !terrainTool && !m_MouseLook && !lightHandle &&
             SplineHandles(origin, size, imageHovered && !navigating && !ImGuizmo::IsUsing());
 
         // ---- Gizmo for the selected entity (not while looking through the game camera)
         bool gizmoBusy = false;
         m_GizmoBusy = false;
-        if (!m_ViewingGame && !m_SelectTool && !terrainTool && m_Selected != entt::null && m_Scene.Registry().valid(m_Selected) && !m_MouseLook) {
+        if (!m_SelectTool && !terrainTool && m_Selected != entt::null && m_Scene.Registry().valid(m_Selected) && !m_MouseLook) {
             Engine::Entity e(m_Selected, &m_Scene);
             auto& t = e.Get<Engine::TransformComponent>();
 
@@ -7731,12 +7894,12 @@ private:
 
         // ---- The axis gizmo in the lower left corner (clicking an axis looks along it)
         if (lightHandle || splineHandle) gizmoBusy = true;
-        const bool overAxisGizmo = !m_ViewingGame && m_ShowAxisGizmo && DrawAxisGizmo(origin, size, imageHovered && !navigating && !gizmoBusy && !m_MouseLook);
+        const bool overAxisGizmo = m_ShowAxisGizmo && DrawAxisGizmo(origin, size, imageHovered && !navigating && !gizmoBusy && !m_MouseLook);
 
         // ---- Click to select, drag on the scene for a selection box (not while using the gizmo)
         // Plain: select only that. Ctrl or Shift: add or remove it (a box adds everything inside it).
         auto& fb = m_Renderer->GetFramebuffer();
-        if (!m_ViewingGame && imageHovered && !gizmoBusy && !terrainTool && !navigating && !overAxisGizmo && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !m_MouseLook) {
+        if (imageHovered && !gizmoBusy && !terrainTool && !navigating && !overAxisGizmo && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !m_MouseLook) {
             m_BoxSelecting = true;
             m_BoxStart = ImGui::GetMousePos();
         }
@@ -7750,11 +7913,11 @@ private:
                 dl->AddRectFilled(a, b, IM_COL32(255, 140, 25, 30));
                 dl->AddRect(a, b, IM_COL32(255, 140, 25, 200));
             }
-            if (!ImGui::IsMouseDown(ImGuiMouseButton_Left) || m_GizmoBusy || m_ViewingGame) {
+            if (!ImGui::IsMouseDown(ImGuiMouseButton_Left) || m_GizmoBusy) {
                 m_BoxSelecting = false;
                 const bool add = io.KeyCtrl || io.KeyShift;
                 const int fbH = (int)fb.GetHeight();
-                if (!m_GizmoBusy && !m_ViewingGame && dragged) {
+                if (!m_GizmoBusy && dragged) {
                     // every entity with a visible pixel inside the box (entity-ID buffer, origin bottom-left)
                     const int x0 = (int)(a.x - origin.x), x1 = (int)(b.x - origin.x);
                     const int y0 = fbH - (int)(b.y - origin.y), y1 = fbH - (int)(a.y - origin.y);
@@ -7779,7 +7942,7 @@ private:
                         for (auto [ge, gb] : m_Scene.Registry().view<Engine::GrassBlockerComponent>().each())
                             if (inBox(glm::vec3(m_Scene.GetWorldMatrix(ge)[3]))) AddToSelection(ge);
                 }
-                else if (!m_GizmoBusy && !m_ViewingGame) {
+                else if (!m_GizmoBusy) {
                     const int px = (int)(m_BoxStart.x - origin.x);
                     const int py = fbH - 1 - (int)(m_BoxStart.y - origin.y);
                     const int id = fb.ReadEntityID(px, py);
@@ -7806,7 +7969,18 @@ private:
         const bool force = m_ResetLayout;
         m_LayoutChecked = true;
         m_ResetLayout = false;
-        if (!force && std::filesystem::exists("editor.ini")) return;
+        if (!force && std::filesystem::exists("editor.ini")) {
+            // A layout saved before the Game view: the Scene view (once "Viewport", now "Scene###Viewport") takes the old
+            // Viewport's place, and the Game view a tab beside it
+            if (!ImGui::FindWindowSettingsByID(ImHashStr("###Viewport")))
+                if (ImGuiWindowSettings* old = ImGui::FindWindowSettingsByID(ImHashStr("Viewport")); old && old->DockId && ImGui::DockBuilderGetNode(old->DockId))
+                    ImGui::DockBuilderDockWindow("Scene###Viewport", old->DockId);
+            // A layout saved before the Game view: it goes where the Scene view is (a tab beside it)
+            if (!ImGui::FindWindowSettingsByID(ImHashStr("Game")))
+                if (ImGuiWindowSettings* sv = ImGui::FindWindowSettingsByID(ImHashStr("###Viewport")); sv && sv->DockId)
+                    if (ImGui::DockBuilderGetNode(sv->DockId)) ImGui::DockBuilderDockWindow("Game", sv->DockId);
+            return;
+        }
         m_ShowHierarchy = m_ShowInspector = m_ShowSceneSettings = m_ShowConsole = m_ShowAssets = m_ShowUI = true;
 
         ImGui::DockBuilderRemoveNode(dockspace);
@@ -7823,11 +7997,13 @@ private:
         ImGui::DockBuilderDockWindow("Inspector", right);
         ImGui::DockBuilderDockWindow("Console", bottom);
         ImGui::DockBuilderDockWindow("Assets", bottom);
-        ImGui::DockBuilderDockWindow("Viewport", center);
+        ImGui::DockBuilderDockWindow("Scene###Viewport", center);
+        ImGui::DockBuilderDockWindow("Game", center);   // a tab beside the Scene view (Play brings it to the front)
         ImGui::DockBuilderDockWindow("###DialogueEditor", center);   // a tab beside the Viewport: it wants room
         ImGui::DockBuilderDockWindow("###AnimGraphEditor", center);
         ImGui::DockBuilderFinish(dockspace);
         m_FocusInspector = true;           // the Inspector tab in front of Scene Settings
+        m_FocusSceneTab = 30;            // the Scene view in front of the Game view
     }
 
     // ------------------------------------------------------------ editing several objects in the Inspector
@@ -10493,8 +10669,23 @@ private:
     std::unique_ptr<Engine::GameSession> m_Session;         // physics, scripts, audio, prefabs (Play mode)
     std::unique_ptr<Engine::Camera> m_Camera;          // the editor camera (Maya-style navigation)
     std::unique_ptr<Engine::Camera> m_GameCamera;      // follows the scene's primary CameraComponent
-    bool m_PlayThroughGameCamera = true;
-    bool m_ViewingGame = false;                        // this frame renders through m_GameCamera
+    // The Game view (DrawGamePanel): its own renderer through m_GameCamera, drawn first each frame while it shows
+    std::unique_ptr<Engine::SceneRenderer> m_GameRenderer;
+    bool m_GameView = true;               // Window > Game View
+    bool m_GameVisible = false;           // drawn last frame (a tab in front, not collapsed)
+    bool m_SceneVisible = true;           // the Scene view likewise
+    bool m_GameRendered = false;          // it has a picture
+    bool m_GameHasCamera = false;         // the scene has a camera to look through this frame
+    bool m_GameHovered = false, m_GameFocused = false;   // the game's mouse / keyboard (while playing)
+    ImVec2 m_GameSize{ 0.0f, 0.0f }, m_GameOrigin{ 0.0f, 0.0f };   // the picture's place on screen
+    int m_GameAspect = 0;                 // 0 free, 1 16:9, 2 16:10, 3 4:3, 4 21:9, 5 9:16
+    bool m_ShowGameStats = false;
+    bool m_FocusGameOnPlay = true;        // Play brings the Game view to the front (MDB_GAME_CAMERA=0: not)
+    int m_FocusGameTab = 0, m_FocusSceneTab = 0;   // bring that view's tab to the front (frames left to keep asking)
+    bool m_GameAutoFocused = false;       // Play brought the Game view forward: Stop brings the Scene view back
+    bool m_SeqCameraShown = false;        // a Sequencer camera preview was on last frame
+    std::string m_GameViewHook;           // MDB_GAME_VIEW=split|float
+    int m_GameViewHookFrames = 0;
     uint32_t m_CameraCuts = 0;                         // Scene::CameraCuts seen
     Engine::UIFonts m_GameFonts;                       // large fonts for script UI (null: the default font)
     float m_LoadAlpha = 0.0f, m_LoadProgress = 0.0f;   // the loading screen while playing (project.json "loadingScreen")

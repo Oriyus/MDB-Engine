@@ -28,6 +28,7 @@ namespace Engine {
     GpuParticles::~GpuParticles() = default;
     bool GpuParticles::WantsDepth(const Scene&) { return false; }
     void GpuParticles::Update(Scene&, const Camera&, uint32_t, int, int, std::vector<ParticleDraw>&, const std::function<void(Shader&)>&) {}
+    void GpuParticles::AddDraws(Scene&, const Camera&, std::vector<ParticleDraw>&) {}
     void GpuParticles::Reload() {}
 #else
     bool GpuParticlesAvailable() { return true; }
@@ -357,6 +358,31 @@ namespace Engine {
             ++it;
         }
         if (!keys.empty() && Gfx::IsGL()) m->RingFence[slot] = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+    }
+
+    void GpuParticles::AddDraws(Scene& scene, const Camera& view, std::vector<ParticleDraw>& draws) {
+        auto& reg = scene.Registry();
+        for (auto [e, pe] : reg.view<ParticleEmitterComponent>().each()) {
+            if (!pe.Gpu) continue;
+            auto it = m->Emitters.find((uint32_t)entt::to_integral(e));
+            if (it == m->Emitters.end() || it->second.Seen != m->Frame) continue;   // not simulated this frame
+            const auto& em = it->second;
+            const bool perPixel = pe.PerPixel && pe.Lit > 0.0f;
+            ParticleDraw d;
+            d.GpuInstances = pe.GpuSortedBuffer ? em.Sorted : em.Out;
+            d.GpuIndirect = em.Counters;
+            d.GpuCount = pe.GpuAlive;
+            d.Texture = pe.Texture.get();
+            d.Additive = pe.Additive;
+            d.Softness = pe.Softness;
+            d.Lit = perPixel ? std::clamp(pe.Lit, 0.0f, 1.0f) : 0.0f;
+            d.PerPixel = perPixel;
+            d.CastShadows = pe.CastShadows;
+            d.ShadowDensity = pe.ShadowDensity;
+            d.Sheet = glm::max(pe.Sheet, glm::ivec2(1));
+            d.Distance = glm::length(glm::vec3(scene.GetWorldMatrix(e)[3]) - view.Position);
+            draws.push_back(std::move(d));
+        }
     }
 #endif
 

@@ -71,6 +71,9 @@ namespace Engine {
     class Input {
     public:
         static void SetCursorLocked(bool locked);
+        // Other windows of the app whose keys and mouse buttons count too (the editor's panels torn off onto their own OS
+        // windows: ImGui viewports; ImGuiLayer sets them each frame). A key is down if it is down in any of them.
+        static void SetExtraWindows(const std::vector<void*>& windows);
         static bool IsKeyDown(int key);
         static bool IsMouseButtonDown(int button);
         static std::pair<float, float> GetMousePosition();

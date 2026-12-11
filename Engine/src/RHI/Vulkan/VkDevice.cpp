@@ -68,8 +68,6 @@ namespace Engine::Gfx::Vk {
         Check(vkCreateCommandPool(s.Device, &pi, nullptr, &f.Pool), "command pool");
         VkFenceCreateInfo fi{ VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
         Check(vkCreateFence(s.Device, &fi, nullptr, &f.Fence), "fence");
-        VkSemaphoreCreateInfo si{ VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO };
-        Check(vkCreateSemaphore(s.Device, &si, nullptr, &f.Acquired), "semaphore");
         f.Uniforms.Usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
         f.Uniforms.ChunkSize = 16u << 20;
         f.Staging.Usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
@@ -164,7 +162,7 @@ namespace Engine::Gfx::Vk {
         s.Cur->Deletes.push_back(std::move(fn));
     }
 
-    static void SwapImageLayout(VkImageLayout from, VkImageLayout to) {
+    static void SwapImageLayout(SwapTarget& t, VkImageLayout from, VkImageLayout to) {
         auto& s = S();
         VkImageMemoryBarrier2 b{ VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2 };
         b.srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
@@ -174,7 +172,7 @@ namespace Engine::Gfx::Vk {
         b.oldLayout = from;
         b.newLayout = to;
         b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        b.image = s.SwapImages[s.SwapIndex];
+        b.image = t.SwapImages[t.SwapIndex];
         b.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
         VkDependencyInfo di{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
         di.imageMemoryBarrierCount = 1;
@@ -183,7 +181,7 @@ namespace Engine::Gfx::Vk {
     }
 
     // Submit what is recorded in the current frame data (waiting for the window's image the first time in a frame)
-    static void Submit(FrameData& f, VkSemaphore signal, VkFence fence) {
+    static void Submit(FrameData& f, const std::vector<VkSemaphore>& signals, VkFence fence) {
         auto& s = S();
         VkSubmitInfo si{ VK_STRUCTURE_TYPE_SUBMIT_INFO };
         VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
@@ -196,13 +194,16 @@ namespace Engine::Gfx::Vk {
             si.commandBufferCount = 1;
             si.pCommandBuffers = &cb;
         }
-        if (&f != &s.Init && s.HaveImage && !f.AcquireWaited) {
-            si.waitSemaphoreCount = 1;
-            si.pWaitSemaphores = &f.Acquired;
-            si.pWaitDstStageMask = &waitStage;
-            f.AcquireWaited = true;
+        std::vector<VkSemaphore> waits;
+        std::vector<VkPipelineStageFlags> stages;
+        if (&f != &s.Init && !s.Waits.empty()) {   // images acquired since the last submit
+            waits.swap(s.Waits);
+            stages.assign(waits.size(), waitStage);
+            si.waitSemaphoreCount = (uint32_t)waits.size();
+            si.pWaitSemaphores = waits.data();
+            si.pWaitDstStageMask = stages.data();
         }
-        if (signal) { si.signalSemaphoreCount = 1; si.pSignalSemaphores = &signal; }
+        if (!signals.empty()) { si.signalSemaphoreCount = (uint32_t)signals.size(); si.pSignalSemaphores = signals.data(); }
         Check(vkQueueSubmit(s.Queue, 1, &si, fence), "queue submit");
     }
 
@@ -216,7 +217,6 @@ namespace Engine::Gfx::Vk {
         f.DescPool = 0;
         TrimRing(f.Uniforms);
         TrimRing(f.Staging);
-        f.AcquireWaited = false;
         f.Submitted = false;
     }
 
@@ -225,7 +225,7 @@ namespace Engine::Gfx::Vk {
         EndPass();
         FrameData& f = *s.Cur;
         if (!f.Recording) return;
-        Submit(f, VK_NULL_HANDLE, VK_NULL_HANDLE);
+        Submit(f, {}, VK_NULL_HANDLE);
         vkQueueWaitIdle(s.Queue);
         if (&f == &s.Init) ResetFrame(f);
     }
@@ -240,7 +240,7 @@ namespace Engine::Gfx::Vk {
         EndPass();
         s.Cur = cur;
         if (f.Recording) {
-            Submit(f, VK_NULL_HANDLE, f.Fence);
+            Submit(f, {}, f.Fence);
             vkWaitForFences(s.Device, 1, &f.Fence, VK_TRUE, UINT64_MAX);
             vkResetFences(s.Device, 1, &f.Fence);
         }
@@ -248,35 +248,35 @@ namespace Engine::Gfx::Vk {
     }
 
     // ---- swapchain ----
-    static void DestroySwapchainImages() {
+    static void DestroySwapchainImages(SwapTarget& t) {
         auto& s = S();
-        for (uint32_t h : s.SwapHandles) {
+        for (uint32_t h : t.SwapHandles) {
             if (Image* img = Get(s.Images, h)) {
                 for (auto& [k, v] : img->Views) vkDestroyImageView(s.Device, v, nullptr);
                 s.Images[h - 1].reset();
             }
         }
-        s.SwapHandles.clear();
-        for (auto sem : s.RenderDone) vkDestroySemaphore(s.Device, sem, nullptr);
-        s.RenderDone.clear();
+        t.SwapHandles.clear();
+        for (auto sem : t.RenderDone) vkDestroySemaphore(s.Device, sem, nullptr);
+        t.RenderDone.clear();
     }
 
-    static bool MakeSwapchain() {
+    static bool MakeSwapchain(SwapTarget& t) {
         auto& s = S();
         int fw = 0, fh = 0;
-        glfwGetFramebufferSize(s.Window, &fw, &fh);
+        glfwGetFramebufferSize(t.Window, &fw, &fh);
         if (fw <= 0 || fh <= 0) return false;   // minimized
         VkSurfaceCapabilitiesKHR caps{};
-        vkGetPhysicalDeviceSurfaceCapabilitiesKHR(s.Physical, s.Surface, &caps);
+        vkGetPhysicalDeviceSurfaceCapabilitiesKHR(s.Physical, t.Surface, &caps);
         uint32_t n = 0;
-        vkGetPhysicalDeviceSurfaceFormatsKHR(s.Physical, s.Surface, &n, nullptr);
+        vkGetPhysicalDeviceSurfaceFormatsKHR(s.Physical, t.Surface, &n, nullptr);
         std::vector<VkSurfaceFormatKHR> formats(n);
-        vkGetPhysicalDeviceSurfaceFormatsKHR(s.Physical, s.Surface, &n, formats.data());
+        vkGetPhysicalDeviceSurfaceFormatsKHR(s.Physical, t.Surface, &n, formats.data());
         VkSurfaceFormatKHR fmt = formats.empty() ? VkSurfaceFormatKHR{ VK_FORMAT_B8G8R8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR } : formats[0];
         for (auto& f : formats) if ((f.format == VK_FORMAT_B8G8R8A8_UNORM || f.format == VK_FORMAT_R8G8B8A8_UNORM) && f.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) { fmt = f; break; }
-        vkGetPhysicalDeviceSurfacePresentModesKHR(s.Physical, s.Surface, &n, nullptr);
+        vkGetPhysicalDeviceSurfacePresentModesKHR(s.Physical, t.Surface, &n, nullptr);
         std::vector<VkPresentModeKHR> modes(n);
-        vkGetPhysicalDeviceSurfacePresentModesKHR(s.Physical, s.Surface, &n, modes.data());
+        vkGetPhysicalDeviceSurfacePresentModesKHR(s.Physical, t.Surface, &n, modes.data());
         VkPresentModeKHR mode = VK_PRESENT_MODE_FIFO_KHR;
         if (!s.VSync) {
             if (std::find(modes.begin(), modes.end(), VK_PRESENT_MODE_MAILBOX_KHR) != modes.end()) mode = VK_PRESENT_MODE_MAILBOX_KHR;
@@ -291,7 +291,7 @@ namespace Engine::Gfx::Vk {
         if (caps.maxImageCount && count > caps.maxImageCount) count = caps.maxImageCount;
 
         VkSwapchainCreateInfoKHR ci{ VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR };
-        ci.surface = s.Surface;
+        ci.surface = t.Surface;
         ci.minImageCount = count;
         ci.imageFormat = fmt.format;
         ci.imageColorSpace = fmt.colorSpace;
@@ -303,19 +303,19 @@ namespace Engine::Gfx::Vk {
         ci.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
         ci.presentMode = mode;
         ci.clipped = VK_TRUE;
-        ci.oldSwapchain = s.Swapchain;
+        ci.oldSwapchain = t.Swapchain;
         VkSwapchainKHR sc = VK_NULL_HANDLE;
         const VkResult r = vkCreateSwapchainKHR(s.Device, &ci, nullptr, &sc);
         if (r != VK_SUCCESS) { Check(r, "swapchain"); return false; }
-        DestroySwapchainImages();
-        if (s.Swapchain) vkDestroySwapchainKHR(s.Device, s.Swapchain, nullptr);
-        s.Swapchain = sc;
-        s.SwapFormat = fmt.format;
-        s.SwapExtent = extent;
+        DestroySwapchainImages(t);
+        if (t.Swapchain) vkDestroySwapchainKHR(s.Device, t.Swapchain, nullptr);
+        t.Swapchain = sc;
+        t.SwapFormat = fmt.format;
+        t.SwapExtent = extent;
         vkGetSwapchainImagesKHR(s.Device, sc, &n, nullptr);
-        s.SwapImages.resize(n);
-        vkGetSwapchainImagesKHR(s.Device, sc, &n, s.SwapImages.data());
-        for (VkImage vi : s.SwapImages) {
+        t.SwapImages.resize(n);
+        vkGetSwapchainImagesKHR(s.Device, sc, &n, t.SwapImages.data());
+        for (VkImage vi : t.SwapImages) {
             auto img = std::make_unique<Image>();
             img->I = vi;
             img->F = fmt.format;
@@ -324,14 +324,53 @@ namespace Engine::Gfx::Vk {
             img->D.Height = extent.height;
             img->Aspect = VK_IMAGE_ASPECT_COLOR_BIT;
             img->Swapchain = true;
-            s.SwapHandles.push_back(Add(s.Images, std::move(img)));
+            t.SwapHandles.push_back(Add(s.Images, std::move(img)));
             VkSemaphoreCreateInfo si{ VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO };
             VkSemaphore sem = VK_NULL_HANDLE;
             vkCreateSemaphore(s.Device, &si, nullptr, &sem);
-            s.RenderDone.push_back(sem);
+            t.RenderDone.push_back(sem);
         }
-        s.SwapDirty = false;
+        t.SwapDirty = false;
         return true;
+    }
+
+    static void MakeAcquireSemaphores(SwapTarget& t) {
+        auto& s = S();
+        VkSemaphoreCreateInfo si{ VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO };
+        for (auto& a : t.Acquired) Check(vkCreateSemaphore(s.Device, &si, nullptr, &a), "semaphore");
+    }
+
+    static void DestroyTarget(SwapTarget& t) {
+        auto& s = S();
+        DestroySwapchainImages(t);
+        if (t.Swapchain) vkDestroySwapchainKHR(s.Device, t.Swapchain, nullptr);
+        for (auto& a : t.Acquired) if (a) vkDestroySemaphore(s.Device, a, nullptr);
+        if (t.Surface) vkDestroySurfaceKHR(s.Instance, t.Surface, nullptr);
+        t = SwapTarget();
+    }
+
+    // The target's next image (remade when its window's size changed); false = nothing to draw into (minimized)
+    static bool Acquire(SwapTarget& t) {
+        auto& s = S();
+        t.HaveImage = false;
+        int fw = 0, fh = 0;
+        glfwGetFramebufferSize(t.Window, &fw, &fh);
+        if (fw <= 0 || fh <= 0) return false;
+        if (!t.Swapchain || t.SwapDirty || (uint32_t)fw != t.SwapExtent.width || (uint32_t)fh != t.SwapExtent.height) {
+            vkDeviceWaitIdle(s.Device);
+            MakeSwapchain(t);
+        }
+        if (!t.Swapchain) return false;
+        VkSemaphore sem = t.Acquired[s.FrameNo % kFrames];
+        VkResult r = vkAcquireNextImageKHR(s.Device, t.Swapchain, UINT64_MAX, sem, VK_NULL_HANDLE, &t.SwapIndex);
+        if (r == VK_ERROR_OUT_OF_DATE_KHR) {
+            vkDeviceWaitIdle(s.Device);
+            if (MakeSwapchain(t)) r = vkAcquireNextImageKHR(s.Device, t.Swapchain, UINT64_MAX, sem, VK_NULL_HANDLE, &t.SwapIndex);
+        }
+        t.HaveImage = r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR;
+        if (r == VK_SUBOPTIMAL_KHR) t.SwapDirty = true;
+        if (t.HaveImage) s.Waits.push_back(sem);
+        return t.HaveImage;
     }
 
     // ---- start and stop ----
@@ -396,8 +435,8 @@ namespace Engine::Gfx::Vk {
             mi.pfnUserCallback = &OnDebug;
             vkCreateDebugUtilsMessengerEXT(s.Instance, &mi, nullptr, &s.Messenger);
         }
-        s.Window = window;
-        if (glfwCreateWindowSurface(s.Instance, window, nullptr, &s.Surface) != VK_SUCCESS) { error = "no Vulkan surface for the window"; Shutdown(); return false; }
+        s.Main.Window = window;
+        if (glfwCreateWindowSurface(s.Instance, window, nullptr, &s.Main.Surface) != VK_SUCCESS) { error = "no Vulkan surface for the window"; Shutdown(); return false; }
 
         // the GPU: Vulkan 1.3 with the extensions this backend draws with; a discrete one first
         static const char* kDeviceExts[] = { VK_KHR_SWAPCHAIN_EXTENSION_NAME, VK_EXT_VERTEX_INPUT_DYNAMIC_STATE_EXTENSION_NAME,
@@ -425,7 +464,7 @@ namespace Engine::Gfx::Vk {
             int family = -1;
             for (uint32_t q = 0; q < qn; q++) {
                 VkBool32 present = VK_FALSE;
-                vkGetPhysicalDeviceSurfaceSupportKHR(gpus[i], q, s.Surface, &present);
+                vkGetPhysicalDeviceSurfaceSupportKHR(gpus[i], q, s.Main.Surface, &present);
                 if ((qf[q].queueFlags & VK_QUEUE_GRAPHICS_BIT) && (qf[q].queueFlags & VK_QUEUE_COMPUTE_BIT) && present) { family = (int)q; break; }
             }
             if (family < 0) { why = std::string(p.deviceName) + " has no queue that draws, computes and presents"; continue; }
@@ -532,7 +571,8 @@ namespace Engine::Gfx::Vk {
         for (auto& f : s.Frames) MakeFrame(f);
         MakeFrame(s.Init);
         s.Cur = &s.Init;
-        if (!MakeSwapchain()) ENGINE_WARN("Vulkan: no swapchain yet (the window is minimized)");
+        MakeAcquireSemaphores(s.Main);
+        if (!MakeSwapchain(s.Main)) ENGINE_WARN("Vulkan: no swapchain yet (the window is minimized)");
         for (auto& g : s.Generic) g = glm::vec4(0, 0, 0, 1);
         InitResources();
         ENGINE_INFO("Vulkan device:   {} (Vulkan {}.{}.{}, driver {:x})", s.Props.deviceName, VK_API_VERSION_MAJOR(s.Props.apiVersion),
@@ -553,26 +593,25 @@ namespace Engine::Gfx::Vk {
             ShutdownResources();
             for (auto& f : s.Frames) ResetFrame(f);
             ResetFrame(s.Init);
-            DestroySwapchainImages();
-            if (s.Swapchain) vkDestroySwapchainKHR(s.Device, s.Swapchain, nullptr);
+            for (auto& t : s.Extra) if (t) DestroyTarget(*t);
+            s.Extra.clear();
+            DestroyTarget(s.Main);
             for (FrameData* f : { &s.Frames[0], &s.Frames[1], &s.Init }) {
                 f->Uniforms.Destroy();
                 f->Staging.Destroy();
                 for (auto p : f->DescPools) vkDestroyDescriptorPool(s.Device, p, nullptr);
                 vkDestroyCommandPool(s.Device, f->Pool, nullptr);
                 vkDestroyFence(s.Device, f->Fence, nullptr);
-                vkDestroySemaphore(s.Device, f->Acquired, nullptr);
             }
             if (s.Alloc) vmaDestroyAllocator(s.Alloc);
             vkDestroyDevice(s.Device, nullptr);
         }
-        if (s.Surface) vkDestroySurfaceKHR(s.Instance, s.Surface, nullptr);
         if (s.Messenger) vkDestroyDebugUtilsMessengerEXT(s.Instance, s.Messenger, nullptr);
         if (s.Instance) vkDestroyInstance(s.Instance, nullptr);
         s = State();
     }
 
-    void SetVSync(bool on) { auto& s = S(); if (s.VSync != on) { s.VSync = on; s.SwapDirty = true; } }
+    void SetVSync(bool on) { auto& s = S(); if (s.VSync != on) { s.VSync = on; s.Main.SwapDirty = true; for (auto& t : s.Extra) if (t) t->SwapDirty = true; } }
 
     void BeginFrame() {
         auto& s = S();
@@ -588,23 +627,56 @@ namespace Engine::Gfx::Vk {
         s.InFrame = true;
         s.FrameStats = {};
 
-        int fw = 0, fh = 0;
-        glfwGetFramebufferSize(s.Window, &fw, &fh);
-        if (!s.Swapchain || s.SwapDirty || (uint32_t)fw != s.SwapExtent.width || (uint32_t)fh != s.SwapExtent.height) {
-            if (fw > 0 && fh > 0) { vkDeviceWaitIdle(s.Device); MakeSwapchain(); }
-        }
-        s.HaveImage = false;
-        if (s.Swapchain && fw > 0 && fh > 0) {
-            VkResult r = vkAcquireNextImageKHR(s.Device, s.Swapchain, UINT64_MAX, f.Acquired, VK_NULL_HANDLE, &s.SwapIndex);
-            if (r == VK_ERROR_OUT_OF_DATE_KHR) {
-                vkDeviceWaitIdle(s.Device);
-                if (MakeSwapchain()) r = vkAcquireNextImageKHR(s.Device, s.Swapchain, UINT64_MAX, f.Acquired, VK_NULL_HANDLE, &s.SwapIndex);
-            }
-            s.HaveImage = r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR;
-            if (r == VK_SUBOPTIMAL_KHR) s.SwapDirty = true;
-        }
+        s.Waits.clear();
+        s.Tgt = &s.Main;
+        for (auto& t : s.Extra) if (t) t->HaveImage = false;
+        Acquire(s.Main);
         Cmd();
-        if (s.HaveImage) SwapImageLayout(VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
+        if (s.Main.HaveImage) SwapImageLayout(s.Main, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
+    }
+
+    // ---- torn-off windows ----
+    uint32_t CreateWindowTarget(GLFWwindow* window) {
+        auto& s = S();
+        auto t = std::make_unique<SwapTarget>();
+        t->Window = window;
+        if (glfwCreateWindowSurface(s.Instance, window, nullptr, &t->Surface) != VK_SUCCESS) { ENGINE_WARN("Vulkan: no surface for a new window"); return 0; }
+        VkBool32 present = VK_FALSE;
+        vkGetPhysicalDeviceSurfaceSupportKHR(s.Physical, s.QueueFamily, t->Surface, &present);
+        if (!present) { vkDestroySurfaceKHR(s.Instance, t->Surface, nullptr); ENGINE_WARN("Vulkan: the queue can't present to a new window"); return 0; }
+        MakeAcquireSemaphores(*t);
+        for (size_t i = 0; i < s.Extra.size(); i++) if (!s.Extra[i]) { s.Extra[i] = std::move(t); return (uint32_t)i + 1; }
+        s.Extra.push_back(std::move(t));
+        return (uint32_t)s.Extra.size();
+    }
+
+    void DestroyWindowTarget(uint32_t id) {
+        auto& s = S();
+        if (id == 0 || id > s.Extra.size() || !s.Extra[id - 1]) return;
+        EndPass();
+        if (s.Tgt == s.Extra[id - 1].get()) s.Tgt = &s.Main;
+        vkDeviceWaitIdle(s.Device);
+        for (VkSemaphore a : s.Extra[id - 1]->Acquired)     // an image acquired this frame and not waited for yet
+            s.Waits.erase(std::remove(s.Waits.begin(), s.Waits.end(), a), s.Waits.end());
+        DestroyTarget(*s.Extra[id - 1]);
+        s.Extra[id - 1].reset();
+    }
+
+    bool BeginWindowTarget(uint32_t id) {
+        auto& s = S();
+        if (!s.InFrame || id == 0 || id > s.Extra.size() || !s.Extra[id - 1]) return false;
+        SwapTarget& t = *s.Extra[id - 1];
+        EndPass();
+        if (!t.HaveImage && !Acquire(t)) return false;
+        SwapImageLayout(t, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
+        s.Tgt = &t;
+        return true;
+    }
+
+    void EndWindowTarget() {
+        auto& s = S();
+        EndPass();
+        s.Tgt = &s.Main;
     }
 
     void EndFrame() {
@@ -612,20 +684,36 @@ namespace Engine::Gfx::Vk {
         if (!s.Device || !s.InFrame) return;
         FrameData& f = *s.Cur;
         EndPass();
-        if (s.HaveImage) SwapImageLayout(VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
-        Cmd();   // there is always something to submit (the fence)
-        Submit(f, s.HaveImage ? s.RenderDone[s.SwapIndex] : VK_NULL_HANDLE, f.Fence);
-        f.Submitted = true;
-        if (s.HaveImage) {
-            VkPresentInfoKHR pi{ VK_STRUCTURE_TYPE_PRESENT_INFO_KHR };
-            pi.waitSemaphoreCount = 1;
-            pi.pWaitSemaphores = &s.RenderDone[s.SwapIndex];
-            pi.swapchainCount = 1;
-            pi.pSwapchains = &s.Swapchain;
-            pi.pImageIndices = &s.SwapIndex;
-            const VkResult r = vkQueuePresentKHR(s.Queue, &pi);
-            if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) s.SwapDirty = true;
+        s.Tgt = &s.Main;
+        std::vector<SwapTarget*> shown;       // every window with an image this frame: presented together
+        if (s.Main.HaveImage) shown.push_back(&s.Main);
+        for (auto& t : s.Extra) if (t && t->HaveImage) shown.push_back(t.get());
+        std::vector<VkSemaphore> done;
+        std::vector<VkSwapchainKHR> chains;
+        std::vector<uint32_t> indices;
+        for (SwapTarget* t : shown) {
+            SwapImageLayout(*t, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+            done.push_back(t->RenderDone[t->SwapIndex]);
+            chains.push_back(t->Swapchain);
+            indices.push_back(t->SwapIndex);
         }
+        Cmd();   // there is always something to submit (the fence)
+        Submit(f, done, f.Fence);
+        f.Submitted = true;
+        if (!shown.empty()) {
+            std::vector<VkResult> results(shown.size(), VK_SUCCESS);
+            VkPresentInfoKHR pi{ VK_STRUCTURE_TYPE_PRESENT_INFO_KHR };
+            pi.waitSemaphoreCount = (uint32_t)done.size();
+            pi.pWaitSemaphores = done.data();
+            pi.swapchainCount = (uint32_t)chains.size();
+            pi.pSwapchains = chains.data();
+            pi.pImageIndices = indices.data();
+            pi.pResults = results.data();
+            vkQueuePresentKHR(s.Queue, &pi);
+            for (size_t i = 0; i < shown.size(); i++)
+                if (results[i] == VK_ERROR_OUT_OF_DATE_KHR || results[i] == VK_SUBOPTIMAL_KHR) shown[i]->SwapDirty = true;
+        }
+        for (SwapTarget* t : shown) t->HaveImage = false;
         s.LastStats = s.FrameStats;
         s.FrameNo++;
         s.InFrame = false;

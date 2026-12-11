@@ -41,7 +41,7 @@ namespace Engine {
         }
         m_Window = std::make_unique<Window>(wp);
         Splash::Report(0.06f, "Starting the interface");
-        m_ImGui = std::make_unique<ImGuiLayer>(m_Window->GetNativeWindow());
+        m_ImGui = std::make_unique<ImGuiLayer>(m_Window->GetNativeWindow(), props.ImGuiViewports);
         Splash::Report(0.08f, "Loading");
     }
 

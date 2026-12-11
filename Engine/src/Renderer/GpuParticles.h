@@ -42,6 +42,9 @@ namespace Engine {
         // lighting: sets the scene's lighting uniforms on a program (Scene::SetLightingUniforms), for Lit emitters.
         void Update(Scene& scene, const Camera& view, uint32_t depthTex, int width, int height, std::vector<ParticleDraw>& draws,
                     const std::function<void(Shader&)>& lighting = {});
+        // A second view of the same frame: one draw per emitter Update simulated, from the buffers it left (sorted for the
+        // first view's camera). Nothing runs on the GPU.
+        void AddDraws(Scene& scene, const Camera& view, std::vector<ParticleDraw>& draws);
         void Reload();
 
     private:

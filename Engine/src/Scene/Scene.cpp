@@ -2597,9 +2597,8 @@ namespace Engine {
                 }
             }
             const bool impostorChanged = (impostor != nullptr) != mr.ImpostorShown;
-            mr.ImpostorShown = impostor != nullptr;
             const bool lodChanged = level != mr.LodLevel || impostorChanged;
-            mr.LodLevel = level;
+            if (!SecondaryView) { mr.ImpostorShown = impostor != nullptr; mr.LodLevel = level; }
             const bool lodCulled = level > 0 && level == culledLevel;
 
             const bool visible = !lodCulled && frustum.Visible(world, mn, mx);
@@ -2869,8 +2868,9 @@ namespace Engine {
                     glm::length(glm::vec3(world[2])));
                 const float pixelsPerMetre = 540.0f / std::tan(glm::radians(std::clamp(camera.GetFov(), 1.0f, 170.0f)) * 0.5f) *
                     std::max(Lod.DistanceScale, 0.01f);
-                RenderStats::TerrainLodReduced += data.SelectLods(eye, axisScale, pixelsPerMetre, Lod.TerrainError,
-                                                                  WindTime - WindTimePrev, Lod.TerrainMorph);
+                if (!SecondaryView)            // (a second view draws the levels the main one chose: no cracks, no fight)
+                    RenderStats::TerrainLodReduced += data.SelectLods(eye, axisScale, pixelsPerMetre, Lod.TerrainError,
+                                                                      WindTime - WindTimePrev, Lod.TerrainMorph);
                 RenderStats::TerrainLodMorphing += data.MorphingChunks();
             }
 

@@ -629,7 +629,7 @@ namespace Engine::Gfx::Vk {
         auto& s = S();
         auto attachmentImage = [&](uint32_t fb, uint32_t& level, uint32_t& layer) -> Image* {
             level = 0; layer = 0;
-            if (fb == 0) return s.HaveImage ? Get(s.Images, s.SwapHandles[s.SwapIndex]) : nullptr;
+            if (fb == 0) return s.Tgt->HaveImage ? Get(s.Images, s.Tgt->SwapHandles[s.Tgt->SwapIndex]) : nullptr;
             Framebuffer* f = Get(s.FBs, fb);
             if (!f) return nullptr;
             const Framebuffer::Att& a = depth ? f->Depth : f->Color[0];
@@ -640,8 +640,8 @@ namespace Engine::Gfx::Vk {
         Image* a = attachmentImage(src, sl, sa);
         Image* b = attachmentImage(dst, dl, da);
         if (!a || !b) return;
-        if (dst == 0) { const int h = (int)s.SwapExtent.height; dy0 = h - dy0; dy1 = h - dy1; }   // the window is drawn the other way up
-        if (src == 0) { const int h = (int)s.SwapExtent.height; sy0 = h - sy0; sy1 = h - sy1; }
+        if (dst == 0) { const int h = (int)s.Tgt->SwapExtent.height; dy0 = h - dy0; dy1 = h - dy1; }   // the window is drawn the other way up
+        if (src == 0) { const int h = (int)s.Tgt->SwapExtent.height; sy0 = h - sy0; sy1 = h - sy1; }
         EndPass();
         Barrier();
         VkImageBlit r{};
@@ -701,7 +701,8 @@ namespace Engine::Gfx::Vk {
         s.Images.clear();
         for (auto& [k, v] : s.Samplers) vkDestroySampler(s.Device, v, nullptr);
         s.Samplers.clear();
-        s.SwapHandles.clear();
+        s.Main.SwapHandles.clear();
+        for (auto& t : s.Extra) if (t) t->SwapHandles.clear();
     }
 
 } // namespace Engine::Gfx::Vk

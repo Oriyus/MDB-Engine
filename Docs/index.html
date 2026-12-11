@@ -347,7 +347,7 @@ e.Add&lt;RigidBodyComponent&gt;().Type = BodyType::Static;</code></pre>
 
 <section class="doc" data-group="Engine" id="engine-camera-effects">
 <h2>Camera effects</h2>
-<p>Scene Settings &gt; <b>Camera Effects</b> adds what a real camera does to the picture. Everything is off by default and saved with the level (the <code>cameraEffects</code> section of the scene's settings). Depth of field and motion blur show through the game camera; in the editor's own view, turn them on with Viewport &gt; View &gt; <b>Camera Effects</b> (motion blur while orbiting is tiring to look at).</p>
+<p>Scene Settings &gt; <b>Camera Effects</b> adds what a real camera does to the picture. Everything is off by default and saved with the level (the <code>cameraEffects</code> section of the scene's settings). Depth of field and motion blur always show in the Game view; in the Scene view, turn them on with Viewport &gt; View &gt; <b>Camera Effects</b> (motion blur while orbiting is tiring to look at).</p>
 <table>
 <tr><th>Setting</th><th>What it does</th></tr>
 <tr><td>Depth of field</td><td>Sharp at <b>Focus distance</b> &plusmn; <b>Focus range</b> metres; behind that the blur grows towards <b>Blur size</b> (pixels at 1080 lines) far away, and in front of it it grows faster, by <b>Near blur</b> (0 = only the background blurs). Out-of-focus things in front spread over sharp ones behind them, as through a lens; sharp things don't bleed into a blurred background.</td></tr>
@@ -381,7 +381,7 @@ local d = scene.dynamic_resolution()      -- the override + scale, gpu_ms, width
 scene.taa(false)                          -- TAA on / off over the level's setting (nil = the level's)
 local r = scene.render_stats()            -- render_scale, render_width, render_height, output_width, output_height, gpu_frame_ms
 local s = scene.screen_detail(0.5, 0.5, 0.1)   -- tests: mean and spread of the finished picture at its full size there</code></pre>
-<p>Keys of <code>dynamic_resolution</code>: <code>enabled, target_fps, target_ms, min_scale, max_scale</code>; any other is an error. Overrides end when the scripts stop (not across level changes). In the editor, Viewport &gt; View &gt; <b>Render Scale</b> applies while looking through the game camera. Test hooks: <code>MDB_RENDER_SCALE=0.5..1</code>, <code>MDB_DYNAMIC_RESOLUTION=&lt;target fps&gt;</code> (editor and Game).</p>
+<p>Keys of <code>dynamic_resolution</code>: <code>enabled, target_fps, target_ms, min_scale, max_scale</code>; any other is an error. Overrides end when the scripts stop (not across level changes). In the editor, the Game view's <b>Render Scale</b> menu sets it (the Scene view always draws at full size). Test hooks: <code>MDB_RENDER_SCALE=0.5..1</code>, <code>MDB_DYNAMIC_RESOLUTION=&lt;target fps&gt;</code> (editor and Game).</p>
 </section>
 
 <section class="doc" data-group="Engine" id="engine-volfog">
@@ -1982,11 +1982,20 @@ MDBEditor.exe &gt; log.txt</code></pre>
 <tr><td>File</td><td>New (Ctrl+N), Open Scene, Save (Ctrl+S), Save As (Ctrl+Shift+S), Example Levels (Examples project), New Project, Open Project, Recent Projects, Show Project in Explorer, Build Game, Exit</td></tr>
 <tr><td>Edit</td><td>Undo / Redo (named after the step), Duplicate, Delete, Frame Selected, Reload Shaders</td></tr>
 <tr><td>Create</td><td>Empty Entity, Cube, Sphere, Plane, Capsule, Cylinder, Cone, Point Light, Sun, Camera, Physics Box, Physics Ball, Material Grid, Prefab</td></tr>
-<tr><td>Play</td><td>Play/Stop (Ctrl+P), Pause/Resume, Step One Frame, Play Through Game Camera</td></tr>
-<tr><td>Window</td><td>Show panels, Dialogue Editor, Hide Panels (F1), Full Screen (F11), VSync, Renderer (OpenGL / Vulkan, from the next start), Reset Layout</td></tr>
+<tr><td>Play</td><td>Play/Stop (Ctrl+P), Pause/Resume, Step One Frame, Show the Game View on Play</td></tr>
+<tr><td>Window</td><td>Show panels, Scene View, Game View, Dialogue Editor, Hide Panels (F1), Full Screen (F11), VSync, Renderer (OpenGL / Vulkan, from the next start), Reset Layout</td></tr>
 <tr><td>Help</td><td>Controls, About</td></tr>
 </table>
-<p>The <b>toolbar</b> has Select / Move / Rotate / Scale, Local / World, Snap, the Play / Pause / Step buttons in the centre, and the status plus the <i>Game camera</i> switch on the right. The right of the menu bar shows the scene file (<code>*</code> = unsaved) and FPS.</p>
+<p>The <b>toolbar</b> has Select / Move / Rotate / Scale, Local / World, Snap, the Play / Pause / Step buttons in the centre, and the status on the right. The right of the menu bar shows the scene file (<code>*</code> = unsaved) and FPS.</p>
+<h3 id="editor-game-view">Scene view and Game view</h3>
+<p>Two views of the level, as tabs in the middle (drag one tab beside the other to see both at once):</p>
+<ul>
+  <li><b>Scene</b>: the editor camera, with the grid, gizmos, selection, shading modes and overlays. It works the same in Edit mode and while playing, so you can orbit round a running game and select and inspect things in it.</li>
+  <li><b>Game</b>: what the player sees, through the scene's primary Camera, always fully rendered with camera effects, the game's render scale and dynamic resolution, script UI, subtitles, toasts and the loading screen. Its menu bar: the aspect (Free, 16:9, 16:10, 4:3, 21:9, 9:16: letterboxed), Render Scale, Stats and Options. A level without a camera shows the editor camera's view there, with a note. Mouse, keys and the pointer reach the game's scripts while the Game view has focus (click in it); Esc stops Play only from there, so Esc in other panels is the editor's.</li>
+</ul>
+<p>Pressing Play brings the Game tab to the front, and Stop the Scene tab back (only when Play brought it forward). Turn that off with Play &gt; <b>Show the Game View on Play</b> (or the Game view's Options). Window &gt; <b>Game View</b> shows or closes it; Window &gt; <b>Scene View</b> focuses the other. When both are visible each is drawn every frame (the Game view first: the shared parts such as GPU particles, probes and level-of-detail choices are worked out for it, the Scene view reuses them), which costs a second picture: hide or tab one away when you don't need both. Layouts saved by older versions put the Scene view where the Viewport was and the Game tab beside it.</p>
+<p><b>Tearing panels off.</b> Any panel (the Game view, the Inspector, the Console, the editors) can be dragged out by its tab or title bar onto another monitor: it becomes a window of its own and still docks back into the editor (or into another torn-off window). Their places are kept in <code>editor.ini</code>, so they come back on the same monitor; Window &gt; Reset Layout docks everything back. This works on OpenGL (each window has a context sharing the main one's textures) and Vulkan (each has its own swapchain, presented with the main one). Keys held in a torn-off window count as held for the editor and the game.</p>
+<p>Test hooks: <code>MDB_GAME_VIEW=split</code> (the Game view docked right of the Scene view, both drawn), <code>MDB_GAME_VIEW=float</code> (the Game view torn off as its own window beside the editor's), <code>MDB_GAME_CAMERA=0</code> (Play doesn't bring the Game tab forward: Scene view overlays such as the navigation mesh stay in screen captures).</p>
 </section>
 
 <section class="doc" data-group="Editor" id="editor-viewport">
@@ -2001,7 +2010,7 @@ MDBEditor.exe &gt; log.txt</code></pre>
 <tr><td>Click</td><td>Select the entity under the mouse (entity-ID picking)</td></tr>
 <tr><td>1 / 2 / 3 / 4</td><td>Shading: Wireframe / Solid / Textured / Rendered (1 again in Wireframe toggles X-ray)</td></tr>
 </table>
-<p><b>Shading modes</b> (the Shading menu, the Wire / Solid / Textured / Rendered buttons on the right of the Viewport's menu bar, or keys 1–4). They are an editor view and are not saved with the scene. Looking through the game camera always shows Rendered.</p>
+<p><b>Shading modes</b> (the Shading menu, the Wire / Solid / Textured / Rendered buttons on the right of the Viewport's menu bar, or keys 1–4). They are an editor view and are not saved with the scene. The Game view always shows Rendered.</p>
 <ul>
   <li><b>Wireframe</b>: every triangle's edges on a dark background, with hidden edges removed. <b>X-ray</b> (Shading menu, or 1 again) also shows the edges behind surfaces. Clicking picks the surface under the mouse, not only the lines. Grass is not drawn.</li>
   <li><b>Solid</b>: object colours without textures, under a simple light that follows the camera. Cutout textures (leaves, fences) still cut.</li>
@@ -2077,7 +2086,7 @@ MDBEditor.exe &gt; log.txt</code></pre>
 
 <section class="doc" data-group="Editor" id="editor-replays">
 <h2>Replays window</h2>
-<p>Window &gt; Replays (docked with the Console). While playing, <b>Record</b> restarts the level and records; the window shows the time and frames with <b>Stop and save</b> (under the name typed) or <b>Stop</b> (save it afterwards with <b>Save</b>). The list shows the saved replays of the project's save folder (Play &gt; save folder: <code>%APPDATA%/MDB Engine/Editor Saves/&lt;project&gt;</code>) with <b>Watch</b> (pressing Play first when editing) and <b>Delete</b>. While a replay plays: a seek bar (let go to jump there), speeds from 0.25x to 8x, <b>Pause</b>, <b>Rewind (hold)</b> (back through what was watched; let go to play on from there), <b>Free camera</b> (W A S D, Q / E, right-drag in the Viewport while looking through the game camera), <b>Take over</b> (stop the replay and play on yourself), and a warning if it went its own way. See <a href="#script-replays">Replays</a>.</p>
+<p>Window &gt; Replays (docked with the Console). While playing, <b>Record</b> restarts the level and records; the window shows the time and frames with <b>Stop and save</b> (under the name typed) or <b>Stop</b> (save it afterwards with <b>Save</b>). The list shows the saved replays of the project's save folder (Play &gt; save folder: <code>%APPDATA%/MDB Engine/Editor Saves/&lt;project&gt;</code>) with <b>Watch</b> (pressing Play first when editing) and <b>Delete</b>. While a replay plays: a seek bar (let go to jump there), speeds from 0.25x to 8x, <b>Pause</b>, <b>Rewind (hold)</b> (back through what was watched; let go to play on from there), <b>Free camera</b> (W A S D, Q / E, right-drag in the Game view), <b>Take over</b> (stop the replay and play on yourself), and a warning if it went its own way. See <a href="#script-replays">Replays</a>.</p>
 </section>
 
 <section class="doc" data-group="Editor" id="editor-network">
@@ -3089,7 +3098,7 @@ local ux, uy, inside = ui.mouse()                -- 0..1 over the game view</cod
 local dx, dy = input.mouse_delta()                -- pixels it moved this frame (y + = down); 0, 0 while it is free
 if input.mouse_locked() then ... end              -- whether it is held right now
 input.simulate_mouse_delta(5, -3)                 -- tests: this delta every frame; no arguments = the real mouse</code></pre>
-<p>The cursor is held only while a script wants it <b>and</b> the app allows it: the Game while playing and not paused (the pause menu gets the cursor back), the editor while playing through the game camera with the Viewport focused (Esc stops Play, which releases it). Stop always releases it.</p>
+<p>The cursor is held only while a script wants it <b>and</b> the app allows it: the Game while playing and not paused (the pause menu gets the cursor back), the editor while playing with the Game view focused (Esc stops Play, which releases it). Stop always releases it.</p>
 <p>Keys: <code>Key.A</code>…<code>Key.Z</code>, <code>Key.Num0</code>…<code>Key.Num9</code>, <code>Key.F1</code>…<code>Key.F12</code>, <code>Key.Space</code>, <code>Key.Enter</code>, <code>Key.Escape</code>, <code>Key.Tab</code>, arrows (<code>Key.Left</code>…), <code>Key.LeftShift</code>, <code>Key.LeftCtrl</code>, <code>Key.LeftAlt</code>. Mouse: <code>Mouse.Left</code>, <code>Mouse.Right</code>, <code>Mouse.Middle</code>.</p>
 <div class="note">Key state is sampled once per frame; keys must be held across a frame to be seen.</div>
 </section>
@@ -3187,7 +3196,7 @@ if ui.typing() then return end   -- a field has the keyboard (game keys and inpu
 <p><b>On-screen keyboard.</b> When the gamepad opens a field (A on it while it has the navigation focus), a keyboard appears under it (above it near the bottom of the screen): the pad's directions move over the keys, <b>A</b> presses one, <b>X</b> is Backspace, <b>B</b> cancels, <b>Shift</b> capitalises the next key, <b>Done</b> submits (in a multi-line field <b>Enter</b> starts a line). Its keys take clicks too. <code>keyboard = "always"</code> shows it for any focus (a touch screen), <code>"never"</code> never; <code>ui.on_screen_keyboard()</code> gives its rectangle while it is open. Layout files: the <code>input</code> node takes <code>multiline</code>, <code>lines</code>, <code>wrap</code> and <code>keyboard</code> (UI Editor: Multi-line, Lines, Wrap, On-screen keyboard).</p>
 <pre><code class="lua">notes = ui.input("notes", notes, { multiline = true, lines = 6, hint = "Your journal" })
 name = ui.input("name", name, { keyboard = "always" })   -- a touch screen: always the on-screen keyboard</code></pre>
-<p>While a field has the keyboard, the game sees no keys: input actions and <code>input.key_*</code> read as up (typing "c" doesn't start combat), keys still held when it lets go stay up until released, and the Game's Esc (pause) and the editor's Esc (stop) leave it alone. In the editor, typing reaches the game while the Viewport has focus and you look through the game camera. Tests: <code>ui.simulate_type("text")</code>, <code>ui.simulate_key("ctrl+a")</code> (backspace, delete, left, right, home, end, enter, escape, tab, a, c, v, x with ctrl+ / shift+ / alt+).</p>
+<p>While a field has the keyboard, the game sees no keys: input actions and <code>input.key_*</code> read as up (typing "c" doesn't start combat), keys still held when it lets go stay up until released, and the Game's Esc (pause) and the editor's Esc (stop) leave it alone. In the editor, typing reaches the game while the Game view has focus. Tests: <code>ui.simulate_type("text")</code>, <code>ui.simulate_key("ctrl+a")</code> (backspace, delete, left, right, home, end, enter, escape, tab, a, c, v, x with ctrl+ / shift+ / alt+).</p>
 
 <h3>Sliders</h3>
 <pre><code class="lua">local changed
@@ -3413,7 +3422,7 @@ end</code></pre>
 <ul>
   <li><b>Rewinding</b> goes back through what this viewing has played: while watching, about 30 samples a second keep the placement (and animation state) of everything that has moved since the replay began. Rewinding shows those, blended, going back at the chosen speed (entities spawned later are hidden). Letting go plays on from the moment shown, exactly: the level restarts and the replay runs fast up to that frame (like a seek), so the game is the real one again. Five minutes of samples are kept.</li>
   <li><b>The free camera</b> starts where the game's camera is and flies with the watcher's live input (W A S D, Q / E down / up, Shift faster, right-drag turns; the pad's sticks, triggers, left stick click), also while paused or rewinding. The game's cameras keep playing as recorded underneath; turning it off gives their view back.</li>
-  <li><b>In Game.exe</b> while a replay plays: Space or the pad's A pauses, Backspace or LB held rewinds, C or Y switches the free camera; a bar at the bottom shows the time and how far back it can go. In the editor: Window &gt; Replays (<b>Pause</b>, <b>Rewind (hold)</b>, <b>Free camera</b>; look through the game camera to fly it).</li>
+  <li><b>In Game.exe</b> while a replay plays: Space or the pad's A pauses, Backspace or LB held rewinds, C or Y switches the free camera; a bar at the bottom shows the time and how far back it can go. In the editor: Window &gt; Replays (<b>Pause</b>, <b>Rewind (hold)</b>, <b>Free camera</b>; fly it in the Game view).</li>
 </ul>
 <pre><code class="lua">replay.pause()  replay.pause{ ["for"] = 2 }  replay.resume()  replay.paused()
 replay.rewind()  replay.rewind(false)          -- back until told / play on from the moment shown

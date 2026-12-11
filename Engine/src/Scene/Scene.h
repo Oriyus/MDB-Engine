@@ -292,6 +292,10 @@ namespace Engine {
                 return Image == o.Image && Center == o.Center && Size == o.Size && Fog == o.Fog && Reveal == o.Reveal;
             }
         } Map;
+        // Set by a secondary SceneRenderer while it draws (the editor's second view of the same scene): its draw list reads
+        // the per-camera state the main view keeps (levels of detail and impostors chosen, terrain levels and their morph,
+        // particles' last drawn places) instead of moving it on
+        bool SecondaryView = false;
         bool TintLodLevels = false;        // debug (Viewport > Debug > LOD Levels): colour parts by their level, not saved
         bool ClusterDebug = false;         // debug (Viewport > Debug > Light Clusters): tint by how many point lights each pixel weighs, not saved
 #ifdef __EMSCRIPTEN__

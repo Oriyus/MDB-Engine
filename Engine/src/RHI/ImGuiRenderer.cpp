@@ -154,4 +154,31 @@ void main() {
         Gfx::SetCull(Gfx::Cull::Back);
     }
 
+    // A torn-off panel's OS window: its own window target (a swapchain on Vulkan), drawn after the main window and
+    // presented with it by Gfx::EndFrame
+    void EnableViewports() {
+        ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasViewports;
+        ImGuiPlatformIO& pio = ImGui::GetPlatformIO();
+        pio.Renderer_CreateWindow = [](ImGuiViewport* vp) {
+            vp->RendererUserData = (void*)(intptr_t)Gfx::CreateWindowTarget(vp->PlatformHandle);
+        };
+        pio.Renderer_DestroyWindow = [](ImGuiViewport* vp) {
+            if (vp->RendererUserData) Gfx::DestroyWindowTarget((uint32_t)(intptr_t)vp->RendererUserData);
+            vp->RendererUserData = nullptr;
+        };
+        pio.Renderer_SetWindowSize = [](ImGuiViewport*, ImVec2) {};   // (the swapchain follows its window's size)
+        pio.Renderer_RenderWindow = [](ImGuiViewport* vp, void*) {
+            const uint32_t id = (uint32_t)(intptr_t)vp->RendererUserData;
+            if (!id || !Gfx::BeginWindowTarget(id)) return;
+            Gfx::BindFramebuffer(0);
+            if (!(vp->Flags & ImGuiViewportFlags_NoRendererClear)) {
+                Gfx::Scissor(false);
+                Gfx::ClearColor(0, glm::vec4(0, 0, 0, 1));
+            }
+            Render(vp->DrawData);
+            Gfx::EndWindowTarget();
+        };
+        pio.Renderer_SwapBuffers = [](ImGuiViewport*, void*) {};      // (presented at Gfx::EndFrame)
+    }
+
 } // namespace Engine::ImGuiRHI

@@ -29,6 +29,14 @@ namespace Engine {
     public:
         // Light probe volumes bake again by themselves when the level changes (the editor sets it in Edit mode)
         bool LightVolumeAutoRebake = false;
+        // A second view of a scene another renderer draws this frame (the editor's Scene view beside its Game view): it draws
+        // through its own camera but moves nothing on: no wind time, no GPU particle simulation, no probe or light volume
+        // bakes, no impostor or lightmap bake steps, the main view's levels of detail (Scene::SecondaryView), no GPU scene,
+        // and its draw counts are not kept (RenderStats). Set it on whichever renders second; the first one renders as usual.
+        bool Secondary = false;
+        // Share the main renderer's GPU particles, reflection probes and light probe volumes (so a second view of the same
+        // scene shows the same particles and baked light without simulating or baking them twice). Call once, early.
+        void ShareWorldFrom(SceneRenderer& owner);
         // engineDir: the engine's files (Shaders/); assetDir: the project's Assets (Environments/). Both end in '/'.
         SceneRenderer(const std::string& engineDir, const std::string& assetDir, uint32_t width = 1280, uint32_t height = 720);
         ~SceneRenderer();

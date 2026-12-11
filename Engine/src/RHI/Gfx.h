@@ -45,6 +45,13 @@ namespace Engine::Gfx {
     // Once a frame (Application): BeginFrame before anything draws, EndFrame after the UI (presents on Vulkan)
     void BeginFrame();
     void EndFrame();
+    // Other OS windows (torn-off ImGui panels) on Vulkan: CreateWindowTarget(GLFWwindow*) -> id (0 = none / OpenGL, whose
+    // windows have contexts of their own); between Begin and End this frame, framebuffer 0 is that window (presented at
+    // EndFrame with the main one); Begin = false: nothing to draw into (minimized)
+    uint32_t CreateWindowTarget(void* glfwWindow);
+    void DestroyWindowTarget(uint32_t id);
+    bool BeginWindowTarget(uint32_t id);
+    void EndWindowTarget();
     void WaitIdle();
     std::string DeviceName();       // "NVIDIA GeForce RTX 2060" (logs, crash reports)
     // Every GL entry point (glad's pointers) becomes a call that does nothing (Vulkan: code not ported yet runs harmlessly)

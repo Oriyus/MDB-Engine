@@ -204,8 +204,10 @@ namespace Engine {
                 const glm::vec3 pos = pe.WorldSpace ? p.Position : glm::vec3(world * glm::vec4(p.Position, 1.0f));
                 ParticleInstance inst;
                 inst.Prev = glm::vec4(p.HasDrawn ? p.Drawn : pos, 0.0f);   // last frame's place (new: none, no motion)
-                const_cast<Particle&>(p).Drawn = pos;
-                const_cast<Particle&>(p).HasDrawn = true;
+                if (!SecondaryView) {                         // (a second view leaves the main view's motion alone)
+                    const_cast<Particle&>(p).Drawn = pos;
+                    const_cast<Particle&>(p).HasDrawn = true;
+                }
                 inst.PositionSize = glm::vec4(pos, p.Size * glm::mix(1.0f, pe.EndSize, t));
                 float alpha = glm::mix(pe.StartColor.a, pe.EndColor.a, t);
                 if (pe.FadeIn > 0.0f) {                       // ease in from nothing over the first FadeIn seconds

@@ -1,7 +1,7 @@
 # Runs the test scripts of the Examples project (Examples/Assets/Scripts/*_test.lua) in the editor, one after another,
 # and reports what passed and failed.
 #
-#   powershell -ExecutionPolicy Bypass -File Tools/run_tests.ps1 [-Config Debug|Release] [-Filter "ui_*"] [-Timeout 150] [-Renderer vulkan|opengl]
+#   powershell -ExecutionPolicy Bypass -File Tools/run_tests.ps1 [-Config Debug|Release] [-Filter "ui_*,save_test"] [-Timeout 150] [-Renderer vulkan|opengl]
 #
 # Each test script's header says how to run it ("MDB_SCENE=demo.json MDB_AUTOPLAY=1 MDB_TEST_SCRIPT=Scripts/x.lua",
 # "MDB_SAVE_DIR=<folder>"): those variables are read from its first comment lines, so a new test needs nothing here.
@@ -25,7 +25,8 @@ if (-not $Exe) { $Exe = Join-Path $root "build\bin\$Config\MDBEditor.exe" }
 if (-not (Test-Path $Exe)) { Write-Host "No editor at $Exe (build it first: cmake --build build --config $Config)"; exit 2 }
 
 $scriptDir = Join-Path $root "Examples\Assets\Scripts"
-$tests = Get-ChildItem $scriptDir -Filter "*_test.lua" | Where-Object { $_.BaseName -like $Filter } | Sort-Object Name
+$patterns = $Filter -split "," | ForEach-Object { $_.Trim() } | Where-Object { $_ }   # (several: "a_test,b_*")
+$tests = Get-ChildItem $scriptDir -Filter "*_test.lua" | Where-Object { $n = $_.BaseName; @($patterns | Where-Object { $n -like $_ }).Count -gt 0 } | Sort-Object Name
 if (-not $tests) { Write-Host "No test scripts match '$Filter'"; exit 2 }
 $logDir = Join-Path $root "build\test-logs"
 New-Item -ItemType Directory -Force $logDir | Out-Null
