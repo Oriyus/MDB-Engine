@@ -17,6 +17,7 @@
 #include "Renderer/VolumetricFog.h"
 #include "Renderer/VolumetricClouds.h"
 #include "Renderer/CameraEffects.h"
+#include "Renderer/PostShaders.h"
 #include "Renderer/GpuTimer.h"
 #include "Renderer/Camera.h"
 #include "Renderer/Framebuffer.h"
@@ -152,6 +153,7 @@ namespace Engine {
         std::unique_ptr<VolumetricClouds> Clouds;            // volumetric clouds and their shadow map (Scene::Sky)
         std::unique_ptr<CameraEffects> CamFx;                // depth of field and motion blur (Scene::CameraFx)
         std::unique_ptr<Shader> Sharpen;                     // contrast-adaptive sharpening after the tone map
+        std::unique_ptr<PostShaders> UserPost;               // the project's post shaders and the captured frame (Scene::PostShaders)
         Environment::PhysicalSky CloudSky;                   // this frame's physical sky (the clouds' light)
         VolumetricClouds::Frame CloudFrame;
         std::chrono::steady_clock::time_point WindClock = std::chrono::steady_clock::now();   // advances Scene::WindTime
@@ -840,6 +842,7 @@ namespace Engine {
         I.BloomUp = std::make_unique<Shader>(I.ShaderPath("tonemap.vert"), I.ShaderPath("bloom_up.frag"));
         I.FXAA = std::make_unique<Shader>(I.ShaderPath("tonemap.vert"), I.ShaderPath("fxaa.frag"));
         I.Sharpen = std::make_unique<Shader>(I.ShaderPath("tonemap.vert"), I.ShaderPath("sharpen.frag"));
+        I.UserPost = std::make_unique<PostShaders>(I.EngineDir, I.AssetDir);
         I.Wire = rarely(I.ShaderPath("lit.vert"), I.ShaderPath("wire.frag"));
         I.SelectMask = rarely(I.ShaderPath("lit.vert"), I.ShaderPath("select_mask.frag"));
         I.Outline = rarely(I.ShaderPath("tonemap.vert"), I.ShaderPath("outline.frag"));
@@ -1405,6 +1408,10 @@ namespace Engine {
             I.Final->Resize(I.OutW, I.OutH);
             I.Final->Apply(sceneColor, aoTex, bloomTex, *I.Post, post);
             I.Final->ApplyFinal(*I.FXAA, *I.Sharpen, post.FXAA && !taa, post.Sharpen);
+            if (lens) {                               // the project's post shaders, then a capture if asked for (Scene::PostShaders)
+                I.UserPost->Apply(*I.Final, scene.PostShaders, scene.CaptureRequest, I.OutW, I.OutH);
+                if (!Secondary) scene.CaptureDone = scene.CaptureRequest;
+            }
             // the editor's grid and the selection outline over the finished picture (the outline on top)
             if (ShowGrid) I.DrawGrid(I.Final->GetOutputFramebuffer(), I.OutW, I.OutH, camera);
             if (outline) I.DrawOutline(I.Final->GetOutputFramebuffer(), I.OutW, I.OutH, OutlineColor, OutlineWidth);
@@ -1903,6 +1910,10 @@ namespace Engine {
         I.Final->Resize(width, height);
         I.Final->Apply(sceneColor, aoTex, bloomTex, *I.Post, post);
         I.Final->ApplyFinal(*I.FXAA, *I.Sharpen, post.FXAA && !taa, post.Sharpen);
+        if (lens) {                                   // the project's post shaders, then a capture if asked for (Scene::PostShaders)
+            I.UserPost->Apply(*I.Final, scene.PostShaders, scene.CaptureRequest, width, height);
+            if (!Secondary) scene.CaptureDone = scene.CaptureRequest;
+        }
         I.Gpu.Mark("tone map, grading, FXAA, sharpen");
 
         // 5) The editor's grid and the selection outline over the finished picture (exact colours: after the tone map
@@ -2021,6 +2032,7 @@ namespace Engine {
         I.Clouds->Reload();
         I.CamFx->Reload();
         I.Sharpen->Reload();
+        I.UserPost->Reload();
     }
 
     void SceneRenderer::RequestEnvironment(const std::string& hdrFile) {

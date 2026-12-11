@@ -701,6 +701,59 @@ namespace Engine {
             r["focus"] = ActiveScene->CameraFxFocus;
             return r;
         });
+        // Post shaders (Scene::PostShaders, Renderer/PostShaders.h): the project's full-screen passes over the finished
+        // picture. post_shaders(list) replaces them all ({ { shader = "Shaders/x.frag", enabled = true, params = { name =
+        // number | {2..4 numbers} | "texture path" } }... }, the "postShaders" settings section's form); returns them.
+        scene.set_function("post_shaders", [this](sol::optional<sol::table> t) {
+            auto& list = ActiveScene->PostShaders;
+            if (t) {
+                const nlohmann::json j = ToJson(sol::object(*t));
+                try { list = SceneSerializer::PostShadersFromJson(j.is_object() && j.empty() ? nlohmann::json::array() : j); }
+                catch (const std::exception& ex) { throw std::runtime_error(std::string("scene.post_shaders: ") + ex.what()); }
+            }
+            nlohmann::json out = SceneSerializer::PostShadersToJson(list);
+            for (size_t i = 0; i < out.size(); i++) out[i]["enabled"] = list[i].Enabled;   // (files leave it out when on)
+            return FromJson(out);
+        });
+        // One post shader (its path, or its place in the list from 1): post_shader(which, { enabled = b, params = {...} })
+        // turns it on or off and sets the params given (the others keep their values; a param it lacked is added).
+        // Returns it ({ shader, enabled, params }), or nil if there is no such shader.
+        scene.set_function("post_shader", [this](sol::object which, sol::optional<sol::table> t) -> sol::object {
+            auto& list = ActiveScene->PostShaders;
+            Scene::PostShader* p = nullptr;
+            if (which.is<int>()) { const int i = which.as<int>(); if (i >= 1 && i <= (int)list.size()) p = &list[i - 1]; }
+            else if (which.is<std::string>()) {
+                const std::string path = which.as<std::string>();
+                for (auto& q : list) if (q.Path == path) { p = &q; break; }
+            }
+            else throw std::runtime_error("scene.post_shader: which shader: its path or its place in the list (from 1)");
+            if (!p) return sol::make_object(*Lua, sol::lua_nil);
+            if (t) {
+                if (auto en = t->get<sol::optional<bool>>("enabled")) p->Enabled = *en;
+                if (auto params = t->get<sol::optional<sol::table>>("params")) {
+                    nlohmann::json one = { { "shader", p->Path }, { "params", ToJson(sol::object(*params)) } };
+                    std::vector<Scene::PostShader> parsed;
+                    try { parsed = SceneSerializer::PostShadersFromJson(nlohmann::json::array({ one })); }
+                    catch (const std::exception& ex) { throw std::runtime_error(std::string("scene.post_shader: ") + ex.what()); }
+                    for (const auto& np : parsed[0].Params) {
+                        auto it = std::find_if(p->Params.begin(), p->Params.end(), [&](const Scene::PostShaderParam& q) { return q.Name == np.Name; });
+                        if (it != p->Params.end()) *it = np; else p->Params.push_back(np);
+                    }
+                }
+            }
+            nlohmann::json one = SceneSerializer::PostShadersToJson({ *p })[0];
+            one["enabled"] = p->Enabled;
+            return FromJson(one);
+        });
+        // The finished picture kept (Scene::CaptureRequest): taken at the end of the next rendered frame, after the post
+        // shaders. Post shaders read it as u_Captured (with u_CaptureAge), and it stays through level changes: a
+        // transition shader can blend the old level's last frame with the new one. Returns the request number;
+        // frame_captured(n) says whether that capture (or a later one) has been taken.
+        scene.set_function("capture_frame", [this]() { return ++ActiveScene->CaptureRequest; });
+        scene.set_function("frame_captured", [this](sol::optional<uint32_t> n) {
+            const uint32_t want = n.value_or(ActiveScene->CaptureRequest);
+            return (int32_t)(ActiveScene->CaptureDone - want) >= 0;
+        });
         // The physical sky and the time of day (Scene::Sky): sets what the table gives, returns every setting
         scene.set_function("sky",[this](sol::optional<sol::table> t, sol::this_state s) {
             auto& k = ActiveScene->Sky;

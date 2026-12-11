@@ -227,6 +227,29 @@ namespace Engine {
             bool operator==(const CameraEffectSettings&) const = default;
         } CameraFx;
         float CameraFxFocus = 0.0f;        // runtime: the focus distance used last frame (auto focus: read back a few frames late)
+        // Post shaders ("postShaders" settings section, Renderer/PostShaders): the project's own full-screen passes over
+        // the finished picture, in order, after the tone map, FXAA and sharpening (the Rendered view only). Path: a
+        // fragment shader under Assets ("Shaders/storybook.frag"); each param sets the uniform of its name: a number or
+        // vec2..4 (Size 1..4, Value), or a texture (Texture = a path under Assets, bound to the next free unit).
+        struct PostShaderParam {
+            std::string Name;
+            int Size = 1;                  // 1..4 numbers; 0 = a texture
+            glm::vec4 Value{ 0.0f };
+            std::string Texture;
+            bool operator==(const PostShaderParam&) const = default;
+        };
+        struct PostShader {
+            std::string Path;
+            bool Enabled = true;
+            std::vector<PostShaderParam> Params;
+            bool operator==(const PostShader&) const = default;
+        };
+        std::vector<PostShader> PostShaders;
+        // Runtime (scene.capture_frame): a capture of the finished picture is asked for when CaptureRequest changes; the
+        // renderer takes it at the end of its next frame and sets CaptureDone to the request it carried out. The kept
+        // frame lives in the renderer (PostShaders), so it outlasts a level change; post shaders read it as u_Captured.
+        uint32_t CaptureRequest = 0;
+        uint32_t CaptureDone = 0;
         SkySettings Sky;                  // the physical sky and the time of day (Scene/Sky.h; "sky" settings section)
         // Baked lighting (Renderer/Lightmap; "lightmaps" settings section): File = the scene's bake (Assets path, "" = none),
         // used when Enabled; the rest are the next bake's settings. Lightmaps = the file loaded (SceneRenderer::Render loads

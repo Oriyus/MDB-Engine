@@ -2207,6 +2207,7 @@ public:
         m_PlayMix = m_Session->Audio().GetMix();   // scripts' audio.set_volume lasts until Stop
         m_PlaySky = m_Scene.Sky;                   // the clock runs during Play (and scripts may change the sky): Stop puts it back
         m_PlayCameraFx = m_Scene.CameraFx;         // scripts may change the camera effects (scene.camera_effects): likewise
+        m_PlayPostShaders = m_Scene.PostShaders;   // and the post shaders (scene.post_shaders / post_shader)
         m_Session->Scripts().SetInputOverrides(nlohmann::json::object());   // every Play starts from input.json (input.set_bindings lasts one Play)
         m_PlayState = PlayState::Play;
         if (m_FocusGameOnPlay) {          // the Game view in front, with the keyboard (Stop puts the Scene view back if it was)
@@ -2221,6 +2222,7 @@ public:
         m_Session->Audio().SetMix(m_PlayMix);
         m_Scene.Sky = m_PlaySky;
         m_Scene.CameraFx = m_PlayCameraFx;
+        m_Scene.PostShaders = m_PlayPostShaders;
         m_Selection.clear();
         m_Selected = m_Scene.Restore(m_Snapshot, m_SnapshotSelected);
         m_Snapshot.clear();
@@ -4838,6 +4840,75 @@ private:
             if (ImGui::Button("Reset")) c = Engine::Scene::CameraEffectSettings{};
             ImGui::PopID();
         }
+        if (ImGui::CollapsingHeader("Post Shaders")) {
+            auto& list = m_Scene.PostShaders;
+            ImGui::PushID("postshaders");
+            ImGui::TextWrapped("The project's own full-screen passes over the finished picture, in order (Rendered view and "
+                               "the game). Shaders are saved files under Assets; they compile again when saved.");
+            int remove = -1, up = -1;
+            for (int i = 0; i < (int)list.size(); i++) {
+                auto& p = list[i];
+                ImGui::PushID(i);
+                ImGui::Separator();
+                ImGui::Checkbox("##on", &p.Enabled);
+                ImGui::SameLine();
+                char buf[256];
+                std::snprintf(buf, sizeof(buf), "%s", p.Path.c_str());
+                ImGui::SetNextItemWidth(-90.0f);
+                if (ImGui::InputText("##path", buf, sizeof(buf))) p.Path = buf;
+                if (std::string dropped = AssetBrowser::AcceptDrop({ AssetBrowser::Kind::Shader, AssetBrowser::Kind::Other }); !dropped.empty()) p.Path = dropped;
+                ImGui::SameLine();
+                ImGui::BeginDisabled(i == 0);
+                if (ImGui::ArrowButton("##up", ImGuiDir_Up)) up = i;
+                ImGui::EndDisabled();
+                ImGui::SameLine();
+                if (ImGui::SmallButton("x")) remove = i;
+                int removeParam = -1;
+                for (int k = 0; k < (int)p.Params.size(); k++) {
+                    auto& q = p.Params[k];
+                    ImGui::PushID(k);
+                    if (q.Size == 0) {
+                        char tb[256];
+                        std::snprintf(tb, sizeof(tb), "%s", q.Texture.c_str());
+                        if (ImGui::InputText(q.Name.c_str(), tb, sizeof(tb))) q.Texture = tb;
+                        if (std::string dropped = AssetBrowser::AcceptDrop({ AssetBrowser::Kind::Texture }); !dropped.empty()) q.Texture = dropped;
+                    }
+                    else if (q.Size == 1) ImGui::DragFloat(q.Name.c_str(), &q.Value.x, 0.005f);
+                    else if (q.Size == 2) ImGui::DragFloat2(q.Name.c_str(), &q.Value.x, 0.005f);
+                    else if (q.Size == 3) ImGui::DragFloat3(q.Name.c_str(), &q.Value.x, 0.005f);
+                    else ImGui::DragFloat4(q.Name.c_str(), &q.Value.x, 0.005f);
+                    if (ImGui::BeginPopupContextItem()) {
+                        if (ImGui::MenuItem("Remove param")) removeParam = k;
+                        ImGui::EndPopup();
+                    }
+                    ImGui::PopID();
+                }
+                if (removeParam >= 0) p.Params.erase(p.Params.begin() + removeParam);
+                static char newParam[64] = "";
+                static int newKind = 1;
+                ImGui::SetNextItemWidth(120.0f);
+                ImGui::InputTextWithHint("##pname", "uniform name", newParam, sizeof(newParam));
+                ImGui::SameLine();
+                ImGui::SetNextItemWidth(90.0f);
+                ImGui::Combo("##pkind", &newKind, "texture\0float\0vec2\0vec3\0vec4\0");
+                ImGui::SameLine();
+                ImGui::BeginDisabled(newParam[0] == 0);
+                if (ImGui::SmallButton("Add param")) {
+                    Engine::Scene::PostShaderParam q;
+                    q.Name = newParam;
+                    q.Size = newKind;
+                    p.Params.push_back(q);
+                    newParam[0] = 0;
+                }
+                ImGui::EndDisabled();
+                ImGui::PopID();
+            }
+            if (remove >= 0) list.erase(list.begin() + remove);
+            if (up > 0) std::swap(list[up], list[up - 1]);
+            ImGui::Separator();
+            if (ImGui::Button("Add post shader")) list.push_back({ "Shaders/Post/new.frag", true, {} });
+            ImGui::PopID();
+        }
         if (ImGui::CollapsingHeader("Navigation Mesh")) {
             ImGui::PushID("navmesh");
             auto& n = m_Scene.NavMeshConfig;
@@ -5231,6 +5302,7 @@ private:
         m_Scene.Lod = Engine::Scene::LodSettings{};             // nor its level-of-detail scale
         m_Scene.Reflections = Engine::Scene::ReflectionSettings{};
         m_Scene.CameraFx = Engine::Scene::CameraEffectSettings{};
+        m_Scene.PostShaders.clear();
         m_Scene.Sky = Engine::SkySettings{};
         m_Scene.Map = Engine::Scene::MapSettings{};
         m_Scene.Music = Engine::Scene::MusicSettings{};
@@ -10738,6 +10810,7 @@ private:
     Engine::SceneSettings m_PlaySettings;    // the render settings when Play started
     Engine::SkySettings m_PlaySky;           // the sky when Play started
     Engine::Scene::CameraEffectSettings m_PlayCameraFx;   // the camera effects when Play started
+    std::vector<Engine::Scene::PostShader> m_PlayPostShaders;   // the post shaders when Play started
     Engine::AudioMix m_PlayMix;              // the mix when Play started: Stop puts it back (scripts may change it)
     Engine::AudioMix m_SavedMix;             // what audio.json holds: saved on quit if the editor mix differs
     int  m_SnapshotSelected = -1;

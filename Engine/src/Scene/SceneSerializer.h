@@ -89,6 +89,7 @@ namespace Engine {
         Scene::LodSettings Lod;
         Scene::ReflectionSettings Reflections;
         Scene::CameraEffectSettings CameraFx;
+        std::vector<Scene::PostShader> PostShaders;
         SkySettings Sky;
         Scene::MapSettings Map;
         Scene::LightmapSettings Lightmap;
@@ -105,6 +106,10 @@ namespace Engine {
         // and ambient keep theirs); false (and both untouched) on a bad value. Used by Save / Load and the editor's undo.
         static nlohmann::json SettingsToJson(const SceneSettings& s, const SceneSections& sections);
         static bool SettingsFromJson(const nlohmann::json& j, SceneSettings& s, SceneSections& sections, std::string* error = nullptr);
+        // The "postShaders" section: [{ "shader": path, "enabled": false (only when off), "params": { name: number |
+        // [2..4 numbers] | "texture path" } }]. FromJson throws on a bad entry (no shader, a param of another kind).
+        static nlohmann::json PostShadersToJson(const std::vector<Scene::PostShader>& list);
+        static std::vector<Scene::PostShader> PostShadersFromJson(const nlohmann::json& j);
 
         // prefabs: resolves prefab links on Load and lets Save store unmodified instances as links.
         // Without it, instances are saved with full copies and links in files load as empty entities.

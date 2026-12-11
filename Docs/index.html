@@ -365,6 +365,33 @@ scene.render_stats().depth_of_field     -- true when it ran last frame (motion_b
 <div class="note">How it works: depth of field and motion blur run on the HDR picture right after TAA, before bloom (so blurred lights still glow). Depth of field works out a circle of confusion per pixel from the depth, gathers a 48-tap disc at half resolution and mixes it back by that circle; auto focus is eased on the GPU. Motion blur gathers 12 taps along each pixel's motion vector (or the camera's motion, from the depth), weighted by depth after McGuire et al. Chromatic aberration is in the tone map; sharpening is a pass after it, sharing FXAA's target. Everything on costs about 0.5 ms of GPU time on the village (RTX 2060, 1600 x 900). Not yet: blur spreading past a moving object's own outline (each pixel blurs along its own motion), bokeh shapes other than a disc, focus set per camera or keyed in the Sequencer.</div>
 </section>
 
+<section class="doc" data-group="Engine" id="engine-post-shaders">
+<h2>Post shaders and frame capture</h2>
+<p>A project can finish the picture with its own full-screen shaders. Scene Settings &gt; <b>Post Shaders</b> lists them; they run in order over the finished picture (after the tone map, grading, FXAA and sharpening, before the editor's grid and the game's UI), in the Rendered view and the game. They are saved with the level (the <code>postShaders</code> section). A shader is a fragment shader file under Assets, written like the engine's (GLSL 4.50; it runs on OpenGL, Vulkan and the web). Saving the file compiles it again while the editor runs; a shader that doesn't compile is left out and its error logged once.</p>
+<pre><code class="glsl">#version 450 core
+in vec2 v_UV;                  // 0..1, bottom first
+out vec4 FragColor;
+uniform sampler2D u_Src;       // the picture so far (display colours, 0..1)
+uniform vec2  u_Resolution;    // its size in pixels
+uniform float u_Time;          // seconds (keeps running while paused)
+uniform int   u_Frame;
+uniform sampler2D u_Captured;  // the kept frame (scene.capture_frame); u_Src until there is one
+uniform float u_CaptureAge;    // seconds since it was kept, -1 = none
+uniform float u_Amount;        // a param of this shader (Post Shaders &gt; Add param)
+void main() { vec3 c = texture(u_Src, v_UV).rgb; FragColor = vec4(mix(c, vec3(dot(c, vec3(0.33))), u_Amount), 1.0); }</code></pre>
+<p>Params are uniforms of the same name: a number, 2 to 4 numbers (<code>vec2</code>..<code>vec4</code>) or a texture (a path under Assets, bound to a <code>sampler2D</code>; read as stored, with no sRGB decoding, since the picture is already display colours). Up to six textures a shader.</p>
+<pre><code class="json">"postShaders": [ { "shader": "Shaders/Post/storybook.frag", "params": { "u_Paper": 0.5, "u_HalationColor": [1, 0.42, 0.2], "u_PaperTex": "Textures/paper.png" } },
+                 { "shader": "Shaders/Post/transition.frag", "enabled": false } ]</code></pre>
+<pre><code class="lua">scene.post_shaders()                                   -- the list: { { shader, enabled, params }... }
+scene.post_shaders{ { shader = "Shaders/Post/sepia.frag", params = { u_Amount = 1 } } }   -- replace it
+scene.post_shader("Shaders/Post/sepia.frag", { params = { u_Amount = 0.3 } })   -- one shader (path or place from 1): set params
+scene.post_shader(2, { enabled = true })               -- returns the shader, or nil if there is none
+local n = scene.capture_frame()                        -- keep the finished picture (taken at the end of the next frame)
+if scene.frame_captured(n) then level.change("next.json") end   -- the kept frame stays through a level change</code></pre>
+<p><b>Frame capture</b> keeps one finished picture (the post shaders included) in the renderer. Every post shader can read it as <code>u_Captured</code>, so a transition is a post shader that blends the kept picture with the live one by a param a script animates: capture, wait for <code>frame_captured</code>, change level, then run the transition in the new level. It is kept until the next capture. A script's changes to the list last until Stop in the editor; the game reads each level's list again when it enters the level.</p>
+<div class="note">How it works: <code>Renderer/PostShaders</code> (owned by SceneRenderer) compiles each file with the engine's full-screen vertex shader and runs it as one more ping-pong step of <code>PostProcess::ApplyPass</code> between the two 8-bit targets FXAA and sharpening use. It checks the files' times about once a second. A capture is a framebuffer blit of the output into a texture of its own. Each pass costs one full-screen draw plus what its shader does.</div>
+</section>
+
 <section class="doc" data-group="Engine" id="engine-render-scale">
 <h2>Render scale and dynamic resolution</h2>
 <p>The scene can be drawn smaller than the window and brought back up to full size: a slower graphics card then keeps its frame rate with a small loss of sharpness. Everything up to the anti-aliasing (shadows, lighting, fog, particles, decals) runs at the <b>render size</b>; what comes after (camera effects, bloom, the tone map, the editor's grid and outlines, the game's UI) runs at the window's size, so text and UI stay crisp.</p>

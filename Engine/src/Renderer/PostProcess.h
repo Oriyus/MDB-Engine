@@ -1,6 +1,7 @@
 #pragma once
 #include <glm/glm.hpp>
 #include <cstdint>
+#include <functional>
 
 namespace Engine {
 
@@ -63,6 +64,9 @@ namespace Engine {
         // Runs after Apply(): FXAA (when enabled), then sharpening (when sharpen > 0), each into the other target.
         // GetOutput() is the last one written.
         void ApplyFinal(Shader& fxaa, Shader& sharpen, bool useFXAA, float sharpenAmount);
+        // One more full-screen pass over the output so far (after ApplyFinal): reads it on unit 0 (u_Src), writes the other
+        // target, which becomes the output. setup sets the shader's own uniforms and textures (given the source texture).
+        void ApplyPass(Shader& shader, const std::function<void(Shader&, uint32_t src)>& setup);
 
         uint32_t GetOutput() const { return m_UseAA ? m_AATex : m_Tex; }
         uint32_t GetOutputFramebuffer() const { return m_UseAA ? m_AAFBO : m_FBO; }   // to draw overlays onto the result

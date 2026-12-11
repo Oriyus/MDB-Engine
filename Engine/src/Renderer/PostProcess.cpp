@@ -126,4 +126,24 @@ namespace Engine {
         Gfx::BindFramebuffer(0);
     }
 
+    void PostProcess::ApplyPass(Shader& shader, const std::function<void(Shader&, uint32_t)>& setup) {
+        const uint32_t src = m_UseAA ? m_AATex : m_Tex;
+        Gfx::Viewport(0, 0, (int)m_Width, (int)m_Height);
+        Gfx::SetDepthTest(false);
+        Gfx::SetCull(Gfx::Cull::None);
+        Gfx::BindVertexArray(m_VAO);
+        Gfx::BindFramebuffer(m_UseAA ? m_FBO : m_AAFBO);
+        shader.Bind();
+        shader.SetInt("u_Src", 0);
+        Gfx::BindTexture(0, src);
+        if (setup) setup(shader, src);
+        Gfx::DrawArrays(Gfx::Primitive::Triangles, 0, 3);
+        m_UseAA = !m_UseAA;
+        Gfx::BindTexture(0, 0);
+        Gfx::BindVertexArray(0);
+        Gfx::SetDepthTest(true);
+        Gfx::SetCull(Gfx::Cull::Back);
+        Gfx::BindFramebuffer(0);
+    }
+
 } // namespace Engine

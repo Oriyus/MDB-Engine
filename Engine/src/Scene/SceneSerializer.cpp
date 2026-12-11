@@ -161,6 +161,7 @@ namespace Engine {
         s.Lod = scene.Lod;
         s.Reflections = scene.Reflections;
         s.CameraFx = scene.CameraFx;
+        s.PostShaders = scene.PostShaders;
         s.Sky = scene.Sky;
         s.Map = scene.Map;
         s.Lightmap = scene.Lightmap;
@@ -175,6 +176,7 @@ namespace Engine {
         scene.Lod = Lod;
         scene.Reflections = Reflections;
         scene.CameraFx = CameraFx;
+        scene.PostShaders = PostShaders;
         scene.Sky = Sky;
         Scene::MapSettings map = Map;
         const Scene::MapSettings& old = scene.Map;
@@ -270,6 +272,63 @@ namespace Engine {
             if (c.ChromaticAberration != d.ChromaticAberration) j["chromaticAberration"] = c.ChromaticAberration;
             if (c.Sharpen != d.Sharpen) j["sharpen"] = c.Sharpen;
         }
+        if (!sc.PostShaders.empty()) out["postShaders"] = PostShadersToJson(sc.PostShaders);
+        return out;
+    }
+
+    json SceneSerializer::PostShadersToJson(const std::vector<Scene::PostShader>& list) {
+        json arr = json::array();
+        for (const Scene::PostShader& p : list) {
+            json j = { { "shader", p.Path } };
+            if (!p.Enabled) j["enabled"] = false;
+            if (!p.Params.empty()) {
+                json params = json::object();
+                for (const Scene::PostShaderParam& q : p.Params) {
+                    if (q.Size == 0) params[q.Name] = q.Texture;
+                    else if (q.Size == 1) params[q.Name] = q.Value.x;
+                    else {
+                        json v = json::array();
+                        for (int i = 0; i < q.Size; i++) v.push_back(q.Value[i]);
+                        params[q.Name] = v;
+                    }
+                }
+                j["params"] = params;
+            }
+            arr.push_back(j);
+        }
+        return arr;
+    }
+
+    std::vector<Scene::PostShader> SceneSerializer::PostShadersFromJson(const json& j) {
+        if (!j.is_array()) throw std::runtime_error("postShaders: a list of { shader, params } expected");
+        std::vector<Scene::PostShader> out;
+        for (const json& e : j) {
+            if (!e.is_object() || !e.contains("shader") || !e["shader"].is_string() || e["shader"].get<std::string>().empty())
+                throw std::runtime_error("postShaders: each entry needs a \"shader\" (a fragment shader under Assets)");
+            Scene::PostShader p;
+            p.Path = e["shader"].get<std::string>();
+            p.Enabled = e.value("enabled", true);
+            if (auto it = e.find("params"); it != e.end() && it->is_object()) {
+                for (const auto& [name, val] : it->items()) {
+                    // (a script's vec2..4 arrive as { "$vec3": [x, y, z] }: Scripting ToJson)
+                    const json& v = val.is_object() && val.size() == 1 && val.begin().key().rfind("$vec", 0) == 0 ? val.begin().value() : val;
+                    Scene::PostShaderParam q;
+                    q.Name = name;
+                    if (v.is_string()) { q.Size = 0; q.Texture = v.get<std::string>(); }
+                    else if (v.is_number()) { q.Size = 1; q.Value.x = v.get<float>(); }
+                    else if (v.is_array() && v.size() >= 2 && v.size() <= 4) {
+                        q.Size = (int)v.size();
+                        for (int i = 0; i < q.Size; i++) {
+                            if (!v[i].is_number()) throw std::runtime_error("postShaders: param '" + name + "' has a value that isn't a number");
+                            q.Value[i] = v[i].get<float>();
+                        }
+                    }
+                    else throw std::runtime_error("postShaders: param '" + name + "' must be a number, 2 to 4 numbers or a texture path");
+                    p.Params.push_back(std::move(q));
+                }
+            }
+            out.push_back(std::move(p));
+        }
         return out;
     }
 
@@ -280,6 +339,7 @@ namespace Engine {
         Scene::LodSettings lod;                         // a block without the section: the default
         Scene::ReflectionSettings ssr;                  // the same
         Scene::CameraEffectSettings camFx;              // the same
+        std::vector<Scene::PostShader> postShaders;     // the same (none)
         SkySettings sky;                                // the same
         Scene::MapSettings map;                         // the same
         Scene::LightmapSettings lightmaps;              // the same
@@ -390,6 +450,7 @@ namespace Engine {
                 c.ChromaticAberration = std::clamp(it->value("chromaticAberration", c.ChromaticAberration), 0.0f, 1.0f);
                 c.Sharpen = std::clamp(it->value("sharpen", c.Sharpen), 0.0f, 1.0f);
             }
+            if (auto it = root.find("postShaders"); it != root.end()) postShaders = PostShadersFromJson(*it);
         }
         catch (const std::exception& ex) {
             if (error) *error = ex.what();
@@ -401,6 +462,7 @@ namespace Engine {
         out.Lod = lod;
         out.Reflections = ssr;
         out.CameraFx = camFx;
+        out.PostShaders = std::move(postShaders);
         out.Sky = sky;
         map.Revision = out.Map.Revision;
         out.Map = map;
